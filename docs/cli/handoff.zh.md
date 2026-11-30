@@ -20,6 +20,8 @@ oberth attn notes [--all] [--project <path>] [--json]
 
 `notes` 读取 Runtime Service 为某个工作树落盘的提示；还没有宿主落盘时，从 `oberth runtime inspect`
 现场派生。`--all` 加上已解决的历史；存在提示时，`oberth attn status` 会带上 `notes` 摘要。
+只要还有未解决的提示，`oberth status` 就在人读输出的顶部打印同一事实，并以确切的
+`oberth attn notes --json` 读取结尾。
 开着模型层时，agent 应使用一次调用完成状态读取、异常验证、评估和 HIL 输出：
 
 ~~~sh
@@ -49,8 +51,9 @@ oberth attn assess --project "$PWD" \
 `config` 改的是凭据，不是同意。`oberth attn on` 与 `oberth attn off [--forget]` 只翻转一个
 `enabled` 布尔值，不联网；`--mode strict|assist|reconcile`（或 `BERTH_ATTN_MODE`）决定分诊能走多远，
 默认 `assist`。
-`oberth attn test` 用当前有效配置探测一次。`oberth attn status` 报告解析结果、不可用时的
-固定原因，以及本地质量账本摘要。`--json` 输出的是决策文档：同意与配置字段，加上一个只回答
+`oberth attn test` 用当前有效配置探测一次，请求的是原生分诊所用的多选决策结构——`next_option`、
+每个候选选项的概率和置信度——答不了这套结构的服务商在密钥落盘前就会失败。`oberth attn status`
+报告解析结果、不可用时的固定原因，以及本地质量账本摘要。`--json` 输出的是决策文档：同意与配置字段，加上一个只回答
 「是否有任务在观测、是否有事情发生」的 `quality`——`activity`、`records_read`、
 `assessment_records`、`model_calls`、`cache_hits`、`feedback_records`、`unique_cases`、
 `labeled_cases`、`unlabeled_cases` 和 `sessions`。`--quality` 把该对象换成下文描述的完整
@@ -84,7 +87,8 @@ oberth attn assess --project "$PWD" \
 [`attn-adapter.md`](../agent/attn-adapter.md)。
 
 `oberth attn assess` / `assess --follow` 会在 `$BERTH_HOME/quality/events.ndjson`
-留下脱敏的本地质量观测。开发 agent 在真实交互后可用
+留下脱敏的本地质量观测。原生运行时分诊也会往这本账追加同样的评估记录——成功时是状态，
+答不了时是固定原因。开发 agent 在真实交互后可用
 `oberth attn feedback --file <json>` 回写人工标签和动作结果，再用
 `oberth attn status --json --quality [--since 168h] [--quality-project <name>]` 查看 `quality`
 中的标注覆盖率、assessment 可用率、路由原因与模型/选项分布、人工升级 precision/recall/F1、

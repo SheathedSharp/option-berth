@@ -13,7 +13,7 @@ oberth attn notes
 oberth attn notes --all --json
 ```
 
-`notes` reads what the Runtime Service persisted, and when no host has persisted anything yet it derives the notes live from `oberth runtime inspect`. `--all` adds resolved history, `--project` reads another worktree, `--json` prints the note document (`oberth.attn.notes/v1`). `oberth attn status` adds a `notes` summary whenever notes exist.
+`notes` reads what the Runtime Service persisted, and when no host has persisted anything yet it derives the notes live from `oberth runtime inspect`. `--all` adds resolved history, `--project` reads another worktree, `--json` prints the note document (`oberth.attn.notes/v1`). `oberth attn status` adds a `notes` summary whenever notes exist. `oberth status` is the cheaper entry point: directly under its header it prints one `notes` line while at least one note is open, names the severity counts, and ends in the exact `oberth attn notes --json` read; with nothing open it prints no line at all.
 
 ## Layer two: opt-in model triage
 
@@ -36,7 +36,7 @@ oberth attn status
 oberth attn assess --dry-run
 ```
 
-`status` reports the effective configuration and consent state and never the key. `assess --dry-run` prints the exact redacted request, so you can decide whether runtime information should leave this machine at all. Redaction is not a substitute for reading your own task text.
+`status` reports the effective configuration and consent state and never the key. Its first line names model-triage consent separately from a project's committed hook wiring, so "on" does not read as "an agent in this project will receive findings". `assess --dry-run` prints the exact redacted request, so you can decide whether runtime information should leave this machine at all. Redaction is not a substitute for reading your own task text.
 
 `on` and a passing doctor row mean assessment is allowed — not that a session is being observed, that a finding reached your coding agent, or that a person agreed with the advice. `oberth attn status` keeps those apart: it reports the last assessment state when there is recent activity, whether the project's committed `.claude/settings.json` enables oberth's hooks, and whether delivery leases for this worktree were consumed. `--quality` prints the same ledger in ordinary text. Model calls and cache hits do not prove that Attention helped.
 
@@ -59,7 +59,7 @@ oberth attn config
 oberth attn on
 ```
 
-`config` sends one synthetic probe and writes `attn.json` only if the probe succeeds; a failed probe leaves the existing configuration untouched. The probe carries no worktree facts, but it does contact the provider and may incur its charges. `on` then flips the single consent boolean, and the mode comes from `--mode` on `config` and `on` (or `BERTH_ATTN_MODE`), defaulting to `assist`. `BERTH_ATTN_KEY`, `BERTH_ATTN_ENDPOINT` and `BERTH_ATTN_MODEL` only supply fields; they never grant consent. The explicit process opt-in `BERTH_ATTN=1` and the persisted `enabled` setting have the precedence documented in the [adapter reference](agent/attn-adapter.md#an-environment-key-is-a-secret-not-consent).
+`config` sends one synthetic probe and writes `attn.json` only if the probe succeeds; a failed probe leaves the existing configuration untouched. The probe asks the same multi-option decision the native triage asks — `next_option`, a probability for each offered option and a confidence — so a provider that cannot answer that schema fails here, before the key is stored; `oberth attn test` sends the same request. The probe carries no worktree facts, but it does contact the provider and may incur its charges. `on` then flips the single consent boolean, and the mode comes from `--mode` on `config` and `on` (or `BERTH_ATTN_MODE`), defaulting to `assist`. `BERTH_ATTN_KEY`, `BERTH_ATTN_ENDPOINT` and `BERTH_ATTN_MODEL` only supply fields; they never grant consent. The explicit process opt-in `BERTH_ATTN=1` and the persisted `enabled` setting have the precedence documented in the [adapter reference](agent/attn-adapter.md#an-environment-key-is-a-secret-not-consent).
 
 Never put keys in command arguments, Git, task-context JSON, service logs or feedback. For unattended setup, read `attn config --help` for the stdin and environment forms instead of copying a key into shell history. A model name or endpoint preset is convenience, not proof that your account has access.
 
@@ -77,7 +77,7 @@ When `--service` and `--run` are omitted and the worktree has a valid `oberth.ya
 
 ## Failures are not permission
 
-Missing keys, refused requests, rate limits, network failures, timeouts, malformed answers and stale revisions leave the fact-only path usable, and the agent can explain the missing advice or ask the person directly. Triage runs on a small asynchronous pool: two workers with per-worktree coalescing, a compare-and-swap on stale revisions, and a circuit breaker that opens for 60 seconds after three consecutive transport failures. A note whose revision moved is not overwritten by an older answer.
+Missing keys, refused requests, rate limits, network failures, timeouts, malformed answers and stale revisions leave the fact-only path usable, and the agent can explain the missing advice or ask the person directly. Triage runs on a small asynchronous pool: two workers with per-worktree coalescing, a compare-and-swap on stale revisions, and a circuit breaker that opens for 60 seconds after three consecutive transport failures. A note whose revision moved is not overwritten by an older answer. Each native triage also appends one assessment record to the local quality ledger — its status and, when it could not answer, the fixed reason — so `oberth attn status --quality` counts the built-in engine the same way it counts adapter assessments; the ledger stays on this machine.
 
 Probabilities are not claimed to be calibrated and are no guarantee of safety. The event connection schedules eligible fact reads; it is not a global watcher and does not promise a model call for every event. Implementation, fixed reasons and quality telemetry live in the [adapter reference](agent/attn-adapter.md).
 

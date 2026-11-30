@@ -13,7 +13,7 @@ oberth attn notes
 oberth attn notes --all --json
 ```
 
-`notes` 读取 Runtime Service 已落盘的提示；还没有宿主落盘时，它从 `oberth runtime inspect` 现场派生。`--all` 加上已解决的历史，`--project` 读取别的工作树，`--json` 打印提示文档（`oberth.attn.notes/v1`）。存在提示时，`oberth attn status` 会带上 `notes` 摘要。
+`notes` 读取 Runtime Service 已落盘的提示；还没有宿主落盘时，它从 `oberth runtime inspect` 现场派生。`--all` 加上已解决的历史，`--project` 读取别的工作树，`--json` 打印提示文档（`oberth.attn.notes/v1`）。存在提示时，`oberth attn status` 会带上 `notes` 摘要。`oberth status` 是更省事的入口：只要还有未解决的提示，它就在标题行下面打印一行 `notes`，列出各严重级别的数量，并以确切的 `oberth attn notes --json` 读取结尾；没有任何未解决提示时，这一行不出现。
 
 ## 第二层：可选的模型分诊
 
@@ -36,7 +36,7 @@ oberth attn status
 oberth attn assess --dry-run
 ```
 
-`status` 报告实际生效的配置和同意状态，不显示密钥。`assess --dry-run` 打印将要发送的那份脱敏请求，你可以据此决定运行信息到底要不要离开本机。有脱敏不等于可以不读自己的任务文本。
+`status` 报告实际生效的配置和同意状态，不显示密钥。它的首行把模型分诊的同意与项目里已提交的 hook 接线分开说，避免把「on」读成「这个项目里的助手会收到发现」。`assess --dry-run` 打印将要发送的那份脱敏请求，你可以据此决定运行信息到底要不要离开本机。有脱敏不等于可以不读自己的任务文本。
 
 `on` 和 doctor 里通过的那一行只说明允许评估，并不表示已有会话在观测、发现已经回到你的编程助手，也不表示有人同意那些建议。`oberth attn status` 把这些分开报告：近期有活动时的上次评估状态、项目里已提交的 `.claude/settings.json` 是否启用了 oberth 的 hooks、以及这个工作树的交付租约是否已被消费。`--quality` 把同一本账用普通文本写出来。模型调用次数和缓存命中都不能证明 Attention 帮上了忙。
 
@@ -59,7 +59,7 @@ oberth attn config
 oberth attn on
 ```
 
-`config` 发一次合成探测，只有探测成功才写 `attn.json`；失败时已有配置保持不变。探测不含工作树信息，但仍会连接服务商，也可能产生费用。随后 `on` 翻转唯一的同意布尔值；模式取自 `config` 与 `on` 上的 `--mode`（或 `BERTH_ATTN_MODE`），默认 `assist`。`BERTH_ATTN_KEY`、`BERTH_ATTN_ENDPOINT` 和 `BERTH_ATTN_MODEL` 只提供字段，永远不表示同意。显式的进程级开关 `BERTH_ATTN=1` 与持久化 `enabled` 的优先级见[适配器参考](agent/attn-adapter.md#an-environment-key-is-a-secret-not-consent)。
+`config` 发一次合成探测，只有探测成功才写 `attn.json`；失败时已有配置保持不变。探测请求的就是原生分诊所用的多选决策——`next_option`、每个候选选项的概率和置信度——所以答不了这套结构的服务商会在密钥落盘之前就失败；`oberth attn test` 发的也是同一个请求。探测不含工作树信息，但仍会连接服务商，也可能产生费用。随后 `on` 翻转唯一的同意布尔值；模式取自 `config` 与 `on` 上的 `--mode`（或 `BERTH_ATTN_MODE`），默认 `assist`。`BERTH_ATTN_KEY`、`BERTH_ATTN_ENDPOINT` 和 `BERTH_ATTN_MODEL` 只提供字段，永远不表示同意。显式的进程级开关 `BERTH_ATTN=1` 与持久化 `enabled` 的优先级见[适配器参考](agent/attn-adapter.md#an-environment-key-is-a-secret-not-consent)。
 
 不要把密钥放进命令参数、Git、任务上下文 JSON、服务日志或反馈里。无人值守配置请读 `attn config --help` 中的标准输入与环境变量形式，不要把密钥复制进 shell 历史。模型名或端点预设只是填写便利，不保证你的账号有访问权。
 
@@ -77,7 +77,7 @@ oberth attn on
 
 ## 失败不代表可以越权继续
 
-缺密钥、拒绝请求、限流、网络故障、超时、答复格式错误或修订过期，都不会妨碍只读事实这条路径，助手可以说明缺少建议的原因，必要时直接问人。分诊跑在一个小的异步池上：两个 worker、按工作树合并、对过期修订做比较交换，连续三次传输失败后熔断 60 秒。修订已经变化的提示不会被更旧的答案覆盖。
+缺密钥、拒绝请求、限流、网络故障、超时、答复格式错误或修订过期，都不会妨碍只读事实这条路径，助手可以说明缺少建议的原因，必要时直接问人。分诊跑在一个小的异步池上：两个 worker、按工作树合并、对过期修订做比较交换，连续三次传输失败后熔断 60 秒。修订已经变化的提示不会被更旧的答案覆盖。每次原生分诊还会往本地质量账本追加一条评估记录——成功时是状态，无法答复时是固定原因——因此 `oberth attn status --quality` 会把内置引擎和适配器评估按同一套账统计；这本账只留在本机。
 
 概率没有经过校准的保证，也不是安全承诺。事件连接只安排符合条件的事实读取，不是全局监听器，也不保证每个事件都调用模型。实现、固定原因码与质量记录见[适配器参考](agent/attn-adapter.md)。
 

@@ -154,6 +154,8 @@ func TestAttnStatusReportsUnconsumedHooksAndUnobservedArtifact(t *testing.T) {
 		"no committed .claude/settings.json enabling oberth claude-hook",
 		"1 hook session(s); 0 consumed, 1 not consumed",
 		"last reason lease_expired",
+		// The counts are finished leases, not a live session.
+		"(last reason lease_expired), 0 active",
 		"published ready_timeout at " + artifactAt.Format(time.RFC3339),
 		"no observation followed (not an automatic assessment)",
 		"print-config",
@@ -212,6 +214,11 @@ func TestAttnStatusReportsEnabledProjectHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := attnStatusText(t, home, project)
+	// "on" names two separate decisions: model-triage consent and the
+	// project's committed hook wiring.
+	if !strings.Contains(out, "triage consent via settings; hooks configured per project") {
+		t.Fatalf("top line does not separate consent from hook wiring:\n%s", out)
+	}
 	if !strings.Contains(out, "project .claude/settings.json enables oberth claude-hook") {
 		t.Fatalf("enabled hooks not reported:\n%s", out)
 	}
