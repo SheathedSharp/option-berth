@@ -24,8 +24,11 @@ const (
 	// pinned rather than negotiated: a new version is a deliberate change.
 	anthropicVersion = "2023-06-01"
 	// decisionMaxTokens bounds an answer. A JSON decision is short; a model
-	// that needs more than this is answering a different question.
-	decisionMaxTokens = 256
+	// that needs more than this is answering a different question. The bound
+	// leaves room for a multi-option decision with a probability per option:
+	// at 256, an Anthropic answer that spends its budget restating the option
+	// list is cut off mid-object and reads as bad_response.
+	decisionMaxTokens = 512
 )
 
 type chatMessage struct {
@@ -215,14 +218,16 @@ func anthropicContent(raw []byte) (string, string, error) {
 }
 
 // decodeDecisionContent parses the JSON object a chat model returned. A model
-// that wraps the object in prose, a fenced block or an array is a bad response,
-// not a decision: guessing which part was meant is how free-form text reaches a
-// handoff document.
+// that wraps the object in prose or an array is a bad response, not a decision:
+// guessing which part was meant is how free-form text reaches a handoff
+// document. A markdown code fence around the object and nothing else is the one
+// envelope accepted, because it is still exactly one JSON value.
 func decodeDecisionContent(content string) (decisionPayload, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return decisionPayload{}, WithReason(ReasonBadResponse, fmt.Errorf("%w: empty decision", ErrUnavailable))
 	}
+	content = unwrapSingleJSONFence(content)
 	decoder := json.NewDecoder(strings.NewReader(content))
 	var payload decisionPayload
 	if err := decoder.Decode(&payload); err != nil {
@@ -233,4 +238,33 @@ func decodeDecisionContent(content string) (decisionPayload, error) {
 		return decisionPayload{}, WithReason(ReasonBadResponse, fmt.Errorf("%w: decision contains more than one JSON value", ErrUnavailable))
 	}
 	return payload, nil
+}
+
+// unwrapSingleJSONFence removes one markdown fence only when it is the whole
+// answer: the first line opens it, the last line closes it, and nothing else
+// surrounds it. Prose, a leading sentence or a second fence is left untouched,
+// so the strict decoder below still rejects it. A provider that fences its JSON
+// is answering the question; a provider that explains itself first is not.
+func unwrapSingleJSONFence(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "```") {
+		return content
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) < 3 {
+		return content
+	}
+	switch strings.TrimSpace(lines[0]) {
+	case "```", "```json", "```JSON":
+	default:
+		return content
+	}
+	if strings.TrimSpace(lines[len(lines)-1]) != "```" {
+		return content
+	}
+	interior := strings.Join(lines[1:len(lines)-1], "\n")
+	if strings.Contains(interior, "```") {
+		return content
+	}
+	return strings.TrimSpace(interior)
 }
