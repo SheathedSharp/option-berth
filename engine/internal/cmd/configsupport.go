@@ -144,6 +144,27 @@ func requireStartDependencySupportFor(hello rpc.RuntimeServiceHelloResult, inclu
 		version)
 }
 
+// requireStartReplaceSupport refuses to send `replace: true` to a runtime
+// service that predates it. The old runtime service drops the field, so the
+// start would skip the conflicting listener (or fail with port_occupied) while
+// the caller believes it asked for a takeover — a silent downgrade of the one
+// thing this flag exists to do.
+func requireStartReplaceSupport(c *client.Client, replace bool) error {
+	return requireStartReplaceSupportFor(c.Hello(), replace)
+}
+
+func requireStartReplaceSupportFor(hello rpc.RuntimeServiceHelloResult, replace bool) error {
+	if !replace || hasCapability(hello, rpc.CapabilityStartReplace) {
+		return nil
+	}
+	version := hello.RuntimeServiceVersion
+	if version == "" {
+		version = "an older version"
+	}
+	return fmt.Errorf("the running runtime service (%s) cannot take over a port a conflicting process holds\nhint: restart it with `oberth runtime service restart`, or free the port yourself with `oberth kill <port>`",
+		version)
+}
+
 func hasCapability(hello rpc.RuntimeServiceHelloResult, want string) bool {
 	for _, capability := range hello.Capabilities {
 		if capability == want {

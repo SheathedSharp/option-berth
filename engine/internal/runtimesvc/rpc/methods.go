@@ -80,6 +80,12 @@ const (
 	// depends_on closure. An older runtime service starts only the named services.
 	CapabilityStartDependencies = "groups.start.dependencies"
 
+	// CapabilityStartReplace covers `replace: true` in groups.start: explicitly
+	// stopping a conflicting listener holding a selected service's declared
+	// fixed port before starting it. An older runtime service ignores the field
+	// and skips or fails with port_occupied, so the CLI must refuse instead.
+	CapabilityStartReplace = "groups.start.replace"
+
 	// CapabilityReadyTimeout covers the manifest's per-service `ready_timeout:`
 	// — both the dependency waits and the budget a start chunk publishes. An
 	// older runtime service keeps its fixed 30s and would fail a slow dependency at the
@@ -455,6 +461,23 @@ type GroupsStartParams struct {
 	// GroupsStartEnd are unchanged. Omitted (the historical shape) means no
 	// progress chunks at all.
 	Progress bool `json:"progress,omitempty"`
+	// Replace stops whatever process is listening on a selected service's
+	// declared fixed port before that service starts. It is an explicit opt-in:
+	// a plain start keeps the default safe behavior of skipping a port it did
+	// not open itself.
+	//
+	// It acts only on services the caller named or selected — a service pulled
+	// in as a dependency (`included_by` non-empty) is never taken over, and a
+	// `machine:` dependency is not a plan step at all. A service option-berth
+	// already runs under is still skipped: replacing a foreign listener is not
+	// the same request as restarting our own run, so `restart` remains the
+	// command for that. Every candidate is verified through the same
+	// killer.KillPorts path `oberth kill` uses; when listener observation is
+	// blind the start refuses instead of acting on an empty table.
+	//
+	// An older runtime service ignores the field, so the CLI must refuse to
+	// send it without CapabilityStartReplace.
+	Replace bool `json:"replace,omitempty"`
 }
 
 type GroupsStartResult struct {

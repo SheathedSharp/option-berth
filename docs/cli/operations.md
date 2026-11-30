@@ -5,7 +5,7 @@ English | [中文](operations.zh.md)
 Make services run or stop. Each command below is its full contract, including what it refuses to do and what it keeps running.
 
 ## oberth up [project] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration]
-[--allow-outside-home] [--json]
+[--allow-outside-home] [--replace] [--json]
 
 Starts services in the order of `oberth.yaml`'s depends_on. When `--only` names services, their
 transitive `depends_on` closure is started along with them by default (for example `--only web` with
@@ -44,8 +44,23 @@ reads. Explicitly writing `sources: []` turns this check off, which suits servic
 their own code. Dependencies with a port wait for a listener and portless workers wait for their run
 record to become active; services already running are skipped; each service has its own log file and
 run record. A listener option-berth did not start is still a skip, but its reason says so and its
-`hint` names the port to free; option-berth does not take over a process it did not start. With no
-arguments the nearest manifest from the current directory is used, and a project
+`hint` names the port to free; option-berth does not take over a process it did not start.
+
+`--replace` is the explicit opt-in that changes exactly that, for the services this call selected:
+before such a service starts, the process holding its declared fixed port is stopped — the stale dev
+server or crashed previous build that port conflicts usually are. A plain `up` never signals anything
+it did not start. The scope is those selected services only: a service that `--only`'s closure pulls
+in as a dependency keeps the default safe skip with its reason and hint, and a `machine:` dependency
+is never started or stopped by `up` at all. A service option-berth already runs is also still
+skipped, and keeps its run: taking over a stranger's process is not the request `oberth restart`
+answers. The takeover uses the same identity-checked kill path as `oberth kill <port>`; when the
+holder cannot be stopped, when listener observation is blind or bind-denied, or when the port is
+still occupied after the stop, the service is reported failed with reason `port_occupied` and no
+process is started. A `port: auto` service is never affected — it declares no port to take over.
+Passing `--replace` also requires the runtime service to announce the `groups.start.replace`
+capability; an older runtime service gets a refusal naming `oberth runtime service restart` and
+`oberth kill <port>` instead of silently skipping the listener it was asked to take over.
+With no arguments the nearest manifest from the current directory is used, and a project
 name may be given explicitly. `ready_timeout:` declares a service's readiness budget (a Go duration
 string such as `90s`, default 30s, must be positive): successors in `depends_on` use it when waiting
 for that service, and `up --wait` uses it too. `prepare:` does not count against this budget. When the
