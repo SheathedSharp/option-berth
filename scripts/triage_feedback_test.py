@@ -501,7 +501,7 @@ class FakeRunner:
 def client(runner, environ=None):
     """The real client with the recording runner; only the process boundary is replaced."""
     real = triage.GitHub
-    return lambda repo, **kwargs: real(repo, run=runner, environ=environ if environ is not None else os.environ)
+    return lambda repo, **kwargs: real(repo, run=runner, environ={} if environ is None else environ)
 
 
 def run_cli(runner, arguments, environ=None):
