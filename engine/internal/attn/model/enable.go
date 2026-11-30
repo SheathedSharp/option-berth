@@ -166,9 +166,12 @@ func ProbeWithClient(ctx context.Context, cfg LocalConfig, httpClient *http.Clie
 	started := time.Now()
 	task := TaskContext{
 		Task: "Connection check: confirm this key can answer a structured assessment.",
-		// One read-only option is enough to exercise the question shape without
-		// asking the provider to rank a choice it cannot make meaningfully.
-		AuthorizedOptions: []string{"inspect_logs"},
+		// Two options on purpose: this is the exact multi-option choice shape a
+		// world triage asks for in production (next_option, a probability per
+		// option and a confidence). A one-option probe would pass a provider
+		// that cannot answer the schema the product depends on, and `config`
+		// would store a key that fails on the first real triage.
+		AuthorizedOptions: []string{"inspect_logs", "continue_without_action"},
 	}
 	artifact := syntheticProbeArtifact()
 	client := Client{
