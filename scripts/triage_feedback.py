@@ -19,10 +19,14 @@ prints the plan and performs no write at all.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import os
 from pathlib import Path
 import re
-from typing import Mapping, NamedTuple, Sequence
+import subprocess
+import sys
+from typing import Callable, Mapping, NamedTuple, Sequence
 
 DEFAULT_CONFIG = Path(".github/feedback-project.json")
 SCHEMA_MARKER = "<!-- oberth.feedback/v1 -->"
@@ -436,3 +440,374 @@ def load_config(path: Path) -> dict:
     if unknown:
         raise ValueError(f"{path} names kinds the engine does not file: {', '.join(unknown)}")
     return data
+
+
+# --------------------------------------------------------------------------
+# GitHub: the only code that runs `gh`. `run` is injectable so tests stay
+# offline.
+# --------------------------------------------------------------------------
+
+
+def run_gh(argv: Sequence[str], env: Mapping[str, str] | None = None) -> str:
+    result = subprocess.run(
+        ["gh", *argv],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, **env} if env else None,
+    )
+    if result.returncode != 0:
+        raise CommandError(argv, result.stderr)
+    return result.stdout
+
+
+class GitHub:
+    def __init__(
+        self,
+        repo: str,
+        *,
+        run: Callable[..., str] = run_gh,
+        environ: Mapping[str, str] | None = None,
+    ):
+        self.repo = repo
+        self.environ = dict(os.environ if environ is None else environ)
+        self._run = run
+
+    def _call(self, argv: Sequence[str], *, project: bool = False) -> str:
+        token = str(self.environ.get(PROJECT_TOKEN_ENV) or "").strip()
+        env = {"GH_TOKEN": token} if project and token else None
+        return self._run(list(argv), env=env)
+
+    def _json(self, argv: Sequence[str], *, project: bool = False):
+        text = self._call(argv, project=project)
+        return json.loads(text) if text.strip() else None
+
+    def project_skip_reason(self) -> str:
+        return project_skip_reason(self.environ)
+
+    def issue(self, number: int) -> IssueData:
+        data = self._json(
+            ["issue", "view", str(number), "--repo", self.repo, "--json", ISSUE_JSON_FIELDS]
+        ) or {}
+        return issue_from_gh(data)
+
+    def issues(self, state: str) -> list[IssueData]:
+        data = self._json([
+            "issue", "list", "--repo", self.repo, "--state", state,
+            "--limit", ISSUE_LIMIT, "--json", ISSUE_JSON_FIELDS,
+        ]) or []
+        return [issue_from_gh(item) for item in data]
+
+    def label_names(self) -> set[str]:
+        data = self._json([
+            "label", "list", "--repo", self.repo, "--limit", LABEL_LIMIT, "--json", "name",
+        ]) or []
+        return {str(item.get("name")) for item in data if isinstance(item, Mapping) and item.get("name")}
+
+    def create_label(self, name: str) -> None:
+        prefix = name.split(":", 1)[0]
+        self._call([
+            "label", "create", name, "--repo", self.repo,
+            "--force",
+            "--color", LABEL_COLORS.get(prefix, "ededed"),
+            "--description", LABEL_DESCRIPTIONS.get(prefix, "oberth feedback triage"),
+        ])
+
+    def add_labels(self, number: int, labels: Sequence[str]) -> None:
+        self._call([
+            "issue", "edit", str(number), "--repo", self.repo, "--add-label", ",".join(labels),
+        ])
+
+    def project_fields(self, owner: str, number: int) -> dict[str, ProjectField]:
+        return project_fields(self._json([
+            "project", "field-list", str(number), "--owner", owner, "--format", "json",
+        ], project=True))
+
+    def project_items(self, owner: str, number: int) -> dict[int, dict]:
+        return project_items(self._json([
+            "project", "item-list", str(number), "--owner", owner,
+            "--limit", ITEM_LIMIT, "--format", "json",
+        ], project=True))
+
+    def add_item(self, owner: str, number: int, url: str) -> str:
+        data = self._json([
+            "project", "item-add", str(number), "--owner", owner, "--url", url, "--format", "json",
+        ], project=True) or {}
+        return str(data.get("id") or "")
+
+    def edit_item(
+        self,
+        project_id: str,
+        item_id: str,
+        field_id: str,
+        *,
+        option_id: str = "",
+        text: str = "",
+    ) -> None:
+        argv = [
+            "project", "item-edit", "--project-id", project_id, "--id", item_id,
+            "--field-id", field_id,
+        ]
+        if option_id:
+            argv += ["--single-select-option-id", option_id]
+        else:
+            argv += ["--text", text]
+        self._call(argv, project=True)
+
+
+# --------------------------------------------------------------------------
+# Applying a plan.
+# --------------------------------------------------------------------------
+
+
+def apply_labels(github: GitHub, plans: Sequence[TriagePlan], *, dry_run: bool, log) -> None:
+    """Add every missing label, creating a label the repository does not define yet."""
+    wanted = sorted({label for plan in plans for label in plan.labels})
+    if not wanted:
+        return
+    missing = [label for label in wanted if label not in github.label_names()]
+    for label in missing:
+        if dry_run:
+            log(f"[dry-run] would create label {label}")
+            continue
+        github.create_label(label)
+        log(f"[apply] created label {label}")
+    for plan in plans:
+        if not plan.labels:
+            continue
+        joined = ", ".join(plan.labels)
+        if dry_run:
+            log(f"[dry-run] #{plan.number} would add labels {joined}")
+            continue
+        github.add_labels(plan.number, plan.labels)
+        log(f"[apply] #{plan.number} added labels {joined}")
+
+
+class FieldEdit(NamedTuple):
+    """One field write: a single-select option id, or the text to store."""
+
+    name: str
+    field_id: str
+    value: str
+    option_id: str = ""
+
+
+def resolve_edits(
+    plan: TriagePlan, fields: Mapping[str, ProjectField]
+) -> tuple[list[FieldEdit], list[str]]:
+    """The edits this plan can make, and one sentence per field it has to leave alone.
+
+    A field or option the project does not define is reported, never guessed at:
+    writing `--text` into a single-select fails the whole run, and inventing an
+    option is the maintainer's decision, not this script's.
+    """
+    edits: list[FieldEdit] = []
+    problems: list[str] = []
+    for name in PROJECT_FIELDS:
+        value = plan.fields.get(name)
+        if value is None:
+            continue
+        field = fields.get(name)
+        if field is None:
+            problems.append(f"#{plan.number}: the project has no field {name!r}; {name} stays unset")
+            continue
+        if not field.single_select:
+            edits.append(FieldEdit(name, field.id, value))
+            continue
+        option = field.option_id(value)
+        if not option:
+            problems.append(
+                f"#{plan.number}: the project field {name!r} has no option {value!r}; {name} stays unset"
+            )
+            continue
+        edits.append(FieldEdit(name, field.id, value, option))
+    return edits, problems
+
+
+def apply_project(
+    github: GitHub,
+    plan: TriagePlan,
+    *,
+    config: Mapping,
+    fields: Mapping[str, ProjectField],
+    items: Mapping[int, dict],
+    dry_run: bool,
+    log,
+    notice,
+) -> str:
+    """One issue's field changes: `unchanged`, `added`, `updated` or `skipped`."""
+    if not plan.fields:
+        return "unchanged"
+    edits, problems = resolve_edits(plan, fields)
+    for problem in problems:
+        notice(problem)
+    if not edits:
+        return "skipped"
+    owner = str(config["project_owner"])
+    number = int(config["project_number"])
+    project_id = str(config["project_id"])
+    item_id = str((items.get(plan.number) or {}).get("id") or "")
+    outcome = "updated"
+
+    if dry_run:
+        if not item_id:
+            log(f"[dry-run] #{plan.number} would be added to project #{number}")
+            outcome = "added"
+        for edit in edits:
+            log(f"[dry-run] #{plan.number} would set {edit.name}={edit.value}")
+        return outcome
+
+    if not item_id:
+        item_id = github.add_item(owner, number, plan.url)
+        if not item_id:
+            raise CommandError(["project", "item-add"], f"no item id returned for #{plan.number}")
+        outcome = "added"
+    for edit in edits:
+        if edit.option_id:
+            github.edit_item(project_id, item_id, edit.field_id, option_id=edit.option_id)
+        else:
+            github.edit_item(project_id, item_id, edit.field_id, text=edit.value)
+        log(f"[apply] #{plan.number} set {edit.name}={edit.value}")
+    return outcome
+
+
+# --------------------------------------------------------------------------
+# CLI.
+# --------------------------------------------------------------------------
+
+
+def log_to(stream) -> Callable[[str], None]:
+    def log(message: str) -> None:
+        print(message, file=stream)
+
+    return log
+
+
+def notice(message: str) -> None:
+    """A diagnostic: what the run could not do, and why. Never on the JSON stream."""
+    print(message, file=sys.stderr)
+
+
+def collect_issues(github: GitHub, args: argparse.Namespace) -> list[IssueData]:
+    if args.issue is not None:
+        return [github.issue(args.issue)]
+    return github.issues(args.state)
+
+
+def triage(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    repo = args.repo or str(config["repo"])
+    # `--json` keeps stdout machine-readable: every diagnostic goes to stderr.
+    log = log_to(sys.stderr if args.json else sys.stdout)
+    github = GitHub(repo)
+    owner = str(config["project_owner"])
+    project_number = int(config["project_number"])
+
+    issues = collect_issues(github, args)
+    reports = [issue for issue in issues if parse_feedback_issue(issue.title, issue.body) is not None]
+    if not reports:
+        log(f"no oberth feedback report to triage in {repo}")
+        if args.json:
+            print(json.dumps({
+                "dry_run": bool(args.dry_run), "issues": [], "labels": not args.project_only,
+                "project": "not_requested", "repo": repo,
+            }, sort_keys=True))
+        return 0
+
+    want_labels = not args.project_only
+    want_project = not args.labels_only
+    skip = github.project_skip_reason() if want_project else ""
+    if skip:
+        notice(skip)
+        want_project = False
+
+    fields: dict[str, ProjectField] = {}
+    items: dict[int, dict] = {}
+    if want_project:
+        fields = github.project_fields(owner, project_number)
+        items = github.project_items(owner, project_number)
+
+    plans = [plan_triage(issue, config, items.get(issue.number)) for issue in reports]
+    for plan in plans:
+        log(_plan_line(plan))
+
+    if want_labels:
+        apply_labels(github, plans, dry_run=args.dry_run, log=log)
+
+    outcomes: dict[int, str] = {}
+    for plan in plans:
+        if not want_project:
+            continue
+        outcomes[plan.number] = apply_project(
+            github, plan, config=config, fields=fields, items=items,
+            dry_run=args.dry_run, log=log, notice=notice,
+        )
+
+    if args.json:
+        print(json.dumps({
+            "repo": repo,
+            "dry_run": bool(args.dry_run),
+            "labels": want_labels,
+            "project": _project_state(args, want_project),
+            "issues": [
+                {
+                    "number": plan.number,
+                    "url": plan.url,
+                    "kind": plan.metadata.kind,
+                    "command": plan.metadata.command,
+                    "labels": list(plan.labels),
+                    "fields": dict(plan.fields),
+                    "project": outcomes.get(plan.number, "not_requested"),
+                }
+                for plan in plans
+            ],
+        }, sort_keys=True, ensure_ascii=False))
+    return 0
+
+
+def _project_state(args: argparse.Namespace, want_project: bool) -> str:
+    if args.labels_only:
+        return "labels-only"
+    return "applied" if want_project else "skipped"
+
+
+def _plan_line(plan: TriagePlan) -> str:
+    parts = []
+    if plan.labels:
+        parts.append("labels +" + " +".join(plan.labels))
+    if plan.fields:
+        parts.append("fields " + ", ".join(f"{name}={plan.fields[name]}" for name in plan.fields))
+    detail = "; ".join(parts) or "nothing to change"
+    kind, command = plan.metadata.kind, plan.metadata.command or "?"
+    return f"#{plan.number} {kind} · {command}: {detail}"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                        help="triage configuration (default: .github/feedback-project.json)")
+    parser.add_argument("--repo", help="owner/name; overrides the config's repo")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--issue", type=int, help="triage one issue by number")
+    target.add_argument("--sync-all", action="store_true", help="triage every feedback issue in the repo")
+    parser.add_argument("--state", choices=("open", "closed", "all"), default="all",
+                        help="which issues --sync-all reads (default: all)")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--labels-only", action="store_true", help="apply labels, skip Project V2")
+    scope.add_argument("--project-only", action="store_true", help="sync Project V2, skip labels")
+    parser.add_argument("--dry-run", action="store_true", help="print the plan and write nothing")
+    parser.add_argument("--json", action="store_true", help="emit the summary as JSON on stdout")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return triage(args)
+    except (OSError, ValueError, CommandError, json.JSONDecodeError) as error:
+        print(f"triage failed: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
