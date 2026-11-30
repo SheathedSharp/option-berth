@@ -60,9 +60,9 @@ STATUS_WONT_FIX = "Won't Fix"
 
 PROJECT_TOKEN_ENV = "GH_PROJECT_TOKEN"
 ISSUE_JSON_FIELDS = "number,url,title,body,state,stateReason,labels"
-ISSUE_LIMIT = "200"
+ISSUE_LIMIT = "500"
 LABEL_LIMIT = "200"
-ITEM_LIMIT = "200"
+ITEM_LIMIT = "500"
 
 LABEL_COLORS = {"feedback": "5319e7", "kind": "d93f0b", "area": "1d76db"}
 LABEL_DESCRIPTIONS = {
@@ -303,8 +303,8 @@ def plan_triage(issue: IssueData, config: Mapping, current_project_item: Mapping
     area, area_label = resolve_area(metadata.kind, metadata.command, config)
 
     wanted = (FEEDBACK_LABEL, f"kind:{metadata.kind}", area_label)
-    present = set(issue.labels)
-    labels = tuple(dict.fromkeys(label for label in wanted if label not in present))
+    present = {label.lower() for label in issue.labels}
+    labels = tuple(dict.fromkeys(label for label in wanted if label.lower() not in present))
 
     desired: dict[str, str] = {"Kind": metadata.kind, "Command": command, "Area": area}
     for name, value in zip(TEXT_FIELDS, (
@@ -565,7 +565,8 @@ def apply_labels(github: GitHub, plans: Sequence[TriagePlan], *, dry_run: bool, 
     wanted = sorted({label for plan in plans for label in plan.labels})
     if not wanted:
         return
-    missing = [label for label in wanted if label not in github.label_names()]
+    existing = {name.lower() for name in github.label_names()}
+    missing = [label for label in wanted if label.lower() not in existing]
     for label in missing:
         if dry_run:
             log(f"[dry-run] would create label {label}")

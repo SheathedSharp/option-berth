@@ -46,7 +46,7 @@ jobs:
     # is somebody's bug report and stays a human's to read.
     if: >-
       github.event_name == 'workflow_dispatch'
-      || startsWith(github.event.issue.title, '[feedback]')
+      || startsWith(github.event.issue.title || '', '[feedback]')
       || contains(github.event.issue.body || '', 'oberth.feedback/v1')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

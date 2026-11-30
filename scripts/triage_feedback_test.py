@@ -213,6 +213,10 @@ class LabelTests(unittest.TestCase):
         plan = triage.plan_triage(issue(labels=("feedback", "kind:slow", "area:lifecycle")), CONFIG, None)
         self.assertEqual(plan.labels, ())
 
+    def test_label_matching_is_case_insensitive(self):
+        plan = triage.plan_triage(issue(labels=("Feedback", "Kind:Slow", "AREA:LIFECYCLE")), CONFIG, None)
+        self.assertEqual(plan.labels, ())
+
     def test_no_existing_label_is_ever_dropped(self):
         plan = triage.plan_triage(issue(labels=("feedback", "bug", "p1")), CONFIG, None)
         self.assertNotIn("bug", plan.labels)
