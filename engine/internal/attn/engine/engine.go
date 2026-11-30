@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -255,6 +256,7 @@ func (e *Engine) work(ctx context.Context) {
 }
 
 func (e *Engine) runTriage(ctx context.Context, job triageJob) {
+	started := time.Now()
 	client, err := job.resolved.Client()
 	if err != nil {
 		// A configuration that cannot build a client will not fix itself
@@ -274,6 +276,13 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 	defer cancel()
 	result, err := client.EvaluateWorld(callCtx, job.world, model.TaskContext{Task: triageTaskSummary})
 	if err != nil {
+		// The fixed reason is the diagnostic: it names what a person can act on,
+		// and the client has already bounded the error to a fixed code plus an
+		// HTTP status, never a key or a worktree path.
+		e.logger.Warn("attention triage unavailable", "worktree", job.root,
+			"reason", model.ReasonFor(err), "model", job.resolved.Model,
+			"protocol", job.resolved.Protocol, "error", err)
+		e.recordTriageTelemetry(job, nil, err, time.Since(started))
 		// A transport failure leaves the note untriaged so the breaker — not a
 		// recorded reason — is what throttles the next attempt. A wrong answer
 		// is recorded with its fixed reason: retrying a model that keeps
@@ -286,7 +295,96 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 		return
 	}
 	e.resetBreaker()
+	e.recordTriageTelemetry(job, &result, nil, time.Since(started))
 	e.attachTriage(job, result)
+}
+
+// recordTriageTelemetry appends one local quality record for a world triage.
+// It is the native engine's half of the ledger the adapter already writes:
+// without it, `oberth attn status --quality` could not tell whether the
+// built-in triage ever produced an assessment. It is best effort — a ledger
+// that cannot be written is a diagnostic, never a reason to change the note or
+// the runtime facts the note came from.
+func (e *Engine) recordTriageTelemetry(job triageJob, result *model.WorldTriageResult, cause error, elapsed time.Duration) {
+	if e.opts.Home == "" {
+		return
+	}
+	record := model.TelemetryRecord{
+		Kind: "assessment", Source: "adapter",
+		Project: model.ProjectLabel(job.root), WorktreeID: WorktreeID(job.root),
+		EventID: triageEventID(job.world), StateRevision: job.world.Revision,
+		EventKind: primaryEventKind(job.world), Service: primaryService(job.world),
+		ModelCalls: 1, LatencyMS: elapsed.Milliseconds(),
+	}
+	switch {
+	case cause != nil:
+		record.Status = "unavailable"
+		record.Reason = model.ReasonFor(cause)
+		record.Unavailable = 1
+	case result != nil:
+		record.Status = "assessed"
+		if result.NeedsHuman >= 0.5 {
+			record.Status = "human_required"
+		}
+		needsHuman, taskRelevant := result.NeedsHuman, result.TaskRelevant
+		record.Assessment = &attn.Assessment{
+			Model: result.Model, NeedsHuman: &needsHuman, TaskRelevant: &taskRelevant,
+			Urgency: result.Urgency, NextOption: result.NextOption,
+			Confidence: result.Confidence, Summary: result.Summary,
+		}
+	default:
+		return
+	}
+	if _, err := model.AppendTelemetry(e.opts.Home, record); err != nil {
+		e.logger.Warn("attention triage telemetry not recorded", "worktree", job.root, "error", err)
+	}
+}
+
+// triageEventID is the identity feedback and the quality report group one
+// triage by. The fallback keeps it non-empty: the ledger rejects a non-clear
+// record without an event id, and a world whose root cause has no id still
+// deserves a case.
+func triageEventID(world runtimecore.World) string {
+	if len(world.Diagnosis.RootCauses) > 0 {
+		if id := strings.TrimSpace(world.Diagnosis.RootCauses[0].ID); id != "" {
+			return id
+		}
+	}
+	return "world:" + world.Revision
+}
+
+// primaryEventKind names the finding a triage was about, in the order the
+// notes list them: a root cause first, then a non-fatal drift, then a loop.
+func primaryEventKind(world runtimecore.World) string {
+	if len(world.Diagnosis.RootCauses) > 0 {
+		return string(world.Diagnosis.RootCauses[0].Kind)
+	}
+	for _, service := range world.Services {
+		if len(service.Drifts) > 0 {
+			return string(service.Drifts[0].Kind)
+		}
+	}
+	if len(world.Diagnosis.Loops) > 0 {
+		return string(world.Diagnosis.Loops[0].Kind)
+	}
+	return ""
+}
+
+// primaryService names the service the primary finding is about, using the
+// same order as primaryEventKind.
+func primaryService(world runtimecore.World) string {
+	if len(world.Diagnosis.RootCauses) > 0 {
+		return world.Diagnosis.RootCauses[0].Service
+	}
+	for _, service := range world.Services {
+		if len(service.Drifts) > 0 {
+			return service.Name
+		}
+	}
+	if len(world.Diagnosis.Loops) > 0 {
+		return world.Diagnosis.Loops[0].Service
+	}
+	return ""
 }
 
 // attachTriage writes the recommendation under the note lock and only while the
