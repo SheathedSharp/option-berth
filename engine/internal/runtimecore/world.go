@@ -311,6 +311,11 @@ func reduceService(in WorldInput, svc state.Service, coverage string) ServiceRun
 		holder := servicefacts.FindPortHolder(in.Ports, servicefacts.PortHolderQuery{
 			Port: *sr.PortActual, Group: in.Group.Name, Service: svc.Name, RunID: sr.RunID,
 		})
+		if holder == nil {
+			// The row's own holder is the fallback: this reduction can be handed
+			// a listener batch that no longer contains the row.
+			holder = cloneHolder(svc.PortHolder)
+		}
 		if holder != nil && !holderIsSelf(holder, in.Group.Name, svc.Name, sr.RunID) {
 			sr.PortHolder = holder
 		}
@@ -321,6 +326,19 @@ func reduceService(in WorldInput, svc state.Service, coverage string) ServiceRun
 		} else if sr.LastExit.PortHint > 0 {
 			sr.PortHolder = servicefacts.FindPortHolder(in.Ports, servicefacts.PortHolderQuery{
 				Port: sr.LastExit.PortHint, Group: in.Group.Name, Service: svc.Name, RunID: sr.LastExit.RunID,
+			})
+		}
+	}
+	// A service that is not running for any other reason still reports the
+	// process on its declared port. Without this, "stopped" or "ended" is the
+	// whole answer while the port keeps answering, and a reader starts a
+	// duplicate process.
+	if !sr.Running && sr.PortHolder == nil {
+		if svc.PortHolder != nil {
+			sr.PortHolder = cloneHolder(svc.PortHolder)
+		} else if sr.PortDeclared != nil && *sr.PortDeclared > 0 {
+			sr.PortHolder = servicefacts.FindPortHolder(in.Ports, servicefacts.PortHolderQuery{
+				Port: *sr.PortDeclared, Group: in.Group.Name, Service: svc.Name, RunID: lastExitRunID(sr),
 			})
 		}
 	}
@@ -372,12 +390,25 @@ func lifecycleState(sr ServiceRuntime, coverage string, loop *LoopSignal) Servic
 		case "crashed", "start_failed", "ready_timeout":
 			return ServiceCrashed
 		case state.ExitEndedUnobserved:
+			if sr.PortHolder != nil {
+				return ServicePortConflict
+			}
 			return ServiceUnobserved
 		case "stopped", "exited":
+			if sr.PortHolder != nil {
+				return ServicePortConflict
+			}
 			return ServiceStopped
 		default:
 			return ServiceCrashed
 		}
+	}
+	// A held port is a fault on its own: the service is not running, and the
+	// port it declares answers anyway. The state is what keeps a dependency
+	// cascade from swallowing it — a stopped service is explained by a faulted
+	// ancestor, a port conflict is its own cause.
+	if sr.PortHolder != nil {
+		return ServicePortConflict
 	}
 	if coverage != CoverageObservable {
 		return ServiceUnobserved
@@ -410,10 +441,11 @@ func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal) []Drift {
 			})
 		}
 		if sr.PortHolder != nil {
+			command, _ := portConflictRemediation(sr)
 			out = append(out, Drift{
 				Kind: DriftUnownedListener, Severity: SeverityHigh,
 				Summary: "listener on port " + portText(sr.PortActual) + " is not this run",
-				Command: "oberth status --json",
+				Command: command,
 			})
 		}
 		if sr.Health != nil && sr.Health.Status == state.HealthFail {
@@ -456,6 +488,17 @@ func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal) []Drift {
 				Summary: "a dependency was not ready", Command: "oberth status --json",
 			})
 		}
+	}
+	// The port of a service that is not running is still held by something.
+	// port_occupied already carries its own drift with the run's port hint; the
+	// remaining endings need the observation stated as a fault, or a worktree
+	// reads as idle while its ports answer.
+	if !sr.Running && sr.PortHolder != nil && (sr.LastExit == nil || sr.LastExit.Reason != "port_occupied") {
+		command, _ := portConflictRemediation(sr)
+		out = append(out, Drift{
+			Kind: DriftUnownedListener, Severity: SeverityHigh,
+			Summary: portConflictSummary(sr), Command: command,
+		})
 	}
 	if loop != nil && loop.Kind == LoopCrashLoop {
 		summary := loop.Summary
@@ -655,10 +698,8 @@ func faultDrift(sr ServiceRuntime) (Drift, bool) {
 
 func remediation(sr ServiceRuntime, drift Drift) (command, safety string) {
 	switch drift.Kind {
-	case DriftPortOccupied:
+	case DriftPortOccupied, DriftUnownedListener:
 		return portConflictRemediation(sr)
-	case DriftUnownedListener:
-		return "oberth status --json", SafetyHumanDecision
 	case DriftCodeStale, DriftBinaryStale, DriftManifestStale:
 		return "oberth restart --only " + sr.Name, SafetyLocalRestart
 	default:
@@ -671,13 +712,36 @@ func remediation(sr ServiceRuntime, drift Drift) (command, safety string) {
 
 // portConflictRemediation never suggests signalling a process option-berth did
 // not start. A previous generation of the same service is ours to stop; every
-// other holder is a human decision.
+// other holder is a human decision, and the command names the port to free and
+// the service to start afterwards so the decision is one step, not a lookup.
 func portConflictRemediation(sr ServiceRuntime) (command, safety string) {
 	holder := sr.PortHolder
 	if holder != nil && holder.Kind == state.PortHolderPrevious {
 		return "oberth restart --only " + sr.Name, SafetyLocalRestart
 	}
+	if port := conflictPort(sr); port > 0 {
+		return fmt.Sprintf("oberth kill %d && oberth up --only %s --wait", port, sr.Name), SafetyHumanDecision
+	}
 	return "oberth status --json", SafetyHumanDecision
+}
+
+// conflictPort is the port a port conflict is about, in the order the facts
+// become more specific: the observed holder, the listening port, the port the
+// failed run tried to bind, then the declaration.
+func conflictPort(sr ServiceRuntime) int {
+	if sr.PortHolder != nil && sr.PortHolder.Port > 0 {
+		return sr.PortHolder.Port
+	}
+	if sr.PortActual != nil && *sr.PortActual > 0 {
+		return *sr.PortActual
+	}
+	if sr.LastExit != nil && sr.LastExit.PortHint > 0 {
+		return sr.LastExit.PortHint
+	}
+	if sr.PortDeclared != nil && *sr.PortDeclared > 0 {
+		return *sr.PortDeclared
+	}
+	return 0
 }
 
 func portConflictSummary(sr ServiceRuntime) string {
@@ -1100,6 +1164,11 @@ type revisionService struct {
 	ManifestMismatch  bool     `json:"manifest_mismatch,omitempty"`
 	CodeChanged       *bool    `json:"code_changed,omitempty"`
 	ExecutableChanged *bool    `json:"executable_changed,omitempty"`
+	// A holder is a fact the reduction reports, so a different holder is a
+	// different world even when the service's own run did not move.
+	PortHolderPID   int    `json:"port_holder_pid,omitempty"`
+	PortHolderKind  string `json:"port_holder_kind,omitempty"`
+	PortHolderRunID string `json:"port_holder_run_id,omitempty"`
 }
 
 type revisionPort struct {
@@ -1171,6 +1240,11 @@ func revisionOf(in WorldInput) string {
 		if svc.LastExit != nil {
 			row.LastExitReason = svc.LastExit.Reason
 			row.LastExitRunID = svc.LastExit.RunID
+		}
+		if svc.PortHolder != nil {
+			row.PortHolderPID = svc.PortHolder.PID
+			row.PortHolderKind = string(svc.PortHolder.Kind)
+			row.PortHolderRunID = svc.PortHolder.RunID
 		}
 		if svc.Starting != nil {
 			row.StartingPhase = svc.Starting.Phase

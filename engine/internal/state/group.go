@@ -94,6 +94,9 @@ type Service struct {
 	// LastExit is how this service's last run ended, for a service option-berth
 	// started that is not running now: "api crashed with exit code 1".
 	LastExit *ServiceExit `json:"last_exit" jsonschema:"nullable"`
+	// PortHolder is the local listener currently occupying this service's
+	// port when that listener is not this service's own live run.
+	PortHolder *PortHolder `json:"port_holder,omitempty" jsonschema:"nullable"`
 	// Starting is the in-flight start attempt, present only while a
 	// `groups.start` is waiting, preparing or spawning this service. It is a
 	// transient diagnostic fact owned by the start call: it is never persisted,

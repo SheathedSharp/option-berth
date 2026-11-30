@@ -103,11 +103,12 @@ type briefService struct {
 	Port       *int `json:"port,omitempty"`
 	PortActual *int `json:"port_actual,omitempty"`
 	PortAuto   bool `json:"port_auto,omitempty"`
-	// PortHolder is present when this service is running, but the listener on
-	// PortActual is not this service's own run: another run's listener, or a
-	// process option-berth did not start. It is the same shape the failure
-	// record publishes. Absent means the listener was this service's run or the
-	// snapshot did not explain it, never that the port is free.
+	// PortHolder is present when this service's own live run does not hold its
+	// port: a running service whose listener belongs to another run or to no
+	// run at all, and a service that is not running while its declared port
+	// still answers. It is the same shape the failure record publishes. Absent
+	// means the listener was this service's run or the snapshot did not explain
+	// it, never that the port is free.
 	PortHolder *state.PortHolder `json:"port_holder,omitempty"`
 	Health     *briefHealth      `json:"health,omitempty"`
 	// ExitReason and ExitCode are the service's current last_exit. Hint is the
@@ -308,20 +309,41 @@ func briefStatusFrom(doc statusDocument) briefStatusDocument {
 	return out
 }
 
-// briefUnownedPortHolder says whether the listener behind a running service is
-// some other process. The brief document already carries the port; without this
-// a reader cannot tell a service option-berth started from a foreign process
-// that happens to hold the declared port, and the full document's `ports[].run`
-// is exactly the join the brief view exists to spare the reader.
+// briefUnownedPortHolder says what process holds a service's port when that
+// process is not the service's own live run. The brief document already carries
+// the port; without this a reader cannot tell a service option-berth started
+// from a foreign process that happens to hold it, and the full document's
+// `ports[].run` is exactly the join the brief view exists to spare the reader.
+// A service that is not running but whose declared port answers needs the same
+// fact: `running: false` alone reads as "start it".
 //
 // It returns nil when the listener belongs to this service's own run, or when
 // the snapshot did not explain the port. A nil answer is not proof of
 // ownership; it means the brief has no holder to report.
 func briefUnownedPortHolder(doc statusDocument, svc state.Service) *state.PortHolder {
+	// The row already carries the holder: a running service whose listener is
+	// not its own run, or a declared service that is not running while its
+	// declared port answers. Copy it so the brief never aliases the snapshot.
+	if svc.PortHolder != nil {
+		holder := *svc.PortHolder
+		return &holder
+	}
+	// A stopped, crashed or unobserved-ended service still has a port to
+	// explain. Without this the brief would publish `running: false` with no
+	// hint that the port answers, and a reader starts a duplicate.
+	if !svc.Running && svc.Port != nil && *svc.Port > 0 {
+		runID := ""
+		if svc.LastExit != nil {
+			runID = svc.LastExit.RunID
+		}
+		return servicefacts.FindPortHolder(doc.worldPorts(), servicefacts.PortHolderQuery{
+			Port: *svc.Port, Group: doc.Worktree.Name, Service: svc.Name, RunID: runID,
+		})
+	}
 	if !svc.Running || svc.PortActual == nil {
 		return nil
 	}
-	listener := listenerOnPort(doc.Ports, *svc.PortActual)
+	listener := listenerOnPort(doc.worldPorts(), *svc.PortActual)
 	if listener == nil {
 		return nil
 	}
@@ -331,7 +353,7 @@ func briefUnownedPortHolder(doc statusDocument, svc state.Service) *state.PortHo
 	if owner := listener.Run; owner != nil && svc.RunID != nil && owner.ID == *svc.RunID {
 		return nil
 	}
-	return servicefacts.FindPortHolder(doc.Ports, servicefacts.PortHolderQuery{
+	return servicefacts.FindPortHolder(doc.worldPorts(), servicefacts.PortHolderQuery{
 		Port:    *svc.PortActual,
 		Group:   doc.Worktree.Name,
 		Service: svc.Name,

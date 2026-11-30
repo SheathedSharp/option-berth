@@ -56,10 +56,22 @@ func ApplyServiceFacts(row state.Service, result servicefacts.Result, expectedCw
 	row.CodeHint = nil
 	row.ExecutableModifiedAt = nil
 	row.ExecutableChangedSinceStart = nil
+	row.PortHolder = nil
 	row.Running = result.Running
+	// The row carries the current holder for every state. last_exit keeps its
+	// narrower scope — a holder observed for the bind failure that ended that
+	// run — so a later port that is held again is not presented as part of an
+	// older ending.
+	if result.PortHolder != nil {
+		holder := *result.PortHolder
+		row.PortHolder = &holder
+	}
 	if result.LastExit != nil {
 		exit := *result.LastExit
-		exit.PortHolder = result.PortHolder
+		exit.PortHolder = nil
+		if result.LastExit.Reason == "port_occupied" {
+			exit.PortHolder = result.PortHolder
+		}
 		row.LastExit = &exit
 	}
 	if listener := result.Listener; listener != nil {
