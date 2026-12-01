@@ -427,6 +427,199 @@ services:
 	}
 }
 
+// TestReplaceTakesOverUnownedPortOccupant is the explicit opt-in `up --replace`
+// exists for: the selected service's declared fixed port is held by a process
+// option-berth did not start, and the takeover stops it so the service can bind
+// that exact port.
+func TestReplaceTakesOverUnownedPortOccupant(t *testing.T) {
+	h := newHarness(t)
+	taken := h.freePort()
+	occupant := h.occupiedByAnotherProcess(taken)
+	path := h.manifest(fmt.Sprintf(`name: replace
+services:
+  - cmd: %s
+    name: web
+    port: %d
+`, h.service(), taken))
+
+	chunks, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path, Replace: true})
+	if len(chunks) != 1 || len(end.Errors) != 0 || len(end.Started) != 1 {
+		t.Fatalf("chunks = %+v, end = %+v", chunks, end)
+	}
+	web := chunkFor(t, chunks, "web")
+	if web.State != "started" || web.PID == 0 || web.RunID == "" {
+		t.Fatalf("chunk = %+v, want a started run on the port the occupant held", web)
+	}
+	if web.Port != taken {
+		t.Errorf("port = %d, want the declared %d", web.Port, taken)
+	}
+	select {
+	case <-occupant.exited:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the occupant (pid %d) survived --replace", occupant.pid)
+	}
+	// The new run is the one the service now answers from, and it is registered
+	// under the id the chunk published.
+	if rec, ok := runsreg.Default.Lookup(web.PID); !ok || rec.ID != web.RunID {
+		t.Fatalf("run = %+v/%v, want the started run registered as %s", rec, ok, web.RunID)
+	}
+	h.waitForLog(web.LogPath, fmt.Sprintf("listening on %d", taken))
+}
+
+// TestReplaceDoesNotTouchImplicitDependencies: --replace is scoped to the
+// services the caller selected. A dependency pulled in by the closure keeps the
+// default safe skip, even though its port conflicts and its run is not
+// option-berth's.
+func TestReplaceDoesNotTouchImplicitDependencies(t *testing.T) {
+	h := newHarness(t)
+	dbPort, apiPort := h.freePort(), h.freePort()
+	occupant := h.occupiedByAnotherProcess(dbPort)
+	cmd := h.service()
+	path := h.manifest(fmt.Sprintf(`name: replace-deps
+services:
+  - cmd: %s
+    name: api
+    port: %d
+    depends_on:
+      - db
+  - cmd: %s
+    name: db
+    port: %d
+`, cmd, apiPort, cmd, dbPort))
+
+	chunks, end := h.startChunks(rpc.GroupsStartParams{
+		ConfigPath: &path, Only: []string{"api"}, IncludeDependencies: true, Replace: true,
+	})
+	db := chunkFor(t, chunks, "db")
+	if !db.Skipped || !strings.Contains(db.Reason, "not started by option-berth") {
+		t.Fatalf("db chunk = %+v, want the safe skip for a listener we did not start", db)
+	}
+	select {
+	case <-occupant.exited:
+		t.Fatalf("--replace stopped db's occupant (pid %d), a service it was not asked to take over", occupant.pid)
+	default:
+	}
+	api := chunkFor(t, chunks, "api")
+	if api.State != "started" {
+		t.Fatalf("api chunk = %+v, want api started against the listening dependency", api)
+	}
+	if !slices.Equal(end.Started, []string{"api"}) || !slices.Equal(end.Skipped, []string{"db"}) {
+		t.Fatalf("end = %+v, want api started and db skipped", end)
+	}
+}
+
+// TestReplaceNeverStopsAMachineDependency: a port the manifest declares as a
+// machine dependency is read-only even when a selected service declares the
+// same number. The takeover refuses instead of stopping the machine's service.
+func TestReplaceNeverStopsAMachineDependency(t *testing.T) {
+	h := newHarness(t)
+	taken := h.freePort()
+	occupant := h.occupiedByAnotherProcess(taken)
+	path := h.manifest(fmt.Sprintf(`name: replace-machine
+machine:
+  - name: mysql
+    port: %d
+services:
+  - cmd: %s
+    name: web
+    port: %d
+    env:
+      DB_PORT: ${mysql.port}
+`, taken, h.service(), taken))
+
+	chunks, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path, Replace: true})
+	web := chunkFor(t, chunks, "web")
+	if web.State != "failed" || !strings.Contains(web.Error, "machine dependency mysql") {
+		t.Fatalf("chunk = %+v, want a refusal naming the machine dependency", web)
+	}
+	if !slices.Equal(end.Errors, []string{"web"}) || len(end.Started) != 0 {
+		t.Fatalf("end = %+v, want web failed and the machine's service untouched", end)
+	}
+	select {
+	case <-occupant.exited:
+		t.Fatalf("--replace stopped the machine dependency's listener (pid %d)", occupant.pid)
+	default:
+	}
+}
+
+// TestReplaceStillSkipsAlreadyManagedService: --replace replaces a process
+// option-berth did not start. A service option-berth already runs is still
+// skipped, so `up --replace` does not become a restart.
+func TestReplaceStillSkipsAlreadyManagedService(t *testing.T) {
+	h := newHarness(t)
+	port := h.freePort()
+	path := h.manifest(fmt.Sprintf(`name: replace-managed
+services:
+  - cmd: %s
+    name: web
+    port: %d
+`, h.service(), port))
+
+	first, _ := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path})
+	started := chunkFor(t, first, "web")
+	if started.State != "started" || started.RunID == "" {
+		t.Fatalf("first start = %+v, want started", started)
+	}
+
+	chunks, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path, Replace: true})
+	web := chunkFor(t, chunks, "web")
+	if !web.Skipped || web.RunID != started.RunID {
+		t.Fatalf("second start = %+v, want the live run skipped and named", web)
+	}
+	if !strings.Contains(web.Reason, "already started by option-berth") {
+		t.Errorf("reason = %q, want the run this engine started", web.Reason)
+	}
+	if !slices.Equal(end.Skipped, []string{"web"}) || len(end.Started) != 0 || len(end.Errors) != 0 {
+		t.Fatalf("end = %+v, want web skipped only", end)
+	}
+	if rec, ok := runsreg.Default.Lookup(started.PID); !ok || rec.ID != started.RunID {
+		t.Fatalf("the first run is gone: %+v/%v", rec, ok)
+	}
+}
+
+// TestReplaceRefusesWhenObservationIsBlind: an empty listener table is only
+// evidence that the port is free when the process can see the machine.
+// A blind observation must refuse before anything is signalled.
+func TestReplaceRefusesWhenObservationIsBlind(t *testing.T) {
+	h := newHarness(t)
+	taken := h.freePort()
+	occupant := h.occupiedByAnotherProcess(taken)
+	path := h.manifest(fmt.Sprintf(`name: replace-blind
+services:
+  - cmd: %s
+    name: web
+    port: %d
+`, h.service(), taken))
+
+	// Only a sandboxed collector can publish this verdict, so the seam supplies
+	// it: a local scan is always observable.
+	blind := replaceScan
+	replaceScan = func(context.Context, *runtimesvc.HostContext) (state.Snapshot, error) {
+		return state.Snapshot{Observation: &state.Observation{State: state.ObservationBlind}}, nil
+	}
+	t.Cleanup(func() { replaceScan = blind })
+
+	chunks, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path, Replace: true})
+	web := chunkFor(t, chunks, "web")
+	if web.State != "failed" || web.Reason != runsreg.ReasonPortOccupied {
+		t.Fatalf("chunk = %+v, want a port_occupied failure", web)
+	}
+	if web.PID != 0 {
+		t.Errorf("pid = %d, want no process spawned", web.PID)
+	}
+	if !strings.Contains(web.Error, "listener observation is unavailable") {
+		t.Errorf("error = %q, want the observation to be named", web.Error)
+	}
+	if !slices.Equal(end.Errors, []string{"web"}) || len(end.Started) != 0 {
+		t.Fatalf("end = %+v, want web failed and nothing started", end)
+	}
+	select {
+	case <-occupant.exited:
+		t.Fatalf("a blind observation signalled the occupant (pid %d)", occupant.pid)
+	default:
+	}
+}
+
 // TestRestartStartsTheServiceItJustStopped is restart's two halves at the RPC
 // level: stop the service, then start it again while the old process is still
 // finishing its graceful shutdown. The start must begin a new generation, not

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/codeid"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/killer"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/runsreg"
@@ -51,6 +52,25 @@ const dependencyPoll = 250 * time.Millisecond
 // delaying healthy services that take a little time to bind their port.
 const startupCheckWindow = 100 * time.Millisecond
 
+// replaceSettle bounds how long an explicit --replace takeover waits for a
+// stopped listener to actually leave its port, and replacePoll paces the
+// re-reads. The killer returns after a signal was accepted, not after the
+// process exited, so spawning on the assumption that the socket is gone would
+// trade one port_occupied for another.
+const (
+	replaceSettle = 2 * time.Second
+	replacePoll   = 100 * time.Millisecond
+)
+
+// replaceScan is the bare forced observation a --replace takeover acts on. It
+// is the same scan a kill takes: no cached table, no subscriber's include set.
+// It is a package variable because a local collector can only ever report an
+// observable table — the blind verdict exists solely inside a sandbox — and a
+// scenario has to be able to supply it to prove the refusal.
+var replaceScan = func(ctx context.Context, rt *runtimesvc.HostContext) (state.Snapshot, error) {
+	return rt.Scanner.RescanContext(ctx, scanner.Include{})
+}
+
 // errNoCommand is what SplitCmd leaves behind for an empty manifest value.
 // Each caller names the field it split, because "no cmd to run" and "empty
 // prepare command" are the words the user reads.
@@ -61,6 +81,7 @@ func init() {
 	runtimesvc.RegisterCapability("groups")
 	runtimesvc.RegisterCapability(rpc.CapabilityStartDependencies)
 	runtimesvc.RegisterCapability(rpc.CapabilityStartPhases)
+	runtimesvc.RegisterCapability(rpc.CapabilityStartReplace)
 }
 
 func handleGroupsStart(ctx context.Context, req *runtimesvc.Request) (any, error) {
@@ -219,6 +240,9 @@ func (c *startCall) run(ctx context.Context, s *runtimesvc.Stream, plan []groups
 // is registered: from then on the run record is the only truth.
 func (c *startCall) startService(step groups.Step) (bool, error) {
 	svc := step.Service
+	if failed, err := c.replaceConflict(step); failed || err != nil {
+		return false, err
+	}
 	reason, runID, hint, up, err := alreadyRunning(c.ctx, c.rt, c.group, svc)
 	if err != nil {
 		return false, err
@@ -312,6 +336,236 @@ func (c *startCall) startService(step groups.Step) (bool, error) {
 	}
 	return true, nil
 }
+
+// replaceConflict is the explicit --replace half of a start: before the service
+// is looked up as possibly already running, a conflicting listener on its
+// declared fixed port is stopped. It reports a failed service itself and says
+// so — a step that failed its takeover must not fall through to a spawn — and
+// returns a fatal error only for cancellation or a stream that cannot carry
+// the chunk.
+//
+// The scope is deliberately narrow. Only a service the caller selected is
+// eligible, so a dependency pulled in by --only's closure keeps the default
+// safe skip, and a `machine:` dependency is never a plan step at all. A service
+// option-berth already runs is left to alreadyRunning: --replace replaces a
+// process option-berth did not start, it does not turn `up` into `restart`.
+func (c *startCall) replaceConflict(step groups.Step) (failed bool, err error) {
+	svc := step.Service
+	if !c.params.Replace || len(step.IncludedBy) > 0 || svc.Port <= 0 {
+		return false, nil
+	}
+	if _, live := runsreg.Default.Running(c.group, svc.Name); live {
+		return false, nil
+	}
+	takeoverErr := c.replacePortOccupants(svc)
+	if takeoverErr == nil {
+		return false, nil
+	}
+	if ctxErr := c.ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	message, hint := detailAndHint(takeoverErr)
+	return true, c.reportFailure(svc, step, serviceFailure{
+		reason: runsreg.ReasonPortOccupied, message: message, hint: hint,
+		recordReason: runsreg.ReasonPortOccupied, recordMessage: message,
+	})
+}
+
+// replacePortOccupants stops every process observed holding svc's declared
+// fixed port, through the same killer.KillPorts path `oberth kill <port>`
+// takes, and returns only once the port is observed free. No conflict is a
+// no-op, not an error.
+//
+// Failure is a refusal, never a best effort: an observation that cannot see
+// the machine, a holder the killer could not signal, or a port still occupied
+// afterwards all end the takeover before anything is spawned.
+func (c *startCall) replacePortOccupants(svc groups.Service) error {
+	snap, err := replaceScan(c.ctx, c.rt)
+	if err != nil {
+		if ctxErr := c.ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return replaceFailure{
+			message: fmt.Sprintf("cannot inspect port %d before replacing: %s", svc.Port, detail(err)),
+			hint:    fmt.Sprintf("check `oberth status` for the observation problem, or free the port yourself with `oberth kill %d`", svc.Port),
+		}
+	}
+	// An empty listener list is evidence that the port is free only when the
+	// table can see the machine. A blind or bind-denied process would otherwise
+	// spawn straight into the conflict it was asked to remove.
+	if blindObservation(snap.Observation) {
+		return replaceFailure{
+			message: fmt.Sprintf("cannot replace the occupant on port %d: listener observation is unavailable", svc.Port),
+			hint:    fmt.Sprintf("run the runtime service where it can observe its listeners, or free the port yourself with `oberth kill %d`", svc.Port),
+		}
+	}
+	conflicting := conflictingListeners(snap.Ports, svc.Port)
+	for _, p := range conflicting {
+		if c.holdsOwnRun(p, svc) {
+			// Our own live run of this service is already up. alreadyRunning
+			// skips it, and --replace has nothing to replace.
+			return nil
+		}
+	}
+	if len(conflicting) == 0 {
+		return nil
+	}
+	// A port the manifest declares as a machine dependency belongs to somebody
+	// else's service manager. A service that also declares it is misconfigured,
+	// and the fix is not for option-berth to stop the machine's process.
+	if name, machine := c.machinePort(svc.Port); machine {
+		return replaceFailure{
+			message: fmt.Sprintf("cannot replace the occupant on port %d: the manifest declares it as the machine dependency %s", svc.Port, name),
+			hint:    fmt.Sprintf("move the service to another port, or stop %s through the machine's own service manager", name),
+		}
+	}
+
+	seen := make(map[killer.Target]bool, len(conflicting))
+	targets := make([]killer.Target, 0, len(conflicting))
+	for _, p := range conflicting {
+		target := killer.Target{Port: p.Port, BindAddress: p.BindAddress}
+		if seen[target] {
+			continue
+		}
+		seen[target] = true
+		targets = append(targets, target)
+	}
+	rows := killer.KillPorts(c.ctx, targets, killer.Options{
+		Tree:     true,
+		Ports:    state.ToListeningAll(snap.Ports),
+		OnSignal: c.stopSignalObserver(conflicting),
+	})
+	for _, row := range rows {
+		// not_found is the end state this takeover wanted: no process holds the
+		// port any more, whatever happened to it in between.
+		if row.OK || row.Code == killer.CodeNotFound {
+			continue
+		}
+		return replaceFailure{
+			message: fmt.Sprintf("cannot stop the process holding port %d: %s", svc.Port, row.Error),
+			hint:    fmt.Sprintf("free the port yourself with `oberth kill %d`, or re-run with permission to signal that process", svc.Port),
+		}
+	}
+	// A stopped option-berth run stays registered until its reaper sees the
+	// exit; the registry must stop calling it live before the port counts free.
+	c.rt.Runs().Prune()
+	c.changed = true
+	return c.awaitPortFree(svc.Port)
+}
+
+// holdsOwnRun reports whether this listener belongs to the generation the
+// registry still holds as live for the service. Only that run is spared: an
+// older generation of the same service is not live, and the port it still
+// holds is one this takeover was asked to remove.
+func (c *startCall) holdsOwnRun(p state.Port, svc groups.Service) bool {
+	if p.Run == nil || p.Run.Group != c.group || p.Run.Name != svc.Name {
+		return false
+	}
+	live, ok := runsreg.Default.Running(c.group, svc.Name)
+	return ok && live.ID == p.Run.ID
+}
+
+// stopSignalObserver marks the option-berth runs among the stopped listeners as
+// stopping once the OS accepted the signal, so their exit is recorded as a stop
+// rather than as a crash. It mirrors the observer `runtimesvc` hands the killer
+// for `ports.kill`: the registry owns the identities, and a registry without
+// this seam gets no speculative marker.
+func (c *startCall) stopSignalObserver(stopping []state.Port) func(int) {
+	owners := make([]state.Run, 0, len(stopping))
+	for _, p := range stopping {
+		if p.Run != nil {
+			owners = append(owners, *p.Run)
+		}
+	}
+	if len(owners) == 0 {
+		return nil
+	}
+	registry, ok := c.rt.Runs().(interface {
+		StopSignalObserver([]state.Run, string) func(int)
+	})
+	if !ok {
+		return nil
+	}
+	return registry.StopSignalObserver(owners, runsreg.ReasonStopped)
+}
+
+// awaitPortFree waits, boundedly, for the port the takeover just freed to
+// leave the listener table. A process that accepted SIGTERM but has not exited
+// still owns its socket.
+func (c *startCall) awaitPortFree(port int) error {
+	deadline := time.Now().Add(replaceSettle)
+	poll := time.NewTimer(replacePoll)
+	defer poll.Stop()
+	for {
+		snap, err := replaceScan(c.ctx, c.rt)
+		if err != nil {
+			if ctxErr := c.ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return replaceFailure{
+				message: fmt.Sprintf("cannot confirm port %d is free: %s", port, detail(err)),
+				hint:    fmt.Sprintf("check `oberth status`, or free the port yourself with `oberth kill %d`", port),
+			}
+		}
+		if len(conflictingListeners(snap.Ports, port)) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return replaceFailure{
+				message: fmt.Sprintf("port %d remained occupied after stopping its holder", port),
+				hint:    fmt.Sprintf("`oberth kill %d` stops it by hand; `oberth status` names what still listens", port),
+			}
+		}
+		poll.Reset(replacePoll)
+		select {
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		case <-poll.C:
+		}
+	}
+}
+
+// machinePort names the machine dependency that anchors port, if the manifest
+// declares one. It is the read-only boundary: `up`, `down` and a --replace
+// takeover all leave such a port to the machine.
+func (c *startCall) machinePort(port int) (string, bool) {
+	for _, machine := range c.cfg.Machine {
+		if machine.Port == port {
+			return machine.Name, true
+		}
+	}
+	return "", false
+}
+
+// conflictingListeners is every local listener on one port. A row observed on
+// another host is not this machine's process to signal, which is the same
+// boundary the killer draws.
+func conflictingListeners(ports []state.Port, port int) []state.Port {
+	var out []state.Port
+	for _, p := range ports {
+		if p.Port == port && state.IsLocalhost(p.Host) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// blindObservation reports a verdict that cannot support "the port is free":
+// either the process cannot see its own listeners, or it cannot bind one.
+func blindObservation(observation *state.Observation) bool {
+	if observation == nil {
+		return false
+	}
+	return observation.State == state.ObservationBlind || observation.State == state.ObservationBindDenied
+}
+
+// replaceFailure is a refused takeover: the message a reader sees, and the next
+// step that actually exists. It is not an rpc error — this path answers with a
+// failed service chunk, not a refused call — but it keeps its hint apart from
+// the message so the chunk's `hint` field holds one command.
+type replaceFailure struct{ message, hint string }
+
+func (e replaceFailure) Error() string { return e.message }
 
 // prepareStep runs the service's optional build step, or skips it when the last
 // successful run saw exactly these inputs. It returns whether the service may
@@ -899,19 +1153,22 @@ func alreadyRunning(ctx context.Context, rt *runtimesvc.HostContext, group strin
 			hint := fmt.Sprintf("stop %s or free the port, then retry", run)
 			if row.PortActual != nil {
 				reason = fmt.Sprintf("already running on port %d", *row.PortActual)
-				hint = fmt.Sprintf("stop %s or free port %d, then retry", run, *row.PortActual)
+				hint = fmt.Sprintf("stop %s, or free port %d with `oberth kill %d`, then retry; `oberth up --only %s --replace --wait` takes that port over",
+					run, *row.PortActual, *row.PortActual, svc.Name)
 			}
 			return reason, "", hint, true, nil
 		}
 		// The listener is not a run of this service. "Already running" alone
 		// would claim ownership option-berth does not have, and the start half
 		// of restart would read as if it had restarted something. Name the
-		// process instead; --force is a stop flag, not a takeover.
+		// process instead; --force is a stop flag, not a takeover. --replace is
+		// the explicit opt-in that does take the port over.
 		reason := "already running"
 		hint := "stop that process or free the port, then retry; option-berth does not take over a process it did not start"
 		if row.PortActual != nil {
 			reason = fmt.Sprintf("already running on port %d", *row.PortActual)
-			hint = fmt.Sprintf("stop that process or free port %d, then retry; option-berth does not take over a process it did not start", *row.PortActual)
+			hint = fmt.Sprintf("run `oberth kill %d` then retry, or pass `oberth up --only %s --replace --wait`; option-berth does not take over a process it did not start",
+				*row.PortActual, svc.Name)
 		}
 		if row.PID != nil && *row.PID > 0 {
 			reason += fmt.Sprintf(" (pid %d)", *row.PID)
@@ -1347,6 +1604,10 @@ func detailAndHint(err error) (message, hint string) {
 	var re *rpc.Error
 	if errors.As(err, &re) {
 		return re.Data.Detail, re.Data.Hint
+	}
+	var refused replaceFailure
+	if errors.As(err, &refused) {
+		return refused.message, refused.hint
 	}
 	return err.Error(), ""
 }

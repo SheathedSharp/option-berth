@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -255,6 +256,56 @@ func (h *startHarness) occupiedPort() (int, net.Listener) {
 	h.ports.watch(port, os.Getpid())
 	h.t.Cleanup(func() { listener.Close() })
 	return port, listener
+}
+
+// externalListener is a listener option-berth did not start: its own process,
+// holding one port until something signals it. An occupant cannot be a socket
+// held by the test binary — a takeover that wrongly signals the listener would
+// then kill the test runner instead of failing the scenario.
+type externalListener struct {
+	pid int
+	// exited is closed once the process is reaped, so a scenario can tell a
+	// stopped occupant from one that was left alone without guessing with
+	// kill(pid, 0), which a not-yet-reaped process would answer wrongly.
+	exited <-chan struct{}
+}
+
+// occupiedByAnotherProcess starts the re-exec child on port, standing in for a
+// stale dev server or an old build that the manifest's fixed port still
+// reaches. The harness's scan reports that port with the child's pid, so the
+// listener is observed but attributed to no run.
+func (h *startHarness) occupiedByAnotherProcess(port int) *externalListener {
+	h.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		h.t.Fatalf("resolving the test binary: %v", err)
+	}
+	// newHarness already set BERTH_TEST_LISTEN, which turns this invocation
+	// into a listener; only the port is left to name here.
+	cmd := exec.Command(self, "-test.run=TestNothing")
+	cmd.Env = append(os.Environ(), "BERTH_PORT="+strconv.Itoa(port))
+	if err := cmd.Start(); err != nil {
+		h.t.Fatalf("starting the external listener: %v", err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(waited)
+	}()
+	h.t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-waited
+	})
+	h.eventually(10*time.Second, "the external listener", func() error {
+		if !dialable(port) {
+			return fmt.Errorf("nothing listens on %d yet", port)
+		}
+		return nil
+	})
+	h.ports.watch(port, cmd.Process.Pid)
+	return &externalListener{pid: cmd.Process.Pid, exited: waited}
 }
 
 // start runs one groups.start and drains its stream: the reply the runtime service gave,

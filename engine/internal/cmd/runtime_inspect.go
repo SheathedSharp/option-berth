@@ -64,7 +64,7 @@ func runtimeInspectWorld(ctx context.Context, dir string) (runtimecore.World, er
 	return runtimecore.ReduceWorld(runtimecore.WorldInput{
 		ObservedAt:  time.Now().UTC().Format(time.RFC3339),
 		Group:       doc.Worktree,
-		Ports:       doc.Ports,
+		Ports:       doc.worldPorts(),
 		Observation: doc.Observation,
 		Exits:       inspectExitEvidence(doc),
 		FirstErrors: firstErrors,

@@ -989,6 +989,9 @@
         },
         "progress": {
           "type": "boolean"
+        },
+        "replace": {
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -2691,6 +2694,16 @@
           "oneOf": [
             {
               "$ref": "#/definitions/ServiceExit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port_holder": {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/PortHolder"
             },
             {
               "type": "null"

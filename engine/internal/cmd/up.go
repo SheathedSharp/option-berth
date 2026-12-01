@@ -28,6 +28,7 @@ var (
 	upAllowOutsideHome bool
 	upWait             bool
 	upNoDeps           bool
+	upReplace          bool
 	// upWaitTimeout stays zero unless the caller sets --wait-timeout. Without
 	// that flag each service is judged against its own ready_timeout.
 	upWaitTimeout time.Duration
@@ -52,6 +53,14 @@ var upCmd = &cobra.Command{
 		"Each service runs detached in its own process group, with stdout and\n" +
 		"stderr in ~/.option-berth/logs/<project>/<service>.log. Stop them all\n" +
 		"again with `oberth down`.\n\n" +
+		"A listener option-berth did not start is skipped, and its hint names the\n" +
+		"port to free. --replace is the explicit opt-in that takes that port over:\n" +
+		"before a selected service starts, the process holding its declared fixed\n" +
+		"port is stopped, which is what a stale dev server or an old build leaves\n" +
+		"behind.\n" +
+		"It never touches a service that was only pulled in as a dependency, never\n" +
+		"a `machine:` dependency, and never a service option-berth already runs —\n" +
+		"those are still skipped; `oberth restart` is the command for our own run.\n\n" +
 		"With no argument the project comes from the oberth.yaml at or above the\n" +
 		"current directory.",
 	Args: cobra.MaximumNArgs(1),
@@ -61,6 +70,7 @@ var upCmd = &cobra.Command{
 func init() {
 	upCmd.Flags().StringSliceVar(&upOnly, "only", nil, "Start these services and their depends_on closure (comma separated)")
 	upCmd.Flags().BoolVar(&upNoDeps, "no-deps", false, "Start only the named services, without their depends_on closure")
+	upCmd.Flags().BoolVar(&upReplace, "replace", false, "Stop any conflicting process occupying a selected service's declared fixed port before starting")
 	upCmd.Flags().BoolVar(&upJSON, "json", false, "Output as JSON")
 	upCmd.Flags().BoolVar(&upAllowOutsideHome, "allow-outside-home", false,
 		"Allow services whose worktree is outside the user's home directory")
@@ -126,7 +136,10 @@ func requireStartSupport(ctx context.Context, c *client.Client, params rpc.Group
 	if err := requireNamedProjectSupport(ctx, c, params); err != nil {
 		return err
 	}
-	return requireStartDependencySupport(c, params.IncludeDependencies)
+	if err := requireStartDependencySupport(c, params.IncludeDependencies); err != nil {
+		return err
+	}
+	return requireStartReplaceSupport(c, params.Replace)
 }
 
 // upWaitMode is the readiness wait this invocation asked for. An explicit
@@ -160,6 +173,8 @@ func upParams(args []string) (rpc.GroupsStartParams, *groups.Config, error) {
 	// anyway), so it is not sent: that keeps a plain `up` working against a
 	// runtime service that predates the closure and does not announce the capability.
 	params.IncludeDependencies = !upNoDeps && namesServices(upOnly)
+	// Takeover is never implied: only the caller's own --replace turns it on.
+	params.Replace = upReplace
 	return params, cfg, nil
 }
 

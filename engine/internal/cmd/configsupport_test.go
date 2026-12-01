@@ -49,6 +49,36 @@ func TestConfigSupportRequiresReadyTimeoutCapability(t *testing.T) {
 	}
 }
 
+// TestStartReplaceCapabilityGate refuses to send `replace: true` to a runtime
+// service that predates it. The old runtime service drops the field and skips
+// the conflicting listener, which is the opposite of what the caller asked for.
+func TestStartReplaceCapabilityGate(t *testing.T) {
+	old := rpc.RuntimeServiceHelloResult{
+		RuntimeServiceVersion: "v3.4.0",
+		Capabilities:          []string{"groups", rpc.CapabilityStartDependencies},
+	}
+	if err := requireStartReplaceSupportFor(old, false); err != nil {
+		t.Fatalf("a start without --replace must pass: %v", err)
+	}
+	err := requireStartReplaceSupportFor(old, true)
+	if err == nil {
+		t.Fatal("expected an error from a runtime service without the capability")
+	}
+	for _, want := range []string{"v3.4.0", "oberth runtime service restart", "oberth kill"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to mention %q", err, want)
+		}
+	}
+
+	newer := rpc.RuntimeServiceHelloResult{
+		RuntimeServiceVersion: "v3.5.0",
+		Capabilities:          []string{"groups", rpc.CapabilityStartReplace},
+	}
+	if err := requireStartReplaceSupportFor(newer, true); err != nil {
+		t.Fatalf("a runtime service announcing the capability must pass: %v", err)
+	}
+}
+
 // configPathForProject is how a named start finds the manifest the runtime service will
 // read. It matches the project by group name or by repository, and a main
 // checkout's manifest speaks for the project over a linked worktree's.

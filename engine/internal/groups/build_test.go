@@ -100,7 +100,9 @@ func TestGroupsStatusFromServices(t *testing.T) {
 		{
 			name: "one of three", listening: []state.Port{nativePort(8000, f.repo)},
 			status: "partial", members: []int{8000}, running: 1,
-			api:    publishedService("api", intPtr(8000), nil, nil, apiHash, true, intPtr(8000)),
+			api: observedHolder(
+				publishedService("api", intPtr(8000), nil, nil, apiHash, true, intPtr(8000)),
+				"option-berth", 8000, "", f.repo, "127.0.0.1"),
 			web:    publishedService("web", intPtr(5173), nil, nil, webHash, false, nil),
 			worker: publishedService("worker", nil, nil, nil, workerHash, false, nil),
 		},
@@ -111,9 +113,15 @@ func TestGroupsStatusFromServices(t *testing.T) {
 				{Port: 9000, Cwd: f.repo, DisplayName: "worker"},
 			},
 			status: "running", members: []int{5173, 8000, 9000}, running: 3,
-			api:    publishedService("api", intPtr(8000), nil, nil, apiHash, true, intPtr(8000)),
-			web:    publishedService("web", intPtr(5173), nil, nil, webHash, true, intPtr(5173)),
-			worker: publishedService("worker", nil, nil, nil, workerHash, true, intPtr(9000)),
+			api: observedHolder(
+				publishedService("api", intPtr(8000), nil, nil, apiHash, true, intPtr(8000)),
+				"option-berth", 8000, "", f.repo, "127.0.0.1"),
+			web: observedHolder(
+				publishedService("web", intPtr(5173), nil, nil, webHash, true, intPtr(5173)),
+				"option-berth", 5173, "", f.repo, "127.0.0.1"),
+			worker: observedHolder(
+				publishedService("worker", nil, nil, nil, workerHash, true, intPtr(9000)),
+				"option-berth", 9000, "worker", f.repo, ""),
 		},
 	}
 	for _, tc := range cases {
@@ -142,6 +150,7 @@ func TestGroupsJoinConfiguredHealthToService(t *testing.T) {
 	row.Health = health
 	config := filepath.Join(f.repo, ConfigName)
 	svc := publishedService("api", intPtr(8000), optional("/healthz"), nil, "iqnjbtiqi5vusnemrfqcdfndktndm5npl9kvn68rnujtp9r9e8m0", true, intPtr(8000))
+	svc = observedHolder(svc, "option-berth", 8000, "", f.repo, "127.0.0.1")
 	svc.HealthStatus = health
 	requireOneGroup(t, Groups(Resolve([]state.Port{row}, NoRuns{}, index), index), state.Group{
 		Name: "option-berth", Repo: "option-berth",
@@ -173,7 +182,9 @@ func TestGroupsValidateAgainstTheSchema(t *testing.T) {
 		RootDir: &f.repo, ConfigPath: &config, Status: "partial",
 		Members: []int{8000},
 		Services: []state.Service{
-			publishedService("api", intPtr(8000), optional("/health"), []string{"db"}, "b57bgg60uerbopdku284qf6cumljqlc48dklv0dp6f412l3t63mg", true, intPtr(8000)),
+			observedHolder(
+				publishedService("api", intPtr(8000), optional("/health"), []string{"db"}, "b57bgg60uerbopdku284qf6cumljqlc48dklv0dp6f412l3t63mg", true, intPtr(8000)),
+				"option-berth", 8000, "", f.repo, "127.0.0.1"),
 			publishedService("db", intPtr(5432), nil, nil, "5ugkq8sl6mnho9sn89fp8u0puk65va4d6gp06i36p80pplunht2g", false, nil),
 		},
 		Machine: []state.MachineRef{}, RunningServices: 1,
@@ -216,6 +227,17 @@ func publishedService(name string, port *int, health *string, depends []string, 
 		DependsOn: depends, Running: running, PortActual: actual,
 		LogPath: optional(filepath.Join(paths.Logs(), "option-berth", name+".log")),
 	}
+}
+
+// observedHolder is the row fact a running service carries when the listener
+// that made it running is not a run option-berth owns: the scan saw a process
+// on the port and no managed run of this worktree accounts for it.
+func observedHolder(svc state.Service, group string, port int, command, cwd, bindAddress string) state.Service {
+	svc.PortHolder = &state.PortHolder{
+		Port: port, BindAddress: bindAddress, Command: command, Cwd: cwd,
+		Kind: state.PortHolderListener, Group: group,
+	}
+	return svc
 }
 
 func requireOneGroup(t *testing.T, got []state.Group, want state.Group) {

@@ -176,6 +176,67 @@ func TestSummarizeOwnershipAndLifecycle(t *testing.T) {
 	}
 }
 
+// A declared service that is not running, while a listener outside this
+// worktree holds its fixed port, is the reading that makes a person start a
+// duplicate: "ended" with no hint that the port still answers. Every such state
+// carries the holder, and none of them claims to be running.
+func TestSummarizeNamesTheHolderOfANonRunningDeclaredPort(t *testing.T) {
+	group := "repo@left"
+	key := Key{group, "api"}
+	foreign, unknown := "repo@right", ""
+	cases := []struct {
+		name      string
+		evidence  Evidence
+		listeners []state.Port
+		kind      state.PortHolderKind
+		pid       int
+	}{
+		{name: "no evidence, foreign listener", kind: state.PortHolderRun, pid: 31,
+			listeners: []state.Port{{Host: "localhost", Port: 8088, PID: 31,
+				Run: &state.Run{ID: "other-run", Group: foreign, Name: "api"}}}},
+		{name: "stopped, unknown listener", kind: state.PortHolderUnknown, pid: 32,
+			evidence:  Evidence{LastExit: &state.ServiceExit{Reason: "stopped", RunID: "run-old"}},
+			listeners: []state.Port{{Host: "localhost", Port: 8088, PID: 32}}},
+		{name: "ended unobserved, listener in another worktree", kind: state.PortHolderListener, pid: 33,
+			evidence: Evidence{LastExit: &state.ServiceExit{
+				Reason: state.ExitEndedUnobserved, Code: state.ExitCodeUnknown, RunID: "run-old",
+			}},
+			listeners: []state.Port{{Host: "localhost", Port: 8088, PID: 33, Group: &foreign}}},
+		{name: "crashed, listener with no worktree", kind: state.PortHolderUnknown, pid: 34,
+			evidence:  Evidence{LastExit: &state.ServiceExit{Reason: "crashed", Code: 1, RunID: "run-old"}},
+			listeners: []state.Port{{Host: "localhost", Port: 8088, PID: 34, Group: &unknown}}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Summarize([]Declaration{{Key: key, Port: 8088}},
+				Snapshot{key: tt.evidence}, tt.listeners)[0]
+			if got.Running || got.Listener != nil || got.Run != nil {
+				t.Fatalf("result = %+v, want a service that is not running", got)
+			}
+			if got.PortHolder == nil || got.PortHolder.Port != 8088 ||
+				got.PortHolder.PID != tt.pid || got.PortHolder.Kind != tt.kind {
+				t.Fatalf("holder = %+v, want pid %d kind %s on the declared port", got.PortHolder, tt.pid, tt.kind)
+			}
+		})
+	}
+}
+
+// A listener attributed to this worktree that no registry run owns still makes
+// the service running (an observed listener is evidence), and the row says on
+// the same result that the process is not this run.
+func TestSummarizeNamesAnUnownedListenerOnARunningService(t *testing.T) {
+	group := "repo@left"
+	key := Key{group, "api"}
+	listeners := []state.Port{{Host: "localhost", Port: 8088, PID: 41, Group: &group}}
+	got := Summarize([]Declaration{{Key: key, Port: 8088}}, Snapshot{key: {}}, listeners)[0]
+	if !got.Running || got.Run != nil || got.Listener != &listeners[0] {
+		t.Fatalf("result = %+v, want running on an observed listener with no registry run", got)
+	}
+	if got.PortHolder == nil || got.PortHolder.Kind != state.PortHolderListener || got.PortHolder.PID != 41 {
+		t.Fatalf("holder = %+v, want the unowned in-worktree listener", got.PortHolder)
+	}
+}
+
 func TestSummarizeScopedIndexMatchesExhaustiveJoin(t *testing.T) {
 	random := rand.New(rand.NewSource(2))
 	for iteration := 0; iteration < 100; iteration++ {

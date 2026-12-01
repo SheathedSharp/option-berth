@@ -63,7 +63,8 @@ func serviceEqual(a, b *Service) bool {
 		pointerEqual(a.ExecutablePath, b.ExecutablePath) &&
 		pointerEqual(a.ExecutableModifiedAt, b.ExecutableModifiedAt) &&
 		pointerEqual(a.ExecutableChangedSinceStart, b.ExecutableChangedSinceStart) &&
-		sameExit(a.LastExit, b.LastExit) && sameStarting(a.Starting, b.Starting)
+		sameExit(a.LastExit, b.LastExit) && samePortHolder(a.PortHolder, b.PortHolder) &&
+		sameStarting(a.Starting, b.Starting)
 }
 
 // sameStarting compares the transient start attempt. It is part of the wire

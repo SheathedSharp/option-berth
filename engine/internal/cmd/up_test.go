@@ -508,6 +508,41 @@ func TestUpParamsSendsDependencyClosureByDefault(t *testing.T) {
 	}
 }
 
+// TestUpParamsSendsReplaceOnlyWhenAsked: takeover is an explicit opt-in. A
+// plain `up` must never ask the runtime service to stop a process it did not
+// start, and the flag has to be reachable from the command line.
+func TestUpParamsSendsReplaceOnlyWhenAsked(t *testing.T) {
+	if upCmd.Flags().Lookup("replace") == nil {
+		t.Fatal("up has no --replace flag")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, groups.ConfigName),
+		[]byte("name: demo\nservices:\n  - name: api\n    cmd: echo api\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	chdir(t, dir)
+	upOnly = nil
+	upReplace = false
+	t.Cleanup(func() { upReplace = false })
+
+	params, _, err := upParams(nil)
+	if err != nil {
+		t.Fatalf("upParams: %v", err)
+	}
+	if params.Replace {
+		t.Fatal("a plain up asked the runtime service to take a port over")
+	}
+
+	upReplace = true
+	params, _, err = upParams(nil)
+	if err != nil {
+		t.Fatalf("upParams --replace: %v", err)
+	}
+	if !params.Replace {
+		t.Fatal("--replace did not reach groups.start")
+	}
+}
+
 // TestStartDependencyCapabilityGate refuses a runtime service that would ignore the
 // field, instead of letting the missing services fail after the dependency
 // timeout. A request that does not need the field is unaffected.
