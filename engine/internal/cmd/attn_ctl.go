@@ -164,8 +164,17 @@ func runAttnStatus(cmd *cobra.Command, _ []string) error {
 	return attnPrint(state, func() string {
 		var b strings.Builder
 		switch {
+		case consent.Enabled && loop.inRepo:
+			// Two separate decisions share this word "on": consent covers model
+			// triage, while hook wiring is a committed file in each project.
+			// Naming both keeps "on" from reading as "an agent will receive
+			// findings here".
+			fmt.Fprintf(&b, "Attention: on (triage consent via %s; hooks configured per project)\n", consent.ConsentSource)
 		case consent.Enabled:
-			fmt.Fprintf(&b, "Attention: on (%s; assessment allowed, not an automatic session)\n", consent.ConsentSource)
+			// Outside a git worktree there is no project hook to configure, so
+			// the second half of the sentence would name something that cannot
+			// exist here.
+			fmt.Fprintf(&b, "Attention: on (triage consent via %s)\n", consent.ConsentSource)
 		case !present:
 			// An empty file and an empty endpoint/model table say nothing a
 			// reader can act on; name the state and the one next step instead.

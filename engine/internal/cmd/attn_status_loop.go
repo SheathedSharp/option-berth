@@ -85,6 +85,11 @@ func writeAttnLoopText(b *strings.Builder, facts attnLoopFacts) {
 		if facts.delivery.LastReason != "" {
 			line += " (last reason " + facts.delivery.LastReason + ")"
 		}
+		if facts.delivery.Active == 0 {
+			// Every session in this count has already finished. Saying so keeps
+			// "1 hook session(s)" from reading as a lease that is still alive.
+			line += ", 0 active"
+		}
 		b.WriteString(line + "\n")
 	}
 	if facts.artifact.Present {

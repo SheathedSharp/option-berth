@@ -408,6 +408,78 @@ func TestCircuitBreakerOpensAfterThreeTransportFailures(t *testing.T) {
 	waitFor(t, "retry after cooldown", func() bool { return calls.Load() == 4 })
 }
 
+// telemetryRecords reads the local quality ledger and fails when the engine
+// never wrote one: "no ledger" and "empty ledger" are different diagnoses.
+func telemetryRecords(t *testing.T, home string) []model.TelemetryRecord {
+	t.Helper()
+	if _, err := os.Stat(model.TelemetryPath(home)); err != nil {
+		t.Fatalf("quality ledger was not written: %v", err)
+	}
+	records, err := model.ReadTelemetry(home)
+	if err != nil {
+		t.Fatalf("read quality ledger: %v", err)
+	}
+	return records
+}
+
+// A successful native triage must leave the same local evidence the adapter
+// does, or `oberth attn status --quality` would report an idle ledger for a
+// runtime that is assessing every world.
+func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
+	server := triageServer(t, new(atomic.Int32), func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the api log before restarting."}`
+	})
+	defer server.Close()
+
+	engine, store := newTestEngine(t, Options{
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    1,
+	})
+	engine.Start(context.Background())
+	engine.Observe(brokenWorld("rev-1"))
+	waitFor(t, "triage attached", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil || len(doc.Notes) == 0 {
+			return false
+		}
+		for _, note := range doc.Notes {
+			if note.Triage == nil || note.Triage.UnavailableReason != "" {
+				return false
+			}
+		}
+		return true
+	})
+
+	records := telemetryRecords(t, store.Home)
+	if len(records) != 1 {
+		t.Fatalf("quality records = %d, want one per world triage: %+v", len(records), records)
+	}
+	record := records[0]
+	if record.Kind != "assessment" || record.Source != "adapter" || record.Status != "assessed" {
+		t.Fatalf("record = %+v, want one assessed record", record)
+	}
+	if record.EventID != "cause-api" || record.StateRevision != "rev-1" || record.EventKind != "service_crashed" {
+		t.Fatalf("record identity = %+v, want the world's primary cause", record)
+	}
+	if record.WorktreeID != WorktreeID(testRoot) || record.Project != "oberth-attn-engine-test-worktree" {
+		t.Fatalf("record worktree = %q / %q, want the one-way identity and a label", record.WorktreeID, record.Project)
+	}
+	if record.ModelCalls != 1 || record.Unavailable != 0 || record.Service != "api" {
+		t.Fatalf("record counts = %+v", record)
+	}
+	if record.Assessment == nil || record.Assessment.Model != "test-model" ||
+		record.Assessment.NextOption != "inspect_logs" ||
+		record.Assessment.NeedsHuman == nil || *record.Assessment.NeedsHuman != 0.2 {
+		t.Fatalf("record assessment = %+v", record.Assessment)
+	}
+
+	report := model.BuildQualityReport(records, time.Time{}, "", time.Now().UTC())
+	if report.AssessmentRecords < 1 || report.ModelCalls < 1 {
+		t.Fatalf("quality report lost the native triage: %+v", report)
+	}
+}
+
 // A bad answer is not a transport failure: it is recorded once, with its fixed
 // reason, and does not open the breaker.
 func TestBadResponseIsRecordedWithoutOpeningTheBreaker(t *testing.T) {
@@ -440,6 +512,22 @@ func TestBadResponseIsRecordedWithoutOpeningTheBreaker(t *testing.T) {
 	}
 	if engine.breakerOpen(engine.now()) {
 		t.Fatal("a bad answer opened the transport breaker")
+	}
+
+	// The fixed reason is also quality evidence: a provider that keeps
+	// answering badly must show up in the ledger, not only in the note.
+	records := telemetryRecords(t, store.Home)
+	if len(records) != 1 {
+		t.Fatalf("quality records = %d, want one per world triage: %+v", len(records), records)
+	}
+	record := records[0]
+	if record.Kind != "assessment" || record.Status != "unavailable" ||
+		record.Reason != model.ReasonBadResponse || record.Unavailable != 1 || record.ModelCalls != 1 {
+		t.Fatalf("record = %+v, want one unavailable assessment with its fixed reason", record)
+	}
+	report := model.BuildQualityReport(records, time.Time{}, "", time.Now().UTC())
+	if report.AssessmentRecords < 1 || report.ModelCalls < 1 {
+		t.Fatalf("quality report lost the failed triage: %+v", report)
 	}
 }
 

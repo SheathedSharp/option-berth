@@ -22,7 +22,9 @@ oberth attn notes [--all] [--project <path>] [--json]
 
 `notes` reads what the Runtime Service persisted for a worktree, and derives the notes live from
 `oberth runtime inspect` when no host has persisted any yet. `--all` adds resolved history, and
-`oberth attn status` reports a `notes` summary whenever notes exist. With the model layer on, an agent
+`oberth attn status` reports a `notes` summary whenever notes exist. `oberth status` prints the same
+fact at the top of its human output while a note is open, ending in the exact
+`oberth attn notes --json` read. With the model layer on, an agent
 should complete status reading, abnormality verification, assessment and HIL output in a single
 invocation:
 
@@ -56,7 +58,9 @@ configuration untouched. `config` changes credentials, not consent. `oberth attn
 `oberth attn off [--forget]` flip the single `enabled` boolean and never touch the network; `--mode
 strict|assist|reconcile` (or `BERTH_ATTN_MODE`) decides how far triage may go and defaults to `assist`.
 `oberth attn test` probes the current effective
-configuration once. `oberth attn status` reports the resolved state, the fixed reason when it cannot
+configuration once, with the same multi-option decision schema a native triage sends — `next_option`,
+a probability for each offered option and a confidence — so a provider that cannot answer that schema
+fails before a key is stored. `oberth attn status` reports the resolved state, the fixed reason when it cannot
 be used, and a summary of the local quality ledger. `--json` carries the decision document: the
 consent and configuration fields plus a `quality` object reduced to the counters that answer "is a
 runner observing, and is anything happening" — `activity`, `records_read`, `assessment_records`,
@@ -100,7 +104,8 @@ privacy boundary are in
 [`attn-adapter.md`](../agent/attn-adapter.md).
 
 `oberth attn assess` / `assess --follow` leave redacted local quality observations in
-`$BERTH_HOME/quality/events.ndjson`. After a real interaction, a development agent can write back
+`$BERTH_HOME/quality/events.ndjson`. Native runtime triage appends the same assessment records to that
+ledger — its status, and the fixed reason when it could not answer. After a real interaction, a development agent can write back
 human labels and action outcomes with `oberth attn feedback --file <json>`, then use
 `oberth attn status --json --quality [--since 168h] [--quality-project <name>]` to view label
 coverage, assessment availability, routing reasons and the model/option distribution,

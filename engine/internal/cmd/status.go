@@ -123,6 +123,10 @@ type statusDocument struct {
 	// enhancement, which must stay reachable while the assessment is off.
 	attentionExits []rpc.RunRecord
 	attnEvent      bool
+	// notesSummary is how many Attention notes are still open for this
+	// worktree. It never reaches the wire either: it is the one line that
+	// tells a reader at the entry point that `attn notes` has open work.
+	notesSummary attn.NotesSummary
 	// Changed is absent on the first run: there is nothing to compare against,
 	// which is not the same as nothing having changed (`empty` inside says
 	// that).
@@ -371,6 +375,10 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 		attentionExits:  exits,
 		Observation:     publicObservation(obs),
 	}
+	// Open notes are a read of one small document, not another scan. It is
+	// what lets `status` itself say that Attention has open work, instead of
+	// requiring a second `attn notes` round trip to find out.
+	doc.notesSummary = attn.SummarizeNotes(paths.Dir(), root)
 	// An older runtime service does not publish a service row's holder yet.
 	// Fill only what is missing, from the full scan rather than doc.Ports: the
 	// occupier may belong to another worktree.
@@ -975,6 +983,13 @@ func printStatusHead(doc statusDocument) {
 	}
 	fmt.Println(head)
 
+	// Open Attention notes are a fact the tables below do not carry: they come
+	// from the notes document the Runtime Service keeps, not from this read's
+	// manifest and listener rows. One line, and only while something is open.
+	if doc.notesSummary.Active > 0 {
+		statusLine("notes", notesSummaryText(doc.notesSummary))
+	}
+
 	// The line speaks only when the table is limited or unreadable. A verdict
 	// that only reports a recovery limits nothing, so it stays a --json fact
 	// instead of a warning above a complete list of listeners.
@@ -999,7 +1014,54 @@ func printStatusHead(doc statusDocument) {
 // every row's value starts at the same cell.
 var statusLabels = []string{
 	"services", "depends on", "listeners", "resources", "code", "failed",
-	"diagnosis", "impacted", "error", "next", "drafts", "last look",
+	"diagnosis", "impacted", "error", "next", "drafts", "notes", "last look",
+}
+
+// notesSummaryText is the one line that turns an open-note count into a next
+// step. The severity paints the count, so a critical note is visible before
+// the reader compares numbers; the command is the exact read behind it.
+func notesSummaryText(summary attn.NotesSummary) string {
+	breakdown := notesSeverityBreakdown(summary)
+	var phrase string
+	switch {
+	case summary.Active == 1 && summary.HighestSeverity != "":
+		phrase = "1 " + summary.HighestSeverity + " note open"
+	case summary.Active == 1:
+		phrase = "1 note open"
+	case breakdown != "":
+		phrase = fmt.Sprintf("%d notes open (%s)", summary.Active, breakdown)
+	default:
+		phrase = fmt.Sprintf("%d notes open", summary.Active)
+	}
+	painted := display.Dim(phrase)
+	switch summary.HighestSeverity {
+	case "critical":
+		painted = display.Red(phrase)
+	case "high":
+		painted = display.Yellow(phrase)
+	}
+	return painted + " · `oberth attn notes --json`"
+}
+
+// notesSeverityBreakdown names the non-zero severities in the order a reader
+// should care about them. An empty result means every live note carried a
+// severity this build does not name, and the count is all it can say.
+func notesSeverityBreakdown(summary attn.NotesSummary) string {
+	parts := make([]string, 0, 4)
+	for _, item := range []struct {
+		count int
+		label string
+	}{
+		{summary.Critical, "critical"},
+		{summary.High, "high"},
+		{summary.Warning, "warning"},
+		{summary.Info, "info"},
+	} {
+		if item.count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", item.count, item.label))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func statusLabelWidth() int {

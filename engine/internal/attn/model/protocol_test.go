@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -475,5 +477,122 @@ func TestAssessmentUrgencyAndSummaryBounds(t *testing.T) {
 	}
 	if len([]rune(artifact.Assessment.Summary)) > attn.MaxSummaryRunes || strings.Contains(artifact.Assessment.Summary, "\n") {
 		t.Fatalf("summary was not bounded: %q", artifact.Assessment.Summary)
+	}
+}
+
+// ---------------------------------------------------- envelopes and rounding ---
+
+// evaluateContent runs one provider answer through a prompt protocol, using the
+// same three-option artifact the other protocol tests use.
+func evaluateContent(t *testing.T, protocol Protocol, content string) (Result, error) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if protocol == ProtocolAnthropic {
+			_, _ = w.Write([]byte(`{"model":"m","content":[{"type":"text","text":` + jsonString(content) + `}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":` + jsonString(content) + `}}]}`))
+	}))
+	defer server.Close()
+	return (Client{
+		Endpoint: server.URL, Model: "m", APIKey: "k", Protocol: protocol, HTTPClient: server.Client(),
+	}).Evaluate(context.Background(), protocolArtifact(t), protocolTask())
+}
+
+// A provider that answers with one markdown fence around the object and
+// nothing else answered the question. Both prompt protocols accept that one
+// envelope; the arithmetic below is unchanged.
+func TestPromptProtocolsAcceptOneFencedDecision(t *testing.T) {
+	for _, protocol := range []Protocol{ProtocolOpenAIChat, ProtocolAnthropic} {
+		t.Run(string(protocol), func(t *testing.T) {
+			result, err := evaluateContent(t, protocol, "```json\n"+decisionJSON+"\n```")
+			if err != nil {
+				t.Fatalf("a bare fenced decision was rejected: %v", err)
+			}
+			if result.Assessment.NextOption != "restart_service" || result.Model != "m" {
+				t.Fatalf("assessment = %+v", result.Assessment)
+			}
+		})
+	}
+}
+
+// Prose before or after the fence still means the model answered in its own
+// words, which is a bad response: the client must never pick a substring out of
+// an explanation.
+func TestPromptProtocolsRejectProseAroundAFence(t *testing.T) {
+	for _, protocol := range []Protocol{ProtocolOpenAIChat, ProtocolAnthropic} {
+		for name, content := range map[string]string{
+			"prose before": "Here is the decision:\n```json\n" + decisionJSON + "\n```",
+			"prose after":  "```json\n" + decisionJSON + "\n```\nHope this helps.",
+		} {
+			t.Run(string(protocol)+"/"+name, func(t *testing.T) {
+				_, err := evaluateContent(t, protocol, content)
+				if !errors.Is(err, ErrUnavailable) || ReasonFor(err) != ReasonBadResponse {
+					t.Fatalf("err = %v, want a bad-response rejection", err)
+				}
+			})
+		}
+	}
+}
+
+// A distribution is the answer; the separate confidence number is a
+// restatement of it. When a provider omits the restatement, the probability it
+// gave its own choice is the same claim.
+func TestDecisionDerivesOmittedConfidenceFromTheDistribution(t *testing.T) {
+	answer := `{"task_relevant":0.9,"needs_human":0.2,"next_option":"restart_service","probabilities":{"inspect_logs":0.2,"restart_service":0.7,"continue_without_action":0.1},"summary":"x"}`
+	result, err := evaluateContent(t, ProtocolOpenAIChat, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Assessment.Confidence == nil {
+		t.Fatal("confidence was not derived")
+	}
+	if got := *result.Assessment.Confidence; math.Abs(got-0.7) > 1e-9 {
+		t.Fatalf("confidence = %v, want the 0.7 given to restart_service", got)
+	}
+}
+
+// A provider's rounding is not a validation failure: a distribution slightly
+// off one, or one that leaves out a zero-probability option, is normalized.
+// A total that describes something else (1.5) or a key nobody authorized stays
+// a bad response.
+func TestChoiceProbabilitiesNormalizeRoundingAndRejectFalseDistributions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		probabilities string
+		wantContinue  float64
+	}{
+		"rounds below one": {`{"inspect_logs":0.32,"restart_service":0.45,"continue_without_action":0.20}`, 0.20 / 0.97},
+		"rounds above one": {`{"inspect_logs":0.52,"restart_service":0.50}`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := fmt.Sprintf(`{"task_relevant":0.9,"needs_human":0.2,"next_option":"restart_service","probabilities":%s,"summary":"x"}`, tc.probabilities)
+			result, err := evaluateContent(t, ProtocolAnthropic, answer)
+			if err != nil {
+				t.Fatalf("a rounded distribution was rejected: %v", err)
+			}
+			total := 0.0
+			for _, probability := range result.Assessment.Probabilities {
+				total += probability
+			}
+			if math.Abs(total-1) > 1e-9 {
+				t.Fatalf("probabilities sum to %v, want 1", total)
+			}
+			if got := result.Assessment.Probabilities["continue_without_action"]; math.Abs(got-tc.wantContinue) > 1e-9 {
+				t.Fatalf("continue_without_action = %v, want %v", got, tc.wantContinue)
+			}
+		})
+	}
+
+	for name, answer := range map[string]string{
+		"total far from one": `{"task_relevant":0.9,"needs_human":0.2,"next_option":"restart_service","probabilities":{"inspect_logs":0.5,"restart_service":0.5,"continue_without_action":0.5},"summary":"x"}`,
+		"unauthorized key":   `{"task_relevant":0.9,"needs_human":0.2,"next_option":"restart_service","probabilities":{"inspect_logs":0.4,"restart_service":0.4,"run_shell":0.2},"summary":"x"}`,
+		"all zero":           `{"task_relevant":0.9,"needs_human":0.2,"next_option":"restart_service","probabilities":{"inspect_logs":0,"restart_service":0,"continue_without_action":0},"summary":"x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := evaluateContent(t, ProtocolOpenAIChat, answer)
+			if !errors.Is(err, ErrUnavailable) || ReasonFor(err) != ReasonBadResponse {
+				t.Fatalf("err = %v, want a bad-response rejection", err)
+			}
+		})
 	}
 }

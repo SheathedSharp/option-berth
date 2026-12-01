@@ -537,15 +537,22 @@ func validateDecision(payload decisionPayload, options []string, configuredModel
 		assessment.NextOption = options[0]
 		assessment.Probabilities = map[string]float64{options[0]: 1}
 	} else {
-		if !finiteProbability(payload.Confidence) {
-			return Result{}, WithReason(ReasonBadResponse, fmt.Errorf("%w: invalid next_option confidence", ErrUnavailable))
-		}
 		if !contains(options, payload.NextOption) {
 			return Result{}, WithReason(ReasonBadResponse, fmt.Errorf("%w: model selected unauthorized option %q", ErrUnavailable, payload.NextOption))
 		}
 		probabilities, err := validateChoiceProbabilities(payload.Probabilities, options)
 		if err != nil {
 			return Result{}, err
+		}
+		// Confidence is the probability the model gave its own choice. When the
+		// answer carries a distribution but omits the separate number, deriving
+		// it from that distribution is the same claim, not an invented one; a
+		// confidence that is present must still be a probability.
+		if payload.Confidence == nil {
+			confidence := probabilities[payload.NextOption]
+			payload.Confidence = &confidence
+		} else if !finiteProbability(payload.Confidence) {
+			return Result{}, WithReason(ReasonBadResponse, fmt.Errorf("%w: invalid next_option confidence", ErrUnavailable))
 		}
 		assessment.NextOption = payload.NextOption
 		assessment.Probabilities = probabilities
@@ -565,24 +572,43 @@ func validateNoul(answer apiAnswer, key string) (float64, error) {
 	return *answer.Noul, nil
 }
 
+// validateChoiceProbabilities checks a choice answer against the authorized
+// option list. The rule is about authority and arithmetic, not about how
+// completely a provider restated the options: an omitted authorized option is
+// read as zero, a key nobody authorized is a bad response, and the distribution
+// must still describe one choice. Values are normalized so the stored
+// distribution sums to 1 even when the provider's rounding did not.
 func validateChoiceProbabilities(values map[string]float64, options []string) (map[string]float64, error) {
-	if len(values) != len(options) {
-		return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: choice probabilities do not cover authorized options", ErrUnavailable))
+	if len(values) == 0 {
+		return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: choice probabilities are missing", ErrUnavailable))
 	}
-	total := 0.0
+	authorized := make(map[string]bool, len(options))
 	for _, option := range options {
-		value, ok := values[option]
-		if !ok || !finite(value) {
+		authorized[option] = true
+	}
+	for option, value := range values {
+		if !authorized[option] {
+			return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: probability for unauthorized option %q", ErrUnavailable, option))
+		}
+		if !finite(value) {
 			return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: invalid probability for %s", ErrUnavailable, option))
 		}
-		total += value
 	}
-	if math.Abs(total-1) > 0.01 {
-		return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: choice probabilities sum to %.4f", ErrUnavailable, total))
-	}
+	total := 0.0
 	result := make(map[string]float64, len(options))
 	for _, option := range options {
-		result[option] = values[option]
+		value := values[option]
+		total += value
+		result[option] = value
+	}
+	if total <= 0 {
+		return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: choice probabilities sum to %.4f", ErrUnavailable, total))
+	}
+	if math.Abs(total-1) > 0.05 {
+		return nil, WithReason(ReasonBadResponse, fmt.Errorf("%w: choice probabilities sum to %.4f", ErrUnavailable, total))
+	}
+	for option := range result {
+		result[option] /= total
 	}
 	return result, nil
 }

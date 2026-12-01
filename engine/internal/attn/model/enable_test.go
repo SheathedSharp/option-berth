@@ -142,10 +142,27 @@ func TestDisableKeepsOrForgetsTheKey(t *testing.T) {
 // The probe is a real request with a synthetic, redacted event. It must succeed
 // on a working provider and classify a broken one.
 func TestProbeOnceSucceedsAndClassifiesFailures(t *testing.T) {
-	good := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	good := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The probe asks the multi-option choice question a real triage asks,
+		// so a working provider has to answer next_option as well.
+		var request struct {
+			Questions map[string]struct {
+				Type     string            `json:"type"`
+				Criteria map[string]string `json:"criteria"`
+			} `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("probe request: %v", err)
+		} else if choice := request.Questions["next_option"]; choice.Type != "choice" {
+			t.Errorf("probe next_option type = %q, want the multi-option choice question", choice.Type)
+		} else if len(choice.Criteria) != 2 ||
+			choice.Criteria["inspect_logs"] == "" || choice.Criteria["continue_without_action"] == "" {
+			t.Errorf("probe offered criteria %v, want the production two-option set", choice.Criteria)
+		}
 		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{
 			"task_relevant":{"type":"noul","noul":0.2},
-			"needs_human":{"type":"noul","noul":0.8}}}`))
+			"needs_human":{"type":"noul","noul":0.8},
+			"next_option":{"type":"choice","choice":"inspect_logs","probabilities":{"continue_without_action":0.2,"inspect_logs":0.8},"confidence":0.8}}}`))
 	}))
 	defer good.Close()
 	cfg := LocalConfig{Endpoint: good.URL, Model: "test/model", APIKey: "k", TimeoutMS: 3000}
@@ -271,5 +288,40 @@ func TestSettingsFromNeverGrantsConsent(t *testing.T) {
 	already := (EnableOptions{Preset: "typesafe"}).SettingsFrom(LocalConfig{Enabled: true})
 	if !already.Enabled {
 		t.Fatal("config dropped a consent the person had already given")
+	}
+}
+
+// `config` and `test` must exercise the schema production uses. A provider that
+// answers the two probability questions but cannot answer the multi-option
+// choice is a configuration that would fail its first real triage, so the probe
+// has to report bad_response and write nothing.
+func TestProbeRejectsAProviderThatCannotAnswerTheChoiceSchema(t *testing.T) {
+	for name, body := range map[string]string{
+		"no next_option": `{"model":"jev-test","answers":{
+			"task_relevant":{"type":"noul","noul":0.2},
+			"needs_human":{"type":"noul","noul":0.8}}}`,
+		"unauthorized option": `{"model":"jev-test","answers":{
+			"task_relevant":{"type":"noul","noul":0.2},
+			"needs_human":{"type":"noul","noul":0.8},
+			"next_option":{"type":"choice","choice":"run_shell","probabilities":{"continue_without_action":0.2,"inspect_logs":0.8},"confidence":0.8}}}`,
+		"probabilities do not describe one choice": `{"model":"jev-test","answers":{
+			"task_relevant":{"type":"noul","noul":0.2},
+			"needs_human":{"type":"noul","noul":0.8},
+			"next_option":{"type":"choice","choice":"inspect_logs","probabilities":{"continue_without_action":0.9,"inspect_logs":0.9},"confidence":0.8}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			result := ProbeWithClient(context.Background(),
+				LocalConfig{Endpoint: server.URL, Model: "test/model", APIKey: "k", TimeoutMS: 3000}, server.Client())
+			if result.OK || result.Reason != ReasonBadResponse {
+				t.Fatalf("probe = %+v, want bad_response", result)
+			}
+			if result.Text == "" {
+				t.Fatal("a failed probe has no next step")
+			}
+		})
 	}
 }
