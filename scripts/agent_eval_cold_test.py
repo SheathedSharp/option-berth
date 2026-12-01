@@ -66,7 +66,10 @@ def passed_http(names: tuple[str, ...]) -> dict[str, lib.HttpResult]:
 class RegistryTests(unittest.TestCase):
     def test_cold_suite_is_registered_with_its_three_shapes(self) -> None:
         self.assertIn(cold.SUITE, harness.SUITES)
-        self.assertEqual(harness.SUITES, ("core", "large", cold.SUITE))
+        # Cheapest first: the two Docker-free diagnosis suites, then the
+        # manifest-based core and large stacks, then the cold starts that pay
+        # for a drafting run.
+        self.assertEqual(harness.SUITES, ("diagnosis", "worktree", "core", "large", cold.SUITE))
         identifiers = [key for key, scenario in harness.SCENARIOS.items()
                        if scenario.suite == cold.SUITE]
         self.assertEqual(sorted(identifiers), sorted(cold.SCENARIOS))

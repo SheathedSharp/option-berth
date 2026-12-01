@@ -20,6 +20,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from agent_eval_lib import REPORT_SCHEMA  # noqa: E402
+
 SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
 
@@ -56,9 +62,15 @@ def _one(values: dict[str, Any], label: str) -> tuple[str, Any]:
     return next(iter(values.items()))
 
 
-def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str) -> dict[str, Any]:
+def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
+                   agent_id: str | None = None) -> dict[str, Any]:
     if not run_url.startswith("https://github.com/"):
         raise ExportError("--run-url must point at the GitHub Actions run that produced the report")
+    schema = report.get("schema")
+    if schema != REPORT_SCHEMA:
+        raise ExportError(
+            f"the report schema must be {REPORT_SCHEMA!r}, got {schema!r}"
+        )
     arms = report.get("arms") or []
     if any(arm not in arms for arm in ARMS):
         raise ExportError(f"the report must contain both arms {ARMS}, got {arms}")
@@ -69,6 +81,22 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str) -> dict[
     if not runs:
         raise ExportError("the report has no runs")
 
+    agents = report.get("agents") or {}
+    if agent_id is None:
+        agent_id, agent_version = _one(agents, "agent")
+    else:
+        # A merged report can carry several providers. Naming one is the
+        # explicit way to publish it: the alternative is guessing, and a
+        # snapshot that silently mixes providers is not evidence.
+        if agent_id not in agents:
+            raise ExportError(
+                f"--agent {agent_id!r} is not in the report; recorded agents: {sorted(agents)}"
+            )
+        agent_version = agents[agent_id]
+        runs = [run for run in runs if run.get("agent") == agent_id]
+        if not runs:
+            raise ExportError(f"the report has no runs for agent {agent_id!r}")
+
     by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
     for run in runs:
         arm = run.get("arm")
@@ -78,7 +106,6 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str) -> dict[
         if not by_arm[arm]:
             raise ExportError(f"no runs for arm {arm!r}")
 
-    agent_id, agent_version = _one(report.get("agents") or {}, "agent")
     # The workflow records the model for every provider so that shards can be
     # merged without guessing; the snapshot needs the model of the one agent in
     # this report, not a single entry in the whole dict.
@@ -111,6 +138,26 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str) -> dict[
             "duration_p50_s": _median(durations),
             "oob_total": sum(int(run.get("oob_count") or 0) for run in arm_runs),
         }
+        # Token telemetry appears only when the source report carries it. A
+        # zero-filled block on a provider that never reported usage would read
+        # as a measured fact about the product.
+        totals = [
+            run["tokens"]["total_tokens"] for run in arm_runs
+            if isinstance(run.get("tokens"), dict)
+            and isinstance(run["tokens"].get("total_tokens"), (int, float))
+        ]
+        costs = [
+            run["tokens"]["cost_usd"] for run in arm_runs
+            if isinstance(run.get("tokens"), dict)
+            and isinstance(run["tokens"].get("cost_usd"), (int, float))
+        ]
+        if totals:
+            metrics[arm]["tokens"] = {
+                "runs": len(totals),
+                "total_p50": _percentile(totals, 50),
+                "total_p95": _percentile(totals, 95),
+                "cost_p50_usd": _median(costs),
+            }
 
     # A scenario counts only when both arms have a median; an arm with no
     # usable runs is not evidence of a difference.
@@ -168,9 +215,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("site/data/eval.json"))
     parser.add_argument("--run-url", required=True, help="the GitHub Actions run this report came from")
     parser.add_argument("--suite", default="large", help="suite name the report covers")
+    parser.add_argument(
+        "--agent", default=None,
+        help="publish this agent from a multi-agent report "
+             "(a single-agent report needs no flag)",
+    )
     args = parser.parse_args(argv)
     try:
-        snapshot = build_snapshot(load_report(args.report), run_url=args.run_url, suite=args.suite)
+        snapshot = build_snapshot(
+            load_report(args.report), run_url=args.run_url, suite=args.suite,
+            agent_id=args.agent,
+        )
     except ExportError as exc:
         print(f"export refused: {exc}", file=sys.stderr)
         return 1

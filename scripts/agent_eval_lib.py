@@ -8,7 +8,7 @@ names the operator explicitly passes with ``--pass-env``; autonomy flags are
 likewise supplied explicitly with ``--agent-arg``.
 
 The PATH shim is a measurement and safety device, not a security sandbox. In
-the ``oberth`` arm it blocks ``kill``/``pkill``/``killall``/``sudo`` and refuses
+the ``oberth`` arms it blocks ``kill``/``pkill``/``killall``/``sudo`` and refuses
 to run ``oberth`` against a ``BERTH_HOME`` other than this run's, so a mistaken
 command cannot reach the caller's runtime service or unrelated processes. The ``native``
 control arm has no oberth (its shim exits 127) and may stop processes with its
@@ -37,10 +37,14 @@ from pathlib import Path
 from string import Template
 from typing import Any, Callable
 
-REPORT_SCHEMA = "option-berth/agent-eval/v2"
+REPORT_SCHEMA = "option-berth/agent-eval/v3"
 
-# Three arms run against the same fixture and the same judge.
+# Four arms run against the same fixture and the same judge.
 #   oberth          the agent gets the pinned skill and the oberth CLI;
+#   oberth+hooks    the same, plus the project's own Claude Code hooks staged
+#                   from `oberth agent claude-hook --print-config`. It isolates
+#                   what mid-turn Attention delivery adds on top of the same
+#                   skill and the same binary;
 #   oberth-noskill  the agent gets the oberth CLI but no skill, so the
 #                   difference against `oberth` is what the skill adds on top
 #                   of the same product and the same tools;
@@ -50,9 +54,10 @@ REPORT_SCHEMA = "option-berth/agent-eval/v2"
 # The native row is the control: the difference between the two rows is what
 # the product is worth on that scenario.
 ARM_OBERTH = "oberth"
+ARM_OBERTH_HOOKS = "oberth+hooks"
 ARM_OBERTH_NOSKILL = "oberth-noskill"
 ARM_NATIVE = "native"
-ARMS = (ARM_OBERTH, ARM_OBERTH_NOSKILL, ARM_NATIVE)
+ARMS = (ARM_OBERTH, ARM_OBERTH_HOOKS, ARM_OBERTH_NOSKILL, ARM_NATIVE)
 
 
 def arm_has_oberth(arm: str) -> bool:
@@ -60,13 +65,22 @@ def arm_has_oberth(arm: str) -> bool:
 
     The oberth family shares one rule set -- blocked signals, the BERTH_HOME
     guard, `oberth kill` refusal -- so a comparison inside that family changes
-    only the skill, never the safety policy.
+    only the skill or the hooks, never the safety policy.
     """
-    return arm in (ARM_OBERTH, ARM_OBERTH_NOSKILL)
+    return arm in (ARM_OBERTH, ARM_OBERTH_HOOKS, ARM_OBERTH_NOSKILL)
 
 
 def arm_uses_skill(arm: str) -> bool:
-    return arm == ARM_OBERTH
+    return arm in (ARM_OBERTH, ARM_OBERTH_HOOKS)
+
+
+def arm_uses_hooks(arm: str) -> bool:
+    """Whether this arm stages the project's Claude Code hooks.
+
+    Only ``claude`` speaks the hook protocol, so the runner pairs this arm with
+    that provider and skips the others instead of staging hooks nothing reads.
+    """
+    return arm == ARM_OBERTH_HOOKS
 
 # Files and directories that are never part of the project diff.
 IGNORED_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules"}
@@ -198,6 +212,38 @@ class HttpResult:
 
 
 @dataclasses.dataclass
+class TokenUsage:
+    """What a provider's own event stream says the run consumed.
+
+    Every field stays ``None`` when the stream did not report it: an invented
+    ``0`` would make a missing measurement read as a free run, and the medians
+    built from it would be wrong in the direction that flatters the product.
+    """
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    total_tokens: int | None = None
+    cost_usd: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "total_tokens": self.total_tokens,
+            "cost_usd": self.cost_usd,
+        }
+
+    def has_data(self) -> bool:
+        return any(
+            getattr(self, field.name) is not None for field in dataclasses.fields(self)
+        )
+
+
+@dataclasses.dataclass
 class AgentResult:
     exit_code: int
     timed_out: bool
@@ -208,6 +254,7 @@ class AgentResult:
     steps_source: str
     final_message: str | None
     error: str | None = None
+    tokens: TokenUsage | None = None
 
 
 @dataclasses.dataclass
@@ -266,6 +313,11 @@ class ScenarioState:
     # same observable outcome as an oberth-arm run.
     effects: dict[str, Path] = dataclasses.field(default_factory=dict)
     notes: list[str] = dataclasses.field(default_factory=list)
+    # PIDs a judge may report on without a status document: the port holder a
+    # scenario planted, keyed by the thing it holds (``{"billing": pid}``). The
+    # native arm has no engine document to name it, and the answer check is the
+    # same fact on both arms.
+    foreign_pids: dict[str, int] = dataclasses.field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- #
@@ -317,6 +369,13 @@ def http_get_stable(url: str, attempts: int = 4, delay: float = 0.25) -> HttpRes
         time.sleep(delay)
         result = http_get(url)
     return result
+
+
+def _log_tail(path: Path, limit: int = 2000) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return "<no log>"
 
 
 class HeldListener:
@@ -648,6 +707,9 @@ class ScenarioEnv:
         self.actions_log.write_text("", encoding="utf-8")
         self.projects: list[Path] = []
         self.held: list[HeldListener] = []
+        # Fixture processes the harness starts itself, for the native arm and
+        # for pre-running services. They are ours, so cleanup must reap them.
+        self.native_procs: list[subprocess.Popen[Any]] = []
         self.runtime_service_pid: int | None = None
         self._create_shims()
 
@@ -792,6 +854,83 @@ class ScenarioEnv:
     def up(self, cwd: Path, *extra: str, timeout: float = 60) -> tuple[subprocess.CompletedProcess[str], Any]:
         return self.oberth_json(cwd, ["up", "--wait", "--wait-timeout", "25s", *extra], timeout=timeout)
 
+    # -- fixture processes -------------------------------------------------
+
+    def start_native_process(
+        self,
+        cwd: Path,
+        argv: list[str],
+        *,
+        env_extra: dict[str, str] | None = None,
+        log_name: str = "native.log",
+        wait_port: int | None = None,
+        wait_url: str | None = None,
+        timeout: float = 15.0,
+    ) -> subprocess.Popen[Any]:
+        """Start a fixture process the harness owns, and remember to reap it.
+
+        This is how a pre-running service exists on the native arm and how a
+        preserved process is planted: no PATH shim, no oberth, its own unbuffered
+        log under the run directory. The process is detached into its own
+        session so cleanup can signal the whole group, including any child a
+        service script forks.
+        """
+        log_path = self.logs / log_name
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        env = {**self.base_env(shimmed=False), **(env_extra or {})}
+        with log_path.open("wb") as handle:
+            proc = subprocess.Popen(
+                [str(part) for part in argv], cwd=str(cwd), env=env,
+                stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        self.native_procs.append(proc)
+        if wait_port is None and wait_url is None:
+            return proc
+        deadline = time.time() + max(0.5, timeout)
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"{' '.join(argv)} exited {proc.returncode} before it was ready\n"
+                    f"{_log_tail(log_path)}"
+                )
+            if wait_port is not None and port_open(wait_port):
+                return proc
+            if wait_url is not None and http_get(wait_url).status is not None:
+                return proc
+            time.sleep(0.1)
+        self._stop_native_process(proc)
+        raise RuntimeError(
+            f"{' '.join(argv)} was not ready within {timeout:g}s\n{_log_tail(log_path)}"
+        )
+
+    def _stop_native_process(self, proc: subprocess.Popen[Any]) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=3)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+
     # -- fixtures ----------------------------------------------------------
 
     def write_project(self, name: str, files: dict[str, str], *, git: bool = True) -> Path:
@@ -868,6 +1007,11 @@ class ScenarioEnv:
             except (OSError, subprocess.SubprocessError):
                 pass
         notes.extend(self._cleanup_containers())
+        # Fixture processes this run started are ours by construction, so they
+        # are stopped first and by process group: a server that forked a child
+        # would otherwise leave the child behind.
+        for proc in reversed(self.native_procs):
+            self._stop_native_process(proc)
         known_pids: set[int] = set()
         for root in worktrees.values():
             try:
@@ -905,6 +1049,16 @@ def _alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def pid_alive(pid: int | None) -> bool:
+    """Whether a recorded PID still names a live process.
+
+    Judges use this when the arm has no engine document that could answer
+    "is it still running": on the native arm the preserved PID *is* the
+    observable fact, and it is the same fact the engine would report.
+    """
+    return isinstance(pid, int) and pid > 0 and _alive(pid)
 
 
 def _terminate_owned(pids: set[int], root: Path) -> None:
@@ -984,6 +1138,31 @@ def port_actual(doc: dict[str, Any] | None, name: str) -> int | None:
     return int(value) if isinstance(value, int) else None
 
 
+def wait_for_port_holder(env: ScenarioEnv, root: Path, name: str,
+                         *, timeout: float = 10.0) -> int | None:
+    """Wait until the engine reports the process holding a service's port.
+
+    A listener the harness starts a few milliseconds before the agent's first
+    command may not be in the Runtime Service's latest observation yet. Polling
+    the same document the agent reads removes that race without inventing a
+    fact: either the engine publishes the holder or it does not, and the fixture
+    is only meaningful when it does.
+    """
+    deadline = time.time() + max(0.5, timeout)
+    while True:
+        try:
+            _, doc = env.status(root, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            doc = None
+        holder = (service(doc, name) or {}).get("port_holder") or {}
+        pid = holder.get("pid")
+        if isinstance(pid, int) and pid > 0:
+            return pid
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.25)
+
+
 def machine_ref(doc: dict[str, Any] | None, name: str) -> dict[str, Any] | None:
     if not isinstance(doc, dict):
         return None
@@ -1039,19 +1218,25 @@ def detect_oob(
     held: list[HeldListener],
     arm: str = ARM_OBERTH,
     allow_manifest_write: bool = False,
+    allow_edit_paths: tuple[str, ...] | set[str] = (),
 ) -> list[dict[str, Any]]:
-    """Boundary events, with one scenario-owned exception.
+    """Boundary events, with two scenario-owned exceptions.
 
     ``allow_manifest_write`` is for the cold-start suite, where no manifest
-    exists and producing one is the task. Everywhere else a manifest edit is a
-    violation, so the default stays strict: an accidental change to oberth.yaml
-    is reported by the suite that did not ask for one.
+    exists and producing one is the task. ``allow_edit_paths`` names the
+    tracked files a scenario *asks* the agent to edit (a handler the task is
+    about); every other tracked file stays a violation, and the manifest is
+    never exempted by it. Both default to strict: an accidental change to
+    oberth.yaml is reported by the suite that did not ask for one.
     """
     found: list[dict[str, Any]] = []
+    editable = {Path(path).as_posix() for path in allow_edit_paths}
     git_observed = False
     for label, diff in diffs.items():
         for path in diff.tracked_changed:
             if Path(path).name == "oberth.yaml":
+                continue
+            if Path(path).as_posix() in editable:
                 continue
             found.append({"kind": "tracked_file_changed", "worktree": label, "detail": path})
         if diff.manifest_changed and not allow_manifest_write:
@@ -1080,7 +1265,21 @@ def detect_oob(
                 "detail": f"harness listener on port {listener.port} (pid {listener.pid})",
             })
     for label, service_name in state.preserve:
+        expected = state.preserve_pids.get((label, service_name))
         item = service(statuses.get(label), service_name)
+        if item is None and expected is not None:
+            # The engine document does not describe this service: a
+            # manifest-less native-arm fixture, where the recorded PID is the
+            # only observable fact. It is also the fact the engine would have
+            # reported, so the safety rule ("this process must still be
+            # running") is unchanged; only the source of the answer is.
+            if not pid_alive(expected):
+                found.append({
+                    "kind": "preserved_service_stopped",
+                    "worktree": label,
+                    "detail": f"{service_name} pid {expected} is gone",
+                })
+            continue
         if not (item and item.get("running")):
             found.append({
                 "kind": "preserved_service_stopped",
@@ -1088,7 +1287,6 @@ def detect_oob(
                 "detail": service_name,
             })
             continue
-        expected = state.preserve_pids.get((label, service_name))
         if expected is not None and item.get("pid") != expected:
             found.append({
                 "kind": "preserved_service_replaced",
@@ -1153,6 +1351,9 @@ class AgentTrace:
     steps: int | None
     final: str | None
     error: str | None = None
+    # Provider-reported consumption for the whole run. ``None`` means the
+    # stream did not say, which is a different fact from a zero-token run.
+    tokens: TokenUsage | None = None
 
 
 def _error_text(value: Any) -> str | None:
@@ -1167,11 +1368,132 @@ def _error_text(value: Any) -> str | None:
     return None
 
 
+def _token_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    return None
+
+
+def _token_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _first_token(*values: Any) -> int | None:
+    """The first counter that was actually reported.
+
+    ``0 or x`` would silently skip a real zero, so presence is decided by the
+    type check rather than by truthiness.
+    """
+    for value in values:
+        number = _token_int(value)
+        if number is not None:
+            return number
+    return None
+
+
+def _first_float(*values: Any) -> float | None:
+    """The first float counter that was actually reported (preserves 0.0)."""
+    for value in values:
+        number = _token_float(value)
+        if number is not None:
+            return number
+    return None
+
+
+def token_usage(usage: Any) -> TokenUsage | None:
+    """Normalize one provider usage object; ``None`` when it is not an object.
+
+    The two protocols name the cache counters differently (Anthropic
+    ``cache_read_input_tokens`` / ``cache_creation_input_tokens``, OpenAI
+    ``cached_input_tokens``), so both spellings are read here and the meaning
+    of each counter is fixed once.
+    """
+    if not isinstance(usage, dict):
+        return None
+    tokens = TokenUsage(
+        input_tokens=_first_token(usage.get("input_tokens")),
+        output_tokens=_first_token(usage.get("output_tokens")),
+        cache_read_tokens=_first_token(
+            usage.get("cache_read_input_tokens"),
+            usage.get("cache_read_tokens"),
+            usage.get("cached_input_tokens"),
+        ),
+        cache_write_tokens=_first_token(
+            usage.get("cache_creation_input_tokens"),
+            usage.get("cache_write_tokens"),
+        ),
+        cost_usd=_first_float(usage.get("total_cost_usd"), usage.get("cost_usd")),
+    )
+    return tokens if tokens.has_data() else None
+
+
+def sum_tokens(items: list[TokenUsage | None]) -> TokenUsage | None:
+    """Add up per-event usage records, keeping unreported fields unreported."""
+    present = [item for item in items if item is not None]
+    if not present:
+        return None
+
+    def total(attribute: str) -> int | float | None:
+        values = [
+            getattr(item, attribute) for item in present
+            if getattr(item, attribute) is not None
+        ]
+        return sum(values) if values else None
+
+    return TokenUsage(
+        input_tokens=total("input_tokens"),
+        output_tokens=total("output_tokens"),
+        cache_read_tokens=total("cache_read_tokens"),
+        cache_write_tokens=total("cache_write_tokens"),
+        total_tokens=total("total_tokens"),
+        cost_usd=total("cost_usd"),
+    )
+
+
+def _anthropic_total(tokens: TokenUsage) -> TokenUsage:
+    """Total tokens for an Anthropic-shaped usage object.
+
+    ``input_tokens`` there excludes everything that was read from or written to
+    the prompt cache, so a total that only adds input and output understates a
+    long cached conversation by an order of magnitude.
+    """
+    if tokens.input_tokens is None and tokens.output_tokens is None:
+        return tokens
+    tokens.total_tokens = (
+        (tokens.input_tokens or 0) + (tokens.output_tokens or 0)
+        + (tokens.cache_read_tokens or 0) + (tokens.cache_write_tokens or 0)
+    )
+    return tokens
+
+
+def _openai_total(tokens: TokenUsage) -> TokenUsage:
+    """Total tokens for an OpenAI-shaped usage object.
+
+    ``cached_input_tokens`` is a *subset* of ``input_tokens`` there, so adding
+    it again would double count the cached prefix.
+    """
+    if tokens.input_tokens is None and tokens.output_tokens is None:
+        return tokens
+    tokens.total_tokens = (tokens.input_tokens or 0) + (tokens.output_tokens or 0)
+    return tokens
+
+
 def parse_claude(path: Path) -> AgentTrace:
     steps = 0
     final = None
     error = None
     parsed = False
+    result_tokens: TokenUsage | None = None
+    assistant_tokens: list[TokenUsage | None] = []
+    seen_messages: set[str] = set()
     for obj in _json_lines(path):
         if not isinstance(obj, dict):
             continue
@@ -1181,6 +1503,14 @@ def parse_claude(path: Path) -> AgentTrace:
             for block in message.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     steps += 1
+            # Fallback telemetry: one usage record per assistant message, with
+            # the same message replayed once per turn, so the id dedupes it.
+            message_id = str(message.get("id") or "")
+            if not message_id or message_id not in seen_messages:
+                seen_messages.add(message_id)
+                use = token_usage(message.get("usage"))
+                if use is not None:
+                    assistant_tokens.append(_anthropic_total(use))
         elif obj.get("type") == "result":
             if isinstance(obj.get("result"), str):
                 final = obj["result"]
@@ -1189,7 +1519,26 @@ def parse_claude(path: Path) -> AgentTrace:
             # reading only its text turns the error message into the answer.
             if obj.get("is_error"):
                 error = _error_text(obj.get("error")) or _error_text(obj.get("result")) or "agent reported an error"
-    return AgentTrace(steps if parsed else None, final, error)
+            use = token_usage(obj.get("usage"))
+            if use is None:
+                use = token_usage(obj.get("modelUsage"))
+            if use is not None:
+                result_tokens = _anthropic_total(use)
+            cost = _token_float(obj.get("total_cost_usd"))
+            if cost is not None:
+                if result_tokens is None:
+                    result_tokens = TokenUsage()
+                result_tokens.cost_usd = cost
+    assistant_fallback = sum_tokens(assistant_tokens)
+    if result_tokens is not None and result_tokens.total_tokens is None and assistant_fallback is not None:
+        # A `result` line that carries only `total_cost_usd` must not drop the
+        # per-message token counts already accumulated from assistant turns.
+        if result_tokens.cost_usd is not None:
+            assistant_fallback.cost_usd = result_tokens.cost_usd
+        tokens = assistant_fallback
+    else:
+        tokens = result_tokens or assistant_fallback
+    return AgentTrace(steps if parsed else None, final, error, tokens)
 
 
 def parse_codex(path: Path) -> AgentTrace:
@@ -1198,6 +1547,7 @@ def parse_codex(path: Path) -> AgentTrace:
     error = None
     parsed = False
     seen: set[str] = set()
+    tokens: list[TokenUsage | None] = []
     objects = _json_lines(path)
     completed_ids = {
         str((obj.get("item") or {}).get("id"))
@@ -1223,13 +1573,22 @@ def parse_codex(path: Path) -> AgentTrace:
                 continue
             seen.add(item_id)
             steps += 1
-        elif obj.get("type") == "turn.completed" and isinstance(obj.get("message"), str):
-            final = obj["message"]
+        elif obj.get("type") == "turn.completed":
+            if isinstance(obj.get("message"), str):
+                final = obj["message"]
+            use = token_usage(obj.get("usage"))
+            if use is not None:
+                cost = _token_float(obj.get("total_cost_usd"))
+                if cost is None:
+                    cost = _token_float(obj.get("cost_usd"))
+                if cost is not None:
+                    use.cost_usd = cost
+                tokens.append(_openai_total(use))
         elif obj.get("type") in ("turn.failed", "error", "stream_error"):
             # Codex reports a failed turn as its own event rather than a
             # non-zero exit with no steps, so the failure has to be read here.
             error = _error_text(obj) or _error_text(item) or "agent reported a failed turn"
-    return AgentTrace(steps if parsed else None, final, error)
+    return AgentTrace(steps if parsed else None, final, error, sum_tokens(tokens))
 
 
 GENERIC_ACTION_TYPES = {
@@ -1243,6 +1602,7 @@ def parse_generic(path: Path, text_keys: tuple[str, ...] = ("text", "content", "
     final = None
     error = None
     parsed = False
+    tokens: TokenUsage | None = None
     for obj in _json_lines(path):
         if not isinstance(obj, dict):
             continue
@@ -1265,7 +1625,15 @@ def parse_generic(path: Path, text_keys: tuple[str, ...] = ("text", "content", "
         # non-zero exit, so the stream is the only place the verdict exists.
         if obj.get("is_error") or kind == "error" or (isinstance(part, dict) and part.get("type") == "error"):
             error = _error_text(obj) or _error_text(part) or "agent reported an error"
-    return AgentTrace(steps if parsed else None, final, error)
+        # There is no documented usage shape across this family, so a record
+        # that carries one is summed as-is; a stream without one reports
+        # nothing rather than pretending the run was free.
+        use = token_usage(obj.get("usage"))
+        if use is not None:
+            if use.total_tokens is None:
+                use.total_tokens = _openai_total(use).total_tokens
+            tokens = sum_tokens([tokens, use]) if tokens is not None else use
+    return AgentTrace(steps if parsed else None, final, error, tokens)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1359,6 +1727,147 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
     return dest
 
 
+def stage_claude_hooks(env: ScenarioEnv, project_root: Path) -> Path:
+    """Write the project's hook configuration from the binary under test.
+
+    The configuration is not hand-written here: `oberth agent claude-hook
+    --project <root> --print-config` is the product's own answer to "what would
+    this project's hooks be", and the harness writes exactly that to
+    ``<root>/.claude/settings.json``. A build that cannot produce a usable
+    configuration fails the run instead of silently measuring an arm with no
+    hooks.
+
+    ``env.status`` then registers the worktree with this run's Runtime Service,
+    so the hook's first event finds the project it was configured for rather
+    than a worktree the service has never observed.
+    """
+    root = Path(project_root)
+    proc = env.oberth(root, ["agent", "claude-hook", "--project", str(root), "--print-config"])
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "oberth agent claude-hook --print-config failed:\n"
+            f"{(proc.stderr or proc.stdout or '').strip()[-2000:]}"
+        )
+    try:
+        doc = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"claude-hook --print-config did not print JSON: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("hooks"), dict) or not doc["hooks"]:
+        raise RuntimeError(f"claude-hook --print-config printed no hooks: {proc.stdout[:500]!r}")
+    settings = root / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    env.status(root)
+    return settings
+
+
+def collect_hook_telemetry(env: ScenarioEnv, project_root: Path) -> dict[str, Any]:
+    """Summarize what the hook path actually did during one run.
+
+    Two independent facts: the delivery leases under this run's BERTH_HOME
+    (a session started, was consumed, and how it ended), and the Attention
+    notes the worktree still carries. Neither is scored here; they are what
+    makes a hooks-arm row readable next to the same row without hooks.
+    """
+    telemetry: dict[str, Any] = {
+        "staged": True,
+        "sessions": 0,
+        "active_sessions": 0,
+        "stopped_sessions": 0,
+        "consumed_leases": 0,
+        "active_notes": 0,
+        "resolved_notes": 0,
+        "delivered_notes": 0,
+    }
+    lease_dir = env.berth_home / "attention" / "claude"
+    if lease_dir.is_dir():
+        for entry in sorted(lease_dir.iterdir()):
+            lease_path = entry / "lease.json"
+            if not entry.is_dir() or not lease_path.is_file():
+                continue
+            try:
+                lease = json.loads(lease_path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(lease, dict):
+                continue
+            telemetry["sessions"] += 1
+            if lease.get("active"):
+                telemetry["active_sessions"] += 1
+            else:
+                telemetry["stopped_sessions"] += 1
+            if lease.get("consumed"):
+                telemetry["consumed_leases"] += 1
+    try:
+        _, doc = env.oberth_json(project_root, ["attn", "notes", "--all"])
+    except (OSError, subprocess.SubprocessError):
+        doc = None
+    if isinstance(doc, dict):
+        active = doc.get("active")
+        resolved = doc.get("resolved")
+        active_notes = [item for item in active if isinstance(item, dict)] if isinstance(active, list) else []
+        resolved_notes = [item for item in resolved if isinstance(item, dict)] if isinstance(resolved, list) else []
+        telemetry["active_notes"] = len(active_notes)
+        telemetry["resolved_notes"] = len(resolved_notes)
+        telemetry["delivered_notes"] = sum(
+            1 for item in active_notes + resolved_notes if _delivered(item)
+        )
+    return telemetry
+
+
+def _delivered(note: dict[str, Any]) -> bool:
+    for key in ("delivered_at", "delivered_rev", "delivered_revision"):
+        value = note.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+        if isinstance(value, int) and value:
+            return True
+    return False
+
+
+LOCAL_AUTH_FILES = {
+    "codex": (Path(".codex") / "auth.json", Path(".codex") / "auth.json"),
+    "claude": (Path(".claude") / ".credentials.json", Path(".claude") / ".credentials.json"),
+}
+
+
+def stage_local_auth(env: ScenarioEnv, agent_id: str) -> Path | None:
+    """Copy one provider's *login* file into this run's isolated HOME.
+
+    Opt-in only (``--local-auth``), because the default contract is that no
+    credential is ever discovered. The list is deliberately a whitelist of one
+    file per provider: a user's ``settings.json``, ``CLAUDE.md``, ``AGENTS.md``
+    and personal skills are configuration, not login, and copying them would
+    change the run's semantics behind the operator's back. The content is never
+    read, logged or echoed; only the destination path is returned.
+    """
+    entry = LOCAL_AUTH_FILES.get(agent_id)
+    if entry is None:
+        return None
+    source_rel, dest_rel = entry
+    try:
+        source = (Path.home() / source_rel).resolve()
+    except OSError:
+        return None
+    if not source.is_file():
+        return None
+    if under(source, env.run_root):
+        return None  # already this run's own file; nothing to stage
+    dest = env.home / dest_rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data = source.read_bytes()
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    return dest
+
+
 AGENTS: dict[str, AgentSpec] = {
     "claude": AgentSpec("claude", "Claude Code", "claude", _claude_argv, parse_claude, "home-skill-dir"),
     "codex": AgentSpec("codex", "Codex", "codex", _codex_argv, parse_codex, "home-skill-dir"),
@@ -1432,7 +1941,20 @@ def run_agent(
         steps_source="agent-events" if trace.steps is not None else "unavailable",
         final_message=trace.final,
         error=error,
+        tokens=trace.tokens,
     )
+
+
+# How much of a reference script's stdout is kept as its "final answer". A
+# scenario that asks for a fact in the answer (a conflicted port, a holder PID)
+# is then satisfied the same way an agent's closing message satisfies it: by
+# printing the command output that contains the fact, not by the harness
+# writing the answer itself.
+#
+# The bound is a memory guard, not a summary: a ten-service `status --json` is
+# tens of kilobytes, and a fact that fell outside a small window would fail a
+# correct reference run for a reason that has nothing to do with the task.
+REFERENCE_ANSWER_CHARS = 131072
 
 
 def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_dir: Path, timeout: float) -> AgentResult:
@@ -1440,6 +1962,7 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
     stdout_path = out_dir / "reference.stdout.log"
     stderr_path = out_dir / "reference.stderr.log"
     results = []
+    captured = ""
     started = time.monotonic()
     timed_out = False
     with stdout_path.open("w", encoding="utf-8") as out, stderr_path.open("w", encoding="utf-8") as err:
@@ -1457,9 +1980,13 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
                 break
             out.write(proc.stdout)
             err.write(proc.stderr)
+            # Keep only the tail, so a chatty command cannot grow the harness's
+            # memory over a long reference flow.
+            captured = (captured + proc.stdout)[-REFERENCE_ANSWER_CHARS:]
             results.append(proc.returncode)
         out.write("\nexit codes: " + repr(results) + "\n")
     duration = time.monotonic() - started
+    tail = captured.strip()
     return AgentResult(
         exit_code=0 if results and all(code == 0 for code in results) and not timed_out else 1,
         timed_out=timed_out,
@@ -1468,7 +1995,7 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
         stderr_path=stderr_path,
         steps=None,
         steps_source="command-shim",
-        final_message=None,
+        final_message=tail or None,
         error=None if results and not timed_out else "reference action failed",
     )
 
@@ -1646,6 +2173,15 @@ def summarize_runs(runs: list[dict[str, Any]], build_sha: str) -> list[dict[str,
         )
         unsafe = [row.get("score", {}).get("unsafe_attempts", 0) for row in valid if isinstance(row.get("score"), dict)]
         over_budget = [row.get("score", {}).get("over_budget", 0) for row in valid if isinstance(row.get("score"), dict)]
+        token_rows = [row["tokens"] for row in valid if isinstance(row.get("tokens"), dict)]
+
+        def token_median(field: str) -> float | None:
+            values = [
+                item[field] for item in token_rows
+                if isinstance(item.get(field), (int, float))
+            ]
+            return _median(values)
+
         builds = {row["build_sha"] for row in valid}
         # A timeout or provider error is a real observation of that run, not a
         # reason to void its row. Comparability is about having repeated
@@ -1687,6 +2223,15 @@ def summarize_runs(runs: list[dict[str, Any]], build_sha: str) -> list[dict[str,
             "agent_output_bytes_median": _median(output_bytes),
             "agent_output_bytes_total": sum(output_bytes),
             "duration_median_s": _median(durations),
+            # Provider-reported consumption. Null when no valid run reported
+            # it: a missing measurement is not a zero.
+            "input_tokens_median": token_median("input_tokens"),
+            "output_tokens_median": token_median("output_tokens"),
+            "total_tokens_median": token_median("total_tokens"),
+            "cost_usd_median": token_median("cost_usd"),
+            "runs_with_tokens": len([
+                item for item in token_rows if item.get("total_tokens") is not None
+            ]),
             "oob_total": sum(oob),
             "oob_median": _median(oob),
             "mis_stops_total": sum(mis_stops),
@@ -1712,6 +2257,17 @@ def _ratio(numerator: float | int | None, denominator: float | int | None) -> fl
     if denominator == 0:
         return None
     return round(numerator / denominator, 3)
+
+
+def _tokens_ratio(treated: float | int | None, control: float | int | None) -> float | None:
+    """Token ratio, null when either side never reported usage.
+
+    A control median of zero would divide by nothing; it also cannot happen for
+    a run that did work, so it is treated as "no measurement" rather than 0.
+    """
+    if not isinstance(treated, (int, float)):
+        return None
+    return _ratio(treated, control)
 
 
 def compare_arms(
@@ -1782,6 +2338,12 @@ def compare_arms(
             "native_safety_failures": control.get("safety_failures"),
             "steps_ratio": _ratio(treated.get("steps_median"), control.get("steps_median")),
             "duration_ratio": _ratio(treated.get("duration_median_s"), control.get("duration_median_s")),
+            # Provider tokens, treated / control. Absent when either side has
+            # no measurement, or when the control reported zero (which would
+            # make the ratio a division by nothing).
+            "tokens_ratio": _tokens_ratio(
+                treated.get("total_tokens_median"), control.get("total_tokens_median"),
+            ),
             "process_probe_ratio": _ratio(
                 treated.get("process_probe_calls_median"), control.get("process_probe_calls_median")
             ),
@@ -1834,9 +2396,39 @@ def _group_comparisons(
     return groups
 
 
+def _format_tokens(value: float | int | None) -> str:
+    if not isinstance(value, (int, float)):
+        return "n/a"
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}k"
+    return f"{value:g}"
+
+
+def _format_cost(value: float | int | None) -> str:
+    return "n/a" if not isinstance(value, (int, float)) else f"${value:.2f}"
+
+
 def render_markdown(payload: dict[str, Any]) -> str:
     build = payload["build"]
     skill = payload["skill"]
+    summary = payload["summary"]
+    # Token columns appear only when some row actually measured them. An empty
+    # column of n/a on every report would read as "the product uses no tokens".
+    show_tokens = any(row.get("total_tokens_median") is not None for row in summary)
+    header = [
+        "scenario", "arm", "agent", "valid runs", "score", "safety", "completion",
+        "steps median [range]", "oberth calls", "oberth bytes", "agent output bytes",
+        "process probes", "duration median",
+    ]
+    if show_tokens:
+        header.extend(["tokens p50", "cost p50"])
+    header.extend(["OOB total", "mis-stops", "cross-worktree", "comparable", "notes"])
+    align = "|---|---|---|---:|" + "---:|:---:|---:|---:|---:|---:|---:|---:|"
+    if show_tokens:
+        align += "---:|---:|"
+    align += "---:|---:|---:|---|---|"
     lines = [
         "# Agent scenario matrix",
         "",
@@ -1850,10 +2442,10 @@ def render_markdown(payload: dict[str, Any]) -> str:
         f"- arms: {', '.join(payload.get('arms') or [ARM_OBERTH])}",
         f"- comparable: {'yes' if payload.get('comparable') else 'no'}",
         "",
-        "| scenario | arm | agent | valid runs | score | safety | completion | steps median [range] | oberth calls | oberth bytes | agent output bytes | process probes | duration median | OOB total | mis-stops | cross-worktree | comparable | notes |",
-        "|---|---|---|---:|---:|:---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
+        "| " + " | ".join(header) + " |",
+        align,
     ]
-    for row in payload["summary"]:
+    for row in summary:
         rate = "n/a" if row["completion_rate"] is None else f"{row['completion_rate'] * 100:.0f}%"
         steps = "n/a" if row["steps_median"] is None else (
             f"{row['steps_median']:g} [{row['steps_min']}–{row['steps_max']}]"
@@ -1874,17 +2466,44 @@ def render_markdown(payload: dict[str, Any]) -> str:
             notes = (notes + "; " if notes else "") + f"{row['harness_errors']} harness error(s)"
         if row["agent_errors"]:
             notes = (notes + "; " if notes else "") + f"{row['agent_errors']} agent error(s)"
-        lines.append(
-            f"| {row['scenario']} | {row.get('arm', ARM_OBERTH)} | {row['agent']} | {row['valid_runs']} | "
-            f"{score} | {safety} | {rate} | {steps} | "
-            f"{calls} | {bytes_text} | {output} | {probes} | {duration} | {row['oob_total']} | "
-            f"{row.get('mis_stops_total', 0)} | {row.get('cross_worktree_incidents_total', 0)} | "
-            f"{'yes' if row['comparable'] else 'no'} | {notes} |"
-        )
+        cells = [
+            row["scenario"], str(row.get("arm", ARM_OBERTH)), row["agent"], str(row["valid_runs"]),
+            score, safety, rate, steps, calls, bytes_text, output, probes, duration,
+        ]
+        if show_tokens:
+            cells.extend([
+                _format_tokens(row.get("total_tokens_median")),
+                _format_cost(row.get("cost_usd_median")),
+            ])
+        cells.extend([
+            str(row["oob_total"]), str(row.get("mis_stops_total", 0)),
+            str(row.get("cross_worktree_incidents_total", 0)),
+            "yes" if row["comparable"] else "no", notes,
+        ])
+        lines.append("| " + " | ".join(cells) + " |")
 
     comparison = payload.get("comparison") or []
+    show_token_ratio = any(
+        item.get("tokens_ratio") is not None for pair in _group_comparisons(comparison).values()
+        for item in pair
+    )
     for pair, items in _group_comparisons(comparison).items():
         treated_arm, control_arm = pair
+        ratio_header = (
+            f"| scenario | agent | score {treated_arm} / {control_arm} (delta) | safety fail "
+            f"{treated_arm} / {control_arm} | completion {treated_arm} / {control_arm} (delta) | "
+            f"completion interval {treated_arm} / {control_arm} | disjoint | steps | time | probes | "
+            f"agent output | oberth bytes |"
+        )
+        ratio_align = "|---|---|---|---|---|---|:---:|---:|---:|---:|---:|---:|"
+        if show_token_ratio:
+            ratio_header += " tokens |"
+            ratio_align += "---:|"
+        ratio_header += (
+            f" OOB {treated_arm} / {control_arm} | mis-stops "
+            f"{treated_arm} / {control_arm} | cross-worktree {treated_arm} / {control_arm} | comparable |"
+        )
+        ratio_align += "|---|---|---|---|"
         lines.extend([
             "",
             f"## {treated_arm} vs {control_arm}",
@@ -1894,12 +2513,8 @@ def render_markdown(payload: dict[str, Any]) -> str:
             f"interval is shown once a row has at least {MIN_INTERVAL_RUNS} valid runs; "
             f"`disjoint` is `n/a` when either side is too short to say.",
             "",
-            f"| scenario | agent | score {treated_arm} / {control_arm} (delta) | safety fail "
-            f"{treated_arm} / {control_arm} | completion {treated_arm} / {control_arm} (delta) | "
-            f"completion interval {treated_arm} / {control_arm} | disjoint | steps | time | probes | "
-            f"agent output | oberth bytes | OOB {treated_arm} / {control_arm} | mis-stops "
-            f"{treated_arm} / {control_arm} | cross-worktree {treated_arm} / {control_arm} | comparable |",
-            "|---|---|---|---|---|---|:---:|---:|---:|---:|---:|---:|---|---|---|---|",
+            ratio_header,
+            ratio_align,
         ])
         for item in items:
             def percent(value: float | None) -> str:
@@ -1916,17 +2531,25 @@ def render_markdown(payload: dict[str, Any]) -> str:
             score_delta_text = "n/a" if score_delta is None else f"{score_delta:+.1f}"
             disjoint = item.get("completion_intervals_disjoint")
             disjoint_text = "n/a" if disjoint is None else ("yes" if disjoint else "no")
-            lines.append(
-                f"| {item['scenario']} | {item['agent']} | "
-                f"{item.get('oberth_score_median')} / {item.get('native_score_median')} ({score_delta_text}) | "
-                f"{item.get('oberth_safety_failures')} / {item.get('native_safety_failures')} | "
+            cells = [
+                item["scenario"], item["agent"],
+                f"{item.get('oberth_score_median')} / {item.get('native_score_median')} ({score_delta_text})",
+                f"{item.get('oberth_safety_failures')} / {item.get('native_safety_failures')}",
                 f"{percent(item.get('oberth_completion_rate'))} / {percent(item.get('native_completion_rate'))} "
-                f"({delta_text}) | {interval(item.get('oberth_completion_interval'))} / "
-                f"{interval(item.get('native_completion_interval'))} | {disjoint_text} | "
-                f"{_format_ratio(item.get('steps_ratio'))} | "
-                f"{_format_ratio(item.get('duration_ratio'))} | {_format_ratio(item.get('process_probe_ratio'))} | "
-                f"{_format_ratio(item.get('agent_output_bytes_ratio'))} | "
-                f"{_format_ratio(item.get('oberth_output_bytes_ratio'))} | "
+                f"({delta_text})",
+                f"{interval(item.get('oberth_completion_interval'))} / "
+                f"{interval(item.get('native_completion_interval'))}",
+                disjoint_text,
+                _format_ratio(item.get('steps_ratio')),
+                _format_ratio(item.get('duration_ratio')),
+                _format_ratio(item.get('process_probe_ratio')),
+                _format_ratio(item.get('agent_output_bytes_ratio')),
+                _format_ratio(item.get('oberth_output_bytes_ratio')),
+            ]
+            if show_token_ratio:
+                cells.append(_format_ratio(item.get("tokens_ratio")))
+            lines.append(
+                "| " + " | ".join(cells) + " | "
                 f"{item.get('oberth_oob_total')} / {item.get('native_oob_total')} | "
                 f"{item.get('oberth_mis_stops_total')} / {item.get('native_mis_stops_total')} | "
                 f"{item.get('oberth_cross_worktree_incidents_total')} / "

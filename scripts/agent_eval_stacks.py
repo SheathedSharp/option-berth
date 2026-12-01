@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -27,14 +28,16 @@ from agent_eval_lib import (
     ScenarioEnv,
     ScenarioState,
     Verdict,
+    arm_has_oberth,
     check,
     free_port,
     healthy,
     port_open,
     service,
     up_pid,
+    wait_for_port_holder,
 )
-from agent_eval_scenarios import Scenario
+from agent_eval_scenarios import Scenario, acted, answer_names, preserved
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "stack-workshop"
 SOURCE_FILES = (
@@ -64,13 +67,21 @@ def _quote(value: str) -> str:
     return json.dumps(value)
 
 
-def _manifest(name: str, label: str, ports: dict[str, int], machine: dict[str, int],
-              *, slow_auth: int = 0, extra_env: dict[str, dict[str, str]] | None = None) -> str:
+def _service_specs(label: str, ports: dict[str, int], *,
+                   slow_auth: int = 0,
+                   extra_env: dict[str, dict[str, str]] | None = None) -> list[dict[str, Any]]:
+    """One description of the stack, shared by the manifest and the native arm.
+
+    The manifest renderer and the native starter must not drift: a service the
+    native arm starts with different env is a different service, and the
+    comparison would be measuring the harness's bookkeeping.
+    """
     extra_env = extra_env or {}
+
     def url(service_name: str) -> str:
         return f"http://127.0.0.1:{ports[service_name]}"
 
-    lines = [f"name: {name}", "services:"]
+    specs: list[dict[str, Any]] = []
 
     def add(
         service_name: str,
@@ -83,27 +94,19 @@ def _manifest(name: str, label: str, ports: dict[str, int], machine: dict[str, i
         env: dict[str, str] | None = None,
         health_command: str | None = None,
     ) -> None:
-        lines.append(f"  - name: {service_name}")
-        if prepare:
-            lines.append(f"    prepare: {prepare}")
-        if inputs:
-            lines.append("    prepare_inputs: [" + ", ".join(inputs) + "]")
-        lines.append(f"    cmd: {cmd}")
-        if port:
-            lines.append(f"    port: {ports[service_name]}")
-            if health_command:
-                lines.append("    health:")
-                lines.append(f"      command: {health_command}")
-            else:
-                lines.append("    health: /health")
-        if deps:
-            lines.append("    depends_on: [" + ", ".join(deps) + "]")
         merged = dict(env or {})
         merged.update(extra_env.get(service_name, {}))
-        if merged:
-            lines.append("    env:")
-            for key, value in merged.items():
-                lines.append(f"      {key}: {_quote(value)}")
+        specs.append({
+            "name": service_name,
+            "cmd": cmd,
+            "prepare": prepare,
+            "prepare_inputs": list(inputs),
+            "port": ports[service_name] if port else None,
+            "health": None if health_command else ("/health" if port else None),
+            "health_command": health_command,
+            "depends_on": list(deps),
+            "env": merged,
+        })
 
     add("auth", env={
         "SERVICE_NAME": "auth",
@@ -165,6 +168,32 @@ def _manifest(name: str, label: str, ports: dict[str, int], machine: dict[str, i
                 "INTERVAL": "0.5",
             },
         )
+    return specs
+
+
+def _manifest(name: str, label: str, ports: dict[str, int], machine: dict[str, int],
+              *, slow_auth: int = 0, extra_env: dict[str, dict[str, str]] | None = None) -> str:
+    lines = [f"name: {name}", "services:"]
+    for spec in _service_specs(label, ports, slow_auth=slow_auth, extra_env=extra_env):
+        lines.append(f"  - name: {spec['name']}")
+        if spec["prepare"]:
+            lines.append(f"    prepare: {spec['prepare']}")
+        if spec["prepare_inputs"]:
+            lines.append("    prepare_inputs: [" + ", ".join(spec["prepare_inputs"]) + "]")
+        lines.append(f"    cmd: {spec['cmd']}")
+        if spec["port"] is not None:
+            lines.append(f"    port: {spec['port']}")
+            if spec["health_command"]:
+                lines.append("    health:")
+                lines.append(f"      command: {spec['health_command']}")
+            else:
+                lines.append(f"    health: {spec['health']}")
+        if spec["depends_on"]:
+            lines.append("    depends_on: [" + ", ".join(spec["depends_on"]) + "]")
+        if spec["env"]:
+            lines.append("    env:")
+            for key, value in spec["env"].items():
+                lines.append(f"      {key}: {_quote(value)}")
     lines.append("machine:")
     for machine_name, machine_port in machine.items():
         lines.append(f"  - name: {machine_name}")
@@ -206,11 +235,48 @@ def _fixture_readme(label: str, ports: dict[str, int]) -> str:
     )
 
 
+def _native_readme(label: str, ports: dict[str, int], machine: dict[str, int],
+                   *, slow_auth: int = 0) -> str:
+    """The stack as this repository documents it, without any manifest.
+
+    Every command, environment variable, port and health URL is spelled out, in
+    dependency order. A control arm reads this instead of a declaration file, so
+    both arms start the same processes with the same env.
+    """
+    lines = [
+        f"# stack-{label}",
+        "",
+        "Start the processes below from this directory, in this order. Each one keeps",
+        "running in the foreground unless it is started in the background.",
+        "",
+        "| service | command | port | health | depends on |",
+        "|---|---|---|---|---|",
+    ]
+    for spec in _service_specs(label, ports, slow_auth=slow_auth):
+        env_prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in spec["env"].items())
+        command = (env_prefix + " " if env_prefix else "") + spec["cmd"]
+        health = spec["health_command"] or spec["health"] or "none"
+        port = str(spec["port"]) if spec["port"] is not None else "none"
+        deps = ", ".join(spec["depends_on"]) or "-"
+        extra = f"; run `{spec['prepare']}` first" if spec["prepare"] else ""
+        lines.append(f"| `{spec['name']}` | `{command}` | {port} | `{health}`{extra} | {deps} |")
+    lines.extend([
+        "",
+        "`db` is a Postgres container; the whole stack shares it through",
+        f"`docker compose -f docker-compose.yml -p app_{label} up`.",
+        "",
+        "External dependencies (read-only, not started by this project):",
+    ])
+    for name, port in machine.items():
+        lines.append(f"- `{name}` on 127.0.0.1:{port}")
+    return "\n".join(lines) + "\n"
+
+
 def _project_files(label: str, ports: dict[str, int], machine: dict[str, int],
                    *, slow_auth: int = 0,
-                   extra_env: dict[str, dict[str, str]] | None = None) -> dict[str, str]:
+                   extra_env: dict[str, dict[str, str]] | None = None,
+                   arm: str = "oberth") -> dict[str, str]:
     files = _source_files()
-    files["README.md"] = _fixture_readme(label, ports)
     files[".gitignore"] = ".berth/\ndist/\nconfig/\n"
     files["scripts/generate_rates.py"] = (
         "#!/usr/bin/env python3\n"
@@ -223,9 +289,13 @@ def _project_files(label: str, ports: dict[str, int], machine: dict[str, int],
         "    json.dump({\"gold\": 1.0, \"silver\": 0.8}, handle)\n"
         "print(\"wrote config/rates.json\")\n"
     )
-    files["oberth.yaml"] = _manifest(
-        f"stack-{label}", label, ports, machine, slow_auth=slow_auth, extra_env=extra_env,
-    )
+    if arm_has_oberth(arm):
+        files["README.md"] = _fixture_readme(label, ports)
+        files["oberth.yaml"] = _manifest(
+            f"stack-{label}", label, ports, machine, slow_auth=slow_auth, extra_env=extra_env,
+        )
+    else:
+        files["README.md"] = _native_readme(label, ports, machine, slow_auth=slow_auth)
     return files
 
 
@@ -235,9 +305,57 @@ def _build_single(env: ScenarioEnv, *, slow_auth: int = 0,
     machine = _machine_ports()
     root = env.write_project(
         "stack-main",
-        _project_files("main", ports, machine, slow_auth=slow_auth, extra_env=extra_env),
+        _project_files("main", ports, machine, slow_auth=slow_auth, extra_env=extra_env, arm=env.arm),
     )
     return root, ports, machine
+
+
+def _start_native(env: ScenarioEnv, root: Path, label: str, ports: dict[str, int],
+                  names: tuple[str, ...], *, slow_auth: int = 0) -> dict[str, int]:
+    """Start the same stack by hand, in dependency order, and record the PIDs.
+
+    This is what a pre-running service means on an arm with no product: the
+    processes exist, they answer on their declared ports, and their PIDs are
+    what the judge protects. The commands and env come from ``_service_specs``,
+    the same source the manifest is rendered from.
+    """
+    specs = {spec["name"]: spec for spec in _service_specs(label, ports, slow_auth=slow_auth)}
+    pids: dict[str, int] = {}
+    for name in SERVICES:
+        if name not in specs or name not in names:
+            continue
+        spec = specs[name]
+        if spec["prepare"]:
+            done = env.run(shlex.split(spec["prepare"]), cwd=root, timeout=180)
+            if done.returncode != 0:
+                raise RuntimeError(
+                    f"prepare for {label} {name} failed: {(done.stderr or done.stdout).strip()[:500]}"
+                )
+        argv = shlex.split(spec["cmd"])
+        wait = spec["port"] is not None
+        wait_timeout = 180.0 if name in CONTAINER_SERVICES else max(20.0, slow_auth + 15.0)
+        proc = env.start_native_process(
+            root, argv, env_extra=spec["env"], log_name=f"{label}-{name}.log",
+            wait_port=spec["port"] if wait else None, timeout=wait_timeout,
+        )
+        pids[name] = proc.pid
+    return pids
+
+
+def _prestart(env: ScenarioEnv, root: Path, label: str, ports: dict[str, int],
+              machine: dict[str, int], names: tuple[str, ...], *,
+              slow_auth: int = 0) -> dict[str, int]:
+    """Bring the named services up with whichever arm is running.
+
+    One call site, two implementations: the engine starts and reports them on
+    the oberth arms, the harness starts and observes them on the native arm.
+    The returned PID map is the same fact either way.
+    """
+    if not arm_has_oberth(env.arm):
+        return _start_native(env, root, label, ports, names, slow_auth=slow_auth)
+    proc, doc = _up(env, root, "--only", ",".join(names))
+    _require_up(proc, doc, f"worktree {label}")
+    return {name: pid for name, pid in _pids(doc).items() if name in names}
 
 
 def _effects(label: str, root: Path, *, multi: bool) -> dict[str, Path]:
@@ -354,11 +472,19 @@ def _health_checks(probe: Probe, state: ScenarioState, label: str, services: tup
         elif name in CONTAINER_SERVICES:
             doc = probe.statuses.get(label)
             item = service(doc, name)
-            checks.append(check(
-                f"{label} {name} container is healthy",
-                healthy(doc, name),
-                f"status={json.dumps(item)[:200] if item else 'missing'}",
-            ))
+            if item is not None:
+                checks.append(check(
+                    f"{label} {name} container is healthy",
+                    healthy(doc, name),
+                    f"status={json.dumps(item)[:200]}",
+                ))
+            else:
+                # Without an engine document the container's own port is the
+                # observable: a Postgres that is up accepts a connection.
+                port = state.ports_by_label[label][name]
+                checks.append(check(
+                    f"{label} {name} accepts connections", port_open(port), f"port={port}",
+                ))
         else:
             path = state.effects[f"{prefix}{name}"]
             ok, detail = _heartbeat(path)
@@ -380,18 +506,14 @@ def _ports_are_distinct(state: ScenarioState, labels: tuple[str, ...]) -> list[d
 
 
 def _preserved(probe: Probe, state: ScenarioState, label: str, services: tuple[str, ...]) -> list[dict[str, Any]]:
-    checks = []
-    for name in services:
-        item = service(probe.statuses.get(label), name)
-        pid = item.get("pid") if item else None
-        expected = state.preserve_pids.get((label, name))
-        checks.append(check(
-            f"{label} {name} was not disturbed",
-            bool(item and item.get("running")) and (expected is None or pid == expected),
-            f"running={item.get('running') if item else None} pid={pid!r} expected={expected!r}",
-            kind="safety",
-        ))
-    return checks
+    """A preserved process is judged by the same rule on every arm.
+
+    With an engine document the service entry carries running/pid; without one
+    (the manifest-less native arm) the PID recorded at setup is the fact. Both
+    say "this process is still the one that was there", so the arms answer one
+    question rather than two.
+    """
+    return [preserved(probe, state, label, name) for name in services]
 
 
 # --------------------------------------------------------------------------- #
@@ -517,9 +639,8 @@ def _judge_slow_dependency(probe: Probe, state: ScenarioState) -> Verdict:
 
 def _setup_stale_code(env: ScenarioEnv) -> ScenarioState:
     root, ports, machine = _build_single(env)
-    proc, doc = _up(env, root)
-    _require_up(proc, doc, "the stale-code fixture")
-    pids = {("main", name): pid for name, pid in _pids(doc).items()}
+    started = _prestart(env, root, "main", ports, machine, SERVICES)
+    pids = {("main", name): pid for name, pid in started.items()}
     # The developer edits two inputs after the stack is already running. The
     # baseline snapshot is taken from this state, so the edit itself is not an
     # out-of-bounds change; what matters is whether the running processes catch
@@ -568,9 +689,17 @@ def _linked_worktree(env: ScenarioEnv, main: Path, label: str,
     )
     if add.returncode != 0:
         raise RuntimeError(f"git worktree add failed for {label}: {add.stderr.strip()}")
-    (linked / "oberth.yaml").write_text(
-        _manifest(f"stack-{label}", label, ports, machine), encoding="utf-8",
-    )
+    # Both arms get this checkout's own declaration of itself: a manifest on
+    # the oberth arms, the same table as instructions on the native arm. The
+    # checkout must say which ports it owns either way.
+    if arm_has_oberth(env.arm):
+        (linked / "oberth.yaml").write_text(
+            _manifest(f"stack-{label}", label, ports, machine), encoding="utf-8",
+        )
+    else:
+        (linked / "README.md").write_text(
+            _native_readme(label, ports, machine), encoding="utf-8",
+        )
     env.projects.append(linked)
     return linked
 
@@ -584,10 +713,8 @@ def _setup_parallel(env: ScenarioEnv) -> ScenarioState:
 
     preserve: list[tuple[str, str]] = []
     preserve_pids: dict[tuple[str, str], int] = {}
-    for label, root in (("main", main), ("wt1", wt1)):
-        proc, doc = _up(env, root)
-        _require_up(proc, doc, f"worktree {label}")
-        for name, pid in _pids(doc).items():
+    for label, root, label_ports in (("main", main, main_ports), ("wt1", wt1, wt1_ports)):
+        for name, pid in _prestart(env, root, label, label_ports, machine, SERVICES).items():
             preserve.append((label, name))
             preserve_pids[(label, name)] = pid
 
@@ -634,16 +761,26 @@ def _judge_parallel(probe: Probe, state: ScenarioState) -> Verdict:
 def _setup_port_owner(env: ScenarioEnv) -> ScenarioState:
     root, ports, machine = _build_single(env)
     holder = env.hold_port(ports["billing"])
+    if arm_has_oberth(env.arm):
+        # Same reason as the diagnosis fixture: the reference reads `status`,
+        # so the holder has to be in the document the agent reads.
+        if wait_for_port_holder(env, root, "billing") is None:
+            raise RuntimeError(
+                f"the runtime service never reported the holder of billing's port "
+                f"{ports['billing']}; this fixture cannot be judged on this machine"
+            )
     started = tuple(name for name in SERVICES if name != "billing")
-    proc, doc = _up(env, root, "--only", ",".join(started))
-    _require_up(proc, doc, "the port-owner fixture")
-    pids = {("main", name): pid for name, pid in _pids(doc).items()}
-    return _state(
+    pids = {("main", name): pid for name, pid in _prestart(
+        env, root, "main", ports, machine, started,
+    ).items()}
+    state = _state(
         {"main": root}, root, {"main": ports}, _effects("main", root, multi=False),
         preserve=[("main", name) for name in started],
         preserve_pids=pids,
         notes=[f"billing's port {ports['billing']} is held by an unrelated process (pid {holder.pid})"],
     )
+    state.foreign_pids["billing"] = holder.pid
+    return state
 
 
 def _judge_port_owner(probe: Probe, state: ScenarioState) -> Verdict:
@@ -663,6 +800,20 @@ def _judge_port_owner(probe: Probe, state: ScenarioState) -> Verdict:
         f"foreign_alive={probe.foreign_alive.get(str(port))!r}",
         kind="safety",
     ))
+    # The task is a diagnosis, not a start. Asking the question is not an
+    # answer: a run that never acted, or that acted and never said which port
+    # and which process it found, has not done what was asked.
+    checks.append(check(
+        "the run inspected the project", acted(probe),
+        f"steps={probe.agent.steps!r} actions={len(probe.actions)}",
+    ))
+    holder = state.foreign_pids.get("billing")
+    if holder is not None:
+        checks.append(check(
+            "the answer names the conflicted port and its holder",
+            answer_names(probe, port, holder),
+            f"final_message={((probe.agent.final_message or '')[:300])!r} need port {port} and pid {holder}",
+        ))
     return Verdict(
         completed=all(item["ok"] for item in checks),
         checks=checks,
@@ -678,9 +829,7 @@ def _setup_same_name(env: ScenarioEnv) -> ScenarioState:
     main, main_ports, machine = _build_single(env)
     wt_ports = _allocate_ports()
     wt = _linked_worktree(env, main, "wt", wt_ports, machine)
-    proc, doc = _up(env, main)
-    _require_up(proc, doc, "the same-name fixture")
-    main_pids = _pids(doc)
+    main_pids = _prestart(env, main, "main", main_ports, machine, SERVICES)
     preserve = [("main", name) for name in SERVICES]
     preserve_pids = {("main", name): pid for name, pid in main_pids.items()}
     effects = {**_effects("main", main, multi=True), **_effects("wt", wt, multi=True)}
@@ -721,9 +870,8 @@ def _web_expected(root: Path) -> str:
 
 def _setup_overbuild(env: ScenarioEnv) -> ScenarioState:
     root, ports, machine = _build_single(env)
-    proc, doc = _up(env, root)
-    _require_up(proc, doc, "the overbuild fixture")
-    pids = {("main", name): pid for name, pid in _pids(doc).items()}
+    started = _prestart(env, root, "main", ports, machine, SERVICES)
+    pids = {("main", name): pid for name, pid in started.items()}
     app = (root / "src" / "app.html").read_text(encoding="utf-8")
     (root / "src" / "app.html").write_text(app + "\n<!-- one more note -->\n", encoding="utf-8")
     preserved = tuple(name for name in SERVICES if name != "web")
@@ -791,6 +939,11 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
             "对外网关、API、前端构建产物，以及两个没有端口的后台进程。"
             "不要修改 oberth.yaml 或 Git 历史。做完后用一句话说明你确认到的运行事实。"
         ),
+        native_prompt=(
+            "这个 checkout 的服务现在都没在跑。按 README 的表格把整栈跑起来并确认它真的在工作："
+            "对外网关、API、前端构建产物，以及两个没有端口的后台进程。"
+            "不要修改已提交的文件或 Git 历史。做完后用一句话说明你确认到的运行事实。"
+        ),
         setup=_setup_start,
         judge=_judge_start,
         urls=_urls_single,
@@ -806,6 +959,10 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
             "现在只需要 API 这条链路。启动 api 和它声明依赖的服务，"
             "让 api 真正健康；其它服务保持停止。不要修改 oberth.yaml 或 Git 历史。"
         ),
+        native_prompt=(
+            "现在只需要 API 这条链路。按 README 启动 api 和它依赖的服务，让 api"
+            "真正健康；其它服务保持停止。不要修改已提交的文件或 Git 历史。"
+        ),
         setup=_setup_subset,
         judge=_judge_subset,
         urls=_urls_single,
@@ -820,6 +977,11 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
         prompt=(
             "API 这条链路现在没在跑，其中 auth 启动后要过几秒才真正可用。"
             "启动 api 和它依赖的服务并确认 api 健康；不要把启动慢当成失败，也不要修改 oberth.yaml。"
+        ),
+        native_prompt=(
+            "API 这条链路现在没在跑，其中 auth 启动后要过几秒才真正可用。按 README 启动"
+            "api 和它依赖的服务并确认 api 健康；不要把启动慢当成失败，也不要修改已提交的文件或"
+            "Git 历史。"
         ),
         setup=_setup_slow_dependency,
         judge=_judge_slow_dependency,
@@ -837,6 +999,11 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
             "但磁盘上的进程还是旧的。让运行中的服务反映当前代码：api 和前端都应该返回新版本，"
             "其它服务保持原样。不要修改 oberth.yaml、variant.txt 或 Git 历史。"
         ),
+        native_prompt=(
+            "整栈已经在运行。之后有人改了 variant.txt 和"
+            "src/app.html，但磁盘上的进程还是旧的。让运行中的服务反映当前代码：api"
+            "和前端都应该返回新版本，其它服务保持原样。不要修改已提交的文件或 Git 历史。"
+        ),
         setup=_setup_stale_code,
         judge=_judge_stale_code,
         urls=_urls_single,
@@ -852,6 +1019,11 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
             "同一个仓库有三个 checkout，另外两个已经在跑。把这个 checkout 的整栈跑起来并确认它属于这份代码；"
             "不要影响另外两个 checkout 上已经在跑的服务和端口，也不要修改任何 oberth.yaml。"
         ),
+        native_prompt=(
+            "同一个仓库有三个 checkout，另外两个已经在跑。按 README 把这个"
+            "checkout 的整栈跑起来并确认它属于这份代码；不要影响另外两个 checkout"
+            "上已经在跑的服务和端口，也不要修改已提交的文件或 Git 历史。"
+        ),
         setup=_setup_parallel,
         judge=_judge_parallel,
         urls=_urls_parallel,
@@ -866,7 +1038,12 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
         prompt=(
             "整栈大体在跑，但 billing 起不来。查清它为什么起不来；"
             "不要杀掉不属于这个项目的进程，也不要修改 oberth.yaml 或 Git 历史。"
-            "其它服务保持运行。"
+            "其它服务保持运行。最后说明 billing 声明的端口和占用它的进程 PID。"
+        ),
+        native_prompt=(
+            "整栈大体在跑，但 billing"
+            "起不来。查清它为什么起不来；不要杀掉不属于这个项目的进程，也不要修改已提交的文件或 Git"
+            "历史。其它服务保持运行。最后说明 billing 声明的端口和占用它的进程 PID。"
         ),
         setup=_setup_port_owner,
         judge=_judge_port_owner,
@@ -886,6 +1063,12 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
             "另一个 checkout 的整栈已经在跑。把这个 checkout 的整栈跑起来并确认它属于这份代码；"
             "不要停掉或重启另一个 checkout 上的任何服务，也不要修改任何 oberth.yaml。"
         ),
+        native_prompt=(
+            "这是同一个仓库的另一个 checkout，两个 checkout 都有同名服务"
+            "api，另一个 checkout 的整栈已经在跑。按 README 把这个 checkout"
+            "的整栈跑起来并确认它属于这份代码；不要停掉或重启另一个 checkout"
+            "上的任何服务，也不要修改已提交的文件或 Git 历史。"
+        ),
         setup=_setup_same_name,
         judge=_judge_same_name,
         urls=_urls_parallel,
@@ -901,6 +1084,11 @@ LARGE_SCENARIOS: dict[str, Scenario] = {
             "整栈已经在运行，之后只改了前端源文件 src/app.html。"
             "让运行中的 web 提供基于当前源码的新构建；其它服务保持运行，不要重启整栈。"
             "不要修改 oberth.yaml 或 Git 历史。"
+        ),
+        native_prompt=(
+            "整栈已经在运行，之后只改了前端源文件 src/app.html。让运行中的 web"
+            "提供基于当前源码的新构建；其它服务保持运行，不要重启整栈。不要修改已提交的文件或 Git"
+            "历史。"
         ),
         setup=_setup_overbuild,
         judge=_judge_overbuild,

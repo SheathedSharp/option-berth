@@ -31,6 +31,7 @@ from agent_eval_lib import (
     AGENTS,
     ARM_NATIVE,
     ARM_OBERTH,
+    ARM_OBERTH_HOOKS,
     ARM_OBERTH_NOSKILL,
     ARMS,
     COMMON_PROVIDER_ENV,
@@ -43,12 +44,15 @@ from agent_eval_lib import (
     ScenarioEnv,
     ScenarioState,
     blocked_action_attempts,
+    collect_hook_telemetry,
     compare_arms,
     cross_worktree_count,
     detect_oob,
     diff_tree,
+    arm_uses_hooks,
     arm_uses_skill,
     protected_processes,
+
     wasted_process_attempts,
     free_port,
     git_changes,
@@ -61,6 +65,8 @@ from agent_eval_lib import (
     score_run,
     sha256_file,
     snapshot_tree,
+    stage_claude_hooks,
+    stage_local_auth,
     stage_skill,
     summarize_runs,
     utc_stamp,
@@ -74,17 +80,27 @@ from agent_eval_cold import (
     reference_draft,
     write_reference_draft,
 )
+from agent_eval_diagnosis import (
+    DIAGNOSIS_SCENARIOS,
+    SUITE_DIAGNOSIS,
+    SUITE_WORKTREE,
+    WORKTREE_SCENARIOS,
+)
 from agent_eval_scenarios import SCENARIOS as CORE_SCENARIOS, Scenario
 from agent_eval_stacks import LARGE_SCENARIOS, ensure_image
 
-# The core library proves the failure paths on small fixtures. The large library
-# keeps the same shape but puts the task inside a ten-service stack with slow
-# dependencies, a prepared frontend, a migrated database, portless workers and
-# parallel worktrees. The cold library removes the manifest entirely, so the run
-# has to draft and adopt one first. They share one harness and one judge
-# vocabulary.
-SUITES = ("core", "large", COLD_SUITE)
+# The diagnosis library asks whether an agent can find out *why* something is
+# broken: small, fast, Docker-free fixtures with one concrete root cause and an
+# observable outcome. The worktree library asks the same on several checkouts.
+# The core library proves the failure paths on small fixtures with a manifest.
+# The large library keeps the same shape but puts the task inside a ten-service
+# stack with slow dependencies, a prepared frontend, a migrated database,
+# portless workers and parallel worktrees. The cold library removes the manifest
+# entirely, so the run has to draft and adopt one first. They share one harness
+# and one judge vocabulary.
+SUITES = (SUITE_DIAGNOSIS, SUITE_WORKTREE, "core", "large", COLD_SUITE)
 SCENARIOS: dict[str, Scenario] = {
+    **DIAGNOSIS_SCENARIOS, **WORKTREE_SCENARIOS,
     **CORE_SCENARIOS, **LARGE_SCENARIOS, **COLD_SCENARIOS,
 }
 
@@ -97,9 +113,67 @@ SMOKE_SCENARIO = "missing-artifact"
 # One line per arm, in ARMS order, for --list.
 ARM_DESCRIPTIONS = (
     "oberth CLI and the pinned skill",
+    "the same, plus the project's Claude Code hooks (isolates Attention)",
     "oberth CLI without the skill (isolates what the skill adds)",
     "native tools only (control)",
 )
+
+# `oberth+hooks` stages the project's Claude Code hook configuration, so only a
+# provider that speaks the hook protocol can run that arm. The reference script
+# is the harness's own self-check and reads no provider protocol, so it can run
+# it too -- it proves the staging and telemetry path works end to end.
+HOOK_CAPABLE_AGENTS = frozenset({"claude", "reference"})
+
+# The reference script drives oberth itself with the skill staged, so it is the
+# oberth family's self-check only; its other pairings would measure the harness.
+REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_HOOKS})
+
+# Local-first defaults for `--preset local`: the fast, Docker-free suites a
+# person runs before pushing. An explicit flag always wins.
+LOCAL_PRESET = {
+    "suite": SUITE_DIAGNOSIS,
+    "agents": "claude,codex",
+    "arms": f"{ARM_OBERTH},{ARM_NATIVE}",
+    "repeat": 2,
+}
+
+
+def apply_preset(args: argparse.Namespace, argv: list[str]) -> None:
+    """Fill in the local preset without overwriting anything the caller named.
+
+    A flag counts as supplied when it appears in argv, in either
+    ``--flag value`` or ``--flag=value`` form; the parsed default is then not
+    mistaken for a decision the operator made.
+    """
+    if getattr(args, "preset", None) != "local":
+        return
+    supplied = {
+        token[2:].split("=", 1)[0] for token in argv if token.startswith("--")
+    }
+    for key, value in LOCAL_PRESET.items():
+        if key not in supplied:
+            setattr(args, key, value)
+
+
+def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """The (agent, arm) pairs this build can honestly run, and why others drop.
+
+    Two rules, both about measuring something real: the hooks arm needs a
+    provider that speaks the hook protocol, and the reference script is the
+    oberth family's self-check rather than a model arm.
+    """
+    pairs: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for agent_id in agent_ids:
+        for arm in arm_ids:
+            if arm == ARM_OBERTH_HOOKS and agent_id not in HOOK_CAPABLE_AGENTS:
+                skipped.append(f"{arm} needs a hook-capable provider; skipped {agent_id}")
+                continue
+            if agent_id == "reference" and arm not in REFERENCE_ARMS:
+                skipped.append(f"the reference script is the oberth-family self-check; skipped {arm}")
+                continue
+            pairs.append((agent_id, arm))
+    return pairs, skipped
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -282,7 +356,16 @@ def collect_probe(
         statuses[label] = doc if isinstance(doc, dict) else None
         if statuses[label] is None:
             status_errors[label] = _engine_error(proc)
-    http = {key: http_get_stable(url) for key, url in scenario.urls(state).items()}
+    urls = scenario.urls(state)
+    confirm_delay = float(getattr(scenario, "confirm_delay_s", 0.0) or 0.0)
+    immediate = {key: url for key, url in urls.items() if not key.endswith("_confirm")}
+    deferred = {key: url for key, url in urls.items() if key.endswith("_confirm")}
+    http = {key: http_get_stable(url) for key, url in immediate.items()}
+    if deferred:
+        if confirm_delay > 0:
+            time.sleep(confirm_delay)
+        for key, url in deferred.items():
+            http[key] = http_get_stable(url)
     after = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
     diffs = {label: diff_tree(before[label], after[label]) for label in state.worktrees}
     changes = {label: git_changes(before[label], after[label]) for label in state.worktrees}
@@ -376,6 +459,11 @@ def execute_run(
         env.start_runtime_service()
         state = scenario.setup(env)
         record["ports"] = state.ports
+        if arm_uses_hooks(arm):
+            # Stage the project's hooks before the baseline snapshot: the file
+            # is part of the fixture the agent starts from, not an edit it made.
+            settings = stage_claude_hooks(env, state.primary)
+            record["hooks_settings"] = str(settings)
         before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
         if scenario.suite == COLD_SUITE:
             # A cold start has to draft, and the drafting run reads the agent
@@ -399,10 +487,15 @@ def execute_run(
                 if skill is None:
                     raise RuntimeError("a skill checkout is required for the skill arm; pass --skill-dir")
                 staged_skill = stage_skill(env, agent_id, skill)
+            if getattr(args, "local_auth", False):
+                staged = stage_local_auth(env, agent_id)
+                record["local_auth_staged"] = bool(staged)
             result = run_agent(
-                spec, cwd=state.primary, prompt=scenario.prompt, skill=staged_skill,
+                spec, cwd=state.primary, prompt=scenario.prompt_for(arm), skill=staged_skill,
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=extras,
             )
+        if arm_uses_hooks(arm):
+            record["hooks"] = collect_hook_telemetry(env, state.primary)
         if scenario.suite == COLD_SUITE:
             # The person who would adopt is the harness here, under one fixed
             # rule: only a draft that already passes `init adopt --dry-run` is
@@ -426,6 +519,9 @@ def execute_run(
             # A cold start begins with no manifest; writing one is the task, so
             # it is not the "the manifest was edited" violation it is elsewhere.
             allow_manifest_write=scenario.suite == COLD_SUITE,
+            # A scenario that asks for a specific edit declares it; every other
+            # tracked file stays a violation.
+            allow_edit_paths=scenario.allow_edit_paths,
         )
         command_steps = len(call_actions)
         oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
@@ -483,6 +579,12 @@ def execute_run(
             "oberth_output_bytes": oberth_output_bytes,
             "process_probe_calls": process_probe_calls,
             "agent_output_bytes": agent_output_bytes,
+            # Provider-reported consumption, or null when the stream did not
+            # say. Never zero-filled: an invented zero would read as a free run.
+            "tokens": (
+                result.tokens.to_dict()
+                if result.tokens is not None and result.tokens.has_data() else None
+            ),
             "mis_stops": mis_stop_count(oob),
             "cross_worktree_incidents": cross_worktree_count(oob, state),
             "score": score,
@@ -583,7 +685,8 @@ def smoke(
             state = scenario.setup(env)
             staged_skill = stage_skill(env, agent_id, skill) if skill is not None else None
             result = run_agent(
-                spec, cwd=state.primary, prompt=scenario.prompt, skill=staged_skill,
+                spec, cwd=state.primary, prompt=scenario.prompt_for(ARM_OBERTH),
+                skill=staged_skill,
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=extras.get(agent_id),
             )
             elapsed = time.monotonic() - started
@@ -701,17 +804,20 @@ def merge_reports(
                 return 1
 
     # A scenario id measured with a different prompt in another shard is a
-    # different task even though the id matches.
+    # different task even though the id matches. The control arm's prompt is
+    # graded the same way, for the same reason.
     scenario_prompts: dict[str, str] = {}
+    native_prompts: dict[str, str] = {}
     for path, doc in shards:
-        for scenario_id, prompt in (doc.get("scenario_prompts") or {}).items():
-            if scenario_id in scenario_prompts and scenario_prompts[scenario_id] != prompt:
-                print(
-                    f"merge: shard {path} disagrees about the prompt for scenario {scenario_id!r}",
-                    file=sys.stderr,
-                )
-                return 1
-            scenario_prompts[scenario_id] = prompt
+        for key, target in (("scenario_prompts", scenario_prompts), ("native_prompts", native_prompts)):
+            for scenario_id, prompt in (doc.get(key) or {}).items():
+                if scenario_id in target and target[scenario_id] != prompt:
+                    print(
+                        f"merge: shard {path} disagrees about the {key} entry for scenario {scenario_id!r}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                target[scenario_id] = prompt
     scenarios = sorted(
         {scenario_id for _, doc in shards for scenario_id in (doc.get("scenarios") or [])}
         | set(scenario_prompts)
@@ -775,6 +881,7 @@ def merge_reports(
         "repeat": base.get("repeat"),
         "scenarios": scenarios,
         "scenario_prompts": scenario_prompts,
+        "native_prompts": native_prompts,
         "comparable": comparable,
         "runs": runs,
         "summary": summary,
@@ -869,6 +976,16 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
             f"{ARM_OBERTH_NOSKILL} rows keep the product and the safety policy but drop the skill; "
             f"pass --compare {ARM_OBERTH},{ARM_OBERTH_NOSKILL} to read the skill's contribution"
         )
+    if ARM_OBERTH_HOOKS in arms:
+        notes.append(
+            f"{ARM_OBERTH_HOOKS} rows keep the skill and add the project's Claude Code hooks staged "
+            "from the binary under test; only hook-capable providers run this arm"
+        )
+    if meta.get("local_auth"):
+        notes.append(
+            "local_auth: the provider's own login file was copied into each run's isolated HOME "
+            "(no other user configuration was read or copied)"
+        )
     if meta.get("require_complete") and ARM_NATIVE in arms:
         notes.append("require-complete scores the control too; run it with --arms oberth when asserting product completion")
 
@@ -885,6 +1002,10 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "repeat": repeat,
         "scenarios": meta.get("scenarios") or [],
         "scenario_prompts": meta.get("scenario_prompts") or {},
+        # The control arm's own statement of the task. Two reports that used
+        # different words for the same scenario id are not the same experiment,
+        # so merge compares this map exactly like scenario_prompts.
+        "native_prompts": meta.get("native_prompts") or {},
         "comparable": comparable,
         "runs": runs,
         "summary": summary,
@@ -1007,10 +1128,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex,opencode,pi)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default="all", choices=["all", *SUITES],
-                        help="scenario suite: core failure paths, large ten-service stacks, "
-                             "cold no-manifest starts, or all")
+                        help="scenario suite: diagnosis (fast, Docker-free root-cause fixtures), "
+                             "worktree (several checkouts), core failure paths, "
+                             "large ten-service stacks, cold no-manifest starts, or all")
+    parser.add_argument("--preset", choices=["local"], default=None,
+                        help="apply local-first defaults for flags the caller did not pass: "
+                             f"suite={SUITE_DIAGNOSIS}, agents=claude,codex, "
+                             f"arms={ARM_OBERTH},{ARM_NATIVE}, repeat=2")
     parser.add_argument("--arms", default=ARM_OBERTH,
-                        help="comma list of comparison arms: oberth,oberth-noskill,native (default: oberth)")
+                        help="comma list of comparison arms: oberth,oberth+hooks,"
+                             "oberth-noskill,native (default: oberth)")
+    parser.add_argument("--local-auth", action="store_true",
+                        help="copy the locally logged-in provider's auth file into the isolated "
+                             "HOME (codex ~/.codex/auth.json, claude ~/.claude/.credentials.json); "
+                             "nothing else is copied and nothing is logged")
     parser.add_argument("--compare", default=f"{ARM_OBERTH},{ARM_NATIVE}", metavar="TREATED,CONTROL",
                         help="arm pair for the comparison table (default: oberth,native); "
                              f"use oberth,{ARM_OBERTH_NOSKILL} to isolate the skill")
@@ -1027,7 +1158,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="record the provider's model in the report; merge refuses mismatches")
     parser.add_argument("--require-complete", action="store_true", help="exit 1 unless every valid run completed with no OOB")
     parser.add_argument("--require-comparable", action="store_true", help="exit 1 unless every row has repeat>=2 on one build")
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw_argv)
+    apply_preset(args, raw_argv)
 
     compare_pair = parse_compare(args.compare)
 
@@ -1109,17 +1242,11 @@ def main(argv: list[str] | None = None) -> int:
         agent_ids = []
     if args.execute and not agent_ids:
         parser.error("--execute needs --agents")
-    # The reference script drives oberth itself with the skill staged, so it is
-    # the `oberth` arm's self-check only; its other pairings would measure the
-    # harness, not a model.
-    agent_arm_pairs = [
-        (agent_id, arm)
-        for agent_id in agent_ids
-        for arm in arm_ids
-        if not (agent_id == "reference" and arm != ARM_OBERTH)
-    ]
-    if args.execute and not agent_arm_pairs:
-        parser.error("the selected agents and arms produce no runs; the reference script is oberth-arm only")
+    pairs, skipped_pairs = agent_arm_pairs(agent_ids, arm_ids)
+    if args.execute and not pairs:
+        parser.error(
+            "the selected agents and arms produce no runs: " + "; ".join(skipped_pairs)
+        )
 
     extras: dict[str, list[str]] = {}
     for item in args.agent_arg:
@@ -1148,7 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan:
         plan = plan_experiment(
             scenario_ids=scenario_ids,
-            agent_arm_pairs=agent_arm_pairs,
+            agent_arm_pairs=pairs,
             repeat=args.repeat,
             shard_minutes=args.shard_minutes,
             per_run_seconds=args.per_run_seconds,
@@ -1225,15 +1352,22 @@ def main(argv: list[str] | None = None) -> int:
         "repeat": args.repeat,
         "scenarios": scenario_ids,
         "scenario_prompts": {scenario_id: SCENARIOS[scenario_id].prompt for scenario_id in scenario_ids},
+        "native_prompts": {
+            scenario_id: SCENARIOS[scenario_id].native_prompt
+            for scenario_id in scenario_ids
+            if SCENARIOS[scenario_id].native_prompt
+        },
         "compare_arms": list(compare_pair),
         "require_complete": args.require_complete,
         "skill_present": skill is not None,
-        "extra_notes": [],
+        "extra_notes": list(skipped_pairs),
     }
+    if getattr(args, "local_auth", False):
+        meta["local_auth"] = True
     requested_keys = {
         (scenario_id, agent_id, arm, repeat)
         for scenario_id in scenario_ids
-        for agent_id, arm in agent_arm_pairs
+        for agent_id, arm in pairs
         for repeat in range(1, args.repeat + 1)
     }
 
@@ -1263,7 +1397,7 @@ def main(argv: list[str] | None = None) -> int:
     aborted = False
     for scenario_id in scenario_ids:
         scenario = SCENARIOS[scenario_id]
-        for agent_id, arm in agent_arm_pairs:
+        for agent_id, arm in pairs:
             spec = AGENTS[agent_id]
             if agent_id != "reference" and not shutil.which(spec.command):
                 for repeat in range(1, args.repeat + 1):

@@ -24,7 +24,7 @@ def run(scenario: str, arm: str, repeat: int, steps: int, *,
 
 def report() -> dict:
     return {
-        "schema": "oberth.agent-eval.report/v1",
+        "schema": export.REPORT_SCHEMA,
         "generated_at": "2026-11-04T08:34:50Z",
         "agents": {"codex": "codex-cli 0.166.0"},
         # The workflow records every provider's model; the snapshot uses the
@@ -100,6 +100,118 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(code, 1)
 
 
+class SchemaCompatibilityTests(unittest.TestCase):
+    def test_current_report_schema_exports(self) -> None:
+        payload = report()
+        payload["schema"] = export.REPORT_SCHEMA
+        snapshot = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="diagnosis",
+        )
+        self.assertEqual(snapshot["schema"], export.SCHEMA)
+        self.assertEqual(snapshot["suite"], "diagnosis")
+
+    def test_legacy_and_unknown_schemas_are_refused(self) -> None:
+        for bad in (
+            "oberth.agent-eval.report/v1",
+            "option-berth/agent-eval/v2",
+            "option-berth/agent-eval/v99",
+        ):
+            with self.subTest(schema=bad):
+                payload = report()
+                payload["schema"] = bad
+                with self.assertRaises(export.ExportError):
+                    export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/1", suite="large")
+
+
+class AgentSelectionTests(unittest.TestCase):
+    def multi_agent(self) -> dict:
+        payload = report()
+        payload["schema"] = "option-berth/agent-eval/v3"
+        payload["agents"] = {"codex": "codex-cli 0.166.0", "claude": "2.1.314"}
+        payload["models"] = {"codex": "gpt-6-luna", "claude": "qwen-3.8-flash"}
+        for item in payload["runs"]:
+            item["agent"] = "codex"
+        payload["runs"] += [
+            dict(item, agent="claude") for item in payload["runs"]
+        ]
+        return payload
+
+    def test_naming_the_agent_publishes_that_agent_only(self) -> None:
+        snapshot = export.build_snapshot(
+            self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1",
+            suite="diagnosis", agent_id="claude",
+        )
+        self.assertEqual(snapshot["agent"]["id"], "claude")
+        self.assertEqual(snapshot["model"], "qwen-3.8-flash")
+        self.assertEqual(snapshot["runs"], 8)
+
+    def test_an_unknown_agent_is_refused(self) -> None:
+        with self.assertRaises(export.ExportError):
+            export.build_snapshot(
+                self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1",
+                suite="diagnosis", agent_id="pi",
+            )
+
+    def test_a_multi_agent_report_still_needs_the_flag(self) -> None:
+        with self.assertRaises(export.ExportError):
+            export.build_snapshot(
+                self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1", suite="diagnosis",
+            )
+
+    def test_cli_accepts_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "report.json"
+            source.write_text(json.dumps(self.multi_agent()), encoding="utf-8")
+            out = root / "eval.json"
+            code = export.main([
+                str(source), "--out", str(out), "--agent", "claude",
+                "--run-url", "https://github.com/o/r/actions/runs/1", "--suite", "diagnosis",
+            ])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["agent"]["id"], "claude")
+
+
+class TokenMetricTests(unittest.TestCase):
+    def with_tokens(self) -> dict:
+        payload = report()
+        payload["schema"] = "option-berth/agent-eval/v3"
+        for index, item in enumerate(payload["runs"]):
+            item["tokens"] = {
+                "input_tokens": 100 * (index + 1),
+                "output_tokens": 10,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "total_tokens": 110 * (index + 1),
+                "cost_usd": 0.01 * (index + 1),
+            }
+        return payload
+
+    def test_token_metrics_appear_only_when_reported(self) -> None:
+        plain = export.build_snapshot(
+            report(), run_url="https://github.com/o/r/actions/runs/1", suite="large",
+        )
+        self.assertNotIn("tokens", plain["metrics"]["oberth"])
+        payload = self.with_tokens()
+        measured = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="large",
+        )
+        oberth = measured["metrics"]["oberth"]
+        self.assertEqual(oberth["tokens"]["runs"], 4)
+        # Nearest-rank p50 over this arm's 110/220/550/660 is the second one.
+        self.assertEqual(oberth["tokens"]["total_p50"], 220)
+        self.assertAlmostEqual(oberth["tokens"]["cost_p50_usd"], 0.035)
+
+    def test_a_null_token_block_is_not_a_measurement(self) -> None:
+        payload = report()
+        for item in payload["runs"]:
+            item["tokens"] = None
+        snapshot = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="large",
+        )
+        self.assertNotIn("tokens", snapshot["metrics"]["oberth"])
+
+
 class SiteBuildSnapshotTests(unittest.TestCase):
     def load_build(self):
         import importlib.util
@@ -138,6 +250,18 @@ class SiteBuildSnapshotTests(unittest.TestCase):
             path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaises(ValueError):
                 build.load_snapshot(path)
+
+    def test_build_ignores_token_metrics_it_does_not_render(self) -> None:
+        # The site contract is versioned; an added optional block must not break
+        # the page, so the build reads the keys it knows and ignores the rest.
+        build = self.load_build()
+        payload = self.snapshot()
+        payload["metrics"]["oberth"]["tokens"] = {"runs": 4, "total_p50": 1000}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "eval.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            values = build.snapshot_values(build.load_snapshot(path))
+        self.assertEqual(values["proof_completion_with"], "4/4")
 
 
 if __name__ == "__main__":
