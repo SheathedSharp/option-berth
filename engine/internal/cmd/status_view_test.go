@@ -168,7 +168,9 @@ func TestBriefStatusKeepsOnlyRuntimeFacts(t *testing.T) {
 	text := string(raw)
 
 	for _, absent := range []string{
-		`"cmd"`, `"cwd"`, `"manifest_hash"`, `"last_exit"`, `"pid"`, `"log_path"`,
+		// The service row's own process facts stay in the full document. A
+		// port holder is a different fact and carries its own pid.
+		`"cmd"`, `"cwd"`, `"manifest_hash"`, `"last_exit"`, `"pid":4242`, `"log_path"`,
 		`"git"`, `"changed"`, `"drafts"`, `"attn_path"`,
 	} {
 		if strings.Contains(text, absent) {
@@ -669,6 +671,92 @@ func TestBriefStatusDoesNotRepeatARunAServiceRowNames(t *testing.T) {
 		if run.RunID == "api-run" {
 			t.Fatalf("ad_hoc_runs = %+v, want no row for a run its service row already names", brief.Worktree.AdHocRuns)
 		}
+	}
+}
+
+// A declared service that is not running, whose port is held by a process the
+// scan could not attribute to any worktree, must name that process in the human
+// row and in the brief document. `ended` plus no holder is what made a reader
+// start a duplicate (issue #436).
+func TestStatusNamesTheProcessOnAStoppedServicesPort(t *testing.T) {
+	noColor(t)
+	port := 8088
+	doc := statusDocument{
+		Worktree: state.Group{Name: "shop", Services: []state.Service{{
+			Name: "billing", Port: &port,
+			LastExit: &state.ServiceExit{
+				Reason: state.ExitEndedUnobserved, Code: state.ExitCodeUnknown, RunID: "billing-1",
+			},
+		}}},
+		// The listener is in the scan but not in this worktree's ports: the
+		// scan could not place it, which is exactly why the row said "ended".
+		Ports:    []state.Port{},
+		allPorts: []state.Port{{Port: port, PID: 5101, Command: "java -jar billing.jar"}},
+	}
+	doc.Worktree.Services = applyServicePortHolders(doc.Worktree.Services, "shop", doc.allPorts)
+
+	out := captureStdout(t, func() { printStatusServices(doc) })
+	want := "port 8088 held by java -jar billing.jar (pid 5101) · ownership unknown"
+	if !strings.Contains(out, want) {
+		t.Fatalf("service row = %q, want %q", out, want)
+	}
+
+	brief := briefStatusFrom(doc)
+	if holder := brief.Worktree.Services[0].PortHolder; holder == nil || holder.PID != 5101 {
+		t.Fatalf("brief holder = %+v, want the process on the declared port", holder)
+	}
+	raw, err := json.Marshal(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"port_holder":{"port":8088,"pid":5101,"command":"java -jar billing.jar","kind":"unknown"}`) {
+		t.Fatalf("brief = %s, want the holder on the stopped service", raw)
+	}
+}
+
+// A limited listener table cannot see every socket owner, so "no holder" on a
+// ported service is not "the port is free". The cue belongs on the row it
+// affects, next to the port it could not check.
+func TestStatusMarksALimitedPortCheckOnTheRowItAffects(t *testing.T) {
+	noColor(t)
+	stopped, listening := 8088, 9000
+	doc := statusDocument{
+		Worktree: state.Group{Name: "shop", Services: []state.Service{
+			{Name: "billing", Port: &stopped,
+				LastExit: &state.ServiceExit{Reason: "stopped", RunID: "billing-1"}},
+			{Name: "api", Port: &listening, PortActual: &listening, Running: true},
+			{Name: "worker"},
+		}},
+		Ports:       []state.Port{{Port: listening, Run: &state.Run{ID: "api-1", Group: "shop", Name: "api"}}},
+		Observation: &state.Observation{State: state.ObservationObservable, Source: "lsof"},
+	}
+	out := captureStdout(t, func() { printStatusServices(doc) })
+	if !strings.Contains(out, "port check limited (lsof)") {
+		t.Fatalf("service rows = %q, want the limited-table cue", out)
+	}
+	if got := strings.Count(out, "port check limited"); got != 1 {
+		t.Fatalf("cue appeared %d times, want only the stopped ported service: %q", got, out)
+	}
+	if !strings.Contains(out, "billing · stopped · declared 8088 · port check limited (lsof)") {
+		t.Fatalf("service rows = %q, want the cue on billing's own row", out)
+	}
+}
+
+// A merged table is narrow too, and the cue names the chain that produced it.
+func TestStatusNamesTheMergedCollectorInTheLimitedCue(t *testing.T) {
+	noColor(t)
+	port := 8088
+	doc := statusDocument{
+		Worktree: state.Group{Name: "shop", Services: []state.Service{{
+			Name: "billing", Port: &port, LastExit: &state.ServiceExit{Reason: "stopped", RunID: "billing-1"},
+		}}},
+		Observation: &state.Observation{
+			State: state.ObservationObservable, Sources: []string{"lsof", "netstat"},
+		},
+	}
+	out := captureStdout(t, func() { printStatusServices(doc) })
+	if !strings.Contains(out, "port check limited (lsof+netstat)") {
+		t.Fatalf("service rows = %q, want the merged collectors named", out)
 	}
 }
 

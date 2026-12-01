@@ -27,10 +27,13 @@
 `port_actual`，运行有可读的启动快照时才有 `code_changed_since_start`。缺席表示未知或不适用
 （已停止的服务没有 `health` 与 `port_actual`），绝不是否定结果；先读 `running` 再看这些键。
 
-运行中的服务，如果其 `port_actual` 上的监听者不是它自己的运行（另一个运行的监听者，或
-option-berth 没启动的进程），就带 `port_holder`：与失败记录相同的 `port`、`pid`、`command`、
-`kind` 形状，另一个运行持有时另有 `group`、`name` 和 `run_id`。这是端口背后进程的肯定事实；
-缺省表示这次快照没有显示别的归属者，不代表 option-berth 启动了这个监听者。
+服务自己的运行没有持有它的端口时就带 `port_holder`，完整文档与 `--brief` 文档都会发布它。
+对运行中的服务，它指 `port_actual` 上的监听者属于另一个运行，或属于 option-berth 没启动的进程；
+对没有在运行的服务，它指仍在监听声明端口的那个进程——崩溃后、停止后、结束未被观察到时，以及服务
+尚未启动过时都是如此。这正是让 `stopped` 或 `ended` 不被读成「端口空闲」的事实，否则读者会再起
+一个重复进程。它与失败记录是相同的 `port`、`pid`、`command`、`kind` 形状，另一个运行持有时另有
+`group`、`name` 和 `run_id`。这是端口背后进程的肯定事实；缺省表示这次快照没有显示别的归属者，
+不代表 option-berth 启动了这个监听者。
 
 服务的 `last_exit.reason` 会区分普通崩溃（`crashed`）和固定端口被其他进程占用
 （`port_occupied`），也会标出命令尚未启动就失败的服务（`start_failed`），因此“启动后退出”、
@@ -54,7 +57,10 @@ option-berth 没启动的进程），就带 `port_holder`：与失败记录相�
 depends on · listeners · code · failed · next · drafts · last look），按终端显示宽度对齐。
 每个服务单独一行，同时给出声明端口与当前运行实况；服务状态词带颜色（running 绿、
 失败红、常规停止 dim），在 NO_COLOR 下退化为纯文字。无端口 worker 会明确标为 no port，
-`port: auto` 尚未分配时会显示 auto port unassigned。`listeners` 行给每个未被运行中服务行
+`port: auto` 尚未分配时会显示 auto port unassigned。别的进程占着该服务的端口时，同一行里直接写出
+占用者——`port 8088 held by java -jar app.jar (pid 1234) · ownership unknown`，不论服务处于哪种
+状态。有声明端口的服务若因监听表受限而无法核对端口，该行会带 `port check limited (lsof)`（写采集器
+的名字，合并表则写产生它的组合），因此缺省的空缺不会被读成端口空闲。`listeners` 行给每个未被运行中服务行
 命名的监听一个归属：属于另一个运行的端口写成该运行的名字（`8082 (run finance-web)`），
 没有监听的在跑运行写它自己的名字和 pid（`worker (run, no port, pid 1234)`）——`kill` 接受的是
 端口或 pid，写名字而不写 pid 的读者没法动手，
@@ -194,7 +200,9 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 是剩下的一类：没有 option-berth 运行拥有的监听，每项带 `port`，进程表可读时还带 `pid` 和
 `command`。`ports` 仍是扁平的监听列表；运行中服务的 `port_actual`、`ad_hoc_runs` 和
 `unowned_ports` 合起来覆盖其中的每一项。声明服务的监听者若属于别的进程，由该服务的
-`port_holder` 指明；已经有运行的监听不会在那里重复。
+`port_holder` 指明，与这个服务是否在运行无关；这类端口同时仍留在 `unowned_ports` 里，因为没有
+option-berth 运行持有它——服务行说明它对那个服务意味着什么，监听清单说明是谁占着它。已经有运行的
+监听不会在那里重复。
 
 `worktree.identity` 就是清单里 `${worktree}` 展开成的值。它由 checkout 的规范化根路径
 派生，所以同一个 checkout 每次读取都相同；人或 agent 要用 `psql` 连这个 worktree 的库时，
@@ -259,6 +267,7 @@ changed 是第一次运行时缺省的可选字段。ports 仍是给脚本核对
 
 - `healthy` 与 `summary` 用一句话回答「到底有没有问题」。
 - `root_causes[]` 用 `id`、`service`、`kind` 和 `severity` 点名每个原因，并带上 `summary`、受影响的 `impacted` 服务、`evidence`、`first_error` 行，以及由此得出的可执行 `command`。
+- 端口被 option-berth 没启动的进程占着时，每个受影响的服务都是自己的根因——绑定失败后是 `port_occupied`，服务没有在运行而声明端口仍在应答则是 `unowned_listener`——因此多个冲突的服务会全部列出，不会被收拢成一条。`command` 是可直接执行、但需人决定的 `oberth kill <port> && oberth up --only <service> --wait`，`safety` 为 `human_decision`；占用者是同一服务更早的一代时，仍走本地重启 `oberth restart --only <service>`。
 - `drifts[]` 与 `loops[]` 列出收敛注意到的情况；`crash_loop` 在 10 分钟窗口内统计，`restart_thrash` 在 5 分钟窗口内统计。
 - `next_actions[]` 用 `priority`、`safety`、`service`、`summary` 和 `command` 给下一步排序；`safety` 取 `read_only`、`local_restart` 或 `human_decision`，读者据此分辨「看一眼」和「需要人决定」。
 

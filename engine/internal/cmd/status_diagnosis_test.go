@@ -114,4 +114,75 @@ func TestStatusDiagnosisIncludesFirstErrorFromRunLog(t *testing.T) {
 	}
 }
 
+// Issue #436: several declared services read as stopped or ended while java
+// processes still listened on their ports, and the same output correctly marked
+// another port unowned. The scan could not attribute those listeners to this
+// worktree, so the services never became running — but every one of them must
+// still name the process on its port and appear in the diagnosis, or the reader
+// concludes nothing is running and starts a duplicate.
+func TestStatusDiagnosesEveryHeldDeclaredPort(t *testing.T) {
+	stopped, ended, idle := 8088, 8089, 8090
+	doc := statusDocument{
+		Scope: display.Scope{Name: "shop", Root: "/tmp/shop"},
+		Worktree: state.Group{Name: "shop", Services: []state.Service{
+			{Name: "billing", Port: &stopped,
+				LastExit: &state.ServiceExit{Reason: "stopped", RunID: "billing-1"}},
+			{Name: "ledger", Port: &ended,
+				LastExit: &state.ServiceExit{
+					Reason: state.ExitEndedUnobserved, Code: state.ExitCodeUnknown, RunID: "ledger-1",
+				}},
+			{Name: "reports", Port: &idle},
+		}},
+		// Nothing in the scan is attributed to this worktree: these rows are
+		// the java processes the issue reported.
+		Ports: []state.Port{},
+		allPorts: []state.Port{
+			{Port: stopped, PID: 5101, Command: "java -jar billing.jar"},
+			{Port: ended, PID: 5102, Command: "java -jar ledger.jar"},
+			{Port: idle, PID: 5103, Command: "java -jar reports.jar"},
+		},
+		Observation: &state.Observation{State: state.ObservationObservable},
+	}
+	doc.Worktree.Services = applyServicePortHolders(doc.Worktree.Services, "shop", doc.allPorts)
+	doc.Diagnosis = statusDiagnosis(doc)
+
+	want := map[string]struct {
+		port    int
+		command string
+	}{
+		"billing": {stopped, "oberth kill 8088 && oberth up --only billing --wait"},
+		"ledger":  {ended, "oberth kill 8089 && oberth up --only ledger --wait"},
+		"reports": {idle, "oberth kill 8090 && oberth up --only reports --wait"},
+	}
+	for _, svc := range doc.Worktree.Services {
+		expected := want[svc.Name]
+		if svc.PortHolder == nil || svc.PortHolder.Port != expected.port || svc.PortHolder.PID == 0 {
+			t.Errorf("%s holder = %+v, want the process on %d", svc.Name, svc.PortHolder, expected.port)
+		}
+	}
+	if doc.Diagnosis == nil {
+		t.Fatal("held ports produced no diagnosis")
+	}
+	if len(doc.Diagnosis.RootCauses) != 3 {
+		t.Fatalf("root causes = %+v, want one per held port", doc.Diagnosis.RootCauses)
+	}
+	for _, root := range doc.Diagnosis.RootCauses {
+		expected, ok := want[root.Service]
+		if !ok {
+			t.Fatalf("unexpected root cause %+v", root)
+		}
+		if root.Command != expected.command {
+			t.Errorf("%s command = %q, want %q", root.Service, root.Command, expected.command)
+		}
+	}
+	for _, action := range doc.Diagnosis.NextActions {
+		if action.Safety == runtimecore.SafetyHumanDecision {
+			continue
+		}
+		if _, ok := want[action.Service]; ok {
+			t.Errorf("%s action = %+v, want a human decision", action.Service, action)
+		}
+	}
+}
+
 func stringPointer(value string) *string { return &value }

@@ -1,0 +1,90 @@
+name: Feedback triage
+
+# The one place a filed `oberth feedback` report becomes work a maintainer can
+# sort: the `feedback`, `kind:*` and `area:*` labels, then the matching fields
+# on Project #4 (`option-berth - Feedback & Triage`).
+#
+# `scripts/triage_feedback.py` owns the decision; this file only decides when to
+# run it and which facts it gets. It never interpolates the issue text into a
+# shell command: the number goes through the environment as a plain value.
+#
+# Project V2 needs a token the workflow's own `github.token` does not have. When
+# `PROJECT_SYNC_TOKEN` is unset the script still applies the labels and says so
+# on stderr; a repository that has not configured the secret yet does not get a
+# red run for it.
+on:
+  issues:
+    types: [opened, edited, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: '只分拣这一个 issue 编号；留空时配合 sync_all 使用'
+        type: string
+        required: false
+      sync_all:
+        description: '对仓库里所有 feedback issue 做一次全量对账'
+        type: boolean
+        default: false
+      dry_run:
+        description: '只打印计划，不写 label 与 Project 字段'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: feedback-triage-${{ github.event.issue.number || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Triage the feedback report
+    # An issue event only reaches the script when the issue is a report: either
+    # the title prefix or the schema marker the engine writes. Everything else
+    # is somebody's bug report and stays a human's to read.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || startsWith(github.event.issue.title || '', '[feedback]')
+      || contains(github.event.issue.body || '', 'oberth.feedback/v1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Label the report and sync its project item
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROJECT_TOKEN: ${{ secrets.PROJECT_SYNC_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          INPUT_SYNC_ALL: ${{ inputs.sync_all }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$REPO")
+          number=''
+          if [ "$EVENT" = "issues" ]; then
+            number="$ISSUE_NUMBER"
+          elif [ -n "$INPUT_ISSUE_NUMBER" ]; then
+            number="$INPUT_ISSUE_NUMBER"
+          fi
+          if [ -n "$number" ]; then
+            args+=(--issue "$number")
+          elif [ "$INPUT_SYNC_ALL" = "true" ]; then
+            args+=(--sync-all --state all)
+          else
+            echo "nothing to triage: pass issue_number or set sync_all" >&2
+            exit 1
+          fi
+          # A manual run only prints the plan unless the dispatcher asked for the
+          # real thing; an issue event is always a real run.
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" != "false" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/triage_feedback.py "${args[@]}"

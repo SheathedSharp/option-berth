@@ -75,8 +75,114 @@ func TestReduceWorldCollapsesADependencyCascadeIntoOneRootCause(t *testing.T) {
 		t.Fatal("no next action for a broken world")
 	}
 	first := world.Diagnosis.NextActions[0]
-	if first.Safety != SafetyHumanDecision || first.Command != "oberth status --json" {
-		t.Fatalf("first action = %+v, want a read-only human decision on a foreign holder", first)
+	if first.Safety != SafetyHumanDecision || first.Command != "oberth kill 3000 && oberth up --only auth --wait" {
+		t.Fatalf("first action = %+v, want an executable human decision on the foreign holder", first)
+	}
+}
+
+// Several declared services can be down while their ports still answer, each
+// held by a different foreign listener. Every one of them is its own root
+// cause: collapsing them into one would send the reader to fix one port and
+// leave the rest silently unreported.
+func TestReduceWorldReportsEveryHeldPortAsItsOwnRootCause(t *testing.T) {
+	stopped, ended, idle := 8088, 8089, 8090
+	group := testGroup(
+		state.Service{
+			Name: "billing", Port: intPointer(stopped),
+			LastExit: &state.ServiceExit{Code: 0, Reason: "stopped", RunID: "billing-1"},
+		},
+		state.Service{
+			Name: "ledger", Port: intPointer(ended),
+			LastExit: &state.ServiceExit{Code: state.ExitCodeUnknown, Reason: state.ExitEndedUnobserved, RunID: "ledger-1"},
+		},
+		state.Service{Name: "reports", Port: intPointer(idle)},
+	)
+	ports := []state.Port{
+		// A listener the scan could not attribute to any worktree: the shape
+		// that left these services reading as merely stopped.
+		{Port: stopped, PID: 5101, Command: "java -jar billing.jar"},
+		{Port: ended, PID: 5102, Command: "java -jar ledger.jar"},
+		{Port: idle, PID: 5103, Command: "java -jar reports.jar"},
+	}
+	world := ReduceWorld(WorldInput{
+		Group: group, Ports: ports,
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+
+	if len(world.Diagnosis.RootCauses) != 3 {
+		t.Fatalf("root causes = %+v, want one per held port", world.Diagnosis.RootCauses)
+	}
+	want := map[string]struct {
+		port    int
+		command string
+	}{
+		"billing": {stopped, "oberth kill 8088 && oberth up --only billing --wait"},
+		"ledger":  {ended, "oberth kill 8089 && oberth up --only ledger --wait"},
+		"reports": {idle, "oberth kill 8090 && oberth up --only reports --wait"},
+	}
+	seen := map[string]bool{}
+	for _, service := range world.Services {
+		expected, ok := want[service.Name]
+		if !ok {
+			continue
+		}
+		seen[service.Name] = true
+		if service.State != ServicePortConflict {
+			t.Errorf("%s state = %q, want port_conflict", service.Name, service.State)
+		}
+		if service.PortHolder == nil || service.PortHolder.Port != expected.port {
+			t.Errorf("%s holder = %+v, want the process on %d", service.Name, service.PortHolder, expected.port)
+		}
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("services reported = %v, want all three", seen)
+	}
+	for _, root := range world.Diagnosis.RootCauses {
+		expected, ok := want[root.Service]
+		if !ok {
+			t.Fatalf("unexpected root cause %+v", root)
+		}
+		if root.Kind != DriftUnownedListener || root.Severity != SeverityHigh {
+			t.Errorf("%s root cause = %+v, want a high unowned_listener", root.Service, root)
+		}
+		if root.Command != expected.command {
+			t.Errorf("%s command = %q, want %q", root.Service, root.Command, expected.command)
+		}
+	}
+	for _, action := range world.Diagnosis.NextActions {
+		if action.Safety != SafetyHumanDecision {
+			continue
+		}
+		if expected, ok := want[action.Service]; ok && action.Command != expected.command {
+			t.Errorf("%s action = %q, want %q", action.Service, action.Command, expected.command)
+		}
+	}
+}
+
+// A holder that is an earlier generation of the same service is ours to stop,
+// so that conflict keeps the restart path instead of asking a person to kill a
+// pid option-berth started.
+func TestReduceWorldRestartsAPreviousGenerationHoldingThePort(t *testing.T) {
+	port := 3000
+	group := testGroup(state.Service{
+		Name: "api", Port: intPointer(port),
+		LastExit: &state.ServiceExit{Code: 0, Reason: "stopped", RunID: "api-2"},
+	})
+	world := ReduceWorld(WorldInput{
+		Group: group,
+		Ports: []state.Port{{Port: port, PID: 77,
+			Run: &state.Run{ID: "api-1", Group: "shop", Name: "api"}}},
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(world.Diagnosis.RootCauses) != 1 {
+		t.Fatalf("root causes = %+v, want the held port", world.Diagnosis.RootCauses)
+	}
+	root := world.Diagnosis.RootCauses[0]
+	if root.Command != "oberth restart --only api" {
+		t.Fatalf("command = %q, want the local restart", root.Command)
+	}
+	if len(world.Diagnosis.NextActions) == 0 || world.Diagnosis.NextActions[0].Safety != SafetyLocalRestart {
+		t.Fatalf("next actions = %+v, want a local restart", world.Diagnosis.NextActions)
 	}
 }
 

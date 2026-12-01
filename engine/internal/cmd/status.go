@@ -92,11 +92,16 @@ type statusDocument struct {
 	// printed as the same answer. It stays off the wire: the full document
 	// already publishes a null `worktree.config_path` for this state.
 	manifestMissing bool
-	Scope           display.Scope   `json:"scope"`
-	Worktree        state.Group     `json:"worktree"`
-	Ports           []state.Port    `json:"ports"`
-	Git             *git.Tree       `json:"git,omitempty"`
-	Drafts          []draft.Pending `json:"drafts"`
+	Scope           display.Scope `json:"scope"`
+	Worktree        state.Group   `json:"worktree"`
+	Ports           []state.Port  `json:"ports"`
+	// allPorts is the whole scan, including listeners attributed to another
+	// worktree or to none at all. A declared service's port can be held by a
+	// process this worktree does not own, and the holder is exactly the fact a
+	// reader needs. It stays off the wire: `ports[]` is this worktree's own.
+	allPorts []state.Port
+	Git      *git.Tree       `json:"git,omitempty"`
+	Drafts   []draft.Pending `json:"drafts"`
 	// Runs are the live runs this worktree owns, from the same resolver every
 	// command reads. It is the symmetric half of Exits: without it a run that
 	// holds no listener appears in no section at all, which is how an
@@ -320,10 +325,15 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 	}
 	codefacts.Annotate(ctx, group, codeSelection)
 
-	ports := make([]state.Port, 0, len(pp))
-	for _, p := range pp {
-		if p.Group == name {
-			ports = append(ports, state.FromListening(p))
+	// The full scan is read beside the worktree's own listeners: a declared
+	// service's port can be held by a process the scan attributed to another
+	// worktree or to none at all, and that holder is the fact that keeps a
+	// stopped-looking service from being started a second time.
+	allPorts := state.FromListeningAll(pp)
+	ports := make([]state.Port, 0, len(allPorts))
+	for _, p := range allPorts {
+		if p.Group != nil && *p.Group == name {
+			ports = append(ports, p)
 		}
 	}
 	sort.Slice(ports, func(i, j int) bool { return ports[i].Port < ports[j].Port })
@@ -354,12 +364,17 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 		Worktree:        *group,
 		Runs:            statusRuns(ctx, name),
 		Ports:           ports,
+		allPorts:        allPorts,
 		Git:             tree,
 		Drafts:          []draft.Pending{},
 		Exits:           statusExitDisplay(exits),
 		attentionExits:  exits,
 		Observation:     publicObservation(obs),
 	}
+	// An older runtime service does not publish a service row's holder yet.
+	// Fill only what is missing, from the full scan rather than doc.Ports: the
+	// occupier may belong to another worktree.
+	doc.Worktree.Services = applyServicePortHolders(doc.Worktree.Services, name, allPorts)
 	// The direct read (no runtime service) has no snapshot of its own, and the runtime service's
 	// runs.list may be older than the service row. Fill only what is still
 	// missing, from the full scan rather than doc.Ports: the occupier may
@@ -390,6 +405,16 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 	return doc, nil
 }
 
+// worldPorts is the listener batch a reduction reads. It is the whole scan
+// when this read saw one, so a holder outside this worktree can still be
+// named; a document assembled without a scan falls back to its own listeners.
+func (d statusDocument) worldPorts() []state.Port {
+	if len(d.allPorts) > 0 {
+		return d.allPorts
+	}
+	return d.Ports
+}
+
 // statusDiagnosis reduces the facts status already collected into the causal
 // view. It performs no scan and no extra runtime service call: the manifest
 // row, the listeners and the observation are all the world needs. A clean or
@@ -399,7 +424,7 @@ func statusDiagnosis(doc statusDocument) *runtimecore.CausalDiagnosis {
 	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
 		ObservedAt:  time.Now().UTC().Format(time.RFC3339),
 		Group:       doc.Worktree,
-		Ports:       doc.Ports,
+		Ports:       doc.worldPorts(),
 		Observation: doc.Observation,
 		Exits:       statusExitEvidence(doc),
 		FirstErrors: runtimeInspectFirstErrors(doc),
@@ -779,6 +804,46 @@ func applyExitHints(records []rpc.RunRecord) {
 	}
 }
 
+// applyServicePortHolders fills the holder a runtime service did not publish
+// for a declared service that is not running. The read has the whole scan in
+// hand, so an older service — one that only reports the failed run's holder —
+// still answers "what is on that port" instead of leaving a stopped-looking
+// service whose port answers. A running row is left alone: its holder comes
+// from the runtime service's own join, and a listener the scan cannot attribute
+// is already reported by the brief projection.
+//
+// The slice is copied before the first write: it belongs to the snapshot the
+// runtime service published.
+func applyServicePortHolders(services []state.Service, group string, all []state.Port) []state.Service {
+	if len(all) == 0 || len(services) == 0 {
+		return services
+	}
+	out := services
+	cloned := false
+	for i := range services {
+		svc := services[i]
+		if svc.PortHolder != nil || svc.Running || svc.Port == nil || *svc.Port <= 0 {
+			continue
+		}
+		runID := ""
+		if svc.LastExit != nil {
+			runID = svc.LastExit.RunID
+		}
+		holder := servicefacts.FindPortHolder(all, servicefacts.PortHolderQuery{
+			Port: *svc.Port, Group: group, Service: svc.Name, RunID: runID,
+		})
+		if holder == nil {
+			continue
+		}
+		if !cloned {
+			out = append([]state.Service(nil), services...)
+			cloned = true
+		}
+		out[i].PortHolder = holder
+	}
+	return out
+}
+
 // applyExitPortHolders fills port_holder evidence that the read path could not
 // attach. records is modified in place; a holder a runtime service already joined from
 // its own snapshot is never overwritten. listening is the full scan, not the
@@ -797,6 +862,22 @@ func applyExitPortHolders(records []rpc.RunRecord, listening []ports.ListeningPo
 			Port: *run.PortHint, Group: run.Group, Service: run.Name, RunID: run.ID,
 		})
 	}
+}
+
+// observationSourceLabel names the collector a limited listener table came
+// from, so a row's cue says which tool could not see the port. A merge of
+// several collectors is named as the chain that produced it.
+func observationSourceLabel(obs *rpc.ObservationStatus) string {
+	if obs == nil {
+		return "lsof"
+	}
+	if obs.Source != "" {
+		return obs.Source
+	}
+	if len(obs.Sources) > 0 {
+		return strings.Join(obs.Sources, "+")
+	}
+	return "lsof"
 }
 
 // portHolderNote renders who holds the failed port in the fewest words that
@@ -979,8 +1060,24 @@ func printStatusServices(doc statusDocument) {
 				fmt.Sprintf("cpu %.1f%%", s.Stats.CPUPercent),
 				"mem "+ports.FormatBytes(s.Stats.MemoryRSS))
 		}
-		if s.LastExit != nil && s.LastExit.PortHolder != nil && s.LastExit.PortHolder.PID > 0 {
-			parts = append(parts, "port held by pid "+fmt.Sprint(s.LastExit.PortHolder.PID))
+		// The port holder is the fact a reader needs before restarting: a
+		// service shown as stopped or ended whose port still answers is exactly
+		// how a duplicate process gets started. last_exit keeps its narrower
+		// scope, so it answers only when the row itself has no holder.
+		holder := s.PortHolder
+		if holder == nil && s.LastExit != nil {
+			holder = s.LastExit.PortHolder
+		}
+		if holder != nil {
+			parts = append(parts, display.Yellow(fmt.Sprintf("port %d held by %s",
+				holder.Port, portHolderNote(holder, doc.Worktree.Name))))
+		} else if doc.Observation != nil && doc.Observation.Narrow() &&
+			doc.Observation.State == string(ports.ObservationObservable) &&
+			!s.Running && s.Port != nil {
+			// The table this read used cannot see every socket owner, so "no
+			// holder" on this row is not "the port is free". The cue says so on
+			// the row it applies to, instead of only above the list.
+			parts = append(parts, display.Yellow("port check limited ("+observationSourceLabel(doc.Observation)+")"))
 		}
 		codeChanged := s.CodeChangedSinceStart != nil && *s.CodeChangedSinceStart
 		if codeChanged {

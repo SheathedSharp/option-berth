@@ -429,7 +429,8 @@ func addServiceChanges(before, after []Service, source *EventSource, at string, 
 func serviceRuntimeChanged(a, b Service) bool {
 	return a.Running != b.Running || !sameIntPtr(a.PortActual, b.PortActual) ||
 		!sameIntPtr(a.PID, b.PID) || !sameStringPtr(a.RunID, b.RunID) ||
-		!sameStringPtr(a.StartedAt, b.StartedAt) || !sameExit(a.LastExit, b.LastExit)
+		!sameStringPtr(a.StartedAt, b.StartedAt) || !sameExit(a.LastExit, b.LastExit) ||
+		!samePortHolder(a.PortHolder, b.PortHolder)
 }
 
 func serviceFailed(s Service) bool {

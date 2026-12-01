@@ -2700,6 +2700,16 @@
             }
           ]
         },
+        "port_holder": {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/PortHolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "starting": {
           "oneOf": [
             {
