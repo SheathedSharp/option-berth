@@ -384,6 +384,10 @@ func TestUserPromptSubmitDeliversUnconsumedPreviousFinding(t *testing.T) {
 	var delivered int
 	a.Delivered = func(Feedback) { delivered++ }
 	submit(t, a)
+	first, err := a.load(Key(a.Root, "s1"))
+	if err != nil {
+		t.Fatalf("load first generation failed: %v", err)
+	}
 	r, e := a.Handle(context.Background(), event(a, "UserPromptSubmit"))
 	if e != nil {
 		t.Fatalf("new prompt failed: %v", e)
@@ -397,8 +401,19 @@ func TestUserPromptSubmitDeliversUnconsumedPreviousFinding(t *testing.T) {
 	if !strings.Contains(r.Message, "observing") {
 		t.Fatalf("new generation not attached: %+v", r)
 	}
-	if n.Load() != 1 {
-		t.Fatalf("previous observer not joined: n=%d", n.Load())
+	// Handle returns once the new generation reports "observing", which the
+	// observer writes before it enters Observe. Wait for the new generation's own
+	// finding first, so this count proves the join rather than a goroutine having
+	// been scheduled yet.
+	wait(t, func() bool {
+		s, err := a.load(Key(a.Root, "s1"))
+		return err == nil && s.Generation != first.Generation && s.Pending != nil
+	})
+	if got := n.Load(); got != 1 {
+		if got > 1 {
+			t.Fatalf("previous observer not joined: n=%d", got)
+		}
+		t.Fatalf("new observer exited before it was counted: n=%d", got)
 	}
 	if delivered != 1 {
 		t.Fatalf("delivery callback = %d, want 1", delivered)
