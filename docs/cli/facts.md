@@ -33,11 +33,15 @@ Per-service facts are present only when they exist: `health` when a health verdi
 snapshot. Absent means unknown or not applicable — a down service has no `health` or `port_actual` —
 never a negative result; read `running` before those keys.
 
-A running service carries `port_holder` when the listener on its `port_actual` is not that service's
-own run: another run's listener, or a process option-berth did not start. It is the same `port`,
-`pid`, `command` and `kind` shape as a failure record, with `group`, `name` and `run_id` when another
-run owns it. It is a positive fact about the process behind the port; when it is absent the snapshot
-did not show another owner, which is not proof that option-berth started the listener.
+A service carries `port_holder` when its own live run does not hold its port, and both the full and
+the `--brief` document publish it. For a running service it names the listener on `port_actual` when
+that listener belongs to another run, or to a process option-berth did not start. For a service that
+is not running it is the process still answering on the declared port — after a crash, a stop, an
+unrecorded ending, or before the service ever started. That is what keeps `stopped` or `ended` from
+being read as "the port is free", which is how a duplicate process gets started. It is the same
+`port`, `pid`, `command` and `kind` shape as a failure record, with `group`, `name` and `run_id` when
+another run owns it. It is a positive fact about the process behind the port; when it is absent the
+snapshot did not show another owner, which is not proof that option-berth started the listener.
 
 A service's `last_exit.reason` distinguishes an ordinary crash (`crashed`) from a fixed port taken by
 another process (`port_occupied`), and also marks services that failed before the command ever started
@@ -67,7 +71,12 @@ labels as fixed-width English columns (services · depends on · listeners · co
 drafts · last look) aligned by terminal display width. Each service gets its own line showing both the
 declared port and the current runtime facts; the service state word is colored (running green, failed
 red, ordinary stop dim), degrading to plain text under NO_COLOR. A portless worker is explicitly
-marked no port, and `port: auto` that has not yet been assigned shows auto port unassigned. The
+marked no port, and `port: auto` that has not yet been assigned shows auto port unassigned. When
+another process holds the service's port the row says so in the same line — `port 8088 held by java
+-jar app.jar (pid 1234) · ownership unknown` — whichever state the service is in. A ported service
+whose port could not be checked because the listener table is limited carries `port check limited
+(lsof)` on its own row (the collector's name, or the chain that produced a merged table), so a
+missing holder is not read as a free port. The
 `listeners` line gives every listener that no running service row already names its own home: a port
 owned by another run is written with that run's name (`8082 (run finance-web)`), a live run holding no
 listener is written with its own name and pid (`worker (run, no port, pid 1234)`) — the pid is
@@ -236,8 +245,10 @@ none. A run a running service row already names is not repeated here: the servic
 `worktree.unowned_ports` is the rest: listeners with no option-berth run, each carrying `port`,
 and `pid` and `command` when the process table supplied them. `ports` stays the flat listener list;
 together, a running service's `port_actual`, `ad_hoc_runs` and `unowned_ports` cover every entry in it.
-A declared service's listener that another process owns is named by that service's `port_holder`; an
-owned run is not repeated there.
+A declared service's listener that another process owns is named by that service's `port_holder`,
+whether or not the service is running; such a port also stays in `unowned_ports`, because no
+option-berth run holds it — the service row says what the port means for that service, the listener
+list says who holds it. An owned run is not repeated there.
 
 `worktree.identity` is exactly the value `${worktree}` expands to in the manifest. It is derived from
 the checkout's canonicalized root path, so the same checkout reads the same value every time; when a
@@ -313,6 +324,7 @@ from starting, its `drifts` and its `first_error`. Drift kinds are `code_stale`,
 
 - `healthy` and `summary` answer "is anything wrong" in one line.
 - `root_causes[]` names each cause by `id`, `service`, `kind` and `severity`, and carries its `summary`, the `impacted` services, its `evidence`, the `first_error` line and the executable `command` that follows from it.
+- A port held by a process option-berth did not start is its own root cause for every affected service — `port_occupied` after a failed bind, `unowned_listener` for a service that is not running while its declared port answers — so several conflicting services are all named instead of collapsed into one. The `command` is the executable human decision `oberth kill <port> && oberth up --only <service> --wait`, with `safety` `human_decision`; a previous generation of the same service keeps the local restart `oberth restart --only <service>`.
 - `drifts[]` and `loops[]` list what the reduction noticed; a `crash_loop` is counted over a 10-minute window and `restart_thrash` over a 5-minute window.
 - `next_actions[]` ranks what could be done next with `priority`, `safety`, `service`, `summary` and `command`; `safety` is `read_only`, `local_restart` or `human_decision`, so a reader can tell an inspection from a change that needs a person.
 

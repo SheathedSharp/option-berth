@@ -147,9 +147,11 @@ type Result struct {
 	Listener *state.Port
 	LastExit *state.ServiceExit
 	// PortHolder is the process observed on the service's own declared port
-	// when its last run ended with port_occupied. It is separate from LastExit
-	// so the captured registry fact stays untouched; the reduction adds this
-	// read-time observation on top.
+	// when its own run does not hold it: a port_occupied exit, a service that
+	// is not running while the port still answers, or a listener this run does
+	// not own. It is separate from LastExit so the captured registry fact stays
+	// untouched; the reduction adds this read-time observation on top. Nil
+	// means no holder was observed, never that the port is free.
 	PortHolder *state.PortHolder
 }
 
@@ -253,7 +255,13 @@ func (r Resolver) Resolve(declaration Declaration) Result {
 	// process observed there as evidence, but never guess beyond that port.
 	// The exit's own port hint survives a later manifest edit; the declaration
 	// is only the fallback for a record that predates it.
-	if !out.Running && out.LastExit != nil && out.LastExit.Reason == "port_occupied" {
+	//
+	// Every other state needs the same answer: a service reported as stopped,
+	// exited or ended-unobserved while its declared port still answers is how a
+	// reader concludes nothing is running and starts a duplicate. The holder is
+	// a positive observation scoped to this service's own port.
+	switch {
+	case !out.Running && out.LastExit != nil && out.LastExit.Reason == "port_occupied":
 		port := out.LastExit.PortHint
 		if port == 0 {
 			port = declaration.Port
@@ -267,8 +275,38 @@ func (r Resolver) Resolve(declaration Declaration) Result {
 			Service: declaration.Key.Service,
 			RunID:   out.LastExit.RunID,
 		})
+	case !out.Running && declaration.Port > 0:
+		runID := ""
+		if out.LastExit != nil {
+			runID = out.LastExit.RunID
+		}
+		out.PortHolder = FindPortHolder(r.listeners, PortHolderQuery{
+			Port:    declaration.Port,
+			Group:   declaration.Key.Group,
+			Service: declaration.Key.Service,
+			RunID:   runID,
+		})
+	case out.Running && out.Listener != nil && !listenerOwnedBy(out.Run, out.Listener):
+		// Running because a listener answers, but not one this run owns: the
+		// row is running and the process behind it is named, so "running" is
+		// never read as "option-berth started it".
+		out.PortHolder = buildPortHolder(out.Listener, PortHolderQuery{
+			Port:    out.Listener.Port,
+			Group:   declaration.Key.Group,
+			Service: declaration.Key.Service,
+		})
 	}
 	return out
+}
+
+// listenerOwnedBy reports whether the listener's run is the registry-owned run
+// on this result. A listener with no run, or from another generation, is
+// evidence about the port but not proof that this service's run holds it.
+func listenerOwnedBy(run *state.ServiceRun, listener *state.Port) bool {
+	if run == nil || listener.Run == nil {
+		return false
+	}
+	return listener.Run.ID == run.ID
 }
 
 // PortHolderQuery scopes a holder lookup to one failed service and the port its
