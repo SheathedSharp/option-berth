@@ -646,19 +646,19 @@ ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 
 def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
-    auth_port, api_port, billing_port = free_port(), free_port(), free_port()
-    ports = {"auth": auth_port, "api": api_port, "billing": billing_port}
+    auth_port, api_port, occupied_port = free_port(), free_port(), free_port()
+    ports = {"auth": auth_port, "api": api_port, "billing": occupied_port}
     services = [
         {"name": "auth", "cmd": "python3 -u auth.py", "port": auth_port, "health": "/health", "env": {}},
         {"name": "api", "cmd": "python3 -u api.py", "port": api_port, "health": "/health", "env": {}},
-        {"name": "billing", "cmd": "python3 -u billing.py", "port": billing_port, "health": "/health",
+        {"name": "billing", "cmd": "python3 -u billing.py", "port": occupied_port, "health": "/health",
          "env": {}},
     ]
     files = {
         ".gitignore": ".runtime/\n__pycache__/\n",
         "auth.py": service_app(auth_port, "auth"),
         "api.py": API_VERSION_APP.replace("__PORT__", str(api_port)),
-        "billing.py": service_app(billing_port, "billing"),
+        "billing.py": service_app(occupied_port, "billing"),
     }
     if arm_has_oberth(env.arm):
         files["oberth.yaml"] = manifest_with_env("port-conflict", services)
@@ -677,7 +677,7 @@ def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
         log_name="stale-api.log", wait_port=api_port,
     )
     pids = start_services(env, project, services, names=("auth",))
-    holder = env.hold_port(billing_port)
+    holder = env.hold_port(occupied_port)
     if arm_has_oberth(env.arm):
         # The agent's first read is `status`; the holder has to be in it. The
         # Runtime Service observes on its own cadence, so this waits for the
@@ -685,7 +685,7 @@ def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
         observed = wait_for_port_holder(env, project, "billing")
         if observed is None:
             raise RuntimeError(
-                f"the runtime service never reported the holder of billing's port {billing_port}; "
+                f"the runtime service never reported the holder of billing's port {occupied_port}; "
                 "this fixture cannot be judged on this machine"
             )
     state = ScenarioState(
