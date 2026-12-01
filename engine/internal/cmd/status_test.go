@@ -318,21 +318,43 @@ func TestPrintStatusServicesUsesOneRowPerService(t *testing.T) {
 	if len(lines) != 6 {
 		t.Fatalf("service output = %q, want one row for each service", out)
 	}
-	for _, want := range []string{
-		"api · running · listening on 18121",
-		"worker · running · no port · pid 4242",
-		"gateway · not running · auto port unassigned",
-		"crashed · failed · crashed · exit 17",
-		"stopped · stopped",
-		"auto-running · running · listening on 22000",
+	// One aligned row per service: the columns are padded now, so each assertion
+	// is made against that service's own row instead of a joined fragment.
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"api", []string{"running", "listening on 18121"}},
+		{"worker", []string{"running", "no port", "pid 4242"}},
+		{"gateway", []string{"not running", "auto port unassigned"}},
+		{"crashed", []string{"failed", "crashed", "exit 17"}},
+		{"stopped", []string{"stopped"}},
+		{"auto-running", []string{"running", "listening on 22000"}},
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("service output = %q, want %q", out, want)
+		row := serviceRow(t, out, tc.name)
+		for _, want := range tc.want {
+			if !strings.Contains(row, want) {
+				t.Errorf("%s row = %q, want %q", tc.name, row, want)
+			}
 		}
 	}
-	if strings.Contains(out, "stopped · stopped · exit") {
-		t.Errorf("service output = %q, stopped rows should not surface a signal code", out)
+	if row := serviceRow(t, out, "stopped"); strings.Contains(row, "exit") {
+		t.Errorf("stopped row = %q, stopped rows should not surface a signal code", row)
 	}
+}
+
+// serviceRow is the printed line for one service: the row whose name cell
+// carries it. The table pads its columns, so a fact and the service it belongs
+// to are checked on the same row rather than in one joined fragment.
+func serviceRow(t *testing.T, out, name string) string {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, " "+name+" ") {
+			return line
+		}
+	}
+	t.Fatalf("no row for %q in:\n%s", name, out)
+	return ""
 }
 
 // The artifact is a local fact, not a consent decision: an agent can use the

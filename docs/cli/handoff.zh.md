@@ -53,7 +53,9 @@ oberth attn assess --project "$PWD" \
 默认 `assist`。
 `oberth attn test` 用当前有效配置探测一次，请求的是原生分诊所用的多选决策结构——`next_option`、
 每个候选选项的概率和置信度——答不了这套结构的服务商在密钥落盘前就会失败。`oberth attn status`
-报告解析结果、不可用时的固定原因，以及本地质量账本摘要。`--json` 输出的是决策文档：同意与配置字段，加上一个只回答
+报告解析结果、不可用时的固定原因，以及本地质量账本摘要。人读视图中，`Attention:` 下方紧跟一行
+`loop` 摘要（`Notes ──▶ Triage ──▶ Hooks`）以一眼展示各环节状态；处于活跃状态的 hook 交付租约会报告
+`last_status: "observing"`。`--json` 输出的是决策文档：同意与配置字段，加上一个只回答
 「是否有任务在观测、是否有事情发生」的 `quality`——`activity`、`records_read`、
 `assessment_records`、`model_calls`、`cache_hits`、`feedback_records`、`unique_cases`、
 `labeled_cases`、`unlabeled_cases` 和 `sessions`。`--quality` 把该对象换成下文描述的完整

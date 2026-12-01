@@ -144,18 +144,24 @@ func inspectExitEvidence(doc statusDocument) []runtimecore.ExitEvidence {
 	return out
 }
 
+// inspectRuleWidth is how wide the section dividers draw. The human view has
+// no terminal-size read of its own (a status read may be piped), so the rule is
+// a fixed, modest width rather than a guess about the window.
+const inspectRuleWidth = 64
+
 // printRuntimeInspect is the human view: the same facts the JSON document
 // carries, ordered from the worktree verdict down to the first action.
 func printRuntimeInspect(world runtimecore.World) {
 	head := display.Bold(world.Worktree.Group)
+	if world.Worktree.Branch != "" {
+		head += " " + display.Accent("["+world.Worktree.Branch+"]")
+	}
 	if world.Worktree.Root != "" {
 		head += "  " + display.Dim(shortPath(world.Worktree.Root))
 	}
-	if world.Worktree.Branch != "" {
-		head += "  " + display.Dim(world.Worktree.Branch)
-	}
 	fmt.Println(head)
-	fmt.Printf("  %s %s\n", display.PadDisplay(display.Dim("health"), 10), healthText(world.Health))
+	fmt.Printf("  %s %s %s\n", display.PadDisplay(display.Dim("health"), 10),
+		healthGlyph(world.Health), healthText(world.Health))
 	if world.Coverage != runtimecore.CoverageObservable {
 		fmt.Printf("  %s %s\n", display.PadDisplay(display.Dim("coverage"), 10), display.Yellow(world.Coverage))
 	}
@@ -169,11 +175,18 @@ func printRuntimeInspect(world runtimecore.World) {
 	printRuntimeInspectActions(world)
 }
 
+// inspectSection is the one divider-and-title shape every section below uses.
+func inspectSection(title string) {
+	fmt.Println()
+	fmt.Printf("  %s\n", display.Rule(inspectRuleWidth))
+	fmt.Printf("  %s\n", display.Bold(title))
+}
+
 func printRuntimeInspectServices(world runtimecore.World) {
 	if len(world.Services) == 0 {
 		return
 	}
-	fmt.Println()
+	inspectSection("services")
 	fmt.Printf("  %s %s %s %s %s\n",
 		display.PadDisplay(display.Dim("service"), 16),
 		display.PadDisplay(display.Dim("state"), 14),
@@ -190,7 +203,9 @@ func printRuntimeInspectServices(world runtimecore.World) {
 			driftText = strings.Join(drifts, ", ")
 		}
 		fmt.Printf("  %s %s %s %s %s\n",
-			display.PadDisplay(service.Name, 16),
+			// The glyph rides in the name cell: it is the row's verdict, and the
+			// state column keeps its own word so the two channels agree.
+			display.PadDisplay(lifecycleGlyph(service.State)+" "+service.Name, 16),
 			display.PadDisplay(lifecycleText(service.State), 14),
 			display.PadDisplay(portCell(service), 12),
 			display.PadDisplay(healthCell(service), 10),
@@ -198,22 +213,25 @@ func printRuntimeInspectServices(world runtimecore.World) {
 	}
 }
 
+// printRuntimeInspectRootCauses draws each cause behind a vertical bar: the bar
+// is what makes a cause and its evidence read as one block instead of four
+// unrelated lines.
 func printRuntimeInspectRootCauses(world runtimecore.World) {
 	if len(world.Diagnosis.RootCauses) == 0 {
 		return
 	}
-	fmt.Println()
-	fmt.Printf("  %s\n", display.Bold("root causes"))
+	inspectSection("root causes")
 	for _, root := range world.Diagnosis.RootCauses {
-		fmt.Printf("  %s · %s · %s\n", display.Red(root.Service), root.Kind, root.Summary)
+		bar := display.Red("│")
+		fmt.Printf("  %s %s · %s · %s\n", bar, display.Red(root.Service), root.Kind, root.Summary)
 		if len(root.Impacted) > 0 {
-			fmt.Printf("    impacted: %s\n", strings.Join(root.Impacted, ", "))
+			fmt.Printf("  %s   impacted: %s\n", bar, strings.Join(root.Impacted, ", "))
 		}
 		if root.FirstError != "" {
-			fmt.Printf("    first error: %s\n", root.FirstError)
+			fmt.Printf("  %s   first error: %s\n", bar, root.FirstError)
 		}
 		if root.Command != "" {
-			fmt.Printf("    next: %s\n", display.Dim(root.Command))
+			fmt.Printf("  %s   next: %s\n", bar, display.Dim(root.Command))
 		}
 	}
 }
@@ -222,8 +240,7 @@ func printRuntimeInspectLoops(world runtimecore.World) {
 	if len(world.Diagnosis.Loops) == 0 {
 		return
 	}
-	fmt.Println()
-	fmt.Printf("  %s\n", display.Bold("loops"))
+	inspectSection("loops")
 	for _, loop := range world.Diagnosis.Loops {
 		fmt.Printf("  %s · %s · %s\n", loop.Service, loop.Kind, loop.Summary)
 	}
@@ -233,10 +250,43 @@ func printRuntimeInspectActions(world runtimecore.World) {
 	if len(world.Diagnosis.NextActions) == 0 {
 		return
 	}
-	fmt.Println()
-	fmt.Printf("  %s\n", display.Bold("next"))
+	inspectSection("next")
 	for _, action := range world.Diagnosis.NextActions {
-		fmt.Printf("  %d. [%s] %s\n", action.Priority, action.Safety, action.Command)
+		// The safety class is the permission the action needs, and colour is the
+		// second channel: green may be run as-is, yellow restarts something
+		// local, red needs the person's decision.
+		fmt.Printf("  %d. %s %s\n", action.Priority, safetyLabel(action.Safety), action.Command)
+	}
+}
+
+// safetyLabel paints one action's safety class. An unknown class stays plain:
+// this build does not know what it permits.
+func safetyLabel(safety string) string {
+	switch safety {
+	case runtimecore.SafetyReadOnly:
+		return display.Green("[" + safety + "]")
+	case runtimecore.SafetyLocalRestart:
+		return display.Yellow("[" + safety + "]")
+	case runtimecore.SafetyHumanDecision:
+		return display.Red("[" + safety + "]")
+	default:
+		return "[" + safety + "]"
+	}
+}
+
+// lifecycleGlyph is the row verdict for one service, matching the colour
+// lifecycleText uses.
+func lifecycleGlyph(state runtimecore.ServiceLifecycleState) string {
+	switch state {
+	case runtimecore.ServiceReady:
+		return display.GlyphOK()
+	case runtimecore.ServiceCrashed, runtimecore.ServiceCrashLoop, runtimecore.ServicePortConflict,
+		runtimecore.ServiceDegraded:
+		return display.GlyphErr()
+	case runtimecore.ServiceStarting, runtimecore.ServiceBlockedByDep:
+		return display.GlyphWarn()
+	default:
+		return display.GlyphIdle()
 	}
 }
 
@@ -278,6 +328,21 @@ func healthCell(service runtimecore.ServiceRuntime) string {
 		return display.Red(service.Health.Status)
 	default:
 		return display.Yellow(service.Health.Status)
+	}
+}
+
+// healthGlyph is the worktree verdict as a shape, so the header reads before
+// the word is parsed.
+func healthGlyph(health runtimecore.WorldHealth) string {
+	switch health {
+	case runtimecore.WorldHealthy:
+		return display.GlyphOK()
+	case runtimecore.WorldBroken:
+		return display.GlyphErr()
+	case runtimecore.WorldDegraded, runtimecore.WorldDrifted, runtimecore.WorldBlind:
+		return display.GlyphWarn()
+	default:
+		return display.GlyphIdle()
 	}
 }
 
