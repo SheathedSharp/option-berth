@@ -949,7 +949,7 @@ def watch():
         os._exit(1)
 
 
-threading.Thread(target=watch, daemon=True).start()
+threading.Thread(target=watch).start()
 print("auth listening on %d" % PORT, flush=True)
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 '''
