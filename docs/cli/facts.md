@@ -66,11 +66,23 @@ only the failing service's own port, not a machine-wide port table; when the hol
 released it or is not currently observable the fields are absent, and absent means "not seen at read
 time", not "the port is free".
 
-Human-readable output is ordered by project, service, dependencies, code and failure reason, with
-labels as fixed-width English columns (services · depends on · listeners · code · failed · next ·
-drafts · last look) aligned by terminal display width. Each service gets its own line showing both the
-declared port and the current runtime facts; the service state word is colored (running green, failed
-red, ordinary stop dim), degrading to plain text under NO_COLOR. A portless worker is explicitly
+Human-readable output opens with a header showing the worktree name, branch, root path, and overall
+worktree health verdict (`healthy` / `drifted` / `broken` / `idle`) paired with a one-cell status
+glyph (`●` / `▲` / `✗` / `○`). Labels are fixed-width English columns (`link · help · services ·
+depends on · listeners · resources · code · failed · diagnosis · next · drafts · last look`) aligned
+by terminal display width. In the full human view only, two summary rows appear after the header:
+`link` draws the communication chain `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)` (with per-hop
+glyphs, runtime scanner mode and scan count or `offline`, and agent hook state and delivered count),
+appending the exact next command when a hop is offline (`oberth runtime service run -d`) or unwired
+(`oberth agent claude-hook --project <worktree> --print-config`); `help` summarizes running/declared
+services, failures, root causes (plus auto ports, ad-hoc runs, and drifts when non-zero),
+open/resolved notes, hook findings delivered, and triage state (`triage N assessment(s)` or `triage
+off`). `--brief`, `--json`, and `oberth runtime inspect` neither pay for this bridge read (no
+runtime-service dial or hook/telemetry read) nor serialize it to JSON. Each service gets its own
+line showing both the declared port and the current runtime facts; a one-cell status glyph (`●`
+running cleanly, `▲` starting, stale code/binary, or held port, `✗` failed, `○` idle/not running)
+precedes the name alongside the colored state word (running green, failed red, ordinary stop dim),
+so `NO_COLOR` keeps state legible without relying on color. A portless worker is explicitly
 marked no port, and `port: auto` that has not yet been assigned shows auto port unassigned. When
 another process holds the service's port the row says so in the same line — `port 8088 held by java
 -jar app.jar (pid 1234) · ownership unknown` — whichever state the service is in. A ported service
@@ -302,6 +314,25 @@ and the authorized-option allow-list; it is not a runtime fact and grants no exe
 This file is a derived notification, not a new source of runtime truth. The model client is not on the runtime service's or
 `status`'s control path: the deterministic part lives in `internal/attn`, the model client in
 `internal/attn/model`, and `internal/cmd/attention_boundary_test.go` checks that dependency boundary.
+
+### `--watch` (`-w`) and `--interval <duration>`
+
+`oberth status --watch` (`-w`) runs a live-refreshing human dashboard at `--interval <duration>`
+(default `1s`, minimum `250ms`), reusing the same `status` read with `mark=false` so watching never
+moves `seen-cli.json`. The top bar displays the worktree, branch, health verdict, local clock, and
+key hints (`q quit · r refresh`). Below it, a carrier-pigeon communication track spans `WORKTREE`,
+`OBERTH`, and `AGENT` with a one-line status packet: the pigeon flies while the link is active or
+within `4s` of an observed transition, perches when calm, and switches to `alert` whenever a root
+cause, current failure, or critical open note exists. The dashboard then shows the `help` strip
+(including hook session count when non-zero), aligned service rows (capped at 10, plus `depends on`
+when `machine:` is declared), active root causes, current failures, open notes, and a `recent` feed
+displaying up to 4 newest-first transitions from a bounded 5-event session ring.
+
+On an interactive TTY, `--watch` enters the alternate screen with a hidden cursor and restores both
+on exit; `q`, `Esc`, and `Ctrl-C` exit cleanly, and `r` refreshes immediately. When stdout is not a
+terminal, it emits one plain frame per interval without alternate-screen or raw keyboard control
+until interrupted. Combining `--watch` with `--json`, passing `--interval` without `--watch`, or
+setting `--interval` below `250ms` fails with an argument error (exit code `2`).
 
 ## oberth runtime inspect [path] [--json]
 

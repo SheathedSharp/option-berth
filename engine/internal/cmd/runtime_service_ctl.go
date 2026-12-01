@@ -186,39 +186,55 @@ func (s runtimeServiceStatus) jsonDoc() map[string]any {
 	return body
 }
 
+// writeText is the human answer, in three groups: what this process is, what
+// its scanner is doing, and where it lives. Each row starts with a one-cell
+// state column so a run of rows can be swept; the label column stays wide
+// enough that the words line up as a reading table.
 func (s runtimeServiceStatus) writeText(w io.Writer) {
-	line := func(format string, args ...any) { fmt.Fprintf(w, format+"\n", args...) }
-	line("running       yes")
-	line("pid           %d", s.status.PID)
-	line("version       %s (protocol %s)", s.hello.RuntimeServiceVersion, s.hello.ProtocolVersion)
-	line("build         %s, built %s", orUnknown(s.status.Commit), orUnknown(s.status.Built))
-	line("uptime        %s", s.status.Uptime)
-	line("subscribers   %d", s.status.Subscribers)
+	label := func(name string) string { return display.PadDisplay(display.Dim(name), 13) }
+	row := func(glyph, name, value string) {
+		fmt.Fprintf(w, "%s %s %s\n", glyph, label(name), value)
+	}
+	blank := func() { fmt.Fprintln(w) }
+
+	row(display.GlyphOK(), "running", "yes")
+	row(" ", "pid", fmt.Sprint(s.status.PID))
+	row(" ", "version", fmt.Sprintf("%s (protocol %s)", s.hello.RuntimeServiceVersion, s.hello.ProtocolVersion))
+	row(" ", "build", fmt.Sprintf("%s, built %s", orUnknown(s.status.Commit), orUnknown(s.status.Built)))
+	row(" ", "uptime", s.status.Uptime)
+	row(" ", "subscribers", fmt.Sprint(s.status.Subscribers))
 	if s.status.Subscribers == 0 {
-		line("scanner       parked (last scan stays until a state read or subscription)")
+		// A parked scanner is idle by design: no subscriber is asking for
+		// scans, and the last one's result stays until something asks again.
+		row(display.GlyphIdle(), "scanner",
+			display.Dim("parked")+" (last scan stays until a state read or subscription)")
 	} else {
-		line("scanner       scanning")
+		row(display.GlyphOK(), "scanner", display.Green("scanning"))
 	}
-	line("scan interval %dms", s.status.ScanIntervalMs)
-	line("scan base     %dms", s.status.ScanBaseIntervalMs)
-	line("stats tick    %dms", s.status.StatsIntervalMs)
-	line("scans         %d", s.status.Scans)
+
+	blank()
+	row(" ", "scan interval", fmt.Sprintf("%dms", s.status.ScanIntervalMs))
+	row(" ", "scan base", fmt.Sprintf("%dms", s.status.ScanBaseIntervalMs))
+	row(" ", "stats tick", fmt.Sprintf("%dms", s.status.StatsIntervalMs))
+	row(" ", "scans", fmt.Sprint(s.status.Scans))
 	if s.status.LastScanAt != "" {
-		line("last scan     %s", s.status.LastScanAt)
+		row(" ", "last scan", s.status.LastScanAt)
 	}
-	line("socket        %s", s.hello.Socket)
+
+	blank()
+	row(" ", "socket", s.hello.Socket)
 	// An observable runtime service needs no row: the socket line already says the
 	// runtime service is working. Anything else is the fact a caller must not miss.
 	if obs := s.status.Observation; obs != nil && obs.State != string(ports.ObservationObservable) {
-		line("observation   %s (%s)", obs.State, orUnknown(obs.Code))
+		row(display.GlyphWarn(), "observation", fmt.Sprintf("%s (%s)", obs.State, orUnknown(obs.Code)))
 		if obs.Hint != "" {
-			line("hint          %s", obs.Hint)
+			row(" ", "hint", obs.Hint)
 		}
 	}
 	if s.status.DBPath != "" {
-		line("database      %s", s.status.DBPath)
+		row(" ", "database", s.status.DBPath)
 	}
-	line("capabilities  %v", s.hello.Capabilities)
+	row(" ", "capabilities", fmt.Sprint(s.hello.Capabilities))
 }
 
 // scannerDemandState reports whether the port-scan loop is parked. Zero

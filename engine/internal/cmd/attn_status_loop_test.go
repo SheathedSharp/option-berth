@@ -282,3 +282,110 @@ func TestAttnStatusQualityFlagPrintsLedgerInText(t *testing.T) {
 		}
 	}
 }
+
+// The pipeline is the three-link summary under the verdict. Each shape and each
+// word is a fact the command already read: open notes, triage consent, and what
+// the project's hook leases actually carried.
+func TestAttnLoopPipelineNamesEachLink(t *testing.T) {
+	noColor(t)
+	wired := attnLoopFacts{
+		inRepo:   true,
+		hooks:    claudehook.ProjectSettings{Present: true, Enabled: true},
+		delivery: claudehook.DeliveryView{Sessions: 3, Consumed: 1, Unconsumed: 2},
+	}
+	cases := []struct {
+		name    string
+		facts   attnLoopFacts
+		consent model.Resolved
+		notes   map[string]any
+		want    string
+	}{
+		{
+			name:    "everything carrying",
+			facts:   wired,
+			consent: model.Resolved{Enabled: true},
+			notes:   map[string]any{"active": 2, "resolved": 1},
+			want:    "▲ Notes 2 open ──▶ ● Triage on ──▶ ▲ Hooks 2 not consumed",
+		},
+		{
+			name:  "nothing configured",
+			facts: attnLoopFacts{},
+			want:  "○ Notes none ──▶ ○ Triage off ──▶ ○ Hooks no worktree",
+		},
+		{
+			name:    "wired and idle",
+			facts:   attnLoopFacts{inRepo: true, hooks: claudehook.ProjectSettings{Present: true, Enabled: true}},
+			consent: model.Resolved{},
+			want:    "○ Notes none ──▶ ○ Triage off ──▶ ● Hooks wired",
+		},
+		{
+			name: "delivered findings",
+			facts: attnLoopFacts{inRepo: true, hooks: claudehook.ProjectSettings{Present: true, Enabled: true},
+				delivery: claudehook.DeliveryView{Sessions: 4, Consumed: 4}},
+			want: "○ Notes none ──▶ ○ Triage off ──▶ ● Hooks 4 delivered",
+		},
+		{
+			name:  "hooks not wired in a checkout",
+			facts: attnLoopFacts{inRepo: true, hooks: claudehook.ProjectSettings{Present: true}},
+			want:  "○ Notes none ──▶ ○ Triage off ──▶ ○ Hooks not wired",
+		},
+		{
+			name:    "consent given but unusable",
+			facts:   attnLoopFacts{},
+			consent: model.Resolved{Enabled: true, Reason: model.ReasonNoKey},
+			want:    "○ Notes none ──▶ ▲ Triage unavailable ──▶ ○ Hooks no worktree",
+		},
+		{
+			name:  "a resolved note is not open work",
+			facts: attnLoopFacts{},
+			notes: map[string]any{"active": 0, "resolved": 3},
+			want:  "● Notes 3 resolved ──▶ ○ Triage off ──▶ ○ Hooks no worktree",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := attnLoopPipeline(tc.facts, tc.consent, tc.notes); got != tc.want {
+				t.Fatalf("pipeline = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The line has to be in the rendered document, directly under the verdict: a
+// reader who pipes `attn status` sees the same three links.
+func TestAttnStatusPrintsTheLoopPipelineUnderTheVerdict(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	initFakeCheckout(t, project)
+	checkout, inRepo := groups.Locate(project)
+	if !inRepo {
+		t.Fatal("expected a fake checkout")
+	}
+	project = checkout.Root
+	writeEnabledAttnSettings(t, home)
+	settings := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"oberth agent claude-hook --project ` + project + `"}]}]}}`
+	if err := os.MkdirAll(filepath.Join(project, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".claude", "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := attnStatusText(t, home, project)
+	lines := strings.Split(out, "\n")
+	verdict := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "Attention:") {
+			verdict = i
+			break
+		}
+	}
+	if verdict < 0 || verdict+1 >= len(lines) {
+		t.Fatalf("no verdict line in:\n%s", out)
+	}
+	if link := lines[verdict+1]; !strings.Contains(link, "loop") ||
+		!strings.Contains(link, "Notes") || !strings.Contains(link, "Triage") ||
+		!strings.Contains(link, "Hooks") {
+		t.Fatalf("line under the verdict = %q, want the three-link pipeline", link)
+	}
+}

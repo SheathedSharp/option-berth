@@ -39,6 +39,21 @@ var (
 // hintLine is the one line that teaches the keys, repeated on every redraw.
 const hintLine = "↑/↓ move · enter select · q cancel"
 
+// Width is the drawable column count of the terminal this process writes to, or
+// zero when the terminal will not say. Zero means "no measurement", never "no
+// room": a caller chooses its own fallback.
+func Width() int { return terminalWidth() }
+
+// Raw switches standard input to one-key-at-a-time reads and returns the
+// function that restores the terminal. It refuses when there is no terminal to
+// drive, so a piped process never waits for a key that cannot arrive.
+func Raw() (restore func(), err error) {
+	if !Interactive() {
+		return nil, ErrNotInteractive
+	}
+	return makeRaw(int(os.Stdin.Fd()))
+}
+
 // Interactive reports whether a prompt can be drawn: both ends of the
 // conversation are a terminal, the terminal is not "dumb", and this platform
 // implements raw mode.

@@ -9,6 +9,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/runner"
 	"github.com/sheathedsharp/option-berth/engine/internal/claudehook"
+	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 
 	"github.com/spf13/cobra"
@@ -179,4 +180,66 @@ func publicQualityStatus(status string) bool {
 
 func attnStatusShowsFullQuality(cmd *cobra.Command) bool {
 	return attnQualityFlag || cmd.Flags().Changed("since") || cmd.Flags().Changed("quality-project")
+}
+
+// attnLoopPipeline is the three-step summary under the `Attention:` line:
+// Notes → Triage → Hooks. Each step is the state of one link in the loop, so a
+// reader sees which part is off before reading the detail rows below it.
+//
+// It is a pure function of facts the command already read: no step invents a
+// counter, and the shapes (filled, triangle, empty) carry the state when colour
+// is off.
+func attnLoopPipeline(loop attnLoopFacts, consent model.Resolved, notes map[string]any) string {
+	return strings.Join([]string{
+		attnNotesStep(notes),
+		attnTriageStep(consent),
+		attnHooksStep(loop),
+	}, display.Dim(" ──▶ "))
+}
+
+func attnNotesStep(notes map[string]any) string {
+	label := display.Bold("Notes") + " "
+	if notes == nil {
+		return display.GlyphIdle() + " " + label + display.Dim("none")
+	}
+	active, _ := notes["active"].(int)
+	resolved, _ := notes["resolved"].(int)
+	if active > 0 {
+		return display.GlyphWarn() + " " + label + display.Yellow(fmt.Sprintf("%d open", active))
+	}
+	return display.GlyphOK() + " " + label + display.Green(fmt.Sprintf("%d resolved", resolved))
+}
+
+func attnTriageStep(consent model.Resolved) string {
+	label := display.Bold("Triage") + " "
+	switch {
+	case consent.Enabled && consent.Reason == "":
+		return display.GlyphOK() + " " + label + display.Green("on")
+	case consent.Enabled:
+		// Configured but unusable: the fixed reason is printed on its own row
+		// below, so the step only has to say the link is not carrying.
+		return display.GlyphWarn() + " " + label + display.Yellow("unavailable")
+	default:
+		return display.GlyphIdle() + " " + label + display.Dim("off")
+	}
+}
+
+func attnHooksStep(loop attnLoopFacts) string {
+	label := display.Bold("Hooks") + " "
+	switch {
+	case !loop.inRepo:
+		// Outside a git worktree there is no project hook to configure, and
+		// saying "not wired" would name something that cannot exist here.
+		return display.GlyphIdle() + " " + label + display.Dim("no worktree")
+	case !loop.hooks.Enabled:
+		return display.GlyphIdle() + " " + label + display.Dim("not wired")
+	case loop.delivery.Unconsumed > 0:
+		return display.GlyphWarn() + " " + label +
+			display.Yellow(fmt.Sprintf("%d not consumed", loop.delivery.Unconsumed))
+	case loop.delivery.Consumed > 0:
+		return display.GlyphOK() + " " + label +
+			display.Green(fmt.Sprintf("%d delivered", loop.delivery.Consumed))
+	default:
+		return display.GlyphOK() + " " + label + display.Green("wired")
+	}
 }

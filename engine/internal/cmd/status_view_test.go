@@ -737,8 +737,10 @@ func TestStatusMarksALimitedPortCheckOnTheRowItAffects(t *testing.T) {
 	if got := strings.Count(out, "port check limited"); got != 1 {
 		t.Fatalf("cue appeared %d times, want only the stopped ported service: %q", got, out)
 	}
-	if !strings.Contains(out, "billing · stopped · declared 8088 · port check limited (lsof)") {
-		t.Fatalf("service rows = %q, want the cue on billing's own row", out)
+	row := serviceRow(t, out, "billing")
+	if !strings.Contains(row, "stopped") || !strings.Contains(row, "declared 8088") ||
+		!strings.Contains(row, "port check limited (lsof)") {
+		t.Fatalf("billing row = %q, want the state, the declared port and the cue", row)
 	}
 }
 

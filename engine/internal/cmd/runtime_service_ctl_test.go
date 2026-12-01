@@ -54,23 +54,25 @@ func TestRuntimeServiceStatusText(t *testing.T) {
 	})
 	var buf bytes.Buffer
 	doc.writeText(&buf)
-	const want = `running       yes
-pid           42
-version       v1.2.3 (protocol 1)
-build         deadbee, built 2026-11-09T09:00:00Z
-uptime        3m12s
-subscribers   2
-scanner       scanning
-scan interval 1000ms
-scan base     500ms
-stats tick    2000ms
-scans         7
-last scan     2026-11-09T10:00:00Z
-socket        /tmp/berth.sock
-observation   partial (observation_incomplete)
-hint          retry outside the sandbox
-database      /tmp/berth.db
-capabilities  [groups.start]
+	const want = `● running       yes
+  pid           42
+  version       v1.2.3 (protocol 1)
+  build         deadbee, built 2026-11-09T09:00:00Z
+  uptime        3m12s
+  subscribers   2
+● scanner       scanning
+
+  scan interval 1000ms
+  scan base     500ms
+  stats tick    2000ms
+  scans         7
+  last scan     2026-11-09T10:00:00Z
+
+  socket        /tmp/berth.sock
+▲ observation   partial (observation_incomplete)
+  hint          retry outside the sandbox
+  database      /tmp/berth.db
+  capabilities  [groups.start]
 `
 	if got := buf.String(); got != want {
 		t.Fatalf("text output:\n%s\nwant:\n%s", got, want)

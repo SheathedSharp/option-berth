@@ -53,10 +53,20 @@
 或 `unknown`（没有 worktree 归属）。它只查失败服务自己的那个端口，不是整机端口表；
 占用者已经释放或当前观察不到时字段缺省，缺省表示“读取时没看到”，不是“端口空闲”。
 
-人读输出按项目、服务、依赖、代码和失败原因排列，标签是英文的固定宽度列（services ·
-depends on · listeners · code · failed · next · drafts · last look），按终端显示宽度对齐。
-每个服务单独一行，同时给出声明端口与当前运行实况；服务状态词带颜色（running 绿、
-失败红、常规停止 dim），在 NO_COLOR 下退化为纯文字。无端口 worker 会明确标为 no port，
+人读输出以标题行开头，依次给出工作树名、分支、根路径和整体健康结论
+（`healthy` / `drifted` / `broken` / `idle`），并配一个单格宽度状态符号（`●` / `▲` / `✗` / `○`）。
+标签是英文的固定宽度列（link · help · services · depends on · listeners · resources ·
+code · failed · diagnosis · next · drafts · last look），按终端显示宽度对齐。仅完整人读视图在标题行后
+紧跟两行摘要：`link` 画出通信链 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)`
+（标出每一跳的符号、runtime 扫描器状态与扫描次数或 `offline`，以及 agent hook 接线/观测状态与已交付数），
+并在某跳离线时附上确切命令（`oberth runtime service run -d`），未接线时附上
+`oberth agent claude-hook --project <worktree> --print-config`；`help` 汇总项目计数——运行中/声明的服务数、
+失败数、根因数（以及非零时才显示的 auto port、ad-hoc 运行和漂移数）、未解决/已解决提示数、hook 交付数和分诊状态
+（`triage N assessment(s)` 或 `triage off`）。`--brief`、`--json` 和 `oberth runtime inspect` 既不会为此
+付出读取代价（不拨号连接 runtime service，也不读 hook 或遥测文件），也不会把它序列化进 JSON。
+每个服务单独一行，同时给出声明端口与当前运行实况；服务名前带一个单格宽度状态符号（`●` 正常运行、
+`▲` 启动中/代码或可执行文件变更/端口被占、`✗` 失败、`○` 空闲或未运行），再接带颜色的状态词
+（running 绿、失败红、常规停止 dim），即使在 `NO_COLOR` 下也能仅凭符号与文字分辨状态。无端口 worker 会明确标为 no port，
 `port: auto` 尚未分配时会显示 auto port unassigned。别的进程占着该服务的端口时，同一行里直接写出
 占用者——`port 8088 held by java -jar app.jar (pid 1234) · ownership unknown`，不论服务处于哪种
 状态。有声明端口的服务若因监听表受限而无法核对端口，该行会带 `port check limited (lsof)`（写采集器
@@ -246,6 +256,21 @@ changed 是第一次运行时缺省的可选字段。ports 仍是给脚本核对
 这个文件是派生通知，不是新的运行事实来源；
 模型客户端不在 runtime service 或 `status` 的控制路径里：确定性部分在 `internal/attn`，模型客户端在
 `internal/attn/model`，这条依赖边界由 `internal/cmd/attention_boundary_test.go` 检查。
+
+### `--watch`（`-w`）与 `--interval <duration>`
+
+`oberth status --watch`（`-w`）以 `--interval <duration>`（默认 `1s`，最小 `250ms`）运行实时刷新的人读看板，
+底层复用同一套 `status` 读取并固定传入 `mark=false`，因此盯盘不会移动 `seen-cli.json`。顶部栏显示工作树、
+分支、健康结论、本地时间和快捷键提示（`q quit · r refresh`）。其下是跨越 `WORKTREE`、`OBERTH`、`AGENT`
+三站的信鸽通信轨道及单行状态载荷：链路活跃或观测到状态变化后的 `4s` 内信鸽呈飞行态，平静时栖息在横杆上，
+一旦出现根因、当前失败或 critical 未解决提示则切入 `alert` 告警态。随后依次展示 `help` 摘要条（存在 hook
+会话时附加会话数）、对齐的服务行（最多显示 10 行，声明了 `machine:` 时附带 `depends on`）、当前根因、
+当前失败、未解决提示，以及 `recent` 区域——从容量为 5 的会话事件环中按最新优先展示最多 4 条状态变迁。
+
+在交互式 TTY 上，`--watch` 会切入备用屏幕并隐藏光标，退出时一并恢复；按 `q`、`Esc` 或 `Ctrl-C` 正常退出，
+按 `r` 立即刷新。当标准输出不是终端（例如管道）时，按间隔逐帧输出纯文本，不启用备用屏幕和原始键盘模式，
+直到收到中断信号为止。将 `--watch` 与 `--json` 联用、未带 `--watch` 单独传入 `--interval`，或将
+`--interval` 设到低于 `250ms` 都会报参数错误（退出码 `2`）。
 
 ## oberth runtime inspect [path] [--json]
 

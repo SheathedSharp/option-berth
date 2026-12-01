@@ -38,10 +38,12 @@ const statusExitsShown = 5
 const statusFilesShown = 100
 
 var (
-	statusJSONFlag   bool
-	statusNoMarkFlag bool
-	statusBriefFlag  bool
-	statusOnlyFlag   []string
+	statusJSONFlag     bool
+	statusNoMarkFlag   bool
+	statusBriefFlag    bool
+	statusOnlyFlag     []string
+	statusWatchFlag    bool
+	statusIntervalFlag time.Duration
 )
 
 var statusCmd = &cobra.Command{
@@ -67,7 +69,12 @@ var statusCmd = &cobra.Command{
 		"With --json --brief the answer is the runtime facts only — services, ports, health,\n" +
 		"the current exit reason and the next step — without the manifest copies, drafts,\n" +
 		"git summary or change ledger. It is the cheapest read for an agent that already\n" +
-		"knows which service it is working on: narrow it further with --only <service>.",
+		"knows which service it is working on: narrow it further with --only <service>.\n\n" +
+		"With --watch (-w) the same read refreshes on a live dashboard: the services, the\n" +
+		"runtime service and the agent link, with a carrier pigeon that flies while facts\n" +
+		"are moving, perches while they are not, and raises an alert when something is\n" +
+		"broken. Watching never moves the mark `--no-mark` protects; q, Esc and Ctrl-C\n" +
+		"leave the screen, r refreshes immediately.",
 	Args: cobra.MaximumNArgs(1),
 	RunE: statusRun,
 }
@@ -80,6 +87,10 @@ func init() {
 		"Only these services and their dependencies (comma separated)")
 	statusCmd.Flags().BoolVar(&statusBriefFlag, "brief", false,
 		"Keep only runtime facts: status, ports, health, exit reason and next step")
+	statusCmd.Flags().BoolVarP(&statusWatchFlag, "watch", "w", false,
+		"Live-refreshing dashboard of services, the runtime service and the agent link")
+	statusCmd.Flags().DurationVar(&statusIntervalFlag, "interval", time.Second,
+		"Refresh interval for --watch (minimum "+statusWatchMinInterval.String()+")")
 	rootCmd.AddCommand(statusCmd)
 }
 
@@ -140,12 +151,23 @@ type statusDocument struct {
 	// worth taking. It is omitted when the world is clean or idle, so a healthy
 	// status document keeps its existing shape.
 	Diagnosis *runtimecore.CausalDiagnosis `json:"diagnosis,omitempty"`
+	// bridge is this worktree's link to the runtime service and the coding
+	// agent, read from facts that already exist. It is the human screen's
+	// explanation of "is this wired, and what is oberth doing"; it stays off the
+	// wire like manifestMissing, so `--json` keeps its documented shape.
+	bridge *statusBridge
 }
 
 func statusRun(cmd *cobra.Command, args []string) error {
+	if err := validateStatusWatchFlags(cmd); err != nil {
+		return err
+	}
 	dir, err := statusDir(args)
 	if err != nil {
 		return err
+	}
+	if statusWatchFlag {
+		return statusWatch(cmd, dir)
 	}
 	doc, err := buildStatusDocument(cmd.Context(), dir, !statusNoMarkFlag, statusOnlyFlag)
 	if err != nil {
@@ -164,6 +186,9 @@ func statusRun(cmd *cobra.Command, args []string) error {
 	if statusJSONFlag {
 		return printJSON(doc)
 	}
+	// The bridge is collected only for the full human view: --json, --brief and
+	// `runtime inspect` never print it and pay nothing for a dial or telemetry read.
+	doc.bridge = collectStatusBridge(cmd.Context(), doc)
 	printStatus(doc)
 	maybePrintAttnTip(&doc)
 	return nil
@@ -949,6 +974,7 @@ func exitTime(run rpc.RunRecord) time.Time {
 // verdict: the change line lists what moved, not whether it should have.
 func printStatus(doc statusDocument) {
 	printStatusHead(doc)
+	printStatusLink(doc)
 	printStatusServices(doc)
 	printStatusMachine(doc)
 	printStatusResources(doc)
@@ -958,6 +984,18 @@ func printStatus(doc statusDocument) {
 	printStatusDiagnosis(doc)
 	printStatusDraft(doc)
 	printStatusChange(doc)
+}
+
+// printStatusLink is the two-line answer to "is this checkout wired, and what
+// is oberth doing for it". It is the full view's block only: --brief keeps the
+// runtime facts and pays nothing for a dial or a telemetry read, and a document
+// built by hand (a fixture, a projection) has no bridge to print.
+func printStatusLink(doc statusDocument) {
+	if doc.bridge == nil {
+		return
+	}
+	statusLine("link", doc.bridge.linkLine())
+	statusLine("help", projectHelpSummary(doc).String())
 }
 
 // printStatusBrief is the human half of --brief: the same service, dependency
@@ -975,12 +1013,15 @@ func printStatusBrief(doc statusDocument) {
 
 func printStatusHead(doc statusDocument) {
 	head := display.Bold(doc.Worktree.Name)
+	if doc.Worktree.Branch != "" {
+		// The branch is the accent, not a status colour: it identifies the
+		// checkout the way the terracotta capsule marks the brand.
+		head += " " + display.Accent("["+doc.Worktree.Branch+"]")
+	}
 	if doc.Scope.Root != "" {
 		head += "  " + display.Dim(shortPath(doc.Scope.Root))
 	}
-	if doc.Worktree.Branch != "" {
-		head += "  " + display.Dim(doc.Worktree.Branch)
-	}
+	head += "  " + statusHealthBadge(doc)
 	fmt.Println(head)
 
 	// Open Attention notes are a fact the tables below do not carry: they come
@@ -1009,12 +1050,77 @@ func printStatusHead(doc statusDocument) {
 	}
 }
 
+// The four worktree verdicts. They are states, not scores: a reader only has
+// to tell "nothing to do" from "running as declared" from "running, but not as
+// declared" from "broken".
+const (
+	statusHealthy = "healthy"
+	statusDrifted = "drifted"
+	statusBroken  = "broken"
+	statusIdle    = "idle"
+)
+
+// statusHealth is the one verdict for the whole worktree, reduced from the
+// facts the document already carries. Order is the rule: a failure explains
+// everything else, an incomplete observation is not a clean bill of health, and
+// "idle" is only claimed when nothing declares itself running.
+func statusHealth(doc statusDocument) string {
+	if doc.Diagnosis != nil && len(doc.Diagnosis.RootCauses) > 0 {
+		return statusBroken
+	}
+	if len(currentFailures(doc)) > 0 {
+		return statusBroken
+	}
+	active := len(doc.Runs) > 0
+	for _, svc := range doc.Worktree.Services {
+		if svc.Running || svc.Starting != nil {
+			active = true
+		}
+	}
+	// A limited listener table is not a clean bill of health — but an empty
+	// checkout has nothing the table could have hidden, so it is still idle.
+	if obs := doc.Observation; obs != nil &&
+		(obs.Narrow() || obs.State != string(ports.ObservationObservable)) &&
+		(len(doc.Worktree.Services) > 0 || len(doc.Ports) > 0) {
+		return statusDrifted
+	}
+	if doc.Diagnosis != nil && (len(doc.Diagnosis.Drifts) > 0 || len(doc.Diagnosis.Loops) > 0) {
+		return statusDrifted
+	}
+	for _, svc := range doc.Worktree.Services {
+		if (svc.CodeChangedSinceStart != nil && *svc.CodeChangedSinceStart) ||
+			(svc.ExecutableChangedSinceStart != nil && *svc.ExecutableChangedSinceStart) {
+			return statusDrifted
+		}
+	}
+	if !active {
+		return statusIdle
+	}
+	return statusHealthy
+}
+
+// statusHealthBadge is the verdict as a reader sees it: a shape, a colour and
+// the word. The shape is what carries the meaning without colour.
+func statusHealthBadge(doc statusDocument) string {
+	switch statusHealth(doc) {
+	case statusBroken:
+		return display.GlyphErr() + " " + display.Red(statusBroken)
+	case statusDrifted:
+		return display.GlyphWarn() + " " + display.Yellow(statusDrifted)
+	case statusIdle:
+		return display.GlyphIdle() + " " + display.Dim(statusIdle)
+	default:
+		return display.GlyphOK() + " " + display.Green(statusHealthy)
+	}
+}
+
 // statusLabels are every label the reading table can carry. The column width
 // is measured once from the widest, in terminal cells rather than runes, so
 // every row's value starts at the same cell.
 var statusLabels = []string{
 	"services", "depends on", "listeners", "resources", "code", "failed",
 	"diagnosis", "impacted", "error", "next", "drafts", "notes", "last look",
+	"link", "help",
 }
 
 // notesSummaryText is the one line that turns an open-note count into a next
@@ -1090,7 +1196,19 @@ func missingManifest(group state.Group) bool {
 	return err != nil
 }
 
+// serviceStateColumn is the width the state column is padded to. The longest
+// single-word state ("not running") sets it; a longer in-flight description
+// extends past it rather than being cut, because its budget and waiting list
+// are the facts a reader is watching.
+const serviceStateColumn = 11
+
 // printStatusServices answers "what is supposed to run, and is it".
+//
+// Each service is one aligned row: a state glyph, the name, the state word, and
+// then the facts that qualify it. The glyph column is what lets a person sweep
+// the list; the state word carries the same meaning for a reader without
+// colour. The facts after the state keep the ` · ` separation they always had,
+// so a row still reads as one sentence.
 func printStatusServices(doc statusDocument) {
 	if len(doc.Worktree.Services) == 0 {
 		if doc.manifestMissing {
@@ -1103,63 +1221,121 @@ func printStatusServices(doc statusDocument) {
 		statusLine("services", display.Dim("none declared — `oberth init` writes the starter, `oberth init draft` asks an agent"))
 		return
 	}
+	nameWidth := 0
 	for _, s := range doc.Worktree.Services {
-		parts := []string{s.Name, serviceStateText(s)}
-		if s.PortActual != nil {
-			parts = append(parts, "listening on "+fmt.Sprint(*s.PortActual))
-		} else if s.Port != nil {
-			parts = append(parts, "declared "+fmt.Sprint(*s.Port))
-		} else if s.PortAuto {
-			parts = append(parts, "auto port unassigned")
-		} else if s.Running {
-			parts = append(parts, "no port")
-		}
-		if s.PID != nil {
-			parts = append(parts, "pid "+fmt.Sprint(*s.PID))
-		}
-		if s.Stats != nil {
-			parts = append(parts,
-				fmt.Sprintf("cpu %.1f%%", s.Stats.CPUPercent),
-				"mem "+ports.FormatBytes(s.Stats.MemoryRSS))
-		}
-		// The port holder is the fact a reader needs before restarting: a
-		// service shown as stopped or ended whose port still answers is exactly
-		// how a duplicate process gets started. last_exit keeps its narrower
-		// scope, so it answers only when the row itself has no holder.
-		holder := s.PortHolder
-		if holder == nil && s.LastExit != nil {
-			holder = s.LastExit.PortHolder
-		}
-		if holder != nil {
-			parts = append(parts, display.Yellow(fmt.Sprintf("port %d held by %s",
-				holder.Port, portHolderNote(holder, doc.Worktree.Name))))
-		} else if doc.Observation != nil && doc.Observation.Narrow() &&
-			doc.Observation.State == string(ports.ObservationObservable) &&
-			!s.Running && s.Port != nil {
-			// The table this read used cannot see every socket owner, so "no
-			// holder" on this row is not "the port is free". The cue says so on
-			// the row it applies to, instead of only above the list.
-			parts = append(parts, display.Yellow("port check limited ("+observationSourceLabel(doc.Observation)+")"))
-		}
-		codeChanged := s.CodeChangedSinceStart != nil && *s.CodeChangedSinceStart
-		if codeChanged {
-			detail := "code changed since start"
-			if s.CodeChangedFiles != nil {
-				detail += fmt.Sprintf(" (%d %s)", *s.CodeChangedFiles, pluralWord(*s.CodeChangedFiles, "file"))
-			}
-			parts = append(parts, display.Yellow(detail))
-		}
-		executableChanged := s.ExecutableChangedSinceStart != nil && *s.ExecutableChangedSinceStart
-		if executableChanged {
-			parts = append(parts, display.Yellow("executable newer than this run"))
-		}
-		statusLine("services", strings.Join(parts, " · "))
-		if codeChanged && s.CodeHint != nil {
-			statusLine("next", display.Dim(*s.CodeHint))
-		} else if executableChanged {
-			statusLine("next", display.Dim("oberth restart --only "+s.Name))
+		if width := display.DisplayWidth(s.Name); width > nameWidth {
+			nameWidth = width
 		}
 	}
+	for i, s := range doc.Worktree.Services {
+		row, next := serviceRowText(doc, s, nameWidth)
+		label := "services"
+		if i > 0 {
+			label = ""
+		}
+		statusLine(label, row)
+		if next != "" {
+			statusLine("next", next)
+		}
+	}
+}
+
+// serviceRowText is one service's aligned row and the next step its own facts
+// imply. It is the single definition of a service row: the full status view and
+// the live watch dashboard both read it, so the two cannot drift.
+func serviceRowText(doc statusDocument, s state.Service, nameWidth int) (row, next string) {
+	parts := make([]string, 0, 8)
+	if s.PortActual != nil {
+		parts = append(parts, "listening on "+fmt.Sprint(*s.PortActual))
+	} else if s.Port != nil {
+		parts = append(parts, "declared "+fmt.Sprint(*s.Port))
+	} else if s.PortAuto {
+		parts = append(parts, "auto port unassigned")
+	} else if s.Running {
+		parts = append(parts, "no port")
+	}
+	if s.PID != nil {
+		parts = append(parts, "pid "+fmt.Sprint(*s.PID))
+	}
+	if s.Stats != nil {
+		parts = append(parts,
+			fmt.Sprintf("cpu %.1f%%", s.Stats.CPUPercent),
+			"mem "+ports.FormatBytes(s.Stats.MemoryRSS))
+	}
+	// The port holder is the fact a reader needs before restarting: a
+	// service shown as stopped or ended whose port still answers is exactly
+	// how a duplicate process gets started. last_exit keeps its narrower
+	// scope, so it answers only when the row itself has no holder.
+	holder := s.PortHolder
+	if holder == nil && s.LastExit != nil {
+		holder = s.LastExit.PortHolder
+	}
+	if holder != nil {
+		parts = append(parts, display.Yellow(fmt.Sprintf("port %d held by %s",
+			holder.Port, portHolderNote(holder, doc.Worktree.Name))))
+	} else if doc.Observation != nil && doc.Observation.Narrow() &&
+		doc.Observation.State == string(ports.ObservationObservable) &&
+		!s.Running && s.Port != nil {
+		// The table this read used cannot see every socket owner, so "no
+		// holder" on this row is not "the port is free". The cue says so on
+		// the row it applies to, instead of only above the list.
+		parts = append(parts, display.Yellow("port check limited ("+observationSourceLabel(doc.Observation)+")"))
+	}
+	codeChanged := s.CodeChangedSinceStart != nil && *s.CodeChangedSinceStart
+	if codeChanged {
+		detail := "code changed since start"
+		if s.CodeChangedFiles != nil {
+			detail += fmt.Sprintf(" (%d %s)", *s.CodeChangedFiles, pluralWord(*s.CodeChangedFiles, "file"))
+		}
+		parts = append(parts, display.Yellow(detail))
+	}
+	executableChanged := s.ExecutableChangedSinceStart != nil && *s.ExecutableChangedSinceStart
+	if executableChanged {
+		parts = append(parts, display.Yellow("executable newer than this run"))
+	}
+
+	row = serviceGlyph(s, holder) + " " +
+		display.PadDisplay(s.Name, nameWidth) + "  " +
+		display.PadDisplay(serviceStateText(s), serviceStateColumn)
+	if len(parts) > 0 {
+		row += "  " + strings.Join(parts, " · ")
+	}
+	row = strings.TrimRight(row, " ")
+	switch {
+	case codeChanged && s.CodeHint != nil:
+		next = display.Dim(*s.CodeHint)
+	case executableChanged:
+		next = display.Dim("oberth restart --only " + s.Name)
+	}
+	return row, next
+}
+
+// serviceGlyph is the row's verdict: running, on its way up, needing attention,
+// failed, or simply not running. It mirrors serviceStateText's classification
+// so the shape and the word never disagree; a held port and a stale build are
+// the two cases where a not-running or running row still needs the warning
+// shape.
+func serviceGlyph(s state.Service, holder *state.PortHolder) string {
+	if s.Running {
+		stale := (s.CodeChangedSinceStart != nil && *s.CodeChangedSinceStart) ||
+			(s.ExecutableChangedSinceStart != nil && *s.ExecutableChangedSinceStart)
+		if stale || holder != nil {
+			return display.GlyphWarn()
+		}
+		return display.GlyphOK()
+	}
+	if s.Starting != nil {
+		return display.GlyphWarn()
+	}
+	// A failure explains the row on its own: the holder badge under it is a
+	// consequence, not a second verdict.
+	if s.LastExit != nil && isFailureReason(s.LastExit.Reason) {
+		return display.GlyphErr()
+	}
+	if holder != nil {
+		return display.GlyphWarn()
+	}
+	return display.GlyphIdle()
 }
 
 // serviceStateText is the state word for one service, colored so a column of
@@ -1233,8 +1409,18 @@ func startingStateText(starting state.ServiceStarting) string {
 // line, for the services the project needs but does not own (decision 0010):
 // the manifest says it depends on them, and this says whether they are there.
 func printStatusMachine(doc statusDocument) {
-	if len(doc.Worktree.Machine) == 0 {
+	line, ok := machineLine(doc)
+	if !ok {
 		return
+	}
+	statusLine("depends on", line)
+}
+
+// machineLine is the dependency half of declaration-versus-reality, shared by
+// the static status view and the live watch dashboard.
+func machineLine(doc statusDocument) (string, bool) {
+	if len(doc.Worktree.Machine) == 0 {
+		return "", false
 	}
 	parts := make([]string, 0, len(doc.Worktree.Machine))
 	for _, m := range doc.Worktree.Machine {
@@ -1250,7 +1436,7 @@ func printStatusMachine(doc statusDocument) {
 			parts = append(parts, who+" not listening")
 		}
 	}
-	statusLine("depends on", strings.Join(parts, " · "))
+	return strings.Join(parts, " · "), true
 }
 
 // printStatusResources is the worktree-level sum. "Not measured" stays a

@@ -61,7 +61,9 @@ strict|assist|reconcile` (or `BERTH_ATTN_MODE`) decides how far triage may go an
 configuration once, with the same multi-option decision schema a native triage sends — `next_option`,
 a probability for each offered option and a confidence — so a provider that cannot answer that schema
 fails before a key is stored. `oberth attn status` reports the resolved state, the fixed reason when it cannot
-be used, and a summary of the local quality ledger. `--json` carries the decision document: the
+be used, and a summary of the local quality ledger. In the human view, a `loop` summary line
+(`Notes ──▶ Triage ──▶ Hooks`) sits directly under `Attention:` to show each stage's state at a
+glance, and an active hook delivery lease reports `last_status: "observing"`. `--json` carries the decision document: the
 consent and configuration fields plus a `quality` object reduced to the counters that answer "is a
 runner observing, and is anything happening" — `activity`, `records_read`, `assessment_records`,
 `model_calls`, `cache_hits`, `feedback_records`, `unique_cases`, `labeled_cases`,
