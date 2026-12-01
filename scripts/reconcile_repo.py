@@ -4,8 +4,7 @@
 `check_ci_gate.py` proves the three-way agreement between the required-check
 manifest, the workflow job names and the live ruleset, but only inside CI.
 This script turns the same facts into a standing report and escalates a red
-`Nightly full verification` / `Verified release` run into exactly one open
-issue.
+`Verified release` run into exactly one open issue.
 
 What it reads, always through `gh`: `.github/quality-gate-checks.json`,
 `.github/workflows/*.yml`, the live branch ruleset, open pull requests, their

@@ -5,7 +5,6 @@ name: CI
 # so `gate` is the required check and it fails only when a job that had to run
 # did not pass. `main` accepts pull requests only, so the merge commit carries
 # the tree that just passed here and nothing runs a second time after merge.
-# A second attempt is not decided here: see flake-retry.yml.
 on:
   pull_request:
   workflow_dispatch:
@@ -205,8 +204,8 @@ jobs:
         shell: bash
         run: python3 -m unittest discover -s scripts -p '*_test.py'
       - name: Core concurrency tests
-        # The release-sized checks stay on manual dispatch and on the nightly,
-        # where spending 10 more minutes is the point.
+        # The release-sized checks stay on manual dispatch, where spending
+        # 10 more minutes is the point.
         if: github.event_name == 'workflow_dispatch' && (success() || failure())
         working-directory: engine
         shell: bash
@@ -227,7 +226,7 @@ jobs:
           go test -tags integration -v -count=1 -timeout=8m ./internal/scenario/... 2>&1 | tee ../verification/scenario.log
       - name: Retain verification logs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: engine-verification-${{ matrix.os }}-${{ github.run_id }}
           path: verification/
@@ -257,7 +256,7 @@ jobs:
         run: npm test
       - name: Keep browser evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: website-browser-evidence-${{ github.run_id }}
           path: site/test-results/
@@ -352,7 +351,3 @@ jobs:
               print("::error::required checks that did not pass: " + ", ".join(failed))
               sys.exit(1)
           PY
-
-  # No retry job here: `gh run rerun` only accepts a completed run, and this run
-  # is not complete while one of its own jobs is deciding. flake-retry.yml makes
-  # that decision from outside, after this run ends.
