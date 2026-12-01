@@ -203,9 +203,12 @@ func readDeliveryLease(path string) (Lease, error) {
 	return lease, err
 }
 
+// publicLeaseStatus is the redacted status a reader may see. "observing" is a
+// lease that is attached and watching right now; dropping it would report an
+// active session as "unavailable", which reads as a failure.
 func publicLeaseStatus(status string) string {
 	switch status {
-	case "not_attached", "starting", "stopped", "unavailable":
+	case "not_attached", "starting", "observing", "stopped", "unavailable":
 		return status
 	default:
 		if status == "" {

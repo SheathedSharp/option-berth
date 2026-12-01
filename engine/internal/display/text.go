@@ -60,3 +60,29 @@ func PadDisplay(s string, width int) string {
 	}
 	return s
 }
+
+// ClipDisplay shortens s to at most width terminal cells. A wide rune that
+// would straddle the edge is dropped rather than halved, and colour codes are
+// removed before the cut so the result never ends inside an escape sequence.
+//
+// It is the rendering half of a fixed-width track: a frame that must not scroll
+// a terminal gets clipped here instead of at the terminal's edge.
+func ClipDisplay(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if DisplayWidth(s) <= width {
+		return s
+	}
+	var out strings.Builder
+	drawn := 0
+	for _, r := range StripANSI(s) {
+		cells := runeCells(r)
+		if drawn+cells > width {
+			break
+		}
+		out.WriteRune(r)
+		drawn += cells
+	}
+	return out.String()
+}

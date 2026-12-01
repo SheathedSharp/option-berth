@@ -63,7 +63,6 @@ func exitRunRecord(row store.RunExitRow) rpc.RunRecord {
 	return record
 }
 
-
 // worktreeRuns is the single answer to "which runs belong to this worktree".
 // Every command reads it instead of re-deriving the set, because a command that
 // derives its own answer can disagree with the command next to it: `logs` once

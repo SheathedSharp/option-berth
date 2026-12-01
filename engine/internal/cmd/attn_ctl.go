@@ -182,6 +182,9 @@ func runAttnStatus(cmd *cobra.Command, _ []string) error {
 		default:
 			fmt.Fprintf(&b, "Attention: off (%s)\n", firstNonEmptyString(consent.Reason, model.ReasonDisabled))
 		}
+		// The three-step link summary sits directly under the verdict: which
+		// parts of the loop are carrying, at a glance, before the detail rows.
+		fmt.Fprintf(&b, "  loop      %s\n", attnLoopPipeline(loop, consent, notes))
 		if consent.Preset != "" {
 			fmt.Fprintf(&b, "  preset    %s\n", consent.Preset)
 		}

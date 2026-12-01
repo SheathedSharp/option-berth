@@ -152,6 +152,31 @@ func TestSummarizeDeliveryCountsUnconsumedLeasesAndHidesBodies(t *testing.T) {
 	}
 }
 
+// An attached, observing lease is the normal live state of a hook session.
+// Reporting it as "unavailable" made every active session look broken, and the
+// status word is what `status` and `attn status` show a person.
+func TestSummarizeDeliveryKeepsAnObservingLease(t *testing.T) {
+	home := t.TempDir()
+	worktree := "0a12d03a15d322c08e082efd"
+	writeLease(t, home, strings.Repeat("ab", 32), Lease{
+		WorktreeID: worktree,
+		Active:     true,
+		Status:     "observing",
+		Expires:    time.Date(2026, 11, 20, 14, 39, 26, 0, time.UTC),
+	})
+
+	got, err := SummarizeDelivery(home, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Active != 1 || got.Sessions != 1 {
+		t.Fatalf("counts = %+v, want one active session", got)
+	}
+	if got.LastStatus != "observing" {
+		t.Fatalf("last status = %q, want observing", got.LastStatus)
+	}
+}
+
 func TestPublicLeaseReasonDoesNotEchoUnknownSuffixes(t *testing.T) {
 	if got := publicLeaseReason("runtime_context_unavailable:timeout"); got != "runtime_context_unavailable:timeout" {
 		t.Fatalf("known qualifier = %q", got)
