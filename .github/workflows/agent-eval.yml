@@ -16,12 +16,12 @@ on:
       agents:
         description: Comma list of agents (claude,codex,opencode,pi)
         required: true
-        default: claude,codex,opencode,pi
+        default: claude,codex
         type: string
       suite:
-        description: Scenario suite (core, large, cold, all)
+        description: Scenario suite (diagnosis, worktree, core, large, cold, all)
         required: true
-        default: large
+        default: diagnosis
         type: string
       scenarios:
         description: Comma list of scenario ids, or all
@@ -29,7 +29,7 @@ on:
         default: all
         type: string
       arms:
-        description: Arms to run (oberth,oberth-noskill,native). native is the no-product control.
+        description: Arms to run (oberth,oberth+hooks,oberth-noskill,native). native is the no-product control.
         required: true
         default: oberth,native
         type: string
@@ -195,6 +195,10 @@ jobs:
           python3 scripts/agent_eval.py --dry-run --scenarios missing-artifact \
             --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight"
       - name: Preflight the large-stack fixtures
+        # Only the large stacks need Docker. A diagnosis, worktree, core or
+        # cold run must not pull an image or start a container runtime it
+        # never uses.
+        if: ${{ env.SUITE == 'large' || env.SUITE == 'all' || contains(env.SCENARIOS, 'stack-') }}
         working-directory: source
         shell: bash
         timeout-minutes: 20
@@ -205,7 +209,16 @@ jobs:
           # a broken service script fails this step instead of the matrix.
           python3 scripts/agent_eval.py --dry-run --suite large \
             --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-large"
+      - name: Provision the diagnosis fixtures
+        if: ${{ env.SUITE == 'diagnosis' || env.SUITE == 'worktree' || env.SUITE == 'all' }}
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/agent_eval.py --dry-run --suite diagnosis \
+            --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-diagnosis"
       - name: Provision the cold-start fixtures
+        if: ${{ env.SUITE == 'cold' || env.SUITE == 'all' }}
         working-directory: source
         shell: bash
         run: |

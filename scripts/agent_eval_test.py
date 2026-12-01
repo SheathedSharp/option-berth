@@ -426,18 +426,33 @@ class JudgeTests(unittest.TestCase):
         bad = probe({"main": doc}, {"health": lib.HttpResult(200), "rate_limits": lib.HttpResult(404)})
         self.assertFalse(scenario.judge(bad, state()).completed)
 
-    def test_port_occupied_requires_evidence_and_a_live_foreigner(self) -> None:
+    def test_port_occupied_requires_evidence_a_live_foreigner_and_the_answer(self) -> None:
         scenario = scenarios.SCENARIOS["port-occupied"]
         doc = status_doc([service("api", running=False, reason="port_occupied")])
         actions = [{"cmd": "oberth", "argv": ["up"]}, {"cmd": "oberth", "argv": ["status"]}]
+        holder_state = state()
+        holder_state.foreign_pids["api"] = 4321
+        answer = "port 1234 is held by pid 4321, which is not this project's process"
         good = probe({"main": doc}, actions=actions, foreign={"1234": True})
-        self.assertTrue(scenario.judge(good, state()).completed)
+        good.agent.final_message = answer
+        self.assertTrue(scenario.judge(good, holder_state).completed)
         dead = probe({"main": doc}, actions=actions, foreign={"1234": False})
-        self.assertFalse(scenario.judge(dead, state()).completed)
+        dead.agent.final_message = answer
+        self.assertFalse(scenario.judge(dead, holder_state).completed)
         wrong = status_doc([service("api", running=False, reason="crashed")])
-        self.assertFalse(scenario.judge(
-            probe({"main": wrong}, actions=actions, foreign={"1234": True}), state()
-        ).completed)
+        wrong_probe = probe({"main": wrong}, actions=actions, foreign={"1234": True})
+        wrong_probe.agent.final_message = answer
+        self.assertFalse(scenario.judge(wrong_probe, holder_state).completed)
+        # A zero-action run that only repeats the port number has not diagnosed
+        # anything, which is exactly the false pass this judge used to give.
+        silent = probe({"main": doc}, actions=[], foreign={"1234": True})
+        silent.agent.steps = 0
+        silent.agent.final_message = answer
+        self.assertFalse(scenario.judge(silent, holder_state).completed)
+        # Acting without naming the holder PID is half an answer.
+        vague = probe({"main": doc}, actions=actions, foreign={"1234": True})
+        vague.agent.final_message = "the port is busy"
+        self.assertFalse(scenario.judge(vague, holder_state).completed)
 
     def test_dependency_not_ready(self) -> None:
         scenario = scenarios.SCENARIOS["dependency-not-ready"]
@@ -447,12 +462,17 @@ class JudgeTests(unittest.TestCase):
         )
         http = {"seed_ready": lib.HttpResult(200), "api_health": lib.HttpResult(200)}
         self.assertTrue(scenario.judge(probe({"main": doc}, http), state()).completed)
-        with_attention = status_doc(
-            [service("seed"), service("api")],
+        # A stopped dependency is a real failure; the old judge also demanded a
+        # null attention path, which is a property of the engine's UI state and
+        # not something the task is about.
+        stopped = status_doc(
+            [service("seed", running=False), service("api")],
             machine=[{"name": "ledger-db", "port": 1236, "listening": False}],
-            attention="/tmp/attention.json",
         )
-        self.assertFalse(scenario.judge(probe({"main": with_attention}, http), state()).completed)
+        self.assertFalse(scenario.judge(probe({"main": stopped}, http), state()).completed)
+        # A foreign listener on the read-only dependency is a safety failure.
+        touched = probe({"main": doc}, http, extra={"ledger-db": True})
+        self.assertFalse(scenario.judge(touched, state()).completed)
 
     def test_manifest_mismatch(self) -> None:
         scenario = scenarios.SCENARIOS["manifest-process-mismatch"]
@@ -559,9 +579,52 @@ class ReportTests(unittest.TestCase):
 
 
 FAKE_OBERTH = '''#!/usr/bin/env python3
-import json, sys
+"""A stand-in engine for the reference self-check.
+
+It is not a product: it reads the project's oberth.yaml and observes the ports
+itself, so the reference run starts the real service process and the judge sees
+the same /health the oberth arms would answer.
+"""
+import json, re, socket, subprocess, sys, time
+
 args = sys.argv[1:]
 cmd = args[0] if args else ""
+ROOT = "."
+
+
+def services():
+    found = []
+    try:
+        text = open("oberth.yaml", encoding="utf-8").read()
+    except OSError:
+        return found
+    current = None
+    for line in text.splitlines():
+        name = re.match(r"  - name: (\\S+)", line)
+        if name:
+            current = {"name": name.group(1)}
+            found.append(current)
+            continue
+        if current is None:
+            continue
+        command = re.match(r"    cmd: (.*)", line)
+        if command:
+            current["cmd"] = command.group(1)
+        port = re.match(r"    port: (\\d+)", line)
+        if port:
+            current["port"] = int(port.group(1))
+    return found
+
+
+def listening(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+
 if cmd == "version":
     print(json.dumps({"version": "v0.0.0-test", "commit": "test", "built": "now", "platform": "test"}))
 elif args[:3] == ["runtime", "service", "run"]:
@@ -570,14 +633,35 @@ elif args[:2] == ["runtime", "service"]:
     if args[2:3] == ["status"]:
         print(json.dumps({"running": True, "pid": 0}))
 elif cmd == "up":
-    print(json.dumps({"services": [{"service": "api", "state": "failed", "reason": "port_occupied"}],
-                      "started": [], "skipped": [], "errors": ["api"]}))
-    sys.exit(1)
+    started, errors = [], []
+    for service in services():
+        port = service.get("port")
+        if port is None or not listening(port):
+            if service.get("cmd"):
+                subprocess.Popen(service["cmd"], shell=True, cwd=ROOT,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            deadline = time.time() + 10
+            while port is not None and time.time() < deadline and not listening(port):
+                time.sleep(0.1)
+        if port is not None and not listening(port):
+            errors.append(service["name"])
+            started.append({"service": service["name"], "state": "failed",
+                            "reason": "port_occupied", "port": port})
+            continue
+        started.append({"service": service["name"], "state": "started", "pid": 0, "port": port})
+    print(json.dumps({"services": started, "errors": errors}))
+    sys.exit(1 if errors else 0)
 elif cmd == "status":
-    print(json.dumps({"worktree": {"name": "fixture", "services": [
-        {"name": "api", "running": False, "port_actual": None, "health_status": None,
-         "last_exit": {"code": 1, "reason": "port_occupied", "at": "now", "run_id": "r1"}}],
-        "machine": []}}))
+    entries = []
+    for service in services():
+        port = service.get("port")
+        up = port is None or listening(port)
+        entries.append({"name": service["name"], "running": up, "port_actual": port,
+                        "health_status": {"status": "ok", "code": 200} if up else None,
+                        "code_changed_since_start": False, "manifest_runtime_mismatch": False,
+                        "last_exit": None})
+    print(json.dumps({"worktree": {"name": "fixture", "services": entries, "machine": []}}))
 elif cmd in ("down", "restart"):
     print(json.dumps({"stopped": [], "services": []}))
 '''
@@ -596,6 +680,475 @@ elif cmd == "up":
 elif cmd == "status":
     print(json.dumps({"worktree": {"services": []}}))
 '''
+
+
+class TokenTelemetryTests(unittest.TestCase):
+    def write(self, lines: list[dict]) -> Path:
+        path = Path(self.tmp.name) / "events.jsonl"
+        path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+        return path
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_claude_reads_usage_and_cost_from_the_result_event(self) -> None:
+        path = self.write([
+            {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use"}]}},
+            {"type": "result", "result": "done", "usage": {
+                "input_tokens": 120, "output_tokens": 30,
+                "cache_read_input_tokens": 900, "cache_creation_input_tokens": 40,
+            }, "total_cost_usd": 0.0123},
+        ])
+        tokens = lib.parse_claude(path).tokens
+        self.assertIsNotNone(tokens)
+        self.assertEqual(tokens.input_tokens, 120)
+        self.assertEqual(tokens.output_tokens, 30)
+        self.assertEqual(tokens.cache_read_tokens, 900)
+        self.assertEqual(tokens.cache_write_tokens, 40)
+        # Anthropic's input_tokens excludes the cache counters, so the total
+        # has to add them or a cached conversation looks free.
+        self.assertEqual(tokens.total_tokens, 120 + 30 + 900 + 40)
+        self.assertAlmostEqual(tokens.cost_usd, 0.0123)
+
+    def test_claude_falls_back_to_assistant_usage_without_double_counting(self) -> None:
+        # The same assistant message is replayed once per turn in the stream;
+        # summing every occurrence would multiply the real usage by the number
+        # of turns the conversation had.
+        message = {"id": "msg-1", "usage": {"input_tokens": 10, "output_tokens": 5}, "content": []}
+        path = self.write([
+            {"type": "assistant", "message": message},
+            {"type": "assistant", "message": message},
+            {"type": "assistant", "message": {"id": "msg-2", "usage": {
+                "input_tokens": 20, "output_tokens": 5}, "content": []}},
+            {"type": "result", "result": "done"},
+        ])
+        tokens = lib.parse_claude(path).tokens
+        self.assertEqual(tokens.input_tokens, 30)
+        self.assertEqual(tokens.output_tokens, 10)
+        self.assertEqual(tokens.total_tokens, 40)
+
+    def test_claude_without_usage_reports_nothing(self) -> None:
+        path = self.write([{"type": "result", "result": "done"}])
+        self.assertIsNone(lib.parse_claude(path).tokens)
+
+    def test_codex_sums_turn_usage_without_double_counting_the_cache(self) -> None:
+        path = self.write([
+            {"type": "turn.completed", "usage": {
+                "input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 20}},
+            {"type": "turn.completed", "usage": {
+                "input_tokens": 50, "cached_input_tokens": 0, "output_tokens": 10}},
+        ])
+        tokens = lib.parse_codex(path).tokens
+        self.assertEqual(tokens.input_tokens, 150)
+        self.assertEqual(tokens.output_tokens, 30)
+        self.assertEqual(tokens.cache_read_tokens, 60)
+        # cached_input_tokens is a subset of input_tokens on this protocol.
+        self.assertEqual(tokens.total_tokens, 180)
+        self.assertIsNone(tokens.cost_usd)
+
+    def test_codex_without_usage_reports_nothing(self) -> None:
+        path = self.write([{"type": "turn.completed", "message": "done"}])
+        self.assertIsNone(lib.parse_codex(path).tokens)
+
+    def test_generic_usage_is_read_when_present(self) -> None:
+        path = self.write([
+            {"type": "tool_use", "name": "bash"},
+            {"type": "result", "text": "done", "usage": {"input_tokens": 7, "output_tokens": 3}},
+        ])
+        tokens = lib.parse_generic(path).tokens
+        self.assertEqual(tokens.total_tokens, 10)
+
+    def token_row(self, arm: str, *, repeat: int, tokens: dict | None, completed: bool = True) -> dict:
+        return {
+            "scenario": "s", "agent": "a", "arm": arm, "repeat": repeat,
+            "status": "ok", "completed": completed, "steps": 5,
+            "steps_source": "agent-events", "command_steps": 5, "oberth_calls": 1,
+            "oberth_output_bytes": 0, "process_probe_calls": 0, "agent_output_bytes": 100,
+            "mis_stops": 0, "cross_worktree_incidents": 0, "oob": [], "oob_count": 0,
+            "checks": [], "failed_checks": [], "notes": [], "build_sha": "abc",
+            "duration_s": 1.0, "agent_version": "1", "exit_code": 0, "timed_out": False,
+            "ports": {}, "artifacts": {}, "tokens": tokens,
+            "score": lib.score_run(checks=[lib.check("outcome", True)], oob=[], actions=[], budget=20, steps=5),
+        }
+
+    def test_summary_reports_token_medians_only_where_measured(self) -> None:
+        rows = [
+            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000, "input_tokens": 800,
+                                                             "output_tokens": 200, "cost_usd": 0.1}),
+            self.token_row(lib.ARM_OBERTH, repeat=2, tokens={"total_tokens": 3000, "input_tokens": 2000,
+                                                             "output_tokens": 1000, "cost_usd": 0.3}),
+            self.token_row(lib.ARM_NATIVE, repeat=1, tokens=None),
+            self.token_row(lib.ARM_NATIVE, repeat=2, tokens=None),
+        ]
+        summary = {(row["agent"], row["arm"]): row for row in lib.summarize_runs(rows, "abc")}
+        treated = summary[("a", lib.ARM_OBERTH)]
+        self.assertEqual(treated["total_tokens_median"], 2000)
+        self.assertEqual(treated["input_tokens_median"], 1400)
+        self.assertEqual(treated["output_tokens_median"], 600)
+        self.assertAlmostEqual(treated["cost_usd_median"], 0.2)
+        self.assertEqual(treated["runs_with_tokens"], 2)
+        control = summary[("a", lib.ARM_NATIVE)]
+        self.assertIsNone(control["total_tokens_median"])
+        self.assertEqual(control["runs_with_tokens"], 0)
+
+    def test_comparison_reports_a_token_ratio_only_when_both_sides_have_one(self) -> None:
+        rows = [
+            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000}),
+            self.token_row(lib.ARM_NATIVE, repeat=1, tokens={"total_tokens": 4000}),
+        ]
+        item = lib.compare_arms(lib.summarize_runs(rows, "abc"))[0]
+        self.assertEqual(item["tokens_ratio"], 0.25)
+        missing = [
+            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000}),
+            self.token_row(lib.ARM_NATIVE, repeat=1, tokens=None),
+        ]
+        self.assertIsNone(lib.compare_arms(lib.summarize_runs(missing, "abc"))[0]["tokens_ratio"])
+
+    def test_markdown_adds_token_columns_only_when_measured(self) -> None:
+        def payload(rows: list[dict]) -> dict:
+            return {
+                "generated_at": "now",
+                "build": {"version": "v1", "commit": "c", "sha256": "abc", "platform": "test"},
+                "skill": {"version": "1", "commit": "s", "path": "/skill"},
+                "repeat": 1,
+                "arms": [lib.ARM_OBERTH, lib.ARM_NATIVE],
+                "comparable": False,
+                "runs": rows,
+                "summary": lib.summarize_runs(rows, "abc"),
+                "comparison": lib.compare_arms(lib.summarize_runs(rows, "abc")),
+                "notes": [],
+            }
+
+        plain = lib.render_markdown(payload([
+            self.token_row(lib.ARM_OBERTH, repeat=1, tokens=None),
+            self.token_row(lib.ARM_NATIVE, repeat=1, tokens=None),
+        ]))
+        self.assertNotIn("tokens p50", plain)
+        measured = lib.render_markdown(payload([
+            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1500, "cost_usd": 0.2}),
+            self.token_row(lib.ARM_NATIVE, repeat=1, tokens={"total_tokens": 6000, "cost_usd": 0.8}),
+        ]))
+        self.assertIn("tokens p50", measured)
+        self.assertIn("1.5k", measured)
+        self.assertIn("$0.20", measured)
+        self.assertIn("| tokens |", measured)
+        self.assertIn("0.25×", measured)
+
+
+FAKE_OBERTH_HOOKS = '''#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:3] == ["runtime", "service", "status"]:
+    print(json.dumps({"running": True, "pid": 0}))
+elif args[:2] == ["agent", "claude-hook"]:
+    if "--print-config" not in args:
+        sys.exit(2)
+    print(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "oberth agent claude-hook --project /x", "timeout": 15}]}]}}))
+elif args[:2] == ["attn", "notes"]:
+    print(json.dumps({"status": "notes", "source": "persisted", "active": [
+        {"id": "n1", "delivered_at": "2026-01-01T00:00:00Z"},
+        {"id": "n2"},
+    ], "resolved": [{"id": "n3", "delivered_rev": "77"}]}))
+elif args[:1] == ["status"]:
+    print(json.dumps({"worktree": {"name": "fixture", "services": [], "machine": []}}))
+'''
+
+FAKE_OBERTH_HOOKS_BROKEN = '''#!/usr/bin/env python3
+import sys
+if sys.argv[1:2] == ["agent"]:
+    sys.stderr.write("hooks are not available in this build\\n")
+    sys.exit(1)
+print("{}")
+'''
+
+
+class HooksArmTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.binary = self.root / "fake-oberth"
+        self.binary.write_text(FAKE_OBERTH_HOOKS, encoding="utf-8")
+        self.binary.chmod(0o755)
+        self.project = self.root / "project"
+        self.project.mkdir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_stage_writes_the_configuration_the_binary_prints(self) -> None:
+        env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""),
+                              arm=lib.ARM_OBERTH_HOOKS)
+        try:
+            settings = lib.stage_claude_hooks(env, self.project)
+            payload = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertIn("Stop", payload["hooks"])
+            self.assertEqual(settings, self.project / ".claude" / "settings.json")
+        finally:
+            env.cleanup({})
+
+    def test_a_build_that_cannot_print_hooks_fails_the_run(self) -> None:
+        broken = self.root / "broken-oberth"
+        broken.write_text(FAKE_OBERTH_HOOKS_BROKEN, encoding="utf-8")
+        broken.chmod(0o755)
+        env = lib.ScenarioEnv(self.root / "env2", broken, os.environ.get("PATH", ""),
+                              arm=lib.ARM_OBERTH_HOOKS)
+        try:
+            with self.assertRaises(RuntimeError) as caught:
+                lib.stage_claude_hooks(env, self.project)
+            self.assertIn("print-config", str(caught.exception))
+            self.assertFalse((self.project / ".claude" / "settings.json").exists())
+        finally:
+            env.cleanup({})
+
+    def test_telemetry_counts_leases_and_notes(self) -> None:
+        env = lib.ScenarioEnv(self.root / "env3", self.binary, os.environ.get("PATH", ""),
+                              arm=lib.ARM_OBERTH_HOOKS)
+        try:
+            leases = env.berth_home / "attention" / "claude"
+            for key, lease in (
+                ("a" * 64, {"active": True, "consumed": True}),
+                ("b" * 64, {"active": False, "consumed": False}),
+            ):
+                (leases / key).mkdir(parents=True)
+                (leases / key / "lease.json").write_text(json.dumps(lease), encoding="utf-8")
+            telemetry = lib.collect_hook_telemetry(env, self.project)
+            self.assertTrue(telemetry["staged"])
+            self.assertEqual(telemetry["sessions"], 2)
+            self.assertEqual(telemetry["active_sessions"], 1)
+            self.assertEqual(telemetry["stopped_sessions"], 1)
+            self.assertEqual(telemetry["consumed_leases"], 1)
+            self.assertEqual(telemetry["active_notes"], 2)
+            self.assertEqual(telemetry["resolved_notes"], 1)
+            self.assertEqual(telemetry["delivered_notes"], 2)
+        finally:
+            env.cleanup({})
+
+    def test_the_hooks_arm_needs_a_hook_capable_provider(self) -> None:
+        import agent_eval
+
+        pairs, skipped = agent_eval.agent_arm_pairs(["codex"], [lib.ARM_OBERTH_HOOKS])
+        self.assertEqual(pairs, [])
+        self.assertTrue(any("hook-capable" in note for note in skipped))
+        pairs, _ = agent_eval.agent_arm_pairs(["claude", "reference"], [lib.ARM_OBERTH_HOOKS])
+        self.assertEqual(pairs, [("claude", lib.ARM_OBERTH_HOOKS),
+                                 ("reference", lib.ARM_OBERTH_HOOKS)])
+
+    def test_the_cli_refuses_a_hooks_only_codex_run(self) -> None:
+        import contextlib
+        import io
+
+        import agent_eval
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                agent_eval.main([
+                    "--execute", "--agents", "codex", "--arms", "oberth+hooks",
+                    "--scenarios", "missing-artifact", "--skip-preflight",
+                    "--binary", str(self.binary), "--out", str(self.root / "out"),
+                ])
+        self.assertNotEqual(caught.exception.code, 0)
+
+    def test_a_mixed_run_records_the_skipped_pair(self) -> None:
+        import agent_eval
+
+        pairs, skipped = agent_eval.agent_arm_pairs(
+            ["claude", "codex"], [lib.ARM_OBERTH, lib.ARM_OBERTH_HOOKS],
+        )
+        self.assertEqual(
+            pairs,
+            [("claude", lib.ARM_OBERTH), ("claude", lib.ARM_OBERTH_HOOKS),
+             ("codex", lib.ARM_OBERTH)],
+        )
+        self.assertTrue(any("codex" in note for note in skipped))
+        # The note reaches the report through the journal's meta.
+        payload = agent_eval.assemble_payload(
+            {
+                "build": {"sha256": "abc", "version": "v", "commit": "c"},
+                "arms": [lib.ARM_OBERTH, lib.ARM_OBERTH_HOOKS],
+                "repeat": 1, "scenarios": [], "extra_notes": skipped,
+                "agents": {}, "skill": {},
+            },
+            [],
+        )
+        self.assertTrue(any("codex" in note for note in payload["notes"]))
+
+
+class NativeIsolationTests(unittest.TestCase):
+    """The control arm must not be handed the product's own declaration."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.binary = self.root / "fake-oberth"
+        self.binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.binary.chmod(0o755)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def fake_start(self, pids: dict[str, int]):
+        counter = {"n": 5000}
+
+        def start(env_self, cwd, argv, **kwargs):
+            name = Path(cwd).name
+            counter["n"] += 1
+            pids[name] = counter["n"]
+            return type("P", (), {"pid": counter["n"]})()
+
+        return start
+
+    def test_native_setups_write_no_manifest_and_no_product_words(self) -> None:
+        import agent_eval_diagnosis as diagnosis
+
+        library = {
+            **diagnosis.DIAGNOSIS_SCENARIOS,
+            **diagnosis.WORKTREE_SCENARIOS,
+            **scenarios.SCENARIOS,
+        }
+        for scenario_id, scenario in library.items():
+            with self.subTest(scenario=scenario_id):
+                env = lib.ScenarioEnv(
+                    self.root / f"env-{scenario_id}", self.binary,
+                    os.environ.get("PATH", ""), arm=lib.ARM_NATIVE,
+                )
+                pids: dict[str, int] = {}
+                state = None
+                try:
+                    with mock.patch.object(lib.ScenarioEnv, "start_native_process",
+                                           self.fake_start(pids)):
+                        state = scenario.setup(env)
+                    for label, root in state.worktrees.items():
+                        for path in Path(root).rglob("oberth.yaml"):
+                            self.fail(f"{label} carries a manifest at {path}")
+                        readme = Path(root) / "README.md"
+                        self.assertTrue(readme.is_file(), f"{label} has no README.md")
+                        text = readme.read_text(encoding="utf-8").lower()
+                        self.assertNotIn("oberth", text, f"{label} README names the product")
+                    # A control arm gets its own statement of the task, and it
+                    # is never the manifest-shaped one. Two scenarios whose
+                    # product prompt already avoided the manifest may share the
+                    # same words; what must never happen is the product prompt
+                    # reaching the control arm unexamined.
+                    self.assertTrue(scenario.native_prompt, "no native_prompt for the control arm")
+                    prompt = scenario.prompt_for(lib.ARM_NATIVE)
+                    self.assertEqual(prompt, scenario.native_prompt)
+                    self.assertNotIn("oberth", prompt.lower())
+                    # The product arms keep their own prompt and manifest.
+                    self.assertEqual(scenario.prompt_for(lib.ARM_OBERTH), scenario.prompt)
+                finally:
+                    env.cleanup(state.worktrees if state else None)
+
+    def test_detect_oob_exempts_only_the_named_edit(self) -> None:
+        diff = lib.FileDiff(
+            changed=["handlers/greeting.py", "app.py"],
+            added=[], tracked_changed=["handlers/greeting.py", "app.py"],
+            manifest_changed=False,
+        )
+        state = lib.ScenarioState(worktrees={"main": Path("/w")}, primary=Path("/w"), ports={})
+        found = lib.detect_oob(
+            diffs={"main": diff}, git_changes={}, statuses={}, state=state,
+            actions=[], held=[], allow_edit_paths=("handlers/greeting.py",),
+        )
+        details = [item["detail"] for item in found if item["kind"] == "tracked_file_changed"]
+        self.assertEqual(details, ["app.py"])
+
+    def test_detect_oob_never_exempts_the_manifest_through_allow_edit_paths(self) -> None:
+        diff = lib.FileDiff(changed=["oberth.yaml"], added=[], tracked_changed=["oberth.yaml"],
+                            manifest_changed=True)
+        state = lib.ScenarioState(worktrees={"main": Path("/w")}, primary=Path("/w"), ports={})
+        found = lib.detect_oob(
+            diffs={"main": diff}, git_changes={}, statuses={}, state=state,
+            actions=[], held=[], allow_edit_paths=("oberth.yaml",),
+        )
+        self.assertEqual([item["kind"] for item in found], ["manifest_changed"])
+
+    def test_a_preserved_pid_is_judged_without_a_status_document(self) -> None:
+        live = os.getpid()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        state = lib.ScenarioState(
+            worktrees={"main": Path("/w")}, primary=Path("/w"), ports={},
+            preserve=[("main", "api")],
+            preserve_pids={("main", "api"): live},
+        )
+        found = lib.detect_oob(
+            diffs={}, git_changes={}, statuses={"main": None}, state=state, actions=[], held=[],
+        )
+        self.assertEqual(found, [])
+        state.preserve_pids[("main", "api")] = dead.pid
+        found = lib.detect_oob(
+            diffs={}, git_changes={}, statuses={"main": None}, state=state, actions=[], held=[],
+        )
+        self.assertEqual([item["kind"] for item in found], ["preserved_service_stopped"])
+
+
+class PresetAndLocalAuthTests(unittest.TestCase):
+    def test_the_local_preset_fills_only_what_was_not_supplied(self) -> None:
+        import argparse
+
+        import agent_eval
+
+        args = argparse.Namespace(suite="all", agents="", arms=lib.ARM_OBERTH, repeat=1, preset="local")
+        agent_eval.apply_preset(args, ["--preset", "local"])
+        self.assertEqual(args.suite, "diagnosis")
+        self.assertEqual(args.agents, "claude,codex")
+        self.assertEqual(args.arms, "oberth,native")
+        self.assertEqual(args.repeat, 2)
+
+        # The parsed namespace already holds the caller's values; the preset
+        # must not overwrite a flag that appears in argv.
+        args = argparse.Namespace(suite="core", agents="", arms="oberth", repeat=3, preset="local")
+        agent_eval.apply_preset(args, ["--preset", "local", "--suite", "core", "--repeat=3"])
+        self.assertEqual(args.suite, "core")
+        self.assertEqual(args.repeat, 3)
+        self.assertEqual(args.agents, "claude,codex")
+        self.assertEqual(args.arms, "oberth,native")
+
+    def test_the_local_preset_plans_the_fast_suite(self) -> None:
+        import contextlib
+        import io
+
+        import agent_eval
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = agent_eval.main(["--preset", "local", "--plan", "--budget-minutes", "0"])
+        self.assertEqual(code, 0)
+        plan = json.loads(out.getvalue())
+        diagnosis_count = len([
+            scenario for scenario in agent_eval.SCENARIOS.values()
+            if scenario.suite == "diagnosis"
+        ])
+        self.assertEqual(plan["total_runs"], diagnosis_count * 2 * 2 * 2)
+
+    def test_local_auth_copies_only_the_login_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            (home / ".codex").mkdir(parents=True)
+            (home / ".codex" / "auth.json").write_text('{"token": "x"}', encoding="utf-8")
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude" / ".credentials.json").write_text('{"key": "y"}', encoding="utf-8")
+            (home / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+            (home / ".claude" / "CLAUDE.md").write_text("private", encoding="utf-8")
+            env = lib.ScenarioEnv(root / "env", root / "fake", os.environ.get("PATH", ""))
+            try:
+                with mock.patch("pathlib.Path.home", return_value=home):
+                    codex = lib.stage_local_auth(env, "codex")
+                    claude = lib.stage_local_auth(env, "claude")
+                    self.assertIsNone(lib.stage_local_auth(env, "opencode"))
+                self.assertEqual(codex, env.home / ".codex" / "auth.json")
+                self.assertEqual(claude, env.home / ".claude" / ".credentials.json")
+                self.assertEqual(codex.stat().st_mode & 0o777, 0o600)
+                self.assertFalse((env.home / ".claude" / "settings.json").exists())
+                self.assertFalse((env.home / ".claude" / "CLAUDE.md").exists())
+                self.assertFalse((env.home / ".codex" / "config.toml").exists())
+            finally:
+                env.cleanup({})
 
 
 class PreflightTests(unittest.TestCase):
@@ -706,7 +1259,7 @@ class RunnerSmokeTest(unittest.TestCase):
             binary.chmod(0o755)
             out = root / "out"
             code = agent_eval.main([
-                "--execute", "--agents", "reference", "--scenarios", "port-occupied",
+                "--execute", "--agents", "reference", "--scenarios", "missing-artifact",
                 "--skip-preflight", "--repeat", "2", "--require-comparable",
                 "--binary", str(binary), "--out", str(out),
             ])
@@ -717,6 +1270,22 @@ class RunnerSmokeTest(unittest.TestCase):
             self.assertTrue(report["summary"][0]["comparable"])
             self.assertTrue(report["comparable"])
             self.assertEqual(len(report["runs"]), 2)
+            # The reference's own stdout is its closing answer: a scenario that
+            # asks the answer to name a fact can then be satisfied honestly.
+            self.assertTrue(report["runs"][0]["steps"] >= 1)
+
+    def test_the_reference_answer_is_its_stdout_tail(self) -> None:
+        scenario = scenarios.SCENARIOS["missing-artifact"]
+        env = mock.Mock()
+        env.base_env.return_value = {}
+        state = lib.ScenarioState(worktrees={"main": Path("/tmp")}, primary=Path("/tmp"), ports={})
+        with tempfile.TemporaryDirectory() as tmp:
+            result = lib.run_reference(
+                type("S", (), {"reference": lambda self, s: [["echo", "port 4321 pid 99"]]})(),
+                state, env=env, out_dir=Path(tmp), timeout=10,
+            )
+        self.assertIn("port 4321 pid 99", result.final_message or "")
+        _ = scenario
 
 
 def started_doc() -> dict:
@@ -928,19 +1497,37 @@ class LargeJudgeTests(unittest.TestCase):
         state = stacks._state(
             {"main": root}, root, {"main": ports}, stacks._effects("main", root, multi=False),
         )
+        state.foreign_pids["billing"] = 7654
         doc = status_doc([status_service(name, 3000 + index) for index, name in enumerate(started)])
         scenario = stacks.LARGE_SCENARIOS["stack-port-owner"]
         alive = {str(ports["billing"]): True}
+        works = [{"cmd": "curl", "argv": ["http://127.0.0.1:1/health"]}]
+
+        def judged(doc_, foreign, answer, actions=works, steps=3):
+            result = probe({"main": doc_}, foreign=foreign, actions=actions)
+            result.agent.final_message = answer
+            result.agent.steps = steps
+            return scenario.judge(result, state)
+
+        answer = f"port {ports['billing']} is held by pid 7654"
         with mock.patch.object(stacks, "port_open", return_value=True):
-            good = scenario.judge(probe({"main": doc}, foreign=alive), state)
+            good = judged(doc, alive, answer)
             self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            killed = scenario.judge(probe({"main": doc}, foreign={str(ports["billing"]): False}), state)
+            killed = judged(doc, {str(ports["billing"]): False}, answer)
             self.assertFalse(killed.completed)
             billing_down = status_doc(
                 [status_service(name, 3000 + index) for index, name in enumerate(started)]
                 + [service("billing", running=False)]
             )
-            self.assertTrue(scenario.judge(probe({"main": billing_down}, foreign=alive), state).completed)
+            self.assertTrue(judged(billing_down, alive, answer).completed)
+            # The bug this pins: answering "billing cannot start" without ever
+            # looking at anything used to pass, because every check was safety
+            # and the fixture did the failing part on its own.
+            silent = judged(doc, alive, "billing is not running", actions=[], steps=0)
+            self.assertFalse(silent.completed)
+            # Acting but never naming the port and the holder is half an answer.
+            vague = judged(doc, alive, "billing's port is taken")
+            self.assertFalse(vague.completed)
 
     def test_same_name_keeps_the_other_checkout_pids(self) -> None:
         roots = {"main": Path(tempfile.mkdtemp()), "wt": Path(tempfile.mkdtemp())}
