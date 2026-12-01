@@ -5,7 +5,7 @@
 让服务开始运行或停止。下面每条命令都是完整契约，包括它拒绝做什么，以及会留下什么继续运行。
 
 ## oberth up [project] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration]
-[--allow-outside-home] [--json]
+[--allow-outside-home] [--replace] [--json]
 
 按 oberth.yaml 的 depends_on 顺序启动服务。`--only` 点名服务时，默认连同它们传递的
 `depends_on` 闭包一起启动（例如 `--only web`、`web → api → db` 会依次启动 db、api、web）；
@@ -32,7 +32,20 @@ Git 检出中只纳入已跟踪文件和未被 ignore 的未跟踪文件，`node
 带端口的依赖等待监听，无端口的 worker 等待其运行记录变为活跃；
 已经在运行的服务跳过；每个服务有自己的
 日志文件和运行记录。监听者不是 option-berth 启动的进程时仍是跳过，但原因会写明这一点，
-`hint` 会给出要释放的端口；option-berth 不会接管自己没启动的进程。无参数时使用当前目录最近的
+`hint` 会给出要释放的端口；option-berth 不会接管自己没启动的进程。
+
+`--replace` 正是改变这一行为的显式开关，且只作用于本次调用选中的那些服务：在服务启动前，
+停掉占用它声明固定端口的进程——端口冲突通常就是遗留的 dev server 或崩溃的上一次构建。
+普通 `up` 无论何时都不会向自己没启动的进程发信号。作用范围仅限选中的服务：被 `--only` 闭包
+作为依赖带进来的服务仍保持默认的安全跳过，并给出原因与 hint；`machine:` 依赖更是从来不由
+`up` 启动或停止。已经在 option-berth 下运行的服务同样仍然跳过并保留其运行：接管陌生进程不是
+`oberth restart` 所回答的请求。接管走与 `oberth kill <port>` 完全相同的身份校验停止路径；
+持有者停不掉、监听观察为盲或拒绝绑定、或停止后端口仍被占用时，服务以原因 `port_occupied`
+报告失败，不启动任何进程。`port: auto` 的服务不受影响——它没有声明端口可供接管。
+传 `--replace` 时还要求 runtime service 宣告 `groups.start.replace` 能力；旧 runtime service
+会得到一条拒绝，点名 `oberth runtime service restart` 与 `oberth kill <port>`，而不是静默跳过
+本该被接管的那次监听。
+无参数时使用当前目录最近的
 清单，也可以显式给项目名。
 `ready_timeout:` 声明一个服务的就绪预算（Go duration 字符串，例如 `90s`，缺省 30s，必须为正）：
 `depends_on` 的后继服务等待该服务时使用它，`up --wait` 也使用它。`prepare:` 不计入这个预算。

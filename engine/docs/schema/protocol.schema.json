@@ -989,6 +989,9 @@
         },
         "progress": {
           "type": "boolean"
+        },
+        "replace": {
+          "type": "boolean"
         }
       },
       "type": "object"
