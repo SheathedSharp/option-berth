@@ -1,8 +1,10 @@
-# Dependency updates for the three trees that pin versions.
+# Dependency updates for the two trees that pin versions.
 # The pins themselves stay in engine/go.mod, engine/go.sum and
 # site/package-lock.json; this file only decides how updates arrive.
 # Minor and patch bumps of one ecosystem arrive together so a weekly sweep costs
 # one gate run; major bumps stay separate because each needs a real review.
+# No github-actions tree: Gate integrity requires a maintainer author for
+# .github/workflows and .github/actions, so those pull requests could never merge.
 version: 2
 
 updates:
@@ -29,18 +31,5 @@ updates:
       include: scope
     groups:
       site-tooling:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
-
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: chore
-      include: scope
-    groups:
-      github-actions:
         patterns: ["*"]
         update-types: ["minor", "patch"]
