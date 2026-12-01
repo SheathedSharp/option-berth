@@ -1,8 +1,8 @@
 name: Repo reconcile
 
 # One standing surface for repository drift: the three-way quality gate, pull
-# requests stuck behind main or waiting for checks, and a red nightly/release
-# run. It reads facts and escalates them into a single deduplicated issue; it
+# requests stuck behind main or waiting for checks, and a red release run. It
+# reads facts and escalates them into a single deduplicated issue; it
 # never edits rulesets, branch protection, labels or pull request branches.
 on:
   schedule:
@@ -17,7 +17,7 @@ on:
     # A red verification run is the one failure nothing else reports: the PR
     # gate is already green by then. Only the default branch copy of this file
     # is registered for workflow_run, so it starts escalating after the merge.
-    workflows: ['Nightly full verification', 'Verified release']
+    workflows: ['Verified release']
     types: [completed]
 
 permissions:
