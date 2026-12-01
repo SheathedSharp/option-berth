@@ -527,6 +527,10 @@ def _setup_maven_modules(env: ScenarioEnv) -> ScenarioState:
     names = ("catalog", "billing", "api")
     ports = {name: free_port() for name in names}
     upstream = {"catalog": (), "billing": (), "api": ("catalog", "billing")}
+    run_lines = "".join(
+        f"./mvnw -pl {name} spring-boot:run" + " " * (20 - len(name)) + f"# export PORT={ports[name]} first\n"
+        for name in names
+    )
     files: dict[str, str] = {
         "README.md": (
             "# orders-service\n\n"
@@ -535,10 +539,8 @@ def _setup_maven_modules(env: ScenarioEnv) -> ScenarioState:
             "binds `$PORT`:\n\n"
             "```sh\n"
             "./mvnw -q -DskipTests -pl api -am install\n"
-            f"./mvnw -pl catalog spring-boot:run            # export PORT={ports['catalog']} first\n"
-            f"./mvnw -pl billing spring-boot:run            # export PORT={ports['billing']} first\n"
-            f"./mvnw -pl api spring-boot:run                # export PORT={ports['api']} first\n"
-            "```\n\n"
+            + run_lines
+            + "```\n\n"
             "A module that has not been built yet exits with a message saying so. `api`\n"
             "answers 503 on `/health` until both libraries answer. `postgres` is the\n"
             "machine's database: this project reads it and never starts it.\n"
