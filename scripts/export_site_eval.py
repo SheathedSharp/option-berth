@@ -20,17 +20,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from agent_eval_lib import REPORT_SCHEMA  # noqa: E402
+
 SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
-
-# Report schemas this adapter can read. The eval harness moved from v1 to v2 to
-# v3 (a fourth arm, token telemetry); the site contract did not move, so one
-# adapter reads all three and the page keeps one snapshot shape.
-REPORT_SCHEMAS = (
-    "oberth.agent-eval.report/v1",
-    "option-berth/agent-eval/v2",
-    "option-berth/agent-eval/v3",
-)
 
 
 class ExportError(RuntimeError):
@@ -70,9 +67,9 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     if not run_url.startswith("https://github.com/"):
         raise ExportError("--run-url must point at the GitHub Actions run that produced the report")
     schema = report.get("schema")
-    if schema not in REPORT_SCHEMAS:
+    if schema != REPORT_SCHEMA:
         raise ExportError(
-            f"the report schema must be one of {', '.join(REPORT_SCHEMAS)}, got {schema!r}"
+            f"the report schema must be {REPORT_SCHEMA!r}, got {schema!r}"
         )
     arms = report.get("arms") or []
     if any(arm not in arms for arm in ARMS):

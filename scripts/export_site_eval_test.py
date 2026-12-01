@@ -24,7 +24,7 @@ def run(scenario: str, arm: str, repeat: int, steps: int, *,
 
 def report() -> dict:
     return {
-        "schema": "oberth.agent-eval.report/v1",
+        "schema": export.REPORT_SCHEMA,
         "generated_at": "2026-11-04T08:34:50Z",
         "agents": {"codex": "codex-cli 0.166.0"},
         # The workflow records every provider's model; the snapshot uses the
@@ -101,22 +101,26 @@ class SnapshotTests(unittest.TestCase):
 
 
 class SchemaCompatibilityTests(unittest.TestCase):
-    def test_every_report_schema_the_harness_ever_wrote_is_read(self) -> None:
-        for schema in export.REPORT_SCHEMAS:
-            with self.subTest(schema=schema):
-                payload = report()
-                payload["schema"] = schema
-                snapshot = export.build_snapshot(
-                    payload, run_url="https://github.com/o/r/actions/runs/1", suite="diagnosis",
-                )
-                self.assertEqual(snapshot["schema"], export.SCHEMA)
-                self.assertEqual(snapshot["suite"], "diagnosis")
-
-    def test_an_unknown_schema_is_refused(self) -> None:
+    def test_current_report_schema_exports(self) -> None:
         payload = report()
-        payload["schema"] = "option-berth/agent-eval/v99"
-        with self.assertRaises(export.ExportError):
-            export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/1", suite="large")
+        payload["schema"] = export.REPORT_SCHEMA
+        snapshot = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="diagnosis",
+        )
+        self.assertEqual(snapshot["schema"], export.SCHEMA)
+        self.assertEqual(snapshot["suite"], "diagnosis")
+
+    def test_legacy_and_unknown_schemas_are_refused(self) -> None:
+        for bad in (
+            "oberth.agent-eval.report/v1",
+            "option-berth/agent-eval/v2",
+            "option-berth/agent-eval/v99",
+        ):
+            with self.subTest(schema=bad):
+                payload = report()
+                payload["schema"] = bad
+                with self.assertRaises(export.ExportError):
+                    export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/1", suite="large")
 
 
 class AgentSelectionTests(unittest.TestCase):
