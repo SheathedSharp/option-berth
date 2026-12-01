@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="$description">
-  <meta name="theme-color" content="#0F1114">
+  <meta name="theme-color" content="#0A0C10">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>$page_title</title>
   <link rel="canonical" href="$canonical">
@@ -30,6 +30,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="1.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-term" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M8 10l2.5 2L8 14M13 14h3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   </svg>
 
   <header class="bar">
@@ -47,9 +48,10 @@
 
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-grid-bg" aria-hidden="true"></div>
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="eyebrow-index">00</span> $hero_eyebrow</p>
+          <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span class="eyebrow-index">00</span><span>$hero_eyebrow</span></p>
           <h1 id="hero-title">$hero_title</h1>
           <p class="hero-lede">$hero_lede</p>
           <div class="hero-actions">
@@ -58,15 +60,78 @@
           </div>
           <p class="hero-meta">$hero_meta</p>
         </div>
-        <aside class="hero-world" aria-label="$hero_world_label">
-          <p class="micro">$hero_world_label</p>
-          <ol class="world-list">
-            <li><span class="world-index">i</span><div><strong>$core_intent_name</strong><p>$hero_intent_note</p></div></li>
-            <li><span class="world-index">ii</span><div><strong>$core_execution_name</strong><p>$hero_execution_note</p></div></li>
-            <li><span class="world-index">iii</span><div><strong>$core_observation_name</strong><p>$hero_observation_note</p></div></li>
-            <li><span class="world-index">iv</span><div><strong>$core_diagnosis_name</strong><p>$hero_diagnosis_note</p></div></li>
-          </ol>
-          <p class="world-foot">$hero_world_note</p>
+
+        <aside class="hero-stage" aria-label="$hero_world_label">
+          <div class="stage-chrome">
+            <span class="stage-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="stage-cmd">oberth runtime inspect</span>
+            <span class="stage-badge"><i class="stage-beacon" aria-hidden="true"></i>observable</span>
+          </div>
+
+          <div class="stage-diagram" aria-hidden="true">
+            <svg class="topo-svg" viewBox="0 0 460 198" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <!-- bus rails -->
+              <path class="topo-rail" d="M132 52 H166 Q178 52 178 64 V86 Q178 99 190 99 H200" />
+              <path class="topo-rail" d="M132 146 H166 Q178 146 178 134 V112 Q178 99 190 99 H200" />
+              <path class="topo-rail" d="M268 99 H286 Q298 99 298 87 V64 Q298 52 310 52 H328" />
+              <path class="topo-rail" d="M268 99 H286 Q298 99 298 111 V134 Q298 146 310 146 H328" />
+
+              <!-- animated signal pulses -->
+              <path class="topo-pulse topo-pulse-ok" d="M132 52 H166 Q178 52 178 64 V86 Q178 99 190 99 H200" />
+              <path class="topo-pulse topo-pulse-warn" d="M132 146 H166 Q178 146 178 134 V112 Q178 99 190 99 H200" />
+              <path class="topo-pulse topo-pulse-accent" d="M268 99 H286 Q298 99 298 87 V64 Q298 52 310 52 H328" />
+              <path class="topo-pulse topo-pulse-accent topo-pulse-delay" d="M268 99 H286 Q298 99 298 111 V134 Q298 146 310 146 H328" />
+
+              <!-- left node 1: worktree main -->
+              <rect class="topo-card" x="8" y="20" width="124" height="64" rx="6" />
+              <circle class="topo-dot-ok" cx="22" cy="38" r="3.5" />
+              <text class="topo-title" x="32" y="42">main</text>
+              <text class="topo-meta" x="22" y="59">:21730 · api 200</text>
+              <text class="topo-sub" x="22" y="73">worker · alive</text>
+
+              <!-- left node 2: worktree feat/billing -->
+              <rect class="topo-card topo-card-warn" x="8" y="114" width="124" height="64" rx="6" />
+              <circle class="topo-dot-warn" cx="22" cy="132" r="3.5" />
+              <text class="topo-title" x="32" y="136">feat/billing</text>
+              <text class="topo-meta" x="22" y="153">:21741 · web</text>
+              <text class="topo-sub topo-sub-warn" x="22" y="167">code_stale · 3 files</text>
+
+              <!-- center hub: Oberth Runtime World -->
+              <rect class="topo-hub" x="200" y="54" width="68" height="90" rx="8" />
+              <rect class="topo-hub-cap" x="219" y="67" width="30" height="7" rx="3.5" />
+              <text class="topo-hub-name" x="234" y="102" text-anchor="middle">oberth</text>
+              <text class="topo-hub-sub" x="234" y="118" text-anchor="middle">world/v1</text>
+              <text class="topo-hub-sub" x="234" y="132" text-anchor="middle">1 chain</text>
+
+              <!-- right node 1: Human CLI -->
+              <rect class="topo-card" x="328" y="20" width="124" height="64" rx="6" />
+              <circle class="topo-dot-accent" cx="342" cy="38" r="3.5" />
+              <text class="topo-title" x="352" y="42">Human CLI</text>
+              <text class="topo-meta" x="342" y="59">status · watch</text>
+              <text class="topo-sub" x="342" y="73">1 root cause</text>
+
+              <!-- right node 2: Coding Agent -->
+              <rect class="topo-card topo-card-accent" x="328" y="114" width="124" height="64" rx="6" />
+              <circle class="topo-dot-accent" cx="342" cy="132" r="3.5" />
+              <text class="topo-title" x="352" y="136">Coding Agent</text>
+              <text class="topo-meta" x="342" y="153">--json · hook</text>
+              <text class="topo-sub topo-sub-accent" x="342" y="167">PostToolUse note</text>
+            </svg>
+          </div>
+
+          <div class="hero-world">
+            <div class="world-bar">
+              <p class="micro">$hero_world_label</p>
+              <span class="world-schema">oberth.runtime.world/v1</span>
+            </div>
+            <ol class="world-list">
+              <li><span class="world-index">i</span><div><strong>$core_intent_name</strong><p>$hero_intent_note</p></div></li>
+              <li><span class="world-index">ii</span><div><strong>$core_execution_name</strong><p>$hero_execution_note</p></div></li>
+              <li><span class="world-index">iii</span><div><strong>$core_observation_name</strong><p>$hero_observation_note</p></div></li>
+              <li><span class="world-index">iv</span><div><strong>$core_diagnosis_name</strong><p>$hero_diagnosis_note</p></div></li>
+            </ol>
+            <p class="world-foot">$hero_world_note</p>
+          </div>
         </aside>
       </div>
     </section>
@@ -256,25 +321,25 @@
         </header>
         <ol class="core-grid">
           <li>
-            <p class="core-index" aria-hidden="true">i</p>
+            <p class="core-index" aria-hidden="true"><span>i</span><svg class="icon core-chevron"><use href="#i-arrow"/></svg></p>
             <h3>$core_intent_name</h3>
             <p>$core_intent_desc</p>
             <p class="core-artifact">$core_intent_artifact</p>
           </li>
           <li>
-            <p class="core-index" aria-hidden="true">ii</p>
+            <p class="core-index" aria-hidden="true"><span>ii</span><svg class="icon core-chevron"><use href="#i-arrow"/></svg></p>
             <h3>$core_execution_name</h3>
             <p>$core_execution_desc</p>
             <p class="core-artifact">$core_execution_artifact</p>
           </li>
           <li>
-            <p class="core-index" aria-hidden="true">iii</p>
+            <p class="core-index" aria-hidden="true"><span>iii</span><svg class="icon core-chevron"><use href="#i-arrow"/></svg></p>
             <h3>$core_observation_name</h3>
             <p>$core_observation_desc</p>
             <p class="core-artifact">$core_observation_artifact</p>
           </li>
           <li>
-            <p class="core-index" aria-hidden="true">iv</p>
+            <p class="core-index" aria-hidden="true"><span>iv</span></p>
             <h3>$core_diagnosis_name</h3>
             <p>$core_diagnosis_desc</p>
             <p class="core-artifact">$core_diagnosis_artifact</p>
@@ -282,12 +347,12 @@
         </ol>
         <div class="core-notes">
           <article>
-            <p class="micro">$core_collapse_label</p>
+            <div class="core-note-head"><p class="micro">$core_collapse_label</p><span class="core-pill is-err">1 root · 2 blocked</span></div>
             <h3>$core_collapse_title</h3>
             <p>$core_collapse_body</p>
           </article>
           <article>
-            <p class="micro">$core_loop_label</p>
+            <div class="core-note-head"><p class="micro">$core_loop_label</p><span class="core-pill is-warn">crash_loop · #8</span></div>
             <h3>$core_loop_title</h3>
             <p>$core_loop_body</p>
           </article>
@@ -328,8 +393,17 @@
             </article>
           </div>
           <aside class="attn-case" aria-label="$attn_case_label">
-            <p class="micro">$attn_case_label</p>
-            <p class="attn-urgency"><span class="attn-urgency-value">0.92</span><span class="micro">urgency</span></p>
+            <div class="attn-case-head">
+              <p class="micro">$attn_case_label</p>
+              <span class="attn-sev-badge">critical</span>
+            </div>
+            <div class="attn-urgency-row">
+              <p class="attn-urgency"><span class="attn-urgency-value">0.92</span><span class="micro">urgency</span></p>
+              <div class="attn-meter" aria-hidden="true">
+                <i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i>
+                <i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i></i>
+              </div>
+            </div>
             <p class="attn-signal">$attn_case_body</p>
             <dl class="attn-case-facts">
               <div><dt>root_cause</dt><dd>auth · service_crashed (exit 1)</dd></div>
@@ -365,7 +439,7 @@
             <div class="proof-metric">
               <p class="proof-label">$proof_row_completion</p>
               <div class="proof-arm">
-                <span class="arm-name">$proof_with</span>
+                <span class="arm-name is-oberth">$proof_with</span>
                 <progress class="proof-bar bar-accent" value="$proof_completion_with_num" max="$proof_completion_max" aria-label="$proof_row_completion · $proof_with"></progress>
                 <span class="arm-value">$proof_completion_with <em>$proof_rate_with</em></span>
               </div>
@@ -378,7 +452,7 @@
             <div class="proof-metric">
               <p class="proof-label">$proof_row_turns</p>
               <div class="proof-arm">
-                <span class="arm-name">$proof_with</span>
+                <span class="arm-name is-oberth">$proof_with</span>
                 <progress class="proof-bar bar-accent" value="$proof_turns_with" max="$proof_turns_max" aria-label="$proof_row_turns · $proof_with"></progress>
                 <span class="arm-value">$proof_turns_with <em>$proof_turns_p95_with</em></span>
               </div>
@@ -391,7 +465,7 @@
             <div class="proof-metric">
               <p class="proof-label">$proof_row_time</p>
               <div class="proof-arm">
-                <span class="arm-name">$proof_with</span>
+                <span class="arm-name is-oberth">$proof_with</span>
                 <progress class="proof-bar bar-accent" value="$proof_time_with_num" max="$proof_time_max" aria-label="$proof_row_time · $proof_with"></progress>
                 <span class="arm-value">$proof_time_with</span>
               </div>
@@ -403,15 +477,17 @@
             </div>
           </div>
         </div>
-        <table class="proof-table">
-          <caption class="sr-only">$proof_caption</caption>
-          <thead><tr><th scope="col">$proof_metric</th><th scope="col">$proof_with</th><th scope="col">$proof_without</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">$proof_row_completion</th><td><strong>$proof_completion_with</strong><span>$proof_rate_with</span></td><td><strong>$proof_completion_without</strong><span>$proof_rate_without</span></td></tr>
-            <tr><th scope="row">$proof_row_turns</th><td><strong>$proof_turns_with</strong><span>$proof_turns_p95_with</span></td><td><strong>$proof_turns_without</strong><span>$proof_turns_p95_without</span></td></tr>
-            <tr><th scope="row">$proof_row_time</th><td><strong>$proof_time_with</strong></td><td><strong>$proof_time_without</strong></td></tr>
-          </tbody>
-        </table>
+        <div class="proof-table-wrap">
+          <table class="proof-table">
+            <caption class="sr-only">$proof_caption</caption>
+            <thead><tr><th scope="col">$proof_metric</th><th scope="col" class="col-oberth">$proof_with</th><th scope="col">$proof_without</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_completion_with</strong><span>$proof_rate_with</span></td><td><strong>$proof_completion_without</strong><span>$proof_rate_without</span></td></tr>
+              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_turns_with</strong><span>$proof_turns_p95_with</span></td><td><strong>$proof_turns_without</strong><span>$proof_turns_p95_without</span></td></tr>
+              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_time_with</strong></td><td><strong>$proof_time_without</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
         <p class="proof-note">$proof_result $proof_note <a href="$proof_run_url">$proof_run_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a> · <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/agent-eval.md">$proof_method_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a></p>
       </div>
     </section>
@@ -426,7 +502,7 @@
           </div>
         </header>
         <div class="commands-grid">
-          <div>
+          <div class="command-palette">
             <div class="command-search" data-command-search hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
               <label class="sr-only" for="command-filter">$command_search_label</label>
@@ -446,7 +522,11 @@
             <p class="command-empty" id="command-empty" hidden>$command_empty</p>
           </div>
           <aside class="manifest-panel" aria-label="$manifest_label">
-            <p class="micro">$manifest_label</p>
+            <div class="manifest-head">
+              <span class="stage-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <p class="micro">$manifest_label</p>
+              <span class="manifest-badge">yaml</span>
+            </div>
             <pre class="manifest-code"><code>name: hello-worktree
 services:
   - name: api
@@ -474,7 +554,7 @@ services:
           </div>
         </header>
         <div class="install-grid">
-          <article class="install-card">
+          <article class="install-card install-card-primary">
             <h3 id="install-release-title">$install_release_title</h3>
             <p>$install_release_body</p>
             <div class="code-head">
@@ -531,16 +611,18 @@ mage buildEngine
     </section>
 
     <section class="closing" aria-labelledby="close-title">
-      <div class="wrap closing-grid">
-        <div>
-          <h2 id="close-title">$cta_title</h2>
-          <p>$cta_body</p>
+      <div class="wrap closing-box">
+        <div class="closing-grid">
+          <div>
+            <h2 id="close-title">$cta_title</h2>
+            <p>$cta_body</p>
+          </div>
+          <a class="btn btn-primary" href="#install">$install_action <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></a>
         </div>
-        <a class="btn btn-primary" href="#install">$install_action <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></a>
-      </div>
-      <div class="wrap products">
-        <a href="https://github.com/SheathedSharp/option-berth">$cta_engine <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
-        <a href="https://github.com/SheathedSharp/option-berth-skill">$cta_skill <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
+        <div class="products">
+          <a href="https://github.com/SheathedSharp/option-berth"><span>$cta_engine</span><svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
+          <a href="https://github.com/SheathedSharp/option-berth-skill"><span>$cta_skill</span><svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
+        </div>
       </div>
     </section>
   </main>

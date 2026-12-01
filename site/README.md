@@ -25,10 +25,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory site/dist
 
 ## 产品页的版式
 
-产品页是一块 **Precision Harbor** 仪器面板：1180px 单栏、1px 横向分区线和竖向栏线，陶土色
-`#db9378` 只做索引、强调和主操作。没有 bento 格子，也没有整块反白纸片；Measured Proof 用
-同一深色底上的水平对比条（oberth 陶土、native 石板灰），数字来自 `site/data/eval.json`。
-章节用 `01`–`07` 的陶土索引标记，标题与正文靠字号和留白分层，元数据用等宽大写小标签。
+产品页是一块 **Precision Harbor 2.0** 仪器面板：1180px 单栏、深黑曜石底色（`#0a0c10`）、镜面细线表面与 1px 分区栏线，首屏铺工程蓝图网格，陶土色 `#e09577` 只做索引、强调和主操作。没有 bento 格子，也没有整块反白纸片；首屏把价值陈述与内联 SVG 的 `Worktree ↔ Oberth ↔ Agent` 拓扑舞台及四位一体 Runtime World 卡片并排呈现（纯 CSS 脉冲动效，在 `prefers-reduced-motion: reduce` 下关闭，零外部资产且遵守 `style-src 'self'` 严格 CSP）。Measured Proof 用同一深色底上的水平对比条（oberth 陶土、native 石板灰），数字来自 `site/data/eval.json`。章节用 `01`–`07` 的陶土索引标记，标题与正文靠字号和留白分层，元数据用等宽大写小标签。
 
 页面只有一处真交互：**Runtime and Attention Workbench**。它把两个 worktree（`main` /
 `feat/billing`）和四种故障状态（`healthy` / `cascade` / `port` / `drift`）放在同一块面板里，
@@ -37,10 +34,7 @@ Human 视图读服务、端口、证据、根因和 Attention note，`--json` �
 复制按钮不出现；所有控件都用 `hidden` 起步，由 `site.js` 在加载后揭开，所以脚本失败也不会
 留下死按钮。减弱动效时没有位移动画，切换瞬时完成。
 
-指南是一块阅读界面，自带暖纸浅色和 obsidian 深色两套皮肤（默认跟随系统，可以手动切换）。
-代码块在两种皮肤下都保持同一种深色仪器底，边框用 `--line`。字标按主题切换：浅色底用
-`mark.svg`，深色底用 `mark-dark.svg`，两条轨始终可见。字体只用系统字族：站点 CSP 只允许
-`self`，所以没有引用外部字体。
+指南是一块阅读界面，自带暖纸浅色（`#f7f4ed` / `#a64f38`）和 obsidian 深色（`#0a0c10` / `#e09577`）两套皮肤（默认跟随系统，可以手动切换）。代码块在两种皮肤下都保持同一种深色仪器底，边框用 `--line`。字标按主题切换：浅色底用 `mark.svg`，深色底用 `mark-dark.svg`，两条轨始终可见。字体只用系统字族：站点 CSP 只允许 `self`，所以没有引用外部字体。
 
 ## 指南（`/guide/`）
 
