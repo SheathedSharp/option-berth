@@ -203,6 +203,10 @@ The full document's `git.files` holds at most 100 entries; `files_total` is the 
 truncation, and `files_truncated` being true means the list is only a prefix. Use
 `oberth git files --json` for the complete file list; it does not truncate.
 
+`oberth git diff --file <path>` relative to the repository root exits `0` with an empty `files`
+array when the path exists but differs from HEAD in no way; exit `1` with `not_found` when the path
+is not in the repository. Without `--file`, a clean checkout is also exit `0` with `"files":[]`.
+
 `--brief --json` is a separate, brief document:
 
 ~~~json

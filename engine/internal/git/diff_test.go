@@ -238,9 +238,42 @@ func TestDiffOfAnUnchangedFile(t *testing.T) {
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-qm", "first")
 
-	_, err := Diff(context.Background(), dir, "kept.txt")
-	if !errors.Is(err, ErrNoChanges) {
-		t.Fatalf("err = %v, want ErrNoChanges", err)
+	patch, err := Diff(context.Background(), dir, "kept.txt")
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if patch.Files == nil || len(patch.Files) != 0 {
+		t.Fatalf("files = %v, want non-nil empty slice", patch.Files)
+	}
+}
+
+func TestDiffCommitUnchangedAndMissingFile(t *testing.T) {
+	requireGit(t)
+	dir := newRepo(t)
+	write(t, dir, "kept.txt", "one\n")
+	write(t, dir, "other.txt", "a\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-qm", "first")
+
+	write(t, dir, "other.txt", "b\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-qm", "second")
+	sha := head(t, dir)
+
+	patch, err := DiffCommit(context.Background(), dir, sha, "kept.txt")
+	if err != nil {
+		t.Fatalf("DiffCommit unchanged file err = %v, want nil", err)
+	}
+	if patch.Files == nil || len(patch.Files) != 0 {
+		t.Fatalf("DiffCommit unchanged files = %v, want non-nil empty slice", patch.Files)
+	}
+	if patch.TotalFiles != 0 || patch.Truncated {
+		t.Fatalf("DiffCommit unchanged metadata = total:%d truncated:%v, want 0/false", patch.TotalFiles, patch.Truncated)
+	}
+
+	_, err = DiffCommit(context.Background(), dir, sha, "does-not-exist.txt")
+	if !errors.Is(err, ErrNoSuchFile) {
+		t.Fatalf("DiffCommit missing file err = %v, want ErrNoSuchFile", err)
 	}
 }
 

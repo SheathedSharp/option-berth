@@ -158,6 +158,10 @@ JSON 顶层固定包含：
 完整文档的 `git.files` 最多 100 条；`files_total` 是截断前的总数，`files_truncated` 为 true
 时表示列表只是一个前缀。完整文件列表用 `oberth git files --json`，它不截断。
 
+`oberth git diff --file <path>`（相对仓库根）在路径存在且与 HEAD 无任何差异时以 exit `0` 返回空
+`files` 数组；路径不在仓库中则 exit `1`、`not_found`。省略 `--file` 时，干净 checkout 同样 exit
+`0` 且 `"files":[]`。
+
 `--brief --json` 是独立的精简文档：
 
 ~~~json
