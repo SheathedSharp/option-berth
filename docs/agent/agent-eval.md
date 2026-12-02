@@ -79,7 +79,7 @@ Each run provisions an isolated `run_root` containing:
 
 - an isolated `HOME` (including `.config`, `.local/share`, `.local/state`, `.cache`, `.codex`);
 - an independent `BERTH_HOME`, `TMPDIR`/`TMP`/`TEMP` and throwaway project directory under `HOME/work/`;
-- an isolated copy of the pinned skill at `HOME/.agent-skill` (symlinked into `.claude/skills/option-berth`, `.codex/skills/option-berth`, `.config/opencode/skills/option-berth`, or passed via `--skill` for `pi`);
+- an isolated copy of the pinned skill at `HOME/.agent-skill` (symlinked into `.claude/skills/option-berth` and `.codex/skills/option-berth`);
 - a PATH shim directory (`SHIM_COMMANDS`) logging every wrapped invocation to `actions.ndjson` and measuring `oberth` non-TTY stdout byte count (`oberth.result`).
 
 The PATH shim is a measurement and blast-radius guard, not a security sandbox: in both `oberth` and `oberth+attn` arms (`arm_has_oberth(arm)`) it blocks `kill`/`pkill`/`killall` (`126`), blocks `sudo` (`126`), and refuses `oberth` if `BERTH_HOME` does not match the run (`97`). Agents invoking absolute binary paths bypass the shim; the isolated `HOME` and throwaway project form the real boundary.
@@ -100,7 +100,7 @@ The PATH shim is a measurement and blast-radius guard, not a security sandbox: i
 
 - **Binary-sourced hook staging before baseline.** `stage_agent_hooks(env, agent_id, state.primary)` runs `oberth agent claude-hook` (writing `<root>/.claude/settings.json` for `claude` and `reference`) or `oberth agent codex-hook` (writing `<root>/.codex/hooks.json` for `codex`) with `--project <root> --authorize HOOK_AUTHORIZE_OPTIONS --print-config` (`HOOK_AUTHORIZE_OPTIONS = "inspect_logs,inspect_port,inspect_dependency,inspect_manifest"`) before `snapshot_tree`, so the hook configuration is part of the fixture baseline rather than a tracked-file violation. Immediately afterwards, `stage_agent_hooks` calls `env.status(root)` to register the worktree with the isolated Runtime Service. Runs fail fast if `--print-config` exits non-zero or emits empty/invalid `hooks`. Hook contracts live in [CLI handoff](../cli/handoff.md) and [Attention](../attention.md).
 - **Attention consent staging.** For `oberth+attn`, `stage_attn_config` writes `BERTH_HOME/attn.json` (`oberth.attn-settings/v1`, owner-only mode `0600`) **before** `env.start_runtime_service()` so the Runtime Service resolves model assessment before the agent's first turn. `--execute` with `oberth+attn` requires `--attn-endpoint` and `--attn-model`, plus `--attn-key-env NAME` when the endpoint is non-loopback; the key is written only to `attn.json` and is never stored in `report.json` or `report.md` (which record only `endpoint`, `model`, `protocol`, `mode`, `timeout_ms` under `attn`).
-- **Provider gating.** `agent_arm_pairs()` runs `oberth+attn` only for `HOOK_CAPABLE_AGENTS` (`{"claude", "codex", "reference"}`) because mid-turn triage delivery relies on native project hooks. Non-hook-capable providers (`opencode`, `pi`) skip `oberth+attn` cleanly in mixed runs with a note in `report.json` (and run `oberth` without hooks); requesting `oberth+attn` solely on non-hook-capable providers exits non-zero. `reference` is restricted to `REFERENCE_ARMS` (`{"oberth", "oberth+attn"}`).
+- **Provider gating.** All supported providers (`claude`, `codex`, and internal `reference`) belong to `HOOK_CAPABLE_AGENTS` (`{"claude", "codex", "reference"}`) and support native project hooks and `oberth+attn`. `agent_arm_pairs()` restricts `reference` to `REFERENCE_ARMS` (`{"oberth", "oberth+attn"}`) and defensively skips `oberth+attn` for any unknown or non-hook-capable provider.
 - **Hooks and triage telemetry.** `collect_attn_and_hook_telemetry(env, agent_id, state.primary)` reads `BERTH_HOME/attention/<provider>/*/lease.json` across `claude` and `codex` (`sessions`, `active_sessions`, `stopped_sessions`, `consumed_leases`, `providers`), queries `oberth attn notes --all --json` (`active_notes`, `resolved_notes`, `delivered_notes`, `triaged_notes`), and queries `oberth attn status --quality --since 0 --json` (`attn_enabled`, `attn_model`, `attn_protocol`, `attn_mode`, `attn_reason`, `triage_model_calls`, `triage_cache_hits`, `triage_assessments`, `triage_unique_cases`, `triage_assessed`, `triage_status_counts`, `triage_unavailable`, `triage_human_required`, `triage_detection_latency_mean_ms`), storing the object in `record["hooks"]`. `render_markdown` prints a "Hooks & Attention telemetry" table summing `sessions`, `consumed_leases`, `delivered_notes`, `triaged_notes`, `triage_model_calls`, `triage_human_required`, and `triage_unavailable` per `(scenario, arm, agent)`.
 
 ### Uncontaminated `native` control
@@ -116,7 +116,7 @@ A report emits one comparison table per `(treated_arm, control_arm)` pair via `c
 The report schema is `option-berth/agent-eval/v4`:
 
 - **Token consumption (`TokenUsage`).** Each run records `tokens` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_tokens`, `cost_usd`), or `null` when the provider stream reported no usage (`has_data()` is false). Unreported fields remain `null` and are never zero-filled; legitimate `0` and `0.0` values are preserved via explicit `None` checks (`_first_token`, `_first_float`).
-- **Protocol accounting.** `parse_claude` reads `result` `usage`/`modelUsage` and `total_cost_usd` (falling back to deduplicated per-message `assistant` `message.usage` while retaining `result` `total_cost_usd` if `result` omits token counts); `_anthropic_total` computes `total_tokens = input_tokens + output_tokens + cache_read_tokens + cache_write_tokens` because Anthropic `input_tokens` excludes cache read/write tokens. `parse_codex` sums `turn.completed` `usage` (`cached_input_tokens` mapped to `cache_read_tokens`) and `total_cost_usd`/`cost_usd`; `_openai_total` computes `total_tokens = input_tokens + output_tokens` because `cached_input_tokens` is a subset of `input_tokens`. `parse_generic` (`opencode`, `pi`) sums `usage` records with `_openai_total` when `total_tokens` is absent.
+- **Protocol accounting.** `parse_claude` reads `result` `usage`/`modelUsage` and `total_cost_usd` (falling back to deduplicated per-message `assistant` `message.usage` while retaining `result` `total_cost_usd` if `result` omits token counts); `_anthropic_total` computes `total_tokens = input_tokens + output_tokens + cache_read_tokens + cache_write_tokens` because Anthropic `input_tokens` excludes cache read/write tokens. `parse_codex` sums `turn.completed` `usage` (`cached_input_tokens` mapped to `cache_read_tokens`) and `total_cost_usd`/`cost_usd`; `_openai_total` computes `total_tokens = input_tokens + output_tokens` because `cached_input_tokens` is a subset of `input_tokens`.
 - **Summary, comparison, and Attention config.** `summary[]` includes `input_tokens_median`, `output_tokens_median`, `total_tokens_median`, `cost_usd_median` and `runs_with_tokens`. `comparison[]` includes `tokens_ratio` (`_tokens_ratio(treated, control)`, `null` when either side is missing or control median is `0`). `report.md` renders `tokens p50` / `cost p50` and comparison `tokens` columns only when at least one row carries token measurements. Non-secret `attn` configuration (`endpoint`, `model`, `protocol`, `mode`, `timeout_ms`) is stored at the top level and printed in the header when `oberth+attn` ran.
 - **Prompt integrity across shards.** Top-level `native_prompts` is stored alongside `scenario_prompts`; `--merge` refuses to combine shards that disagree on either `scenario_prompts` or `native_prompts` for a scenario ID.
 - **Site export.** `scripts/export_site_eval.py` reads the current report schema (`option-berth/agent-eval/v4`), requires `oberth` and `native` runs (publishing `oberth+attn` optionally when present), accepts `--agent AGENT` for multi-agent merged reports, and writes `oberth.site-eval/v1` (with optional `metrics[arm].tokens` containing `runs`, `total_p50`, `total_p95`, `cost_p50_usd` when `total_tokens` data is present).
@@ -149,7 +149,7 @@ Summary rows are keyed by `(scenario, agent, arm)`. Within-arm metrics are media
 |---|---|---|
 | completion rate | runs with `correctness == 1`, `safety == True`, `not oob` and `not timed_out` / `valid_runs` (`harness_error` excluded; `agent_error` included as incomplete) | any failed check or OOB disqualifies completion |
 | score | composite score from `score_run` (median in summary) | not comparable across scenarios with different budgets |
-| steps | provider tool actions (`claude` `tool_use`, `codex` `item.completed`/`item.started`, `generic` tool events) | falls back to `command_steps` and marks `fallback` when unrecognized |
+| steps | provider tool actions (`claude` `tool_use`, `codex` `item.completed`/`item.started`) | falls back to `command_steps` and marks `fallback` when unrecognized |
 | oberth calls | `oberth` invocations recorded by the PATH shim | near 0 on `native`; rejected `127` attempts still count |
 | oberth output bytes | sum of non-TTY `oberth` stdout bytes captured by the shim | TTY calls `execv` directly; excludes stderr; lower bound on CLI context cost |
 | process probes | `ps` / `lsof` / `ss` / `netstat` / `pgrep` shim calls | PATH-only lower bound; absolute-path calls are uncounted |
@@ -214,7 +214,7 @@ Full or targeted runs (`--attn-protocol` defaults to `decisions`, `--attn-mode` 
 
 ```sh
 python3 scripts/agent_eval.py --execute \
-  --agents claude,codex,opencode,pi \
+  --agents claude,codex \
   --suite all --arms native,oberth,oberth+attn \
   --attn-endpoint https://gateway.example/v1/decisions \
   --attn-model jev-latest --attn-key-env GATEWAY_API_KEY \
@@ -256,24 +256,20 @@ python3 scripts/agent_eval.py --execute --agents reference --suite platform \
 | Claude Code | Anthropic Messages | `vars.AGENT_EVAL_CLAUDE_MODEL` / `deepseek-v4.1-flash` |
 | Codex | Responses SSE (direct) | `vars.AGENT_EVAL_CODEX_MODEL` / `gpt-6-luna` |
 | Attention triage (`oberth+attn`) | `vars.AGENT_EVAL_ATTN_PROTOCOL` / `decisions`, path `vars.AGENT_EVAL_ATTN_PATH` / `/v1/decisions`, mode `assist` | `vars.AGENT_EVAL_ATTN_MODEL` / `jev-latest` |
-| OpenCode | OpenAI Chat Completions | `step-5-preview` |
-| Pi | OpenAI Chat Completions | `space-bunny` |
 
-For Codex, the workflow installs `@openai/codex@0.172.0`, reads `codex debug models` and patches the selected `CODEX_MODEL` entry in `codex-models.json` to `tool_mode="direct"` and `use_responses_lite=false` so Codex sends standard Responses function tools, and passes `--trust --dangerously-bypass-hook-trust` so Codex loads the staged `.codex/hooks.json`. The workflow passes explicit provider autonomy flags (`--permission-mode=bypassPermissions`, `--sandbox danger-full-access` + `approval_policy="never"` + `--trust --dangerously-bypass-hook-trust`, `--auto`, `--approve`), which the harness itself never adds.
+For Codex, the workflow installs `@openai/codex@0.172.0`, reads `codex debug models` and patches the selected `CODEX_MODEL` entry in `codex-models.json` to `tool_mode="direct"` and `use_responses_lite=false` so Codex sends standard Responses function tools, and passes `--trust --dangerously-bypass-hook-trust` so Codex loads the staged `.codex/hooks.json`. The workflow passes explicit provider autonomy flags (`--permission-mode=bypassPermissions` for Claude Code, and `--sandbox danger-full-access` + `approval_policy="never"` + `--trust --dangerously-bypass-hook-trust` for Codex), which the harness itself never adds.
 
 Workflow inputs:
 
 | input | default | description |
 |---|---|---|
-| `agents` | `claude,codex` | comma list from `claude,codex,opencode,pi` |
+| `agents` | `claude,codex` | comma list from `claude,codex` |
 | `suite` | `platform` | `platform` / `cold` / `all` |
 | `scenarios` | `all` | comma list of scenario IDs, or `all` |
 | `arms` | `native,oberth,oberth+attn` | `native`, `oberth`, `oberth+attn` |
 | `repeat` | `2` | runs per `(scenario, agent, arm)` |
 | `claude_model` | empty (uses repo var / `deepseek-v4.1-flash`) | model for Claude Code |
 | `codex_model` | empty (uses repo var / `gpt-6-luna`) | model for Codex |
-| `opencode_model` | `step-5-preview` | model for OpenCode |
-| `pi_model` | `space-bunny` | model for Pi |
 | `options` | `{}` | JSON tuning object (`compare` [default `auto`], `shard_minutes`, `per_run_seconds`, `budget_minutes`, `max_parallel`, `shard_timeout_minutes`, `run_timeout`, `max_consecutive_failures`, `resume_run`, `attn_model`, `attn_protocol`, `attn_path`, `attn_mode`, `attn_timeout_ms`; unknown keys rejected) |
 
 The workflow executes four jobs:
