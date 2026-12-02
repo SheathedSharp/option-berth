@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -349,7 +350,7 @@ func TestAgentRegistersCodexHookAndObserver(t *testing.T) {
 	if err != nil || found.Name() != "codex-hook" {
 		t.Fatalf("agent codex-hook not registered: %v %v", found, err)
 	}
-	for _, name := range []string{"project", "service", "run", "authorize", "lease", "print-config"} {
+	for _, name := range []string{"project", "service", "run", "authorize", "lease", "print-config", "allow-linked-worktrees"} {
 		if found.Flags().Lookup(name) == nil {
 			t.Fatalf("codex-hook is missing the --%s flag", name)
 		}
@@ -360,6 +361,136 @@ func TestAgentRegistersCodexHookAndObserver(t *testing.T) {
 	worker, _, err := rootCmd.Find([]string{"agent", "codex-observe"})
 	if err != nil || worker.Name() != "codex-observe" || !worker.Hidden {
 		t.Fatalf("hidden codex-observe not registered: %v %v", worker, err)
+	}
+}
+
+func resetCodexHookCLIFlags(t *testing.T) {
+	t.Helper()
+	cmd, _, err := rootCmd.Find([]string{"agent", "codex-hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Flags().Set("print-config", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Flags().Set("allow-linked-worktrees", "false"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runCodexHookAtCwd(t *testing.T, project, cwd string, extra ...string) (string, error) {
+	t.Helper()
+	resetCodexHookCLIFlags(t)
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	t.Setenv("BERTH_HOME", filepath.Join(base, "state"))
+	t.Setenv("BERTH_RUNTIME_SERVICE_NO_AUTOSTART", "1")
+	t.Setenv("BERTH_RUNTIME_SERVICE_SOCKET", filepath.Join(base, "runtime.sock"))
+	t.Setenv("BERTH_ATTN", "")
+	t.Setenv("BERTH_ATTN_KEY", "")
+	t.Setenv("BERTH_ATTN_ENDPOINT", "")
+	t.Setenv("BERTH_ATTN_MODEL", "")
+
+	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":` + strconvQuote(groups.Canonical(cwd)) + `}`
+	rootCmd.SetIn(strings.NewReader(payload))
+	args := append([]string{"agent", "codex-hook", "--project", groups.Canonical(project), "--lease", "30s"}, extra...)
+	rootCmd.SetArgs(args)
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetIn(nil)
+	})
+	var err error
+	out := captureStdout(t, func() { err = rootCmd.Execute() })
+	return out, err
+}
+
+func gitWorktreeAdd(t *testing.T, main, branch, path string) {
+	t.Helper()
+	if out, err := exec.Command("git", "-C", main,
+		"-c", "user.name=test", "-c", "user.email=test@example.invalid",
+		"commit", "--allow-empty", "-qm", "init").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %s %v", out, err)
+	}
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-b", branch, path).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %s %v", out, err)
+	}
+}
+
+func TestCodexHookRejectsLinkedWorktreeWithoutAllowFlag(t *testing.T) {
+	main := t.TempDir()
+	initGit(t, main)
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitWorktreeAdd(t, main, "feat", linked)
+	_, err := runCodexHookAtCwd(t, main, linked)
+	if err == nil || !strings.Contains(err.Error(), "hook_worktree_mismatch") {
+		t.Fatalf("want hook_worktree_mismatch without --allow-linked-worktrees: %v", err)
+	}
+}
+
+func TestCodexHookAcceptsLinkedWorktreeWithAllowFlag(t *testing.T) {
+	main := t.TempDir()
+	initGit(t, main)
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitWorktreeAdd(t, main, "feat", linked)
+	t.Setenv("OBERTH_CODEX_TASK_MODE", "edit")
+	resetCodexHookCLIFlags(t)
+
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	home := filepath.Join(base, "state")
+	t.Setenv("BERTH_HOME", home)
+
+	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":` + strconvQuote(groups.Canonical(linked)) + `}`
+	rootCmd.SetIn(strings.NewReader(payload))
+	rootCmd.SetArgs([]string{"agent", "codex-hook", "--project", groups.Canonical(main),
+		"--allow-linked-worktrees", "--lease", "30s"})
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetIn(nil)
+	})
+	var err error
+	out := captureStdout(t, func() { err = rootCmd.Execute() })
+	if err != nil {
+		t.Fatalf("codex-hook: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "pure_edit") {
+		t.Fatalf("expected pure_edit response scoped to linked worktree: %s", out)
+	}
+	lease := codexLeasePath(home, groups.Canonical(linked), "s1")
+	if _, statErr := os.Stat(lease); statErr != nil {
+		t.Fatalf("lease missing at linked worktree scope: %v", statErr)
+	}
+	mainLease := codexLeasePath(home, groups.Canonical(main), "s1")
+	if _, statErr := os.Stat(mainLease); !os.IsNotExist(statErr) {
+		t.Fatalf("lease must not be stored under the primary checkout: %v", statErr)
+	}
+}
+
+func TestCodexHookAllowLinkedStillRejectsUnrelatedRepository(t *testing.T) {
+	main := t.TempDir()
+	initGit(t, main)
+	other := t.TempDir()
+	initGit(t, other)
+	t.Setenv("OBERTH_CODEX_TASK_MODE", "edit")
+	_, err := runCodexHookAtCwd(t, main, other, "--allow-linked-worktrees")
+	if err == nil || !strings.Contains(err.Error(), "hook_worktree_mismatch") {
+		t.Fatalf("unrelated repository must stay rejected: %v", err)
+	}
+}
+
+func TestCodexHookPrintConfigIncludesAllowLinkedWorktrees(t *testing.T) {
+	dir := t.TempDir()
+	initGit(t, dir)
+	resetCodexHookCLIFlags(t)
+	rootCmd.SetArgs([]string{"agent", "codex-hook", "--project", dir, "--print-config", "--allow-linked-worktrees"})
+	t.Cleanup(func() { rootCmd.SetArgs(nil) })
+	var err error
+	out := captureStdout(t, func() { err = rootCmd.Execute() })
+	if err != nil {
+		t.Fatalf("print-config: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "'--allow-linked-worktrees'") {
+		t.Fatalf("print-config missing --allow-linked-worktrees flag: %s", out)
 	}
 }
 

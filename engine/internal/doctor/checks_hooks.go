@@ -17,6 +17,17 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 )
 
+// linkedWorktreeMainRoot reports the primary checkout when dir (or an ancestor
+// directory of dir) is a linked git worktree whose `.git` entry is a file
+// pointing at the primary repository's worktree admin directory.
+func linkedWorktreeMainRoot(dir string) (string, bool) {
+	co, ok := groups.Locate(dir)
+	if !ok || !co.Linked() || co.Main == "" {
+		return "", false
+	}
+	return co.Main, true
+}
+
 const projectSettingsLimit = 256 * 1024
 
 // The two native hosts whose project hook files this package reads.
@@ -76,7 +87,9 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 	if len(nearestManifest(projectConfigDirs(env.Project))) == 0 {
 		return skip("no "+groups.ConfigName+" for this project", "")
 	}
+	primaryRoot, isLinked := linkedWorktreeMainRoot(env.Project)
 	var looked []string
+	var linkedLocalHooks string
 	for _, dir := range projectConfigDirs(env.Project) {
 		path := filepath.Join(dir, ".codex", "hooks.json")
 		text, err := readProjectSettingsJSON(path)
@@ -95,10 +108,44 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 					path+": "+strings.Join(problems, "; "),
 					"merge a fresh `oberth agent codex-hook --project <worktree> --print-config` into the project's .codex/hooks.json; keep timeout at 20 or higher, and do not pass `--lease 10s`. A newer oberth binary cannot stop Codex from cutting a shorter hook timeout first. doctor does not rewrite this file")
 			}
-			return ok("project .codex/hooks.json enables oberth Codex hooks", path)
+			if !isLinked {
+				return ok("project .codex/hooks.json enables oberth Codex hooks", path)
+			}
+			linkedLocalHooks = path
 		default:
 			looked = append(looked, path+" (no codex-hook)")
 		}
+	}
+	if isLinked {
+		primaryPath := filepath.Join(primaryRoot, ".codex", "hooks.json")
+		text, err := readProjectSettingsJSON(primaryPath)
+		if err == nil && settingsContainHook(text, codexHookCommand) &&
+			strings.Contains(text, "--allow-linked-worktrees") {
+			if problems := hookBudgetProblemsFor(text, codexHookCommand); len(problems) > 0 {
+				return warn(
+					"primary checkout Codex hooks are enabled for linked worktrees, but the hook budget is too short",
+					primaryPath+": "+strings.Join(problems, "; "),
+					"merge a fresh `oberth agent codex-hook --project "+primaryRoot+
+						" --allow-linked-worktrees --print-config` into "+primaryPath+
+						"; keep timeout at 20 or higher, and do not pass `--lease 10s`. doctor does not rewrite this file")
+			}
+			return ok(
+				"primary checkout .codex/hooks.json enables oberth Codex hooks for this linked worktree",
+				primaryPath)
+		}
+		if linkedLocalHooks != "" {
+			return warn(
+				"Codex CLI may ignore .codex/hooks.json inside a linked git worktree",
+				"linked worktree hooks at "+linkedLocalHooks+"; primary checkout hooks at "+primaryPath,
+				"configure "+primaryPath+" with `oberth agent codex-hook --project "+primaryRoot+
+					" --allow-linked-worktrees --print-config`, then merge the printed hooks into that file")
+		}
+		looked = append(looked, primaryPath)
+		return warn(
+			"this linked worktree has "+groups.ConfigName+" but project Codex hooks are not enabled on the primary checkout",
+			"looked at "+strings.Join(looked, ", "),
+			"merge the JSON from `oberth agent codex-hook --project "+primaryRoot+
+				" --allow-linked-worktrees --print-config` into "+primaryPath+"; do not rely on the user-global Codex hooks file, and do not install global hooks automatically")
 	}
 	return warn(
 		"this worktree has "+groups.ConfigName+" but project Codex hooks are not enabled",

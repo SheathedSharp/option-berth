@@ -19,7 +19,7 @@ configuration, and provides only the explicit CLI handler described below; the i
 `--json`.
 
 
-Claude Code also has a built-in CLI lifecycle handler, enabled only through reviewed project settings. It needs no wrapper scripts and leaves native TTY, permissions and answers with Claude. See the [project hook contract](cli/handoff.md#native-claude-project-hooks); it is separate from the service teardown recipes below and never stops shared services at task end.
+Claude Code also has a built-in CLI lifecycle handler, enabled only through reviewed project settings. It needs no wrapper scripts and leaves native TTY, permissions and answers with Claude. See the [project hook contract](cli/handoff.md#native-claude-project-hooks); it is separate from the service teardown recipes below and never stops shared services at task end. Codex uses the same hook command shape but reads `.codex/hooks.json` on the checkout Codex runs in; linked git worktrees usually need hooks on the primary checkout with `--allow-linked-worktrees` (see [Native Codex project hooks](cli/handoff.md#native-codex-project-hooks)).
 
 ## Version prerequisite
 
