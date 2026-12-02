@@ -33,6 +33,105 @@ class BaseTests(unittest.TestCase):
                          ["anthropic", "responses", "responses_tools", "chat"])
 
 
+class DecisionsTests(unittest.TestCase):
+    def test_url_joins_the_base_with_or_without_v1(self):
+        for base in ("https://llms.zayju.de", "https://llms.zayju.de/v1", "https://llms.zayju.de/v1/"):
+            with self.subTest(base=base):
+                self.assertEqual(gateway.decisions_url(base), "https://llms.zayju.de/v1/decisions")
+        self.assertEqual(
+            gateway.decisions_url("https://openrouter.ai", "/api/alpha/decisions"),
+            "https://openrouter.ai/api/alpha/decisions",
+        )
+
+    def test_the_score_question_carries_an_array_of_points(self):
+        payload = gateway.decisions_payload("m")
+        urgency = payload["questions"]["urgency"]
+        self.assertEqual(urgency["type"], "score")
+        self.assertIsInstance(urgency["criteria"], list)
+        self.assertEqual([point["score"] for point in urgency["criteria"]], [0, 1])
+        for point in urgency["criteria"]:
+            self.assertTrue(point["description"])
+
+    def test_a_results_array_passes_and_the_bearer_header_is_sent(self):
+        post = fake_post(200, "application/json",
+                         json.dumps({"results": [{"next_option": "inspect_logs"}]}).encode())
+        message = gateway.check_decisions("https://example.test", "k", "m", post=post)
+        self.assertIn("decisions: ok", message)
+        url, headers, payload = post.seen
+        self.assertEqual(url, "https://example.test/v1/decisions")
+        self.assertEqual(headers["Authorization"], "Bearer k")
+        self.assertEqual(payload["model"], "m")
+        self.assertIsInstance(payload["questions"]["urgency"]["criteria"], list)
+
+    def test_a_real_answers_object_passes(self):
+        post = fake_post(
+            200,
+            "application/json",
+            json.dumps({
+                "model": "typesafe/jev-1.14",
+                "answers": {
+                    "task_relevant": {"type": "noul", "noul": 0.8},
+                    "urgency": {"type": "score", "score": 0.9},
+                },
+            }).encode(),
+        )
+        self.assertIn("decisions: ok", gateway.check_decisions("https://example.test", "k", "m", post=post))
+
+    def test_a_decisions_array_also_passes(self):
+        post = fake_post(200, "application/json", json.dumps({"decisions": [{"choice": "x"}]}).encode())
+        self.assertIn("ok", gateway.check_decisions("https://example.test", "k", "m", post=post))
+
+    def test_an_empty_or_missing_result_fails(self):
+        for body in (b'{"results": []}', b'{"answers": {}}', b'{"model": "x"}'):
+            with self.subTest(body=body):
+                post = fake_post(200, "application/json", body)
+                with self.assertRaises(gateway.CheckError) as caught:
+                    gateway.check_decisions("https://example.test", "k", "m", post=post)
+                self.assertIn("answers", str(caught.exception))
+
+    def test_an_http_error_is_reported(self):
+        post = fake_post(400, "application/json", b'{"error": "expected array, received object"}')
+        with self.assertRaises(gateway.CheckError) as caught:
+            gateway.check_decisions("https://example.test", "k", "m", post=post)
+        self.assertIn("HTTP 400", str(caught.exception))
+
+
+class DecisionsRunChecksTests(unittest.TestCase):
+    def test_the_decisions_endpoint_is_checked_only_when_a_model_is_named(self):
+        def post(url, headers, payload, timeout):
+            if url.endswith("/messages"):
+                return 200, "application/json", b'{"type":"message","content":[]}'
+            return 200, "application/json", b'{"results":[{"ok":true}]}'
+
+        models = {"anthropic": "a", "chat": "c", "responses": "r", "responses_tools": "r"}
+        passed, failed = gateway.run_checks(
+            "https://example.test/v1", "k", ["claude"], models, post=post,
+        )
+        self.assertEqual(failed, [])
+        self.assertFalse(any("decisions" in line for line in passed))
+
+        passed, failed = gateway.run_checks(
+            "https://example.test/v1", "k", ["claude"], {**models, "decisions": "d"}, post=post,
+        )
+        self.assertEqual(failed, [])
+        self.assertTrue(any("decisions: ok" in line for line in passed))
+
+    def test_the_decisions_path_is_honoured_under_concurrency(self):
+        urls = []
+
+        def post(url, headers, payload, timeout):
+            urls.append(url)
+            return 200, "application/json", b'{"results":[{"ok":true}]}'
+
+        passed, failed = gateway.run_checks(
+            "https://example.test", "k", [], {"decisions": "d"}, post=post,
+            concurrency=3, decisions_path="/v1/decisions",
+        )
+        self.assertEqual(failed, [])
+        self.assertEqual(urls, ["https://example.test/v1/decisions"] * 3)
+        self.assertIn("3/3", passed[0])
+
+
 class RunChecksTests(unittest.TestCase):
     def test_all_selected_endpoints_are_checked_and_failures_are_collected(self):
         def post(url, headers, payload, timeout):

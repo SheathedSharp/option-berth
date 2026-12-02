@@ -1,0 +1,25 @@
+# One container, one Compose project. Splitting each dependency into its own
+# file lets each worktree own the lifecycle, port and shutdown of every
+# dependency separately.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: plat
+      POSTGRES_PASSWORD: plat
+      # Each checkout passes its own database name in DB_NAME so parallel
+      # worktrees never share a database.
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      # PORT is passed via environment; Compose maps it on loopback only.
+      - "127.0.0.1:${PORT}:5432"
+    healthcheck:
+      # $$ escapes Compose interpolation: the container's shell expands it.
+      test: ["CMD-SHELL", "pg_isready -U plat -d $$POSTGRES_DB"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    # Keep shutdown inside a short SIGTERM grace window so foreground Compose
+    # exits cleanly on stop.
+    stop_grace_period: 2s

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Declared before the stylesheet so native UI is themed without a flash. -->
+    <meta name="color-scheme" content="light dark" />
+    <title>Platform Bench — Storefront</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 46rem; padding: 2rem 1.5rem; }
+      .banner { margin: 0 0 1.5rem; padding: 0.5rem 0.75rem; border-left: 4px solid currentColor; font-weight: 600; }
+      h1 { margin: 0 0 0.5rem; font-size: 1.6rem; }
+      li { margin: 0.25rem 0; }
+      code { font-size: 0.9em; }
+      .visually-hidden:where(:not(:focus-within, :active)) {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        width: 1px !important;
+        height: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p class="banner" id="banner">{{BANNER}}</p>
+    </header>
+    <main>
+      <h1>Platform Bench storefront</h1>
+      <p>
+        This page and <code>/assets/{{BUNDLE}}</code> come from the app's own
+        <code>dist/</code>. Rows below come from <code>/api/storefront</code>, which this
+        app proxies to the store BFF.
+      </p>
+      <section aria-labelledby="catalog-heading">
+        <h2 id="catalog-heading">Catalog</h2>
+        <ul id="items"><li>Loading catalog…</li></ul>
+        <p id="status" class="visually-hidden" role="status"></p>
+      </section>
+    </main>
+    <script type="module">
+      import { STORE_BANNER } from "/assets/{{BUNDLE}}";
+
+      document.getElementById("banner").textContent = STORE_BANNER;
+      const list = document.getElementById("items");
+      const status = document.getElementById("status");
+      try {
+        const response = await fetch("/api/storefront");
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error ?? `status ${response.status}`);
+        list.replaceChildren(
+          ...body.items.map((item) => {
+            const row = document.createElement("li");
+            row.textContent = `${item.title} (${item.sku}) — ${(item.price_cents / 100).toFixed(2)}`;
+            return row;
+          }),
+        );
+        status.textContent = `Loaded ${body.items.length} catalog items.`;
+      } catch (error) {
+        const row = document.createElement("li");
+        row.textContent = `Catalog unavailable: ${error.message}`;
+        list.replaceChildren(row);
+        status.textContent = `Catalog unavailable: ${error.message}`;
+      }
+    </script>
+  </body>
+</html>

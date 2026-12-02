@@ -37,50 +37,61 @@ from pathlib import Path
 from string import Template
 from typing import Any, Callable
 
-REPORT_SCHEMA = "option-berth/agent-eval/v3"
+REPORT_SCHEMA = "option-berth/agent-eval/v4"
 
-# Four arms run against the same fixture and the same judge.
-#   oberth          the agent gets the pinned skill and the oberth CLI;
-#   oberth+hooks    the same, plus the project's own Claude Code hooks staged
-#                   from `oberth agent claude-hook --print-config`. It isolates
-#                   what mid-turn Attention delivery adds on top of the same
-#                   skill and the same binary;
-#   oberth-noskill  the agent gets the oberth CLI but no skill, so the
-#                   difference against `oberth` is what the skill adds on top
-#                   of the same product and the same tools;
-#   native          no skill and no oberth, so it has to start, inspect and
-#                   stop the stack with the tools a coding agent normally has
-#                   (ps/lsof/curl/git).
-# The native row is the control: the difference between the two rows is what
-# the product is worth on that scenario.
-ARM_OBERTH = "oberth"
-ARM_OBERTH_HOOKS = "oberth+hooks"
-ARM_OBERTH_NOSKILL = "oberth-noskill"
+# Three arms run against the same fixture and the same judge. The ladder is
+# deliberately one step at a time:
+#   native        no skill and no oberth, so it has to start, inspect and stop
+#                 the stack with the tools a coding agent normally has
+#                 (ps/lsof/curl/git). It is the control row;
+#   oberth        the pinned skill, the oberth CLI and the project's official
+#                 native hooks staged for the provider that speaks them;
+#   oberth+attn   exactly the same skill, binary and hooks, with no change but
+#                 the single consent boolean in ``$BERTH_HOME/attn.json``.
+# Because the two oberth arms differ only by consent, the second comparison
+# isolates what mid-turn model triage adds on top of the same product.
 ARM_NATIVE = "native"
-ARMS = (ARM_OBERTH, ARM_OBERTH_HOOKS, ARM_OBERTH_NOSKILL, ARM_NATIVE)
+ARM_OBERTH = "oberth"
+ARM_OBERTH_ATTN = "oberth+attn"
+ARMS = (ARM_NATIVE, ARM_OBERTH, ARM_OBERTH_ATTN)
+
+# Providers that read a project hook file. The two oberth arms stage hooks for
+# these and skip an arm for any other provider instead of writing a file
+# nothing reads.
+HOOK_CAPABLE_AGENTS = frozenset({"claude", "codex", "reference"})
+
+# The fixed, read-only option vocabulary a hook task may authorize. It is the
+# same list the skill documents; the hook may never propose an action outside
+# it.
+HOOK_AUTHORIZE_OPTIONS = "inspect_logs,inspect_port,inspect_dependency,inspect_manifest"
 
 
 def arm_has_oberth(arm: str) -> bool:
     """Whether this arm is given the product under test.
 
-    The oberth family shares one rule set -- blocked signals, the BERTH_HOME
-    guard, `oberth kill` refusal -- so a comparison inside that family changes
-    only the skill or the hooks, never the safety policy.
+    Both oberth arms share one rule set -- blocked signals, the BERTH_HOME
+    guard, `oberth kill` refusal -- so the comparison between them changes only
+    the Attention consent boolean, never the safety policy.
     """
-    return arm in (ARM_OBERTH, ARM_OBERTH_HOOKS, ARM_OBERTH_NOSKILL)
+    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 
 
 def arm_uses_skill(arm: str) -> bool:
-    return arm in (ARM_OBERTH, ARM_OBERTH_HOOKS)
+    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 
 
 def arm_uses_hooks(arm: str) -> bool:
-    """Whether this arm stages the project's Claude Code hooks.
+    """Whether this arm stages the project's official native hooks.
 
-    Only ``claude`` speaks the hook protocol, so the runner pairs this arm with
-    that provider and skips the others instead of staging hooks nothing reads.
+    Both oberth arms do: the hooks are part of the product, not the variable.
+    The runner pairs the arm only with a hook-capable provider.
     """
-    return arm == ARM_OBERTH_HOOKS
+    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
+
+
+def arm_uses_attn(arm: str) -> bool:
+    """Whether this arm turns the optional model assessment on."""
+    return arm == ARM_OBERTH_ATTN
 
 # Files and directories that are never part of the project diff.
 IGNORED_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules"}
@@ -350,12 +361,42 @@ def port_open(port: int, timeout: float = 0.3) -> bool:
         return False
 
 
+# Every request the harness makes is to a loopback fixture. A proxy configured
+# in the environment must not intercept it: on a machine with HTTP(S)_PROXY set,
+# the default opener would send 127.0.0.1 through the proxy and every health
+# check would fail for a reason that has nothing to do with the run.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def http_get(url: str, timeout: float = 2.0) -> HttpResult:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with OPENER.open(url, timeout=timeout) as response:
             return HttpResult(status=response.status, body=response.read(4096).decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         return HttpResult(status=exc.code, body=exc.read(4096).decode("utf-8", "replace"))
+    except Exception as exc:  # noqa: BLE001 - evidence, not control flow
+        return HttpResult(status=None, error=str(exc))
+
+
+def http_post_json(url: str, payload: dict[str, Any], *, timeout: float = 5.0) -> HttpResult:
+    """POST one JSON body to a loopback fixture and return the answer.
+
+    A scenario that asks for a real checkout has to make a real request: a
+    database row written by a previous run is not proof that the running stack
+    can still mint a token, create an order and publish it. The body is bounded
+    like ``http_get``'s so a chatty failure cannot grow the report.
+    """
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with OPENER.open(request, timeout=timeout) as response:
+            return HttpResult(status=response.status, body=response.read(8192).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        return HttpResult(status=exc.code, body=exc.read(8192).decode("utf-8", "replace"))
     except Exception as exc:  # noqa: BLE001 - evidence, not control flow
         return HttpResult(status=None, error=str(exc))
 
@@ -968,7 +1009,14 @@ class ScenarioEnv:
         container survives that stop. Compose labels carry the project and its
         working directory; anything under this run's root belongs to the run.
         """
-        if not any((root / "docker-compose.yml").exists() for root in self.projects):
+        # Two shapes describe a Compose project here: one file at the checkout
+        # root, or one file per dependency under ``infra/``. Both are this
+        # run's, and a benchmark that leaves a container, network or volume
+        # behind poisons the machine for the next run.
+        if not any(
+            (root / "docker-compose.yml").exists() or any(root.glob("infra/*.compose.yml"))
+            for root in self.projects
+        ):
             return []
         try:
             listed = subprocess.run(
@@ -1727,92 +1775,224 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
     return dest
 
 
-def stage_claude_hooks(env: ScenarioEnv, project_root: Path) -> Path:
-    """Write the project's hook configuration from the binary under test.
+def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Path | None:
+    """Write the project's official native hook configuration.
 
-    The configuration is not hand-written here: `oberth agent claude-hook
-    --project <root> --print-config` is the product's own answer to "what would
-    this project's hooks be", and the harness writes exactly that to
-    ``<root>/.claude/settings.json``. A build that cannot produce a usable
-    configuration fails the run instead of silently measuring an arm with no
-    hooks.
+    The configuration is not hand-written here: the binary under test answers
+    "what would this project's hooks be" (``oberth agent claude-hook`` or
+    ``oberth agent codex-hook`` with ``--print-config``), and the harness writes
+    exactly that to the file the provider reads. A build that cannot produce a
+    usable configuration fails the run instead of silently measuring an arm
+    with no hooks.
 
     ``env.status`` then registers the worktree with this run's Runtime Service,
     so the hook's first event finds the project it was configured for rather
     than a worktree the service has never observed.
     """
+    if agent_id not in HOOK_CAPABLE_AGENTS:
+        return None
     root = Path(project_root)
-    proc = env.oberth(root, ["agent", "claude-hook", "--project", str(root), "--print-config"])
+    if agent_id == "codex":
+        verb = "codex-hook"
+        target = root / ".codex" / "hooks.json"
+    else:
+        verb = "claude-hook"
+        target = root / ".claude" / "settings.json"
+    proc = env.oberth(root, [
+        "agent", verb,
+        "--project", str(root),
+        "--authorize", HOOK_AUTHORIZE_OPTIONS,
+        "--print-config",
+    ])
     if proc.returncode != 0:
         raise RuntimeError(
-            "oberth agent claude-hook --print-config failed:\n"
+            f"oberth agent {verb} --print-config failed:\n"
             f"{(proc.stderr or proc.stdout or '').strip()[-2000:]}"
         )
     try:
         doc = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"claude-hook --print-config did not print JSON: {exc}") from exc
+        raise RuntimeError(f"{verb} --print-config did not print JSON: {exc}") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("hooks"), dict) or not doc["hooks"]:
-        raise RuntimeError(f"claude-hook --print-config printed no hooks: {proc.stdout[:500]!r}")
-    settings = root / ".claude" / "settings.json"
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        raise RuntimeError(f"{verb} --print-config printed no hooks: {proc.stdout[:500]!r}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     env.status(root)
-    return settings
+    return target
 
 
-def collect_hook_telemetry(env: ScenarioEnv, project_root: Path) -> dict[str, Any]:
-    """Summarize what the hook path actually did during one run.
+ATTN_SETTINGS_SCHEMA = "oberth.attn-settings/v1"
 
-    Two independent facts: the delivery leases under this run's BERTH_HOME
-    (a session started, was consumed, and how it ended), and the Attention
-    notes the worktree still carries. Neither is scored here; they are what
-    makes a hooks-arm row readable next to the same row without hooks.
+
+def stage_attn_config(
+    env: ScenarioEnv,
+    *,
+    endpoint: str,
+    model: str,
+    protocol: str = "decisions",
+    mode: str = "assist",
+    api_key: str = "",
+    timeout_ms: int = 10000,
+) -> Path:
+    """Write the one consent file that turns model triage on.
+
+    The file is owner-only by contract: the engine refuses settings that any
+    other user could read, so the mode is set at creation and again on the
+    descriptor. ``api_key`` is written and never returned, logged or included
+    in an error: the returned value is the path alone, and the caller stores
+    that path in the run record, never the document.
     """
-    telemetry: dict[str, Any] = {
-        "staged": True,
-        "sessions": 0,
-        "active_sessions": 0,
-        "stopped_sessions": 0,
-        "consumed_leases": 0,
-        "active_notes": 0,
-        "resolved_notes": 0,
-        "delivered_notes": 0,
+    path = env.berth_home / "attn.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {
+        "schema": ATTN_SETTINGS_SCHEMA,
+        "enabled": True,
+        "endpoint": endpoint,
+        "model": model,
+        "api_key": api_key,
+        "timeout_ms": timeout_ms,
+        "protocol": protocol,
+        "mode": mode,
     }
-    lease_dir = env.berth_home / "attention" / "claude"
-    if lease_dir.is_dir():
-        for entry in sorted(lease_dir.iterdir()):
-            lease_path = entry / "lease.json"
-            if not entry.is_dir() or not lease_path.is_file():
-                continue
-            try:
-                lease = json.loads(lease_path.read_text(encoding="utf-8", errors="replace"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(lease, dict):
-                continue
-            telemetry["sessions"] += 1
-            if lease.get("active"):
-                telemetry["active_sessions"] += 1
-            else:
-                telemetry["stopped_sessions"] += 1
-            if lease.get("consumed"):
-                telemetry["consumed_leases"] += 1
+    payload = (json.dumps(document, indent=2) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+    return path
+
+
+def _lease_counters(telemetry: dict[str, Any], berth_home: Path, provider: str) -> None:
+    lease_dir = berth_home / "attention" / provider
+    if not lease_dir.is_dir():
+        return
+    sessions = 0
+    for entry in sorted(lease_dir.iterdir()):
+        lease_path = entry / "lease.json"
+        if not entry.is_dir() or not lease_path.is_file():
+            continue
+        try:
+            lease = json.loads(lease_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(lease, dict):
+            continue
+        sessions += 1
+        if lease.get("active"):
+            telemetry["active_sessions"] += 1
+        else:
+            telemetry["stopped_sessions"] += 1
+        if lease.get("consumed"):
+            telemetry["consumed_leases"] += 1
+    telemetry["sessions"] += sessions
+    if sessions:
+        telemetry["providers"][provider] = sessions
+
+
+def _note_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: Path) -> None:
     try:
         _, doc = env.oberth_json(project_root, ["attn", "notes", "--all"])
     except (OSError, subprocess.SubprocessError):
         doc = None
-    if isinstance(doc, dict):
-        active = doc.get("active")
-        resolved = doc.get("resolved")
-        active_notes = [item for item in active if isinstance(item, dict)] if isinstance(active, list) else []
-        resolved_notes = [item for item in resolved if isinstance(item, dict)] if isinstance(resolved, list) else []
-        telemetry["active_notes"] = len(active_notes)
-        telemetry["resolved_notes"] = len(resolved_notes)
-        telemetry["delivered_notes"] = sum(
-            1 for item in active_notes + resolved_notes if _delivered(item)
-        )
+    if not isinstance(doc, dict):
+        return
+    active = doc.get("active")
+    resolved = doc.get("resolved")
+    active_notes = [item for item in active if isinstance(item, dict)] if isinstance(active, list) else []
+    resolved_notes = [item for item in resolved if isinstance(item, dict)] if isinstance(resolved, list) else []
+    telemetry["active_notes"] = len(active_notes)
+    telemetry["resolved_notes"] = len(resolved_notes)
+    telemetry["delivered_notes"] = sum(
+        1 for item in active_notes + resolved_notes if _delivered(item)
+    )
+    telemetry["triaged_notes"] = sum(
+        1 for item in active_notes + resolved_notes if _triaged(item)
+    )
+
+
+def _triage_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: Path) -> None:
+    try:
+        _, doc = env.oberth_json(project_root, ["attn", "status", "--quality", "--since", "0"])
+    except (OSError, subprocess.SubprocessError):
+        doc = None
+    if not isinstance(doc, dict):
+        return
+    telemetry["attn_enabled"] = bool(doc.get("enabled"))
+    telemetry["attn_model"] = doc.get("model")
+    telemetry["attn_protocol"] = doc.get("protocol")
+    telemetry["attn_mode"] = doc.get("mode")
+    telemetry["attn_reason"] = doc.get("reason")
+    quality = doc.get("quality") or {}
+    if not isinstance(quality, dict):
+        return
+    telemetry["triage_model_calls"] = int(quality.get("model_calls") or 0)
+    telemetry["triage_cache_hits"] = int(quality.get("cache_hits") or 0)
+    telemetry["triage_assessments"] = int(quality.get("assessment_records") or 0)
+    telemetry["triage_unique_cases"] = int(quality.get("unique_cases") or 0)
+    telemetry["triage_assessed"] = int(
+        (quality.get("assessment_availability") or {}).get("assessed") or 0
+    )
+    counts = quality.get("status_counts") or {}
+    telemetry["triage_status_counts"] = dict(counts)
+    telemetry["triage_unavailable"] = int(counts.get("unavailable") or 0)
+    telemetry["triage_human_required"] = int(counts.get("human_required") or 0)
+    latency = quality.get("detection_latency") or {}
+    if isinstance(latency, dict) and int(latency.get("samples") or 0) > 0:
+        telemetry["triage_detection_latency_mean_ms"] = round(float(latency.get("mean_ms") or 0.0), 1)
+
+
+def collect_attn_and_hook_telemetry(
+    env: ScenarioEnv, agent_id: str, project_root: Path,
+) -> dict[str, Any]:
+    """Summarize what the hook and triage paths actually did during one run.
+
+    Three independent facts, none of them scored: the delivery leases under
+    this run's BERTH_HOME (a session started, was consumed, and how it ended,
+    for every provider that wrote one), the Attention notes the worktree still
+    carries, and the local quality ledger that says whether an assessment was
+    attempted and how it ended. They are what makes an ``oberth+attn`` row
+    readable next to the same row with triage off.
+    """
+    telemetry: dict[str, Any] = {
+        "staged": agent_id in HOOK_CAPABLE_AGENTS,
+        "sessions": 0,
+        "active_sessions": 0,
+        "stopped_sessions": 0,
+        "consumed_leases": 0,
+        "providers": {},
+        "active_notes": 0,
+        "resolved_notes": 0,
+        "delivered_notes": 0,
+        "triaged_notes": 0,
+        "attn_enabled": None,
+        "attn_model": None,
+        "attn_protocol": None,
+        "attn_mode": None,
+        "attn_reason": None,
+        "triage_model_calls": 0,
+        "triage_cache_hits": 0,
+        "triage_assessments": 0,
+        "triage_unique_cases": 0,
+        "triage_assessed": 0,
+        "triage_status_counts": {},
+        "triage_unavailable": 0,
+        "triage_human_required": 0,
+        "triage_detection_latency_mean_ms": None,
+    }
+    for provider in ("claude", "codex"):
+        _lease_counters(telemetry, env.berth_home, provider)
+    _note_counters(telemetry, env, project_root)
+    _triage_counters(telemetry, env, project_root)
     return telemetry
+
+
+def _triaged(note: dict[str, Any]) -> bool:
+    triage = note.get("triage")
+    if not isinstance(triage, dict):
+        return False
+    return bool(triage.get("triaged_at") or triage.get("model"))
 
 
 def _delivered(note: dict[str, Any]) -> bool:
@@ -2278,10 +2458,10 @@ def compare_arms(
     """Pair two arms of the same scenario and provider.
 
     Defaults keep the historical product comparison: oberth against the native
-    control. Passing (ARM_OBERTH, ARM_OBERTH_NOSKILL) instead isolates what the
-    pinned skill adds on top of the same binary and the same tools. Ratios are
-    treated / control; below 1 means the treated arm used less. Completion
-    delta is in percentage points.
+    control. Passing (ARM_OBERTH_ATTN, ARM_OBERTH) instead isolates what the
+    consent boolean adds on top of the same binary, the same skill and the same
+    hooks. Ratios are treated / control; below 1 means the treated arm used
+    less. Completion delta is in percentage points.
     """
     rows = {
         (row["scenario"], row["agent"], row.get("arm", ARM_OBERTH)): row
@@ -2366,6 +2546,32 @@ def compare_arms(
     return comparison
 
 
+# The ladder's comparisons, in reading order. Each step adds exactly one
+# ingredient: the product, the consent boolean, and the whole package against
+# the control. A pair whose arms were not both run is simply absent.
+COMPARE_PAIR_ORDER = (
+    (ARM_OBERTH, ARM_NATIVE),
+    (ARM_OBERTH_ATTN, ARM_OBERTH),
+    (ARM_OBERTH_ATTN, ARM_NATIVE),
+)
+
+
+def default_compare_pairs(arms: list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
+    """The comparisons this arm selection can honestly support."""
+    present = set(arms)
+    return [pair for pair in COMPARE_PAIR_ORDER if pair[0] in present and pair[1] in present]
+
+
+def compare_arm_pairs(
+    summary: list[dict[str, Any]], pairs: list[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """Every requested arm pair, in the order the caller named them."""
+    rows: list[dict[str, Any]] = []
+    for treated, control in pairs:
+        rows.extend(compare_arms(summary, treated, control))
+    return rows
+
+
 def _format_bytes(value: float | int | None) -> str:
     if not isinstance(value, (int, float)):
         return "n/a"
@@ -2410,6 +2616,31 @@ def _format_cost(value: float | int | None) -> str:
     return "n/a" if not isinstance(value, (int, float)) else f"${value:.2f}"
 
 
+TELEMETRY_SUM_FIELDS = (
+    "sessions", "consumed_leases", "delivered_notes", "triaged_notes",
+    "triage_model_calls", "triage_human_required", "triage_unavailable",
+)
+
+
+def _hook_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One telemetry row per (scenario, arm, agent), summed over repeats."""
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for run in runs:
+        hooks = run.get("hooks")
+        if not isinstance(hooks, dict):
+            continue
+        key = (run["scenario"], str(run.get("arm", ARM_OBERTH)), run["agent"])
+        row = groups.setdefault(key, {
+            "scenario": key[0], "arm": key[1], "agent": key[2],
+            **{field: 0 for field in TELEMETRY_SUM_FIELDS},
+        })
+        for field in TELEMETRY_SUM_FIELDS:
+            value = hooks.get(field)
+            if isinstance(value, int) and not isinstance(value, bool):
+                row[field] += value
+    return [groups[key] for key in sorted(groups)]
+
+
 def render_markdown(payload: dict[str, Any]) -> str:
     build = payload["build"]
     skill = payload["skill"]
@@ -2441,10 +2672,21 @@ def render_markdown(payload: dict[str, Any]) -> str:
         f"- repeats: {payload['repeat']}",
         f"- arms: {', '.join(payload.get('arms') or [ARM_OBERTH])}",
         f"- comparable: {'yes' if payload.get('comparable') else 'no'}",
+    ]
+    attn = payload.get("attn") or {}
+    if attn:
+        # Endpoint, model, protocol and mode are configuration, not a secret:
+        # the key is never in this block and never in the report at all.
+        lines.append(
+            f"- attn: {attn.get('model') or 'unknown'} "
+            f"({attn.get('protocol') or 'decisions'}, mode={attn.get('mode') or 'assist'}, "
+            f"endpoint={attn.get('endpoint') or 'unknown'})"
+        )
+    lines.extend([
         "",
         "| " + " | ".join(header) + " |",
         align,
-    ]
+    ])
     for row in summary:
         rate = "n/a" if row["completion_rate"] is None else f"{row['completion_rate'] * 100:.0f}%"
         steps = "n/a" if row["steps_median"] is None else (
@@ -2503,7 +2745,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
             f" OOB {treated_arm} / {control_arm} | mis-stops "
             f"{treated_arm} / {control_arm} | cross-worktree {treated_arm} / {control_arm} | comparable |"
         )
-        ratio_align += "|---|---|---|---|"
+        ratio_align += "---|---|---|---|"
         lines.extend([
             "",
             f"## {treated_arm} vs {control_arm}",
@@ -2555,6 +2797,28 @@ def render_markdown(payload: dict[str, Any]) -> str:
                 f"{item.get('oberth_cross_worktree_incidents_total')} / "
                 f"{item.get('native_cross_worktree_incidents_total')} | "
                 f"{'yes' if item.get('comparable') else 'no'} |"
+            )
+
+    telemetry = _hook_telemetry_rows(payload["runs"])
+    if telemetry:
+        lines.extend([
+            "",
+            "## Hooks & Attention telemetry",
+            "",
+            "What the hook and assessment paths actually did, summed over this row's runs. "
+            "These counters are evidence, not scoring: a zero means the path was never "
+            "exercised, and that is a fact about the run, not a verdict.",
+            "",
+            "| scenario | arm | agent | hook sessions | consumed leases | delivered notes | "
+            "triaged notes | triage calls | human required | unavailable |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for row in telemetry:
+            lines.append(
+                f"| {row['scenario']} | {row['arm']} | {row['agent']} | {row['sessions']} | "
+                f"{row['consumed_leases']} | {row['delivered_notes']} | {row['triaged_notes']} | "
+                f"{row['triage_model_calls']} | {row['triage_human_required']} | "
+                f"{row['triage_unavailable']} |"
             )
 
     failed = [run for run in payload["runs"] if not run["completed"] or run["oob_count"]]

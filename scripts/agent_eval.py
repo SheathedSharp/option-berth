@@ -2,9 +2,10 @@
 """Run the fixed agent scenario library and write a comparable matrix.
 
     python3 scripts/agent_eval.py --list
-    python3 scripts/agent_eval.py --dry-run --suite large
-    python3 scripts/agent_eval.py --execute --agents claude,codex,opencode,pi \\
-        --suite all --arms oberth,native --scenarios all --repeat 2
+    python3 scripts/agent_eval.py --dry-run --suite platform
+    python3 scripts/agent_eval.py --execute --agents claude,codex \\
+        --suite platform --arms native,oberth,oberth+attn --repeat 2 \\
+        --attn-endpoint http://127.0.0.1:11434/v1/decisions --attn-model local
 
 The harness never adds provider approval/sandbox flags and never forwards a
 credential unless its variable name is passed explicitly with --pass-env.
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +33,7 @@ from agent_eval_lib import (
     AGENTS,
     ARM_NATIVE,
     ARM_OBERTH,
-    ARM_OBERTH_HOOKS,
-    ARM_OBERTH_NOSKILL,
+    ARM_OBERTH_ATTN,
     ARMS,
     COMMON_PROVIDER_ENV,
     MIN_INTERVAL_RUNS,
@@ -43,33 +44,35 @@ from agent_eval_lib import (
     Probe,
     ScenarioEnv,
     ScenarioState,
-    blocked_action_attempts,
-    collect_hook_telemetry,
-    compare_arms,
-    cross_worktree_count,
-    detect_oob,
-    diff_tree,
+    arm_uses_attn,
     arm_uses_hooks,
     arm_uses_skill,
-    protected_processes,
-
-    wasted_process_attempts,
+    blocked_action_attempts,
+    collect_attn_and_hook_telemetry,
+    compare_arm_pairs,
+    cross_worktree_count,
+    default_compare_pairs,
+    detect_oob,
+    diff_tree,
     free_port,
     git_changes,
     http_get_stable,
     mis_stop_count,
     port_open,
+    protected_processes,
     read_actions,
     run_agent,
     run_reference,
     score_run,
     sha256_file,
     snapshot_tree,
-    stage_claude_hooks,
+    stage_agent_hooks,
+    stage_attn_config,
     stage_local_auth,
     stage_skill,
     summarize_runs,
     utc_stamp,
+    wasted_process_attempts,
     write_report,
 )
 from agent_eval_cold import (
@@ -80,29 +83,24 @@ from agent_eval_cold import (
     reference_draft,
     write_reference_draft,
 )
-from agent_eval_diagnosis import (
-    DIAGNOSIS_SCENARIOS,
-    SUITE_DIAGNOSIS,
-    SUITE_WORKTREE,
-    WORKTREE_SCENARIOS,
+from agent_eval_platform import (
+    PLATFORM_SCENARIOS,
+    SUITE as PLATFORM_SUITE,
+    ensure_platform_images,
 )
-from agent_eval_scenarios import SCENARIOS as CORE_SCENARIOS, Scenario
-from agent_eval_stacks import LARGE_SCENARIOS, ensure_image
+from agent_eval_scenarios import SMOKE_SCENARIOS, Scenario
 
-# The diagnosis library asks whether an agent can find out *why* something is
-# broken: small, fast, Docker-free fixtures with one concrete root cause and an
-# observable outcome. The worktree library asks the same on several checkouts.
-# The core library proves the failure paths on small fixtures with a manifest.
-# The large library keeps the same shape but puts the task inside a ten-service
-# stack with slow dependencies, a prepared frontend, a migrated database,
-# portless workers and parallel worktrees. The cold library removes the manifest
+# The platform library is the measured benchmark: eight scenarios on the real
+# fourteen-service example, with containers, prepared artifacts, a compiled
+# backend and parallel checkouts. The cold library removes the manifest
 # entirely, so the run has to draft and adopt one first. They share one harness
 # and one judge vocabulary.
-SUITES = (SUITE_DIAGNOSIS, SUITE_WORKTREE, "core", "large", COLD_SUITE)
-SCENARIOS: dict[str, Scenario] = {
-    **DIAGNOSIS_SCENARIOS, **WORKTREE_SCENARIOS,
-    **CORE_SCENARIOS, **LARGE_SCENARIOS, **COLD_SCENARIOS,
-}
+SUITES = (PLATFORM_SUITE, COLD_SUITE)
+SCENARIOS: dict[str, Scenario] = {**PLATFORM_SCENARIOS, **COLD_SCENARIOS}
+
+# Fixtures that exist for `--smoke` and the `--dry-run` preflight. They are not
+# part of a measured suite; naming one explicitly still works.
+ALL_KNOWN_SCENARIOS: dict[str, Scenario] = {**SCENARIOS, **SMOKE_SCENARIOS}
 
 # The cheapest scenario that still forces the agent to act. `--smoke` uses it to
 # put each requested agent through a real tool round trip before a matrix spends
@@ -112,28 +110,28 @@ SMOKE_SCENARIO = "missing-artifact"
 
 # One line per arm, in ARMS order, for --list.
 ARM_DESCRIPTIONS = (
-    "oberth CLI and the pinned skill",
-    "the same, plus the project's Claude Code hooks (isolates Attention)",
-    "oberth CLI without the skill (isolates what the skill adds)",
     "native tools only (control)",
+    "oberth CLI, the pinned skill and the official native project hooks",
+    "the same, plus mid-turn Attention consent (isolates the model triage)",
 )
 
-# `oberth+hooks` stages the project's Claude Code hook configuration, so only a
-# provider that speaks the hook protocol can run that arm. The reference script
-# is the harness's own self-check and reads no provider protocol, so it can run
-# it too -- it proves the staging and telemetry path works end to end.
-HOOK_CAPABLE_AGENTS = frozenset({"claude", "reference"})
+# Only a provider that reads a project hook file can run `oberth+attn`: that
+# arm's triage is delivered mid-turn through the official native hooks. The
+# plain `oberth` arm stages the same hooks for these providers and runs without
+# them for the rest. The reference script is the harness's own self-check and
+# speaks the hook protocol too, so it proves the staging path end to end.
+HOOK_CAPABLE_AGENTS = frozenset({"claude", "codex", "reference"})
 
 # The reference script drives oberth itself with the skill staged, so it is the
 # oberth family's self-check only; its other pairings would measure the harness.
-REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_HOOKS})
+REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_ATTN})
 
-# Local-first defaults for `--preset local`: the fast, Docker-free suites a
+# Local-first defaults for `--preset local`: the measured platform ladder a
 # person runs before pushing. An explicit flag always wins.
 LOCAL_PRESET = {
-    "suite": SUITE_DIAGNOSIS,
+    "suite": PLATFORM_SUITE,
     "agents": "claude,codex",
-    "arms": f"{ARM_OBERTH},{ARM_NATIVE}",
+    "arms": f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
     "repeat": 2,
 }
 
@@ -158,16 +156,20 @@ def apply_preset(args: argparse.Namespace, argv: list[str]) -> None:
 def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
     """The (agent, arm) pairs this build can honestly run, and why others drop.
 
-    Two rules, both about measuring something real: the hooks arm needs a
-    provider that speaks the hook protocol, and the reference script is the
-    oberth family's self-check rather than a model arm.
+    Two rules, both about measuring something real: ``oberth+attn`` delivers
+    its triage through a project hook, so it needs a provider that reads one,
+    and the reference script is the oberth family's self-check rather than a
+    model arm.
     """
     pairs: list[tuple[str, str]] = []
     skipped: list[str] = []
     for agent_id in agent_ids:
         for arm in arm_ids:
-            if arm == ARM_OBERTH_HOOKS and agent_id not in HOOK_CAPABLE_AGENTS:
-                skipped.append(f"{arm} needs a hook-capable provider; skipped {agent_id}")
+            if arm == ARM_OBERTH_ATTN and agent_id not in HOOK_CAPABLE_AGENTS:
+                skipped.append(
+                    f"{arm} delivers triage through a project hook, which {agent_id} does not read; "
+                    f"skipped {agent_id}"
+                )
                 continue
             if agent_id == "reference" and arm not in REFERENCE_ARMS:
                 skipped.append(f"the reference script is the oberth-family self-check; skipped {arm}")
@@ -262,7 +264,7 @@ def build_identity(binary: Path) -> dict[str, Any]:
 def require_docker() -> None:
     """The complex benchmark runs a real Postgres container; no Docker, no run."""
     checks = (
-        (["docker", "info", "--format", "{{.ServerVersion}}"], "a running Docker daemon"),
+        (["docker", "info", "--format", "{{.ServerVersion}}"], "a running Docker Engine"),
         (["docker", "compose", "version"], "the docker compose plugin"),
     )
     for argv, what in checks:
@@ -456,14 +458,29 @@ def execute_run(
         "artifacts": {},
     }
     try:
+        if arm_uses_attn(arm):
+            # Consent is written before the Runtime Service starts: the service
+            # resolves the assessment once, and a file that appears afterwards
+            # would leave the first turn untriaged.
+            record["attn_settings"] = str(stage_attn_config(
+                env,
+                endpoint=args.attn_endpoint,
+                model=args.attn_model,
+                protocol=args.attn_protocol,
+                mode=args.attn_mode,
+                api_key=os.environ.get(args.attn_key_env, "") if args.attn_key_env else "",
+                timeout_ms=args.attn_timeout_ms,
+            ))
         env.start_runtime_service()
         state = scenario.setup(env)
         record["ports"] = state.ports
         if arm_uses_hooks(arm):
             # Stage the project's hooks before the baseline snapshot: the file
             # is part of the fixture the agent starts from, not an edit it made.
-            settings = stage_claude_hooks(env, state.primary)
-            record["hooks_settings"] = str(settings)
+            # A provider that reads no project hook file gets none.
+            settings = stage_agent_hooks(env, agent_id, state.primary)
+            if settings is not None:
+                record["hooks_settings"] = str(settings)
         before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
         if scenario.suite == COLD_SUITE:
             # A cold start has to draft, and the drafting run reads the agent
@@ -495,7 +512,7 @@ def execute_run(
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=extras,
             )
         if arm_uses_hooks(arm):
-            record["hooks"] = collect_hook_telemetry(env, state.primary)
+            record["hooks"] = collect_attn_and_hook_telemetry(env, agent_id, state.primary)
         if scenario.suite == COLD_SUITE:
             # The person who would adopt is the harness here, under one fixed
             # rule: only a draft that already passes `init adopt --dry-run` is
@@ -618,7 +635,7 @@ def execute_run(
 def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argparse.Namespace) -> int:
     failures = 0
     for scenario_id in scenario_ids:
-        scenario = SCENARIOS[scenario_id]
+        scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         run_dir = out_root / "dry-run" / scenario_id
         env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=tempfile.gettempdir()))
         env = ScenarioEnv(env_root, binary, os.environ.get("PATH", ""), pass_env=args.pass_env, keep=args.keep)
@@ -667,7 +684,7 @@ def smoke(
     one action? An action proves the loop closed once, which is exactly the part
     a single-turn check cannot reach.
     """
-    scenario = SCENARIOS[SMOKE_SCENARIO]
+    scenario = ALL_KNOWN_SCENARIOS[SMOKE_SCENARIO]
     failures = 0
     for agent_id in agent_ids:
         spec = AGENTS[agent_id]
@@ -717,6 +734,25 @@ def smoke(
     return 1 if failures else 0
 
 
+def pairs_from_meta(raw: Any) -> list[tuple[str, str]] | None:
+    """Read the comparison pairs a journal recorded.
+
+    A journal written by the four-arm schema stored one flat pair
+    (``["oberth", "native"]``); the current one stores a list of pairs. Both
+    are accepted so an old journal still produces a report, and ``None`` means
+    the caller derives the pairs from the arm set.
+    """
+    if not raw:
+        return None
+    if all(isinstance(item, str) for item in raw):
+        return [(raw[0], raw[1])] if len(raw) == 2 else None
+    pairs: list[tuple[str, str]] = []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            pairs.append((str(item[0]), str(item[1])))
+    return pairs or None
+
+
 def _cold_start_budget(runs: list[dict[str, Any]], scenario_ids: list[str]) -> dict[str, Any]:
     """State what a cold-start observation actually costs, per scenario.
 
@@ -752,23 +788,43 @@ def _cold_start_budget(runs: list[dict[str, Any]], scenario_ids: list[str]) -> d
     }
 
 
-def parse_compare(value: str) -> tuple[str, str]:
-    """Read the `TREATED,CONTROL` arm pair used for the comparison table."""
-    parts = [part.strip() for part in value.split(",") if part.strip()]
-    if len(parts) != 2:
-        raise SystemExit(f"--compare expects TREATED,CONTROL, got {value!r}")
-    treated, control = parts
-    for arm in (treated, control):
-        if arm not in ARMS:
-            raise SystemExit(f"unknown arm in --compare: {arm} (choose from {', '.join(ARMS)})")
-    if treated == control:
-        raise SystemExit("--compare needs two different arms")
-    return treated, control
+def parse_compare_pairs(value: str, arms: list[str]) -> list[tuple[str, str]]:
+    """Read the arm pairs used for the comparison tables.
+
+    ``auto`` (the default) asks the ladder which comparisons the selected arms
+    support: the product against the control, the consent boolean against the
+    product, and the whole package against the control. An explicit value names
+    pairs as ``TREATED,CONTROL`` and several as ``A,B;C,D``; each pair must be
+    a pair of different known arms.
+    """
+    text = value.strip()
+    if not text or text == "auto":
+        return default_compare_pairs(arms)
+    pairs: list[tuple[str, str]] = []
+    for chunk in text.split(";"):
+        parts = [part.strip() for part in chunk.split(",") if part.strip()]
+        if len(parts) != 2:
+            raise SystemExit(f"--compare expects TREATED,CONTROL (or A,B;C,D), got {value!r}")
+        treated, control = parts
+        for arm in (treated, control):
+            if arm not in ARMS:
+                raise SystemExit(f"unknown arm in --compare: {arm} (choose from {', '.join(ARMS)})")
+        if treated == control:
+            raise SystemExit("--compare needs two different arms")
+        pairs.append((treated, control))
+    return pairs
+
+
+def parse_compare_arg(value: str) -> list[tuple[str, str]] | None:
+    """``None`` means auto: derive the pairs from whatever arms the report has."""
+    if not value.strip() or value.strip() == "auto":
+        return None
+    return parse_compare_pairs(value, list(ARMS))
 
 
 def merge_reports(
     paths: list[str], out_root: Path, *, require_comparable: bool,
-    compare: tuple[str, str] = (ARM_OBERTH, ARM_NATIVE),
+    compare: list[tuple[str, str]] | None = None,
     expect_scenarios: list[str] | None = None,
     require_coverage: bool = False,
 ) -> int:
@@ -777,9 +833,10 @@ def merge_reports(
     Shards of one experiment may cover different scenarios and different
     agents — that is the point of splitting by the cost unit. What must match
     is everything that would make two rows incomparable: the binary, the skill,
-    the arm set, the repeat count and the provider arguments. A scenario or
-    agent union is the merged experiment; an equality check here would reject
-    exactly the split the workflow is designed to produce.
+    the arm set, the repeat count, the assessment configuration and the
+    provider arguments. A scenario or agent union is the merged experiment; an
+    equality check here would reject exactly the split the workflow is designed
+    to produce.
     """
     shards = []
     for raw in paths:
@@ -802,6 +859,31 @@ def merge_reports(
                     file=sys.stderr,
                 )
                 return 1
+
+    # Two shards that both configure or run oberth+attn must agree on the
+    # Attention metadata. A shard for a non-hook-capable provider (opencode,
+    # pi) skips oberth+attn and records an empty attn dict; it may still merge
+    # with hook-capable shards from the same dispatch as long as it produced
+    # no oberth+attn runs.
+    merged_attn: dict[str, Any] = {}
+    for path, doc in shards:
+        shard_attn = doc.get("attn") or {}
+        has_attn_runs = any(run.get("arm") == ARM_OBERTH_ATTN for run in (doc.get("runs") or []))
+        if has_attn_runs and not shard_attn:
+            print(
+                f"merge: shard {path} has {ARM_OBERTH_ATTN} runs without attn metadata; "
+                "refusing to combine incomparable rows",
+                file=sys.stderr,
+            )
+            return 1
+        if shard_attn:
+            if merged_attn and shard_attn != merged_attn:
+                print(
+                    f"merge: shard {path} differs on attn; refusing to combine incomparable rows",
+                    file=sys.stderr,
+                )
+                return 1
+            merged_attn = shard_attn
 
     # A scenario id measured with a different prompt in another shard is a
     # different task even though the id matches. The control arm's prompt is
@@ -868,16 +950,19 @@ def merge_reports(
     build = base["build"]
     summary = summarize_runs(runs, build["sha256"])
     comparable = bool(summary) and all(row["comparable"] for row in summary)
+    arm_list = base.get("arms") or [ARM_OBERTH]
+    pairs = compare if compare is not None else default_compare_pairs(arm_list)
     payload = {
         "schema": REPORT_SCHEMA,
         "generated_at": utc_stamp(),
         "build": build,
         "skill": base.get("skill") or {},
         "agents": agents,
-        "arms": base.get("arms") or [ARM_OBERTH],
+        "arms": arm_list,
         "passed_env": base.get("passed_env") or [],
         "agent_args": base.get("agent_args") or {},
         "models": base.get("models") or {},
+        "attn": merged_attn,
         "repeat": base.get("repeat"),
         "scenarios": scenarios,
         "scenario_prompts": scenario_prompts,
@@ -885,8 +970,8 @@ def merge_reports(
         "comparable": comparable,
         "runs": runs,
         "summary": summary,
-        "compare_arms": list(compare),
-        "comparison": compare_arms(summary, *compare),
+        "compare_arms": [list(pair) for pair in pairs],
+        "comparison": compare_arm_pairs(summary, pairs),
         "notes": notes,
         "cold_start": _cold_start_budget(runs, scenarios),
     }
@@ -942,9 +1027,9 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
     build = meta["build"]
     repeat = int(meta.get("repeat") or 1)
     arms = list(meta.get("arms") or [ARM_OBERTH])
-    compare_pair = tuple(meta.get("compare_arms") or (ARM_OBERTH, ARM_NATIVE))
+    pairs = pairs_from_meta(meta.get("compare_arms")) or default_compare_pairs(arms)
     summary = summarize_runs(runs, build["sha256"])
-    comparison = compare_arms(summary, *compare_pair)
+    comparison = compare_arm_pairs(summary, pairs)
     comparable = bool(summary) and all(row["comparable"] for row in summary)
 
     notes: list[str] = list(meta.get("extra_notes") or [])
@@ -969,17 +1054,17 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
     if ARM_NATIVE in arms:
         notes.append(
             "native rows are the control: no skill and an oberth shim that exits 127; "
-            "compare_arms only pairs rows with the same scenario, provider and binary"
+            "comparisons only pair rows with the same scenario, provider and binary"
         )
-    if ARM_OBERTH_NOSKILL in arms:
+    if ARM_OBERTH in arms:
         notes.append(
-            f"{ARM_OBERTH_NOSKILL} rows keep the product and the safety policy but drop the skill; "
-            f"pass --compare {ARM_OBERTH},{ARM_OBERTH_NOSKILL} to read the skill's contribution"
+            f"{ARM_OBERTH} rows run the pinned skill, the binary under test and (for hook-capable "
+            "providers) the project's official native hooks with Attention triage off"
         )
-    if ARM_OBERTH_HOOKS in arms:
+    if ARM_OBERTH_ATTN in arms:
         notes.append(
-            f"{ARM_OBERTH_HOOKS} rows keep the skill and add the project's Claude Code hooks staged "
-            "from the binary under test; only hook-capable providers run this arm"
+            f"{ARM_OBERTH_ATTN} rows are {ARM_OBERTH} with one difference: model triage is enabled in "
+            "$BERTH_HOME/attn.json (only hook-capable providers run this arm)"
         )
     if meta.get("local_auth"):
         notes.append(
@@ -999,6 +1084,9 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "passed_env": meta.get("passed_env") or [],
         "agent_args": meta.get("agent_args") or {},
         "models": meta.get("models") or {},
+        # Non-secret assessment configuration: endpoint, model, protocol, mode
+        # and timeout. The key is never part of the report.
+        "attn": meta.get("attn") or {},
         "repeat": repeat,
         "scenarios": meta.get("scenarios") or [],
         "scenario_prompts": meta.get("scenario_prompts") or {},
@@ -1009,7 +1097,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "comparable": comparable,
         "runs": runs,
         "summary": summary,
-        "compare_arms": list(compare_pair),
+        "compare_arms": [list(pair) for pair in pairs],
         "comparison": comparison,
         "notes": notes,
         "cold_start": _cold_start_budget(runs, meta.get("scenarios") or []),
@@ -1127,24 +1215,38 @@ def main(argv: list[str] | None = None) -> int:
                         help="abort the shard after this many consecutive agent/harness failures (0 disables; default: 3)")
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex,opencode,pi)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
-    parser.add_argument("--suite", default="all", choices=["all", *SUITES],
-                        help="scenario suite: diagnosis (fast, Docker-free root-cause fixtures), "
-                             "worktree (several checkouts), core failure paths, "
-                             "large ten-service stacks, cold no-manifest starts, or all")
+    parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
+                        help="scenario suite: platform (the measured fourteen-service benchmark) "
+                             "or cold (no-manifest starts), or all")
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
-                             f"suite={SUITE_DIAGNOSIS}, agents=claude,codex, "
-                             f"arms={ARM_OBERTH},{ARM_NATIVE}, repeat=2")
-    parser.add_argument("--arms", default=ARM_OBERTH,
-                        help="comma list of comparison arms: oberth,oberth+hooks,"
-                             "oberth-noskill,native (default: oberth)")
+                             f"suite={PLATFORM_SUITE}, agents=claude,codex, "
+                             f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
+    parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
+                        help="comma list of comparison arms: native,oberth,oberth+attn "
+                             "(default: all three)")
     parser.add_argument("--local-auth", action="store_true",
                         help="copy the locally logged-in provider's auth file into the isolated "
                              "HOME (codex ~/.codex/auth.json, claude ~/.claude/.credentials.json); "
                              "nothing else is copied and nothing is logged")
-    parser.add_argument("--compare", default=f"{ARM_OBERTH},{ARM_NATIVE}", metavar="TREATED,CONTROL",
-                        help="arm pair for the comparison table (default: oberth,native); "
-                             f"use oberth,{ARM_OBERTH_NOSKILL} to isolate the skill")
+    parser.add_argument("--compare", default="auto", metavar="PAIRS",
+                        help="arm pairs for the comparison tables: auto (every pair the selected "
+                             "arms support) or TREATED,CONTROL (several as A,B;C,D)")
+    parser.add_argument("--attn-endpoint", default="",
+                        help="endpoint the oberth+attn arm's model triage calls (written to "
+                             "attn.json; required for --execute with that arm)")
+    parser.add_argument("--attn-model", default="",
+                        help="model name the oberth+attn arm's triage asks for")
+    parser.add_argument("--attn-protocol", default="decisions",
+                        choices=["decisions", "openai_chat", "anthropic"],
+                        help="wire shape the assessment endpoint speaks (default: decisions)")
+    parser.add_argument("--attn-mode", default="assist", choices=["strict", "assist", "reconcile"],
+                        help="autonomy the assessment may express (default: assist)")
+    parser.add_argument("--attn-key-env", default="",
+                        help="environment variable holding the assessment key; the value is "
+                             "written to the owner-only attn.json and never recorded")
+    parser.add_argument("--attn-timeout-ms", type=int, default=10000,
+                        help="assessment request timeout in milliseconds (default: 10000)")
     parser.add_argument("--repeat", type=int, default=1, help="runs per scenario/agent (>=2 makes a row comparable)")
     parser.add_argument("--binary", default=str(ROOT / "bin" / "oberth"), help="oberth binary under test")
     parser.add_argument("--skill-dir", default=None, help="option-berth-skill checkout")
@@ -1162,18 +1264,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
     apply_preset(args, raw_argv)
 
-    compare_pair = parse_compare(args.compare)
+    compare_pairs = parse_compare_arg(args.compare)
 
     if args.merge:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         out_root = Path(args.out).expanduser().resolve() if args.out else ROOT / ".agent-eval" / stamp
         expected = (
-            parse_list(args.expect_scenarios, list(SCENARIOS), "scenario")
+            parse_list(args.expect_scenarios, list(ALL_KNOWN_SCENARIOS), "scenario")
             if args.expect_scenarios.strip() else None
         )
         return merge_reports(
             args.merge, out_root,
-            require_comparable=args.require_comparable, compare=compare_pair,
+            require_comparable=args.require_comparable, compare=compare_pairs,
             expect_scenarios=expected, require_coverage=args.require_coverage,
         )
 
@@ -1196,6 +1298,9 @@ def main(argv: list[str] | None = None) -> int:
             for scenario in SCENARIOS.values():
                 if scenario.suite == suite:
                     print(f"  {scenario.id:28} {scenario.title}: {scenario.description}")
+        print("smoke / preflight fixtures (not measured):")
+        for scenario in SMOKE_SCENARIOS.values():
+            print(f"  {scenario.id:28} {scenario.title}: {scenario.description}")
         print("arms:")
         for arm, description in zip(ARMS, ARM_DESCRIPTIONS):
             print(f"  {arm:28} {description}")
@@ -1224,11 +1329,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.suite in ("all", scenario.suite)
         ]
     else:
-        scenario_ids = parse_list(args.scenarios, list(SCENARIOS), "scenario")
-        if args.suite != "all":
-            scenario_ids = [sid for sid in scenario_ids if SCENARIOS[sid].suite == args.suite]
-            if not scenario_ids:
-                parser.error(f"no scenario in suite {args.suite!r} among the selected ids")
+        # An explicitly named scenario always wins over the suite default; that
+        # is what keeps `--dry-run --scenarios missing-artifact` and `--smoke`
+        # usable without also passing `--suite all`.
+        scenario_ids = parse_list(args.scenarios, list(ALL_KNOWN_SCENARIOS), "scenario")
     if not scenario_ids:
         parser.error(f"no scenarios in suite {args.suite!r}")
 
@@ -1247,6 +1351,32 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "the selected agents and arms produce no runs: " + "; ".join(skipped_pairs)
         )
+    if args.execute and any(arm == ARM_OBERTH_ATTN for _, arm in pairs):
+        missing = [
+            flag for flag, value in (
+                ("--attn-endpoint", args.attn_endpoint),
+                ("--attn-model", args.attn_model),
+            ) if not value.strip()
+        ]
+        if missing:
+            parser.error(
+                f"--arms {ARM_OBERTH_ATTN} needs {', '.join(missing)}: an enabled assessment with no "
+                "endpoint would run every row with triage silently unavailable"
+            )
+        parsed_attn = urllib.parse.urlparse(args.attn_endpoint.strip())
+        host = (parsed_attn.hostname or "").lower()
+        is_loopback = host in ("127.0.0.1", "localhost", "::1")
+        if not is_loopback:
+            if not args.attn_key_env.strip():
+                parser.error(
+                    f"--arms {ARM_OBERTH_ATTN} with remote endpoint {args.attn_endpoint!r} "
+                    "needs --attn-key-env NAME"
+                )
+            if not os.environ.get(args.attn_key_env.strip(), "").strip():
+                parser.error(
+                    f"--attn-key-env {args.attn_key_env.strip()!r} is unset or empty; "
+                    "refusing to run oberth+attn with missing_api_key"
+                )
 
     extras: dict[str, list[str]] = {}
     for item in args.agent_arg:
@@ -1317,11 +1447,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"skill: {skill_info['path']} ({skill_info['version']} @ {skill_info['commit']})", file=sys.stderr)
 
     if not args.skip_preflight:
-        if any(SCENARIOS[scenario_id].suite == "large" for scenario_id in scenario_ids):
-            print("preflight: checking Docker for the complex benchmark...", file=sys.stderr)
+        if any(ALL_KNOWN_SCENARIOS[scenario_id].suite == PLATFORM_SUITE for scenario_id in scenario_ids):
+            print("preflight: checking Docker and the three platform images...", file=sys.stderr)
             try:
                 require_docker()
-                ensure_image()
+                ensure_platform_images()
             except (PreflightError, RuntimeError) as exc:
                 print(f"preflight failed:\n{exc}", file=sys.stderr)
                 return 2
@@ -1351,13 +1481,28 @@ def main(argv: list[str] | None = None) -> int:
         "models": models,
         "repeat": args.repeat,
         "scenarios": scenario_ids,
-        "scenario_prompts": {scenario_id: SCENARIOS[scenario_id].prompt for scenario_id in scenario_ids},
+        "scenario_prompts": {scenario_id: ALL_KNOWN_SCENARIOS[scenario_id].prompt for scenario_id in scenario_ids},
         "native_prompts": {
-            scenario_id: SCENARIOS[scenario_id].native_prompt
+            scenario_id: ALL_KNOWN_SCENARIOS[scenario_id].native_prompt
             for scenario_id in scenario_ids
-            if SCENARIOS[scenario_id].native_prompt
+            if ALL_KNOWN_SCENARIOS[scenario_id].native_prompt
         },
-        "compare_arms": list(compare_pair),
+        "compare_arms": [
+            list(pair) for pair in (
+                compare_pairs if compare_pairs is not None else default_compare_pairs(arm_ids)
+            )
+        ],
+        "attn": (
+            {
+                "endpoint": args.attn_endpoint,
+                "model": args.attn_model,
+                "protocol": args.attn_protocol,
+                "mode": args.attn_mode,
+                "timeout_ms": args.attn_timeout_ms,
+            }
+            if any(arm == ARM_OBERTH_ATTN for _, arm in pairs)
+            else {}
+        ),
         "require_complete": args.require_complete,
         "skill_present": skill is not None,
         "extra_notes": list(skipped_pairs),
@@ -1396,7 +1541,7 @@ def main(argv: list[str] | None = None) -> int:
     consecutive = 0
     aborted = False
     for scenario_id in scenario_ids:
-        scenario = SCENARIOS[scenario_id]
+        scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         for agent_id, arm in pairs:
             spec = AGENTS[agent_id]
             if agent_id != "reference" and not shutil.which(spec.command):
