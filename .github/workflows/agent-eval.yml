@@ -597,7 +597,7 @@ jobs:
           # exercises, not every supported provider.
           mkdir -p "$RUNNER_TEMP/agent-eval"
           case "$AGENT" in
-            claude) package='@anthropic-ai/claude-code@2.1.314' ;;
+            claude) package='@anthropic-ai/claude-code@2.1.334' ;;
             codex)  package='@openai/codex@0.172.0' ;;
             *) echo "unknown agent: $AGENT" >&2; exit 1 ;;
           esac
@@ -644,13 +644,26 @@ jobs:
         working-directory: source
         shell: bash
         env:
-          # Claude Code uses the Anthropic protocol. The fast model is pinned to
-          # the same model so background calls never reach a different model.
+          # Claude Code uses the Anthropic protocol. Pin every model alias to
+          # the selected model so background calls never reach a default
+          # Anthropic model, disable server-side auto-mode checks for custom
+          # gateways, declare the custom model's capabilities and context
+          # window, and bound single-turn API/stream waits below RUN_TIMEOUT so
+          # a stalled stream retries instead of burning the whole run. Effort
+          # stays at Claude Code's default (high).
           ANTHROPIC_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.LLM_GATEWAY_API_KEY }}
           ANTHROPIC_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
           ANTHROPIC_SMALL_FAST_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES: 'effort,thinking'
+          CLAUDE_CODE_AUTO_MODE_SERVER: '0'
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+          CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000'
+          API_TIMEOUT_MS: '180000'
+          CLAUDE_STREAM_IDLE_TIMEOUT_MS: '90000'
           GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           # One key name for every agent that speaks an OpenAI protocol;
           # Claude uses ANTHROPIC_AUTH_TOKEN above.
@@ -675,7 +688,15 @@ jobs:
             --pass-env ANTHROPIC_AUTH_TOKEN
             --pass-env ANTHROPIC_MODEL
             --pass-env ANTHROPIC_SMALL_FAST_MODEL
+            --pass-env ANTHROPIC_DEFAULT_HAIKU_MODEL
+            --pass-env ANTHROPIC_DEFAULT_SONNET_MODEL
+            --pass-env ANTHROPIC_DEFAULT_OPUS_MODEL
+            --pass-env ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES
+            --pass-env CLAUDE_CODE_AUTO_MODE_SERVER
             --pass-env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+            --pass-env CLAUDE_CODE_MAX_CONTEXT_TOKENS
+            --pass-env API_TIMEOUT_MS
+            --pass-env CLAUDE_STREAM_IDLE_TIMEOUT_MS
             --pass-env GATEWAY_API_KEY
             --model "claude=$CLAUDE_MODEL"
             --model "codex=$CODEX_MODEL"
