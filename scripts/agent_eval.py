@@ -1444,7 +1444,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"skill: {skill_info['path']} ({skill_info['version']} @ {skill_info['commit']})", file=sys.stderr)
 
     if not args.skip_preflight:
-        if any(ALL_KNOWN_SCENARIOS[scenario_id].suite == PLATFORM_SUITE for scenario_id in scenario_ids):
+        if not args.smoke and any(ALL_KNOWN_SCENARIOS[scenario_id].suite == PLATFORM_SUITE for scenario_id in scenario_ids):
             print("preflight: checking Docker and the three platform images...", file=sys.stderr)
             try:
                 require_docker()
