@@ -199,3 +199,52 @@ func TestOptionDescriptionsNeverBecomeShellCommands(t *testing.T) {
 		}
 	}
 }
+
+// Both request paths this package sends must identify the application and
+// declare the body they can parse. Go's default User-Agent and a missing
+// Accept header are what a provider's edge WAF rejects with HTTP 403 once the
+// request comes from a cloud runner's IP range instead of a laptop.
+func TestAttnRequestsSendApplicationUserAgentAndAccept(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(*testing.T, Client) error
+	}{
+		{
+			name: "evaluate",
+			call: func(t *testing.T, c Client) error {
+				_, err := c.Evaluate(context.Background(), protocolArtifact(t), protocolTask())
+				return err
+			},
+		},
+		{
+			name: "world triage",
+			call: func(t *testing.T, c Client) error {
+				_, err := c.EvaluateWorld(context.Background(), triageWorld(), protocolTask())
+				return err
+			},
+		},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen http.Header
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = r.Header.Clone()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(scoreAnswersJSON))
+			}))
+			defer server.Close()
+			if err := tc.call(t, Client{Endpoint: server.URL, Model: "jev-test", APIKey: "k", HTTPClient: server.Client()}); err != nil {
+				t.Fatalf("assess: %v", err)
+			}
+			if seen == nil {
+				t.Fatal("no request reached the endpoint")
+			}
+			if got := seen.Get("User-Agent"); got != attnUserAgent {
+				t.Errorf("User-Agent = %q, want %q", got, attnUserAgent)
+			}
+			if got := seen.Get("Accept"); got != "application/json" {
+				t.Errorf("Accept = %q, want application/json", got)
+			}
+		})
+	}
+}
