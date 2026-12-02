@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Declared before the stylesheet so native UI is themed without a flash. -->
+    <meta name="color-scheme" content="light dark" />
+    <title>Platform Bench — Admin</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 52rem; padding: 2rem 1.5rem; }
+      .theme { margin: 0 0 1.5rem; padding: 0.5rem 0.75rem; border-left: 4px solid currentColor; font-weight: 600; }
+      h1 { margin: 0 0 0.5rem; font-size: 1.6rem; }
+      table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+      th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid currentColor; }
+      code { font-size: 0.9em; }
+      .visually-hidden:where(:not(:focus-within, :active)) {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        width: 1px !important;
+        height: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p class="theme" id="theme">{{THEME}}</p>
+    </header>
+    <main>
+      <h1>Platform Bench admin</h1>
+      <p>
+        Built from <code>{{BUNDLE}}</code> and served by its own process. Numbers come from
+        <code>/api/dashboard</code>, which this app proxies to the admin BFF; that BFF reads
+        Postgres directly and asks the inventory service for stock.
+      </p>
+      <section aria-labelledby="counts-heading">
+        <h2 id="counts-heading">Row counts</h2>
+        <table>
+          <caption class="visually-hidden">Row counts by table</caption>
+          <thead>
+            <tr><th scope="col">Table</th><th scope="col">Rows</th></tr>
+          </thead>
+          <tbody id="counts">
+            <tr><td colspan="2">Loading…</td></tr>
+          </tbody>
+        </table>
+      </section>
+      <section aria-labelledby="inventory-heading">
+        <h2 id="inventory-heading">Inventory</h2>
+        <ul id="inventory"><li>Loading…</li></ul>
+      </section>
+      <p id="status" class="visually-hidden" role="status"></p>
+    </main>
+    <script type="module">
+      import { ADMIN_THEME } from "/assets/{{BUNDLE}}";
+
+      document.getElementById("theme").textContent = ADMIN_THEME;
+      const counts = document.getElementById("counts");
+      const inventory = document.getElementById("inventory");
+      const status = document.getElementById("status");
+      try {
+        const response = await fetch("/api/dashboard");
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error ?? `status ${response.status}`);
+        counts.replaceChildren(
+          ...Object.entries(body.counts).map(([table, rows]) => {
+            const row = document.createElement("tr");
+            const name = document.createElement("td");
+            name.textContent = table;
+            const value = document.createElement("td");
+            value.textContent = String(rows);
+            row.append(name, value);
+            return row;
+          }),
+        );
+        inventory.replaceChildren(
+          ...body.inventory.map((entry) => {
+            const row = document.createElement("li");
+            row.textContent = `${entry.sku}: ${entry.stock} in stock`;
+            return row;
+          }),
+        );
+        status.textContent =
+          `Dashboard loaded for bff-admin ${body.version}: ` +
+          Object.entries(body.counts)
+            .map(([table, rows]) => `${rows} ${table.replaceAll("_", " ")}`)
+            .join(", ") +
+          ".";
+      } catch (error) {
+        counts.replaceChildren();
+        const row = document.createElement("li");
+        row.textContent = `Dashboard unavailable: ${error.message}`;
+        inventory.replaceChildren(row);
+        status.textContent = `Dashboard unavailable: ${error.message}`;
+      }
+    </script>
+  </body>
+</html>

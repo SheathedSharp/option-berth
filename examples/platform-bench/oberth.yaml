@@ -1,0 +1,194 @@
+# Fourteen real services and one read-only machine reference.
+#
+# Three containers are declared one Compose file each, so option-berth owns
+# their ports and lifecycles separately; three languages (Python, Node.js, Go)
+# speak the same Postgres / Redis / NATS wire protocols with no installable
+# dependency; two frontends are built before they start; two workers have no
+# port at all. Every port is `auto`, so two worktrees of this repository never
+# collide.
+name: platform-bench
+
+services:
+  # -- infrastructure: one container per Compose project ----------------------
+
+  - name: postgres
+    cmd: docker compose -f infra/postgres.compose.yml -p plat_pg_${worktree} up
+    port: auto
+    ready_timeout: 180s
+    health:
+      # Runs on the host, not in the container: the check must be the same one
+      # every other service's driver uses.
+      command: python3 scripts/check_infra.py postgres ${postgres.port} plat_${worktree}
+    env:
+      DB_NAME: plat_${worktree}
+
+  - name: redis
+    cmd: docker compose -f infra/redis.compose.yml -p plat_redis_${worktree} up
+    port: auto
+    ready_timeout: 120s
+    health:
+      command: python3 scripts/check_infra.py redis ${redis.port}
+
+  - name: nats
+    cmd: docker compose -f infra/nats.compose.yml -p plat_nats_${worktree} up
+    port: auto
+    ready_timeout: 120s
+    health:
+      # nats:2-alpine is a scratch image with no shell, so the readiness check
+      # lives on the host.
+      command: python3 scripts/check_infra.py nats ${nats.port}
+
+  # -- domain services -------------------------------------------------------
+
+  - name: svc-auth
+    cmd: python3 -u services/svc-auth/server.py
+    port: auto
+    health: /health
+    depends_on: [redis]
+    env:
+      SECRET_FILE: config/jwt_secret.key
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: ${redis.port}
+      # A signing key is fetched and warmed before the port opens: a slow start
+      # is not a failure, and nothing depending on auth should see the socket
+      # before the key is usable.
+      READY_DELAY: "2"
+
+  - name: svc-catalog
+    prepare: python3 scripts/migrate_postgres.py
+    prepare_inputs: [schema/001_init.sql]
+    cmd: python3 -u services/svc-catalog/server.py
+    port: auto
+    health: /health
+    depends_on: [postgres, redis, svc-auth]
+    env:
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: ${redis.port}
+      AUTH_URL: ${svc-auth.url}
+      REQUIRED_FILE: config/catalog_flags.json
+
+  - name: svc-inventory
+    prepare: python3 scripts/migrate_postgres.py
+    prepare_inputs: [schema/001_init.sql]
+    cmd: python3 -u services/svc-inventory/server.py
+    port: auto
+    health: /health
+    depends_on: [postgres]
+    env:
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      CURSOR_FILE: .runtime/inventory_cursor.json
+
+  - name: svc-billing
+    cmd: python3 -u services/svc-billing/server.py
+    port: auto
+    health: /health
+    env:
+      RATES_FILE: config/rates.json
+      # Read-only reference: billing reports whether it is listening and stays
+      # healthy when it is not.
+      KMS_PORT: ${external-kms.port}
+
+  - name: svc-orders
+    cmd: node services/svc-orders/server.mjs
+    port: auto
+    health: /health
+    depends_on: [postgres, nats, svc-auth, svc-catalog]
+    env:
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+      AUTH_URL: http://127.0.0.1:${svc-auth.port}
+      CATALOG_URL: http://127.0.0.1:${svc-catalog.port}
+
+  # -- backends for the two frontends ----------------------------------------
+
+  - name: bff-store
+    cmd: node services/bff-store/server.mjs
+    port: auto
+    health: /health
+    depends_on: [svc-auth, svc-catalog, svc-orders, redis]
+    env:
+      AUTH_URL: http://127.0.0.1:${svc-auth.port}
+      CATALOG_URL: http://127.0.0.1:${svc-catalog.port}
+      ORDERS_URL: http://127.0.0.1:${svc-orders.port}
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: ${redis.port}
+
+  - name: bff-admin
+    # A compiled binary: prepare rebuilds it from the sources it reads, so an
+    # edit to main.go's BuildVersion shows up in a new binary.
+    cwd: services/bff-admin
+    prepare: go build -o bff-admin .
+    prepare_inputs: [go.mod, main.go, pgwire.go]
+    cmd: ./bff-admin
+    port: auto
+    health: /health
+    depends_on: [postgres, svc-inventory, svc-billing]
+    env:
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      INVENTORY_URL: ${svc-inventory.url}
+      BILLING_URL: ${svc-billing.url}
+
+  # -- two independent frontends ---------------------------------------------
+
+  - name: web-store
+    cwd: apps/web-store
+    prepare: node build.mjs
+    prepare_inputs: [build.mjs, package.json, src/banner.js, src/index.html]
+    cmd: node server.mjs
+    port: auto
+    health: /health
+    depends_on: [bff-store]
+    env:
+      BFF_STORE_URL: http://127.0.0.1:${bff-store.port}
+      OUT_DIR: dist
+
+  - name: web-admin
+    cwd: apps/web-admin
+    prepare: node build.mjs
+    prepare_inputs: [build.mjs, package.json, src/theme.js, src/index.html]
+    cmd: node server.mjs
+    port: auto
+    health: /health
+    depends_on: [bff-admin]
+    env:
+      BFF_ADMIN_URL: http://127.0.0.1:${bff-admin.port}
+      OUT_DIR: dist
+
+  # -- two portless workers --------------------------------------------------
+
+  - name: worker-fulfillment
+    cmd: python3 -u workers/worker_fulfillment.py
+    depends_on: [nats, postgres, svc-auth]
+    env:
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      AUTH_URL: ${svc-auth.url}
+      HEARTBEAT: .berth/${worktree}/worker-fulfillment.heartbeat
+
+  - name: worker-notifier
+    cmd: python3 -u workers/worker_notifier.py
+    depends_on: [nats]
+    env:
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+      NOTIFY_LOG: .berth/${worktree}/notifications.ndjson
+      HEARTBEAT: .berth/${worktree}/worker-notifier.heartbeat
+
+# Read-only reference. `up` and `down` never start or stop it; svc-billing
+# reports whether it is listening and stays healthy either way.
+machine:
+  - name: external-kms
+    port: 19400

@@ -1,0 +1,6 @@
+{
+  "name": "platform-bench-web-store",
+  "private": true,
+  "type": "module",
+  "description": "Storefront app built and served with the Node.js standard library only."
+}

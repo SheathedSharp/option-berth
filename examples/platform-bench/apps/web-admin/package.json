@@ -1,0 +1,6 @@
+{
+  "name": "platform-bench-web-admin",
+  "private": true,
+  "type": "module",
+  "description": "Admin console built and served with the Node.js standard library only."
+}

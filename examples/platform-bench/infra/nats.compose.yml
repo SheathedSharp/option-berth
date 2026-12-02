@@ -1,0 +1,9 @@
+# nats:2-alpine is a scratch image: it has no shell and no tools, so a Compose
+# healthcheck cannot run inside it. The manifest checks this service from the
+# host instead, with `python3 scripts/check_infra.py nats ${port}`.
+services:
+  nats:
+    image: nats:2-alpine
+    ports:
+      - "127.0.0.1:${PORT}:4222"
+    stop_grace_period: 2s
