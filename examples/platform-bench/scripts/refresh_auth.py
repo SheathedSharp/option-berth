@@ -14,20 +14,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from init_secrets import ensure_secret  # noqa: E402
+from init_secrets import ensure_signing_file  # noqa: E402
 
 DEFAULT_STAMP = "config/auth_repaired.stamp"
 
 
 def main() -> int:
-    key, written = ensure_secret()
+    written = ensure_signing_file()
     stamp = Path(os.environ.get("STAMP_FILE", DEFAULT_STAMP))
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(
         f"repaired_at={datetime.now(timezone.utc).isoformat(timespec='seconds')}\n",
         encoding="utf-8",
     )
-    print(f"{'wrote' if written else 'kept'} {key}; stamped {stamp}")
+    status = "wrote signing key file" if written else "kept signing key file"
+    print(f"{status}; stamped {stamp}")
     return 0
 
 

@@ -16,30 +16,30 @@ DEFAULT_PATH = "config/jwt_secret.key"
 FILE_MODE = 0o600
 
 
-def secret_path() -> Path:
+def target_file_path() -> Path:
     return Path(os.environ.get("SECRET_FILE", DEFAULT_PATH))
 
 
-def ensure_secret(force: bool = False) -> tuple[Path, bool]:
-    """(path, written) — write a fresh key only when asked or absent."""
-    path = secret_path()
+def ensure_signing_file(force: bool = False) -> bool:
+    """Return True if a fresh key file was written, False if kept."""
+    path = target_file_path()
     if path.exists() and not force:
-        return path, False
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
     try:
         os.chmod(path, FILE_MODE)
     except OSError:
         pass
-    return path, True
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true", help="replace an existing key")
     args = parser.parse_args(argv)
-    path, written = ensure_secret(args.force)
-    print(f"{'wrote' if written else 'kept'} {path}")
+    written = ensure_signing_file(args.force)
+    print("wrote signing key file" if written else "kept signing key file")
     return 0
 
 

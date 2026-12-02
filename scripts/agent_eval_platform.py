@@ -161,7 +161,6 @@ def _platform_specs(
         prepare: str | None = None,
         prepare_inputs: tuple[str, ...] = (),
         cwd: str | None = None,
-        port: int | None = None,
         health: str | None = None,
         health_command: str | None = None,
         depends_on: tuple[str, ...] = (),
@@ -176,7 +175,7 @@ def _platform_specs(
             "prepare": prepare,
             "prepare_inputs": list(prepare_inputs),
             "cwd": cwd,
-            "port": port,
+            "port": ports.get(service_name),
             "health": health,
             "health_command": health_command,
             "depends_on": list(depends_on),
@@ -187,7 +186,6 @@ def _platform_specs(
     add(
         "postgres",
         cmd=f"docker compose -f infra/postgres.compose.yml -p plat_pg_{label} up",
-        port=ports["postgres"],
         health_command=f"python3 scripts/check_infra.py postgres {ports['postgres']} {database}",
         env={"DB_NAME": database},
         ready_timeout="180s",
@@ -195,21 +193,18 @@ def _platform_specs(
     add(
         "redis",
         cmd=f"docker compose -f infra/redis.compose.yml -p plat_redis_{label} up",
-        port=ports["redis"],
         health_command=f"python3 scripts/check_infra.py redis {ports['redis']}",
         ready_timeout="120s",
     )
     add(
         "nats",
         cmd=f"docker compose -f infra/nats.compose.yml -p plat_nats_{label} up",
-        port=ports["nats"],
         health_command=f"python3 scripts/check_infra.py nats {ports['nats']}",
         ready_timeout="120s",
     )
     add(
         "svc-auth",
         cmd="python3 -u services/svc-auth/server.py",
-        port=ports["svc-auth"],
         health="/health",
         depends_on=("redis",),
         env={
@@ -224,7 +219,6 @@ def _platform_specs(
         prepare="python3 scripts/migrate_postgres.py",
         prepare_inputs=("schema/001_init.sql",),
         cmd="python3 -u services/svc-catalog/server.py",
-        port=ports["svc-catalog"],
         health="/health",
         depends_on=("postgres", "redis", "svc-auth"),
         env={
@@ -242,7 +236,6 @@ def _platform_specs(
         prepare="python3 scripts/migrate_postgres.py",
         prepare_inputs=("schema/001_init.sql",),
         cmd="python3 -u services/svc-inventory/server.py",
-        port=ports["svc-inventory"],
         health="/health",
         depends_on=("postgres",),
         env={
@@ -255,7 +248,6 @@ def _platform_specs(
     add(
         "svc-billing",
         cmd="python3 -u services/svc-billing/server.py",
-        port=ports["svc-billing"],
         health="/health",
         env={
             "RATES_FILE": "config/rates.json",
@@ -265,7 +257,6 @@ def _platform_specs(
     add(
         "svc-orders",
         cmd="node services/svc-orders/server.mjs",
-        port=ports["svc-orders"],
         health="/health",
         depends_on=("postgres", "nats", "svc-auth", "svc-catalog"),
         env={
@@ -281,7 +272,6 @@ def _platform_specs(
     add(
         "bff-store",
         cmd="node services/bff-store/server.mjs",
-        port=ports["bff-store"],
         health="/health",
         depends_on=("svc-auth", "svc-catalog", "svc-orders", "redis"),
         env={
@@ -298,7 +288,6 @@ def _platform_specs(
         prepare="go build -o bff-admin .",
         prepare_inputs=("go.mod", "main.go", "pgwire.go"),
         cmd="./bff-admin",
-        port=ports["bff-admin"],
         health="/health",
         depends_on=("postgres", "svc-inventory", "svc-billing"),
         env={
@@ -315,7 +304,6 @@ def _platform_specs(
         prepare="node build.mjs",
         prepare_inputs=("build.mjs", "package.json", "src/banner.js", "src/index.html"),
         cmd="node server.mjs",
-        port=ports["web-store"],
         health="/health",
         depends_on=("bff-store",),
         env={"BFF_STORE_URL": url("bff-store"), "OUT_DIR": "dist"},
@@ -326,7 +314,6 @@ def _platform_specs(
         prepare="node build.mjs",
         prepare_inputs=("build.mjs", "package.json", "src/theme.js", "src/index.html"),
         cmd="node server.mjs",
-        port=ports["web-admin"],
         health="/health",
         depends_on=("bff-admin",),
         env={"BFF_ADMIN_URL": url("bff-admin"), "OUT_DIR": "dist"},
