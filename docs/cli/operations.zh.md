@@ -126,9 +126,11 @@ JSON 值，不混入诊断。旧 runtime service 不认识 `progress`，旧 CLI 
 ],"started":["api"],"skipped":[],"errors":["worker"]}
 ~~~
 
-## oberth restart [project] [--only name,...] [--run id|name] [--force] [--allow-outside-home] [--json]
+## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--json]
 
-先停止再按清单重新启动项目服务。人读输出先报告停止结果，空一行后报告启动结果。
+先停止再按清单重新启动项目服务。清单声明多于一个服务时，裸 `oberth restart` 会被拒绝：用
+`--only <name,...>` 指定要重启的服务，或用 `--all` 停止并启动清单中的全部服务（包括有状态数据库与
+容器）。单服务清单仍可不带选择器重启。`--all` 不能与 `--only` 或 `--run` 组合。人读输出先报告停止结果，空一行后报告启动结果。
 `--only` 只重启点名的服务，依赖和其他服务保持运行；
 这类重启保留 `port: auto` 的 worktree 占用，让服务重新拿回原地址。`--force` 跳过优雅停止。
 --json 返回一个值，其中 `stopped` 是停止结果，`services` 和汇总字段是重新启动结果。

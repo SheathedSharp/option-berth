@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
@@ -20,6 +21,7 @@ import (
 
 var (
 	restartOnly             []string
+	restartAll              bool
 	restartRunFlag          string
 	restartForce            bool
 	restartJSON             bool
@@ -28,10 +30,13 @@ var (
 
 var restartCmd = &cobra.Command{
 	Use:     "restart [project]",
-	Short:   "Restart a project's services",
+	Short:   "Restart a project's services (--only or --all on multi-service manifests)",
 	GroupID: commandGroupOperations,
-	Long: "Stop and start the project's services again. With --only, only the named\n" +
-		"services are restarted; their port: auto claims stay attached to the\n" +
+	Long: "Stop and start the project's services again. On a manifest with more than one\n" +
+		"service, name what to restart: `--only <name,...>` for specific services, or\n" +
+		"`--all` to stop and start every declared service (including stateful databases\n" +
+		"and containers). A single-service manifest can be restarted without a selector.\n\n" +
+		"With --only, only the named services are restarted; their port: auto claims stay attached to the\n" +
 		"worktree so the service can reclaim the same addresses. With --run, one run\n" +
 		"is restarted by id or unique live name, including a run `oberth start`\n" +
 		"created that the manifest does not declare: its recorded argv, cwd, group,\n" +
@@ -43,6 +48,8 @@ var restartCmd = &cobra.Command{
 
 func init() {
 	restartCmd.Flags().StringSliceVar(&restartOnly, "only", nil, "Restart only these services (comma separated)")
+	restartCmd.Flags().BoolVar(&restartAll, "all", false,
+		"Restart every declared service in the manifest, including stateful services and containers")
 	restartCmd.Flags().StringVar(&restartRunFlag, "run", "",
 		"Restart one run by id or unique live name, including a run the manifest does not declare")
 	restartCmd.Flags().BoolVarP(&restartForce, "force", "f", false, "Send SIGKILL instead of SIGTERM")
@@ -53,12 +60,27 @@ func init() {
 }
 
 func restartRun(cmd *cobra.Command, args []string) error {
+	if restartAll {
+		if len(restartOnly) > 0 {
+			return usageError{fmt.Errorf("--all and --only cannot be combined")}
+		}
+		if restartRunFlag != "" {
+			return usageError{fmt.Errorf("--all and --run cannot be combined")}
+		}
+	}
 	if restartRunFlag != "" {
 		return restartAdHocRun(cmd, args)
 	}
 	startParams, cfg, err := projectStartParams(args, restartOnly, restartAllowOutsideHome)
 	if err != nil {
 		return restartWithoutManifest(cmd.Context(), startParams, err)
+	}
+	if len(restartOnly) == 0 && !restartAll && cfg != nil && len(cfg.Services) > 1 {
+		names := manifestServiceNames(cfg)
+		return failHint("invalid_params",
+			fmt.Sprintf("this manifest declares %d services; pass --only <name,...> to restart specific services, or --all to restart every declared service", len(cfg.Services)),
+			fmt.Sprintf("declared services: %s — e.g. `oberth restart --only %s` or `oberth restart --all`",
+				strings.Join(names, ", "), cfg.Services[0].Name))
 	}
 
 	c, err := connectForWrite(cmd.Context())
@@ -381,4 +403,12 @@ func adHocStartCommand(rec rpc.RunRecord) string {
 		parts = append(parts, "--", rec.Cmd)
 	}
 	return strings.Join(parts, " ")
+}
+
+func manifestServiceNames(cfg *groups.Config) []string {
+	names := make([]string, 0, len(cfg.Services))
+	for _, svc := range cfg.Services {
+		names = append(names, svc.Name)
+	}
+	return names
 }
