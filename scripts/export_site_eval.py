@@ -9,7 +9,7 @@ only this file and its test change; the site contract stays put.
     python3 scripts/export_site_eval.py report.json \
       --out site/data/eval.json \
       --run-url https://github.com/SheathedSharp/option-berth/actions/runs/123 \
-      --suite large
+      --suite platform
 """
 from __future__ import annotations
 
@@ -27,7 +27,11 @@ if _SCRIPTS_DIR not in sys.path:
 from agent_eval_lib import REPORT_SCHEMA  # noqa: E402
 
 SCHEMA = "oberth.site-eval/v1"
+# The site contract requires the product row and its control. The attention
+# arm is optional: it is published when the report measured it, and its
+# absence must not make an otherwise publishable report unpublishable.
 ARMS = ("oberth", "native")
+ATTENTION_ARM = "oberth+attn"
 
 
 class ExportError(RuntimeError):
@@ -98,6 +102,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
             raise ExportError(f"the report has no runs for agent {agent_id!r}")
 
     by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
+    by_arm[ATTENTION_ARM] = []
     for run in runs:
         arm = run.get("arm")
         if arm in by_arm:
@@ -105,6 +110,11 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     for arm in ARMS:
         if not by_arm[arm]:
             raise ExportError(f"no runs for arm {arm!r}")
+    # A report that ran the attention arm publishes it; one that did not keeps
+    # the two-arm shape the site has always read.
+    published_arms = list(ARMS)
+    if by_arm[ATTENTION_ARM]:
+        published_arms.append(ATTENTION_ARM)
 
     # The workflow records the model for every provider so that shards can be
     # merged without guessing; the snapshot needs the model of the one agent in
@@ -122,7 +132,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         raise ExportError("the report names no scenario")
 
     metrics: dict[str, Any] = {}
-    for arm in ARMS:
+    for arm in published_arms:
         arm_runs = by_arm[arm]
         steps = [run["steps"] for run in arm_runs if isinstance(run.get("steps"), int)]
         durations = [
@@ -195,7 +205,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         "repeat": repeat,
         "runs": len(runs),
         "scenarios": len(scenarios),
-        "arms": list(ARMS),
+        "arms": published_arms,
         "metrics": metrics,
         "scenarios_with_fewer_turns": fewer,
         "comparable_scenarios": comparable_scenarios,
@@ -214,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("report", type=Path, help="a merged agent-eval report.json")
     parser.add_argument("--out", type=Path, default=Path("site/data/eval.json"))
     parser.add_argument("--run-url", required=True, help="the GitHub Actions run this report came from")
-    parser.add_argument("--suite", default="large", help="suite name the report covers")
+    parser.add_argument("--suite", default="platform", help="suite name the report covers")
     parser.add_argument(
         "--agent", default=None,
         help="publish this agent from a multi-agent report "

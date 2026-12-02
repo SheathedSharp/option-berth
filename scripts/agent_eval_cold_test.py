@@ -69,7 +69,7 @@ class RegistryTests(unittest.TestCase):
         # Cheapest first: the two Docker-free diagnosis suites, then the
         # manifest-based core and large stacks, then the cold starts that pay
         # for a drafting run.
-        self.assertEqual(harness.SUITES, ("diagnosis", "worktree", "core", "large", cold.SUITE))
+        self.assertEqual(harness.SUITES, ("platform", cold.SUITE))
         identifiers = [key for key, scenario in harness.SCENARIOS.items()
                        if scenario.suite == cold.SUITE]
         self.assertEqual(sorted(identifiers), sorted(cold.SCENARIOS))
@@ -561,6 +561,11 @@ elif args[:3] == ["runtime", "service", "run"]:
     pass
 elif args[:3] == ["runtime", "service", "status"]:
     print(json.dumps({"running": True, "pid": 0}))
+elif args[:2] == ["agent", "claude-hook"] and "--print-config" in args:
+    print(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "oberth agent claude-hook --project /x", "timeout": 20}]}]}}))
+elif args[:2] == ["attn", "notes"]:
+    print(json.dumps({"status": "notes", "source": "persisted", "active": [], "resolved": []}))
 elif cmd == "init" and args[1:2] == ["adopt"]:
     # Both the preview and the write succeed, and the write leaves a manifest.
     if os.getcwd():
@@ -582,7 +587,7 @@ elif cmd in ("down", "restart"):
             binary.chmod(0o755)
             out = root / "out"
             code = harness.main([
-                "--execute", "--agents", "reference",
+                "--execute", "--agents", "reference", "--arms", "oberth",
                 "--suite", "cold", "--scenarios", "cold-compose",
                 "--skip-preflight", "--repeat", "2",
                 "--binary", str(binary), "--out", str(out),

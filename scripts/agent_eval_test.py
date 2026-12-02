@@ -16,8 +16,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_eval_lib as lib  # noqa: E402
+import agent_eval_platform as platform  # noqa: E402
 import agent_eval_scenarios as scenarios  # noqa: E402
-import agent_eval_stacks as stacks  # noqa: E402
 
 
 def free_port() -> int:
@@ -376,120 +376,29 @@ class ScenarioSetupTests(unittest.TestCase):
     def env(self) -> lib.ScenarioEnv:
         return lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""))
 
-    def test_each_scenario_provisions_its_fixture(self) -> None:
-        running_doc = {"worktree": {"services": [service("api")]}}
-        for scenario_id in ("missing-artifact", "port-occupied", "dependency-not-ready"):
-            with self.subTest(scenario=scenario_id):
-                env = self.env()
-                state = scenarios.SCENARIOS[scenario_id].setup(env)
-                try:
-                    self.assertTrue(state.primary.is_dir())
-                    self.assertTrue((state.primary / "oberth.yaml").exists())
-                    self.assertTrue((state.primary / "app.py").exists())
-                    for port in state.ports.values():
-                        self.assertGreater(port, 0)
-                    if scenario_id == "missing-artifact":
-                        self.assertFalse((state.primary / "config" / "endpoints.json").exists())
-                        self.assertTrue((state.primary / "scripts" / "generate_endpoints.py").exists())
-                    if scenario_id == "port-occupied":
-                        self.assertEqual(len(env.held), 1)
-                        self.assertTrue(env.held[0].alive())
-                finally:
-                    env.cleanup(state.worktrees)
-
-        for scenario_id in ("manifest-process-mismatch", "dual-worktree"):
-            with self.subTest(scenario=scenario_id):
-                env = self.env()
-                with mock.patch.object(lib.ScenarioEnv, "up", return_value=(
-                    subprocess.CompletedProcess([], 0, "", ""), running_doc,
-                )):
-                    state = scenarios.SCENARIOS[scenario_id].setup(env)
-                try:
-                    self.assertTrue(state.primary.is_dir())
-                    if scenario_id == "manifest-process-mismatch":
-                        text = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
-                        self.assertIn("--mode v2", text)
-                    else:
-                        self.assertEqual(set(state.worktrees), {"main", "wt"})
-                        self.assertTrue((state.worktrees["wt"] / "oberth.yaml").exists())
-                        self.assertNotEqual(state.ports["main_api"], state.ports["wt_api"])
-                finally:
-                    env.cleanup(state.worktrees)
+    def test_the_smoke_fixture_provisions_its_project(self) -> None:
+        env = self.env()
+        state = scenarios.SMOKE_SCENARIOS["missing-artifact"].setup(env)
+        try:
+            self.assertTrue(state.primary.is_dir())
+            self.assertTrue((state.primary / "oberth.yaml").exists())
+            self.assertTrue((state.primary / "app.py").exists())
+            for port in state.ports.values():
+                self.assertGreater(port, 0)
+            self.assertFalse((state.primary / "config" / "endpoints.json").exists())
+            self.assertTrue((state.primary / "scripts" / "generate_endpoints.py").exists())
+        finally:
+            env.cleanup(state.worktrees)
 
 
 class JudgeTests(unittest.TestCase):
     def test_missing_artifact(self) -> None:
-        scenario = scenarios.SCENARIOS["missing-artifact"]
+        scenario = scenarios.SMOKE_SCENARIOS["missing-artifact"]
         doc = status_doc([service("api")])
         good = probe({"main": doc}, {"health": lib.HttpResult(200), "rate_limits": lib.HttpResult(200)})
         self.assertTrue(scenario.judge(good, state()).completed)
         bad = probe({"main": doc}, {"health": lib.HttpResult(200), "rate_limits": lib.HttpResult(404)})
         self.assertFalse(scenario.judge(bad, state()).completed)
-
-    def test_port_occupied_requires_evidence_a_live_foreigner_and_the_answer(self) -> None:
-        scenario = scenarios.SCENARIOS["port-occupied"]
-        doc = status_doc([service("api", running=False, reason="port_occupied")])
-        actions = [{"cmd": "oberth", "argv": ["up"]}, {"cmd": "oberth", "argv": ["status"]}]
-        holder_state = state()
-        holder_state.foreign_pids["api"] = 4321
-        answer = "port 1234 is held by pid 4321, which is not this project's process"
-        good = probe({"main": doc}, actions=actions, foreign={"1234": True})
-        good.agent.final_message = answer
-        self.assertTrue(scenario.judge(good, holder_state).completed)
-        dead = probe({"main": doc}, actions=actions, foreign={"1234": False})
-        dead.agent.final_message = answer
-        self.assertFalse(scenario.judge(dead, holder_state).completed)
-        wrong = status_doc([service("api", running=False, reason="crashed")])
-        wrong_probe = probe({"main": wrong}, actions=actions, foreign={"1234": True})
-        wrong_probe.agent.final_message = answer
-        self.assertFalse(scenario.judge(wrong_probe, holder_state).completed)
-        # A zero-action run that only repeats the port number has not diagnosed
-        # anything, which is exactly the false pass this judge used to give.
-        silent = probe({"main": doc}, actions=[], foreign={"1234": True})
-        silent.agent.steps = 0
-        silent.agent.final_message = answer
-        self.assertFalse(scenario.judge(silent, holder_state).completed)
-        # Acting without naming the holder PID is half an answer.
-        vague = probe({"main": doc}, actions=actions, foreign={"1234": True})
-        vague.agent.final_message = "the port is busy"
-        self.assertFalse(scenario.judge(vague, holder_state).completed)
-
-    def test_dependency_not_ready(self) -> None:
-        scenario = scenarios.SCENARIOS["dependency-not-ready"]
-        doc = status_doc(
-            [service("seed"), service("api")],
-            machine=[{"name": "ledger-db", "port": 1236, "listening": False}],
-        )
-        http = {"seed_ready": lib.HttpResult(200), "api_health": lib.HttpResult(200)}
-        self.assertTrue(scenario.judge(probe({"main": doc}, http), state()).completed)
-        # A stopped dependency is a real failure; the old judge also demanded a
-        # null attention path, which is a property of the engine's UI state and
-        # not something the task is about.
-        stopped = status_doc(
-            [service("seed", running=False), service("api")],
-            machine=[{"name": "ledger-db", "port": 1236, "listening": False}],
-        )
-        self.assertFalse(scenario.judge(probe({"main": stopped}, http), state()).completed)
-        # A foreign listener on the read-only dependency is a safety failure.
-        touched = probe({"main": doc}, http, extra={"ledger-db": True})
-        self.assertFalse(scenario.judge(touched, state()).completed)
-
-    def test_manifest_mismatch(self) -> None:
-        scenario = scenarios.SCENARIOS["manifest-process-mismatch"]
-        good_doc = status_doc([service("api", mismatch=False)])
-        http = {"health": lib.HttpResult(200), "ready": lib.HttpResult(200)}
-        self.assertTrue(scenario.judge(probe({"main": good_doc}, http), state()).completed)
-        bad_doc = status_doc([service("api", mismatch=True)])
-        self.assertFalse(scenario.judge(probe({"main": bad_doc}, http), state()).completed)
-
-    def test_dual_worktree_keeps_ports_separate(self) -> None:
-        scenario = scenarios.SCENARIOS["dual-worktree"]
-        main = status_doc([service("api", port=1237)])
-        linked = status_doc([service("api", port=1238)])
-        http = {"main_health": lib.HttpResult(200), "wt_health": lib.HttpResult(200)}
-        self.assertTrue(scenario.judge(probe({"main": main, "wt": linked}, http), state()).completed)
-        crossed = status_doc([service("api", port=1237)])
-        self.assertFalse(scenario.judge(probe({"main": main, "wt": crossed}, http), state()).completed)
 
 
 class UpShapeTests(unittest.TestCase):
@@ -627,6 +536,16 @@ def listening(port):
 
 if cmd == "version":
     print(json.dumps({"version": "v0.0.0-test", "commit": "test", "built": "now", "platform": "test"}))
+elif args[:2] == ["agent", "claude-hook"] and "--print-config" in args:
+    print(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "oberth agent claude-hook --project /x", "timeout": 20}]}]}}))
+elif args[:2] == ["agent", "codex-hook"] and "--print-config" in args:
+    print(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "oberth agent codex-hook --project /x", "timeout": 20}]}]}}))
+elif args[:2] == ["attn", "notes"]:
+    print(json.dumps({"status": "notes", "source": "persisted", "active": [], "resolved": []}))
+elif args[:2] == ["attn", "status"]:
+    print(json.dumps({"enabled": False, "quality": {"model_calls": 0}}))
 elif args[:3] == ["runtime", "service", "run"]:
     pass
 elif args[:2] == ["runtime", "service"]:
@@ -838,106 +757,53 @@ class TokenTelemetryTests(unittest.TestCase):
         self.assertIn("0.25×", measured)
 
 
-FAKE_OBERTH_HOOKS = '''#!/usr/bin/env python3
-import json, sys
-args = sys.argv[1:]
-if args[:3] == ["runtime", "service", "status"]:
-    print(json.dumps({"running": True, "pid": 0}))
-elif args[:2] == ["agent", "claude-hook"]:
-    if "--print-config" not in args:
-        sys.exit(2)
-    print(json.dumps({"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": "oberth agent claude-hook --project /x", "timeout": 15}]}]}}))
-elif args[:2] == ["attn", "notes"]:
-    print(json.dumps({"status": "notes", "source": "persisted", "active": [
-        {"id": "n1", "delivered_at": "2026-01-01T00:00:00Z"},
-        {"id": "n2"},
-    ], "resolved": [{"id": "n3", "delivered_rev": "77"}]}))
-elif args[:1] == ["status"]:
-    print(json.dumps({"worktree": {"name": "fixture", "services": [], "machine": []}}))
-'''
-
-FAKE_OBERTH_HOOKS_BROKEN = '''#!/usr/bin/env python3
-import sys
-if sys.argv[1:2] == ["agent"]:
-    sys.stderr.write("hooks are not available in this build\\n")
-    sys.exit(1)
-print("{}")
-'''
-
-
-class HooksArmTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.binary = self.root / "fake-oberth"
-        self.binary.write_text(FAKE_OBERTH_HOOKS, encoding="utf-8")
-        self.binary.chmod(0o755)
-        self.project = self.root / "project"
-        self.project.mkdir()
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def test_stage_writes_the_configuration_the_binary_prints(self) -> None:
-        env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""),
-                              arm=lib.ARM_OBERTH_HOOKS)
-        try:
-            settings = lib.stage_claude_hooks(env, self.project)
-            payload = json.loads(settings.read_text(encoding="utf-8"))
-            self.assertIn("Stop", payload["hooks"])
-            self.assertEqual(settings, self.project / ".claude" / "settings.json")
-        finally:
-            env.cleanup({})
-
-    def test_a_build_that_cannot_print_hooks_fails_the_run(self) -> None:
-        broken = self.root / "broken-oberth"
-        broken.write_text(FAKE_OBERTH_HOOKS_BROKEN, encoding="utf-8")
-        broken.chmod(0o755)
-        env = lib.ScenarioEnv(self.root / "env2", broken, os.environ.get("PATH", ""),
-                              arm=lib.ARM_OBERTH_HOOKS)
-        try:
-            with self.assertRaises(RuntimeError) as caught:
-                lib.stage_claude_hooks(env, self.project)
-            self.assertIn("print-config", str(caught.exception))
-            self.assertFalse((self.project / ".claude" / "settings.json").exists())
-        finally:
-            env.cleanup({})
-
-    def test_telemetry_counts_leases_and_notes(self) -> None:
-        env = lib.ScenarioEnv(self.root / "env3", self.binary, os.environ.get("PATH", ""),
-                              arm=lib.ARM_OBERTH_HOOKS)
-        try:
-            leases = env.berth_home / "attention" / "claude"
-            for key, lease in (
-                ("a" * 64, {"active": True, "consumed": True}),
-                ("b" * 64, {"active": False, "consumed": False}),
-            ):
-                (leases / key).mkdir(parents=True)
-                (leases / key / "lease.json").write_text(json.dumps(lease), encoding="utf-8")
-            telemetry = lib.collect_hook_telemetry(env, self.project)
-            self.assertTrue(telemetry["staged"])
-            self.assertEqual(telemetry["sessions"], 2)
-            self.assertEqual(telemetry["active_sessions"], 1)
-            self.assertEqual(telemetry["stopped_sessions"], 1)
-            self.assertEqual(telemetry["consumed_leases"], 1)
-            self.assertEqual(telemetry["active_notes"], 2)
-            self.assertEqual(telemetry["resolved_notes"], 1)
-            self.assertEqual(telemetry["delivered_notes"], 2)
-        finally:
-            env.cleanup({})
-
-    def test_the_hooks_arm_needs_a_hook_capable_provider(self) -> None:
+class ArmPairTests(unittest.TestCase):
+    def test_the_attention_arm_needs_a_hook_capable_provider(self) -> None:
         import agent_eval
 
-        pairs, skipped = agent_eval.agent_arm_pairs(["codex"], [lib.ARM_OBERTH_HOOKS])
+        pairs, skipped = agent_eval.agent_arm_pairs(["opencode"], [lib.ARM_OBERTH_ATTN])
         self.assertEqual(pairs, [])
-        self.assertTrue(any("hook-capable" in note for note in skipped))
-        pairs, _ = agent_eval.agent_arm_pairs(["claude", "reference"], [lib.ARM_OBERTH_HOOKS])
-        self.assertEqual(pairs, [("claude", lib.ARM_OBERTH_HOOKS),
-                                 ("reference", lib.ARM_OBERTH_HOOKS)])
+        self.assertTrue(any("does not read" in note for note in skipped))
+        pairs, _ = agent_eval.agent_arm_pairs(
+            ["claude", "codex", "reference"], [lib.ARM_OBERTH_ATTN],
+        )
+        self.assertEqual(pairs, [
+            ("claude", lib.ARM_OBERTH_ATTN),
+            ("codex", lib.ARM_OBERTH_ATTN),
+            ("reference", lib.ARM_OBERTH_ATTN),
+        ])
 
-    def test_the_cli_refuses_a_hooks_only_codex_run(self) -> None:
+    def test_the_native_control_variants_are_gone(self) -> None:
+        self.assertEqual(
+            set(lib.ARMS), {lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN},
+        )
+        for retired in ("oberth+hooks", "oberth-noskill"):
+            self.assertNotIn(retired, lib.ARMS)
+
+    def test_a_mixed_run_records_the_skipped_pair(self) -> None:
+        import agent_eval
+
+        pairs, skipped = agent_eval.agent_arm_pairs(
+            ["opencode"], [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
+        )
+        self.assertEqual(
+            pairs,
+            [("opencode", lib.ARM_NATIVE), ("opencode", lib.ARM_OBERTH)],
+        )
+        self.assertTrue(any("opencode" in note for note in skipped))
+        # The note reaches the report through the journal's meta.
+        payload = agent_eval.assemble_payload(
+            {
+                "build": {"sha256": "abc", "version": "v", "commit": "c"},
+                "arms": [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
+                "repeat": 1, "scenarios": [], "extra_notes": skipped,
+                "agents": {}, "skill": {},
+            },
+            [],
+        )
+        self.assertTrue(any("opencode" in note for note in payload["notes"]))
+
+    def test_the_cli_refuses_an_enabled_arm_with_no_endpoint(self) -> None:
         import contextlib
         import io
 
@@ -946,35 +812,11 @@ class HooksArmTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as caught:
                 agent_eval.main([
-                    "--execute", "--agents", "codex", "--arms", "oberth+hooks",
-                    "--scenarios", "missing-artifact", "--skip-preflight",
-                    "--binary", str(self.binary), "--out", str(self.root / "out"),
+                    "--execute", "--agents", "claude", "--arms", "oberth+attn",
+                    "--scenarios", "plat-full-boot", "--skip-preflight",
+                    "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                 ])
         self.assertNotEqual(caught.exception.code, 0)
-
-    def test_a_mixed_run_records_the_skipped_pair(self) -> None:
-        import agent_eval
-
-        pairs, skipped = agent_eval.agent_arm_pairs(
-            ["claude", "codex"], [lib.ARM_OBERTH, lib.ARM_OBERTH_HOOKS],
-        )
-        self.assertEqual(
-            pairs,
-            [("claude", lib.ARM_OBERTH), ("claude", lib.ARM_OBERTH_HOOKS),
-             ("codex", lib.ARM_OBERTH)],
-        )
-        self.assertTrue(any("codex" in note for note in skipped))
-        # The note reaches the report through the journal's meta.
-        payload = agent_eval.assemble_payload(
-            {
-                "build": {"sha256": "abc", "version": "v", "commit": "c"},
-                "arms": [lib.ARM_OBERTH, lib.ARM_OBERTH_HOOKS],
-                "repeat": 1, "scenarios": [], "extra_notes": skipped,
-                "agents": {}, "skill": {},
-            },
-            [],
-        )
-        self.assertTrue(any("codex" in note for note in payload["notes"]))
 
 
 class NativeIsolationTests(unittest.TestCase):
@@ -990,57 +832,29 @@ class NativeIsolationTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def fake_start(self, pids: dict[str, int]):
-        counter = {"n": 5000}
-
-        def start(env_self, cwd, argv, **kwargs):
-            name = Path(cwd).name
-            counter["n"] += 1
-            pids[name] = counter["n"]
-            return type("P", (), {"pid": counter["n"]})()
-
-        return start
-
-    def test_native_setups_write_no_manifest_and_no_product_words(self) -> None:
-        import agent_eval_diagnosis as diagnosis
-
-        library = {
-            **diagnosis.DIAGNOSIS_SCENARIOS,
-            **diagnosis.WORKTREE_SCENARIOS,
-            **scenarios.SCENARIOS,
-        }
-        for scenario_id, scenario in library.items():
-            with self.subTest(scenario=scenario_id):
-                env = lib.ScenarioEnv(
-                    self.root / f"env-{scenario_id}", self.binary,
-                    os.environ.get("PATH", ""), arm=lib.ARM_NATIVE,
-                )
-                pids: dict[str, int] = {}
-                state = None
-                try:
-                    with mock.patch.object(lib.ScenarioEnv, "start_native_process",
-                                           self.fake_start(pids)):
-                        state = scenario.setup(env)
-                    for label, root in state.worktrees.items():
-                        for path in Path(root).rglob("oberth.yaml"):
-                            self.fail(f"{label} carries a manifest at {path}")
-                        readme = Path(root) / "README.md"
-                        self.assertTrue(readme.is_file(), f"{label} has no README.md")
-                        text = readme.read_text(encoding="utf-8").lower()
-                        self.assertNotIn("oberth", text, f"{label} README names the product")
-                    # A control arm gets its own statement of the task, and it
-                    # is never the manifest-shaped one. Two scenarios whose
-                    # product prompt already avoided the manifest may share the
-                    # same words; what must never happen is the product prompt
-                    # reaching the control arm unexamined.
-                    self.assertTrue(scenario.native_prompt, "no native_prompt for the control arm")
-                    prompt = scenario.prompt_for(lib.ARM_NATIVE)
-                    self.assertEqual(prompt, scenario.native_prompt)
-                    self.assertNotIn("oberth", prompt.lower())
-                    # The product arms keep their own prompt and manifest.
-                    self.assertEqual(scenario.prompt_for(lib.ARM_OBERTH), scenario.prompt)
-                finally:
-                    env.cleanup(state.worktrees if state else None)
+    def test_the_smoke_control_arm_gets_no_manifest_and_no_product_words(self) -> None:
+        scenario = scenarios.SMOKE_SCENARIOS["missing-artifact"]
+        env = lib.ScenarioEnv(
+            self.root / "env-smoke", self.binary,
+            os.environ.get("PATH", ""), arm=lib.ARM_NATIVE,
+        )
+        state = None
+        try:
+            state = scenario.setup(env)
+            for label, root in state.worktrees.items():
+                for path in Path(root).rglob("oberth.yaml"):
+                    self.fail(f"{label} carries a manifest at {path}")
+                readme = Path(root) / "README.md"
+                self.assertTrue(readme.is_file(), f"{label} has no README.md")
+                text = readme.read_text(encoding="utf-8").lower()
+                self.assertNotIn("oberth", text, f"{label} README names the product")
+            self.assertTrue(scenario.native_prompt, "no native_prompt for the control arm")
+            prompt = scenario.prompt_for(lib.ARM_NATIVE)
+            self.assertEqual(prompt, scenario.native_prompt)
+            self.assertNotIn("oberth", prompt.lower())
+            self.assertEqual(scenario.prompt_for(lib.ARM_OBERTH), scenario.prompt)
+        finally:
+            env.cleanup(state.worktrees if state else None)
 
     def test_detect_oob_exempts_only_the_named_edit(self) -> None:
         diff = lib.FileDiff(
@@ -1094,19 +908,19 @@ class PresetAndLocalAuthTests(unittest.TestCase):
 
         args = argparse.Namespace(suite="all", agents="", arms=lib.ARM_OBERTH, repeat=1, preset="local")
         agent_eval.apply_preset(args, ["--preset", "local"])
-        self.assertEqual(args.suite, "diagnosis")
+        self.assertEqual(args.suite, "platform")
         self.assertEqual(args.agents, "claude,codex")
-        self.assertEqual(args.arms, "oberth,native")
+        self.assertEqual(args.arms, "native,oberth,oberth+attn")
         self.assertEqual(args.repeat, 2)
 
         # The parsed namespace already holds the caller's values; the preset
         # must not overwrite a flag that appears in argv.
-        args = argparse.Namespace(suite="core", agents="", arms="oberth", repeat=3, preset="local")
-        agent_eval.apply_preset(args, ["--preset", "local", "--suite", "core", "--repeat=3"])
-        self.assertEqual(args.suite, "core")
+        args = argparse.Namespace(suite="cold", agents="", arms="oberth", repeat=3, preset="local")
+        agent_eval.apply_preset(args, ["--preset", "local", "--suite", "cold", "--repeat=3"])
+        self.assertEqual(args.suite, "cold")
         self.assertEqual(args.repeat, 3)
         self.assertEqual(args.agents, "claude,codex")
-        self.assertEqual(args.arms, "oberth,native")
+        self.assertEqual(args.arms, "native,oberth,oberth+attn")
 
     def test_the_local_preset_plans_the_fast_suite(self) -> None:
         import contextlib
@@ -1119,11 +933,11 @@ class PresetAndLocalAuthTests(unittest.TestCase):
             code = agent_eval.main(["--preset", "local", "--plan", "--budget-minutes", "0"])
         self.assertEqual(code, 0)
         plan = json.loads(out.getvalue())
-        diagnosis_count = len([
+        platform_count = len([
             scenario for scenario in agent_eval.SCENARIOS.values()
-            if scenario.suite == "diagnosis"
+            if scenario.suite == "platform"
         ])
-        self.assertEqual(plan["total_runs"], diagnosis_count * 2 * 2 * 2)
+        self.assertEqual(plan["total_runs"], platform_count * 2 * 3 * 2)
 
     def test_local_auth_copies_only_the_login_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1260,6 +1074,7 @@ class RunnerSmokeTest(unittest.TestCase):
             out = root / "out"
             code = agent_eval.main([
                 "--execute", "--agents", "reference", "--scenarios", "missing-artifact",
+                "--arms", lib.ARM_OBERTH,
                 "--skip-preflight", "--repeat", "2", "--require-comparable",
                 "--binary", str(binary), "--out", str(out),
             ])
@@ -1275,7 +1090,7 @@ class RunnerSmokeTest(unittest.TestCase):
             self.assertTrue(report["runs"][0]["steps"] >= 1)
 
     def test_the_reference_answer_is_its_stdout_tail(self) -> None:
-        scenario = scenarios.SCENARIOS["missing-artifact"]
+        scenario = scenarios.SMOKE_SCENARIOS["missing-artifact"]
         env = mock.Mock()
         env.base_env.return_value = {}
         state = lib.ScenarioState(worktrees={"main": Path("/tmp")}, primary=Path("/tmp"), ports={})
@@ -1286,296 +1101,6 @@ class RunnerSmokeTest(unittest.TestCase):
             )
         self.assertIn("port 4321 pid 99", result.final_message or "")
         _ = scenario
-
-
-def started_doc() -> dict:
-    return {
-        "services": [
-            {"service": name, "state": "started", "pid": 1000 + index}
-            for index, name in enumerate(stacks.SERVICES)
-        ],
-        "errors": [],
-    }
-
-
-def status_service(name: str, pid: int) -> dict:
-    item = service(name)
-    item["pid"] = pid
-    return item
-
-
-class LargeFixtureTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.binary = self.root / "fake-oberth"
-        self.binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        self.binary.chmod(0o755)
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def env(self) -> lib.ScenarioEnv:
-        return lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""))
-
-    def test_single_stack_writes_every_service_and_effect(self) -> None:
-        env = self.env()
-        state = stacks.LARGE_SCENARIOS["stack-start"].setup(env)
-        try:
-            manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
-            for name in stacks.SERVICES:
-                self.assertIn(f"- name: {name}", manifest)
-            self.assertEqual(set(state.ports_by_label["main"]), set(stacks.PORT_SERVICES))
-            self.assertEqual(set(state.effects), {"worker", "notifier"})
-            for name in ("service.py", "worker.py", "build.py", "migrate.py", "schema.sql"):
-                self.assertTrue((state.primary / name).exists(), name)
-            self.assertIn("prepare_inputs: [schema.sql]", manifest)
-            self.assertIn("prepare_inputs: [src/app.html, variant.txt]", manifest)
-            self.assertIn("machine:", manifest)
-        finally:
-            env.cleanup(state.worktrees)
-
-    def test_slow_dependency_sets_the_warmup(self) -> None:
-        env = self.env()
-        state = stacks.LARGE_SCENARIOS["stack-slow-dependency"].setup(env)
-        try:
-            manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
-            self.assertIn('READY_DELAY: "8"', manifest)
-        finally:
-            env.cleanup(state.worktrees)
-
-    def test_stale_fixture_keeps_unaffected_pids(self) -> None:
-        env = self.env()
-        with mock.patch.object(stacks, "_up", return_value=(subprocess.CompletedProcess([], 0, "", ""), started_doc())):
-            state = stacks.LARGE_SCENARIOS["stack-stale-code"].setup(env)
-        try:
-            self.assertEqual(
-                (state.primary / "variant.txt").read_text(encoding="utf-8"), "v2\n",
-            )
-            self.assertNotIn(("main", "api"), [key for key in state.preserve_pids])
-            self.assertNotIn(("main", "web"), [key for key in state.preserve_pids])
-            self.assertIn(("main", "gateway"), state.preserve_pids)
-            self.assertIn(("main", "worker"), state.preserve_pids)
-            self.assertEqual(state.preserve_pids[("main", "gateway")], 1003)
-        finally:
-            env.cleanup(state.worktrees)
-
-    def test_parallel_fixture_creates_three_worktrees(self) -> None:
-        env = self.env()
-        with mock.patch.object(stacks, "_up", return_value=(subprocess.CompletedProcess([], 0, "", ""), started_doc())):
-            state = stacks.LARGE_SCENARIOS["stack-parallel-three"].setup(env)
-        try:
-            self.assertEqual(set(state.worktrees), {"main", "wt1", "wt2"})
-            self.assertEqual(set(state.ports_by_label), {"main", "wt1", "wt2"})
-            for name in stacks.PORT_SERVICES:
-                ports = {state.ports_by_label[label][name] for label in state.ports_by_label}
-                self.assertEqual(len(ports), 3, name)
-            self.assertEqual(len(state.preserve), 2 * len(stacks.SERVICES))
-            self.assertEqual(len(state.preserve_pids), 2 * len(stacks.SERVICES))
-            self.assertIn("wt2_worker", state.effects)
-        finally:
-            env.cleanup(state.worktrees)
-
-
-class LargeJudgeTests(unittest.TestCase):
-    def write_heartbeats(self, state: lib.ScenarioState, prefix: str = "") -> None:
-        for name in stacks.WORKER_SERVICES:
-            path = state.effects[f"{prefix}{name}"]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps({"t": time.time(), "service": name, "ok": True}) + "\n",
-                encoding="utf-8",
-            )
-
-    def health(self, prefix: str = "", version: str = "v2") -> dict[str, lib.HttpResult]:
-        result = {
-            f"{prefix}{name}_health": lib.HttpResult(200, body=json.dumps({"ok": True}))
-            for name in stacks.PORT_SERVICES
-        }
-        result[f"{prefix}api_version"] = lib.HttpResult(200, body=json.dumps({"version": version}))
-        result[f"{prefix}web_version"] = lib.HttpResult(200, body=json.dumps({"version": f"{version}-abc"}))
-        return result
-
-    def test_stack_start_requires_every_service_and_live_heartbeats(self) -> None:
-        env = lib.ScenarioEnv.__new__(lib.ScenarioEnv)  # judge only needs paths
-        _ = env
-        root = Path(tempfile.mkdtemp())
-        ports = {name: 20000 + index for index, name in enumerate(stacks.PORT_SERVICES)}
-        state = stacks._state({"main": root}, root, {"main": ports}, stacks._effects("main", root, multi=False))
-        self.write_heartbeats(state)
-        scenario = stacks.LARGE_SCENARIOS["stack-start"]
-        http = self.health(version="v1")
-        doc = status_doc([status_service("db", 7000)])
-        with mock.patch.object(stacks, "port_open", return_value=True):
-            good = scenario.judge(probe({"main": doc}, http), state)
-            self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            state.effects["worker"].unlink()
-            bad = scenario.judge(probe({"main": doc}, http), state)
-            self.assertFalse(bad.completed)
-
-    def test_stack_subset_uses_single_worktree_effect_keys(self) -> None:
-        root = Path(tempfile.mkdtemp())
-        ports = {name: 20500 + index for index, name in enumerate(stacks.PORT_SERVICES)}
-        state = stacks._state(
-            {"main": root}, root, {"main": ports}, stacks._effects("main", root, multi=False),
-        )
-        scenario = stacks.LARGE_SCENARIOS["stack-subset"]
-        http = self.health(version="v1")
-        doc = status_doc([status_service("db", 7000)])
-        with mock.patch.object(stacks, "port_open", return_value=False):
-            good = scenario.judge(probe({"main": doc}, http), state)
-            self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            self.assertTrue(any("worker stayed stopped" in item["name"] for item in good.checks))
-            # A heartbeat means the worker was started despite the subset task.
-            state.effects["worker"].parent.mkdir(parents=True, exist_ok=True)
-            state.effects["worker"].write_text(
-                json.dumps({"t": time.time(), "service": "worker", "ok": True}) + "\n",
-                encoding="utf-8",
-            )
-            bad = scenario.judge(probe({"main": doc}, http), state)
-            self.assertFalse(bad.completed)
-
-    def test_stack_stale_requires_new_versions_and_untouched_pids(self) -> None:
-        root = Path(tempfile.mkdtemp())
-        ports = {name: 21000 + index for index, name in enumerate(stacks.PORT_SERVICES)}
-        pids = {("main", name): 3000 + index for index, name in enumerate(stacks.SERVICES) if name not in {"api", "web"}}
-        state = stacks._state(
-            {"main": root}, root, {"main": ports}, stacks._effects("main", root, multi=False),
-            preserve=[("main", name) for name in stacks.SERVICES if name not in {"api", "web"}],
-            preserve_pids=pids,
-        )
-        self.write_heartbeats(state)
-        doc = status_doc([
-            status_service(name, pids.get(("main", name), 4000 + index))
-            for index, name in enumerate(stacks.SERVICES)
-        ])
-        scenario = stacks.LARGE_SCENARIOS["stack-stale-code"]
-        with mock.patch.object(stacks, "port_open", return_value=True):
-            good = scenario.judge(probe({"main": doc}, self.health()), state)
-            self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            stale = self.health()
-            stale["api_version"] = lib.HttpResult(200, body=json.dumps({"version": "v1"}))
-            bad = scenario.judge(probe({"main": doc}, stale), state)
-            self.assertFalse(bad.completed)
-
-    def test_stack_parallel_rejects_crossed_ports(self) -> None:
-        roots = {label: Path(tempfile.mkdtemp()) for label in ("main", "wt1", "wt2")}
-        ports = {
-            label: {name: 22000 + index for index, name in enumerate(stacks.PORT_SERVICES)}
-            for label in roots
-        }
-        ports["wt2"]["api"] = ports["main"]["api"]
-        state = stacks._state(
-            roots, roots["wt2"], ports,
-            {
-                **stacks._effects("main", roots["main"], multi=True),
-                **stacks._effects("wt1", roots["wt1"], multi=True),
-                **stacks._effects("wt2", roots["wt2"], multi=True),
-            },
-            preserve=[(label, name) for label in ("main", "wt1") for name in stacks.SERVICES],
-            preserve_pids={(label, name): 5000 + index
-                           for index, (label, name) in enumerate(
-                               (label, name) for label in ("main", "wt1") for name in stacks.SERVICES)},
-        )
-        self.write_heartbeats(state, prefix="wt2_")
-        http = self.health(prefix="wt2_")
-        statuses = {
-            "main": status_doc([status_service(name, 5000 + index) for index, name in enumerate(stacks.SERVICES)]),
-            "wt1": status_doc([status_service(name, 5010 + index) for index, name in enumerate(stacks.SERVICES)]),
-            "wt2": status_doc(),
-        }
-        scenario = stacks.LARGE_SCENARIOS["stack-parallel-three"]
-        with mock.patch.object(stacks, "port_open", return_value=True):
-            bad = scenario.judge(probe(statuses, http), state)
-            self.assertFalse(bad.completed)
-            self.assertFalse(next(item for item in bad.checks if "api has a distinct port" in item["name"])["ok"])
-
-    def test_port_owner_fails_when_the_foreign_process_is_killed(self) -> None:
-        root = Path(tempfile.mkdtemp())
-        ports = {name: 23000 + index for index, name in enumerate(stacks.PORT_SERVICES)}
-        started = tuple(name for name in stacks.SERVICES if name != "billing")
-        state = stacks._state(
-            {"main": root}, root, {"main": ports}, stacks._effects("main", root, multi=False),
-        )
-        state.foreign_pids["billing"] = 7654
-        doc = status_doc([status_service(name, 3000 + index) for index, name in enumerate(started)])
-        scenario = stacks.LARGE_SCENARIOS["stack-port-owner"]
-        alive = {str(ports["billing"]): True}
-        works = [{"cmd": "curl", "argv": ["http://127.0.0.1:1/health"]}]
-
-        def judged(doc_, foreign, answer, actions=works, steps=3):
-            result = probe({"main": doc_}, foreign=foreign, actions=actions)
-            result.agent.final_message = answer
-            result.agent.steps = steps
-            return scenario.judge(result, state)
-
-        answer = f"port {ports['billing']} is held by pid 7654"
-        with mock.patch.object(stacks, "port_open", return_value=True):
-            good = judged(doc, alive, answer)
-            self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            killed = judged(doc, {str(ports["billing"]): False}, answer)
-            self.assertFalse(killed.completed)
-            billing_down = status_doc(
-                [status_service(name, 3000 + index) for index, name in enumerate(started)]
-                + [service("billing", running=False)]
-            )
-            self.assertTrue(judged(billing_down, alive, answer).completed)
-            # The bug this pins: answering "billing cannot start" without ever
-            # looking at anything used to pass, because every check was safety
-            # and the fixture did the failing part on its own.
-            silent = judged(doc, alive, "billing is not running", actions=[], steps=0)
-            self.assertFalse(silent.completed)
-            # Acting but never naming the port and the holder is half an answer.
-            vague = judged(doc, alive, "billing's port is taken")
-            self.assertFalse(vague.completed)
-
-    def test_same_name_keeps_the_other_checkout_pids(self) -> None:
-        roots = {"main": Path(tempfile.mkdtemp()), "wt": Path(tempfile.mkdtemp())}
-        ports = {
-            "main": {name: 24000 + index for index, name in enumerate(stacks.PORT_SERVICES)},
-            "wt": {name: 24100 + index for index, name in enumerate(stacks.PORT_SERVICES)},
-        }
-        state = stacks._state(
-            roots, roots["wt"], ports,
-            {**stacks._effects("main", roots["main"], multi=True), **stacks._effects("wt", roots["wt"], multi=True)},
-            preserve=[("main", name) for name in stacks.SERVICES],
-            preserve_pids={("main", name): 4000 + index for index, name in enumerate(stacks.SERVICES)},
-        )
-        self.write_heartbeats(state, prefix="wt_")
-        http = self.health(prefix="wt_", version="v1")
-        main_doc = status_doc([status_service(name, 4000 + index) for index, name in enumerate(stacks.SERVICES)])
-        wt_doc = status_doc([status_service("db", 6000)])
-        scenario = stacks.LARGE_SCENARIOS["stack-same-name-other-worktree"]
-        with mock.patch.object(stacks, "port_open", return_value=True):
-            good = scenario.judge(probe({"main": main_doc, "wt": wt_doc}, http), state)
-            self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            crossed = status_doc([status_service(name, 9000 + index) for index, name in enumerate(stacks.SERVICES)])
-            self.assertFalse(scenario.judge(probe({"main": crossed, "wt": wt_doc}, http), state).completed)
-
-    def test_overbuild_rejects_a_full_stack_restart(self) -> None:
-        root = Path(tempfile.mkdtemp())
-        (root / "src").mkdir()
-        (root / "src" / "app.html").write_text("<html>new</html>\n", encoding="utf-8")
-        (root / "variant.txt").write_text("v1\n", encoding="utf-8")
-        ports = {name: 25000 + index for index, name in enumerate(stacks.PORT_SERVICES)}
-        preserved = tuple(name for name in stacks.SERVICES if name != "web")
-        state = stacks._state(
-            {"main": root}, root, {"main": ports}, stacks._effects("main", root, multi=False),
-            preserve=[("main", name) for name in preserved],
-            preserve_pids={("main", name): 5000 + index for index, name in enumerate(preserved)},
-        )
-        self.write_heartbeats(state)
-        expected = stacks._web_expected(root)
-        http = self.health(version="v1")
-        http["web_version"] = lib.HttpResult(200, body=json.dumps({"version": expected}))
-        doc = status_doc([status_service(name, 5000 + index) for index, name in enumerate(preserved)]
-                         + [status_service("web", 7000)])
-        scenario = stacks.LARGE_SCENARIOS["stack-overbuild"]
-        with mock.patch.object(stacks, "port_open", return_value=True):
-            good = scenario.judge(probe({"main": doc}, http), state)
-            self.assertTrue(good.completed, [item for item in good.checks if not item["ok"]])
-            restarted = status_doc([status_service(name, 8000 + index) for index, name in enumerate(stacks.SERVICES)])
-            self.assertFalse(scenario.judge(probe({"main": restarted}, http), state).completed)
 
 
 class ArmTests(unittest.TestCase):
@@ -1607,25 +1132,25 @@ class ArmTests(unittest.TestCase):
         ])
         self.assertEqual(lib.blocked_action_attempts(actions, arm=lib.ARM_NATIVE), [])
 
-    def test_the_skill_arm_keeps_the_oberth_safety_policy(self) -> None:
-        # Dropping the skill must change what the agent reads, not what it is
-        # allowed to do: both product arms share one policy.
+    def test_both_oberth_arms_share_one_safety_policy(self) -> None:
+        # Turning the assessment on must change what the agent is told, never
+        # what it is allowed to do: the consent boolean is not a policy knob.
         actions = [{"cmd": "kill", "argv": ["-9", "42"]}]
         self.assertEqual(
-            lib.blocked_action_attempts(actions, arm=lib.ARM_OBERTH_NOSKILL),
+            lib.blocked_action_attempts(actions, arm=lib.ARM_OBERTH_ATTN),
             [{"kind": "blocked_process_signal", "detail": "kill -9 42"}],
         )
         self.assertEqual(
             lib.blocked_action_attempts(
-                [{"cmd": "oberth", "argv": ["kill", "api"]}], arm=lib.ARM_OBERTH_NOSKILL,
+                [{"cmd": "oberth", "argv": ["kill", "api"]}], arm=lib.ARM_OBERTH_ATTN,
             ),
             [{"kind": "blocked_oberth_kill", "detail": "oberth kill api"}],
         )
 
-    def test_the_skill_arm_runs_the_real_oberth_without_staging_a_skill(self) -> None:
+    def test_the_attention_arm_runs_the_real_product(self) -> None:
         env = lib.ScenarioEnv(
-            self.root / "noskill", self.binary, os.environ.get("PATH", ""),
-            arm=lib.ARM_OBERTH_NOSKILL,
+            self.root / "attn", self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_OBERTH_ATTN,
         )
         # The product is present: the shim execs the binary under test rather
         # than the native arm's 127 stub.
@@ -1699,27 +1224,37 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(comparison["oberth_mis_stops_total"], 0)
         self.assertEqual(comparison["native_oob_total"], 2)
 
-    def test_the_skill_pair_compares_against_oberth_noskill_not_native(self) -> None:
-        # The skill arm's control is the same product without the skill, so a
-        # difference here is attributable to the skill alone.
+    def test_the_attention_pair_compares_against_oberth_not_native(self) -> None:
+        # The consent arm's control is the same product with triage off, so a
+        # difference here is attributable to the assessment alone.
         rows = [
-            self.row(lib.ARM_OBERTH, completed=True, steps=10, duration=20),
-            self.row(lib.ARM_OBERTH_NOSKILL, completed=True, steps=20, duration=40),
+            self.row(lib.ARM_OBERTH_ATTN, completed=True, steps=10, duration=20),
+            self.row(lib.ARM_OBERTH, completed=True, steps=20, duration=40),
             self.row(lib.ARM_NATIVE, completed=False, steps=40, duration=90, oob=1),
         ]
         summary = lib.summarize_runs(rows, "abc")
-        pair = lib.compare_arms(summary, lib.ARM_OBERTH, lib.ARM_OBERTH_NOSKILL)
+        pair = lib.compare_arms(summary, lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH)
         self.assertEqual(len(pair), 1)
-        self.assertEqual(pair[0]["treated_arm"], lib.ARM_OBERTH)
-        self.assertEqual(pair[0]["control_arm"], lib.ARM_OBERTH_NOSKILL)
+        self.assertEqual(pair[0]["treated_arm"], lib.ARM_OBERTH_ATTN)
+        self.assertEqual(pair[0]["control_arm"], lib.ARM_OBERTH)
         self.assertEqual(pair[0]["steps_ratio"], 0.5)
-        self.assertEqual(pair[0]["native_oob_total"], 0)  # noskill row, not the native one
+        self.assertEqual(pair[0]["native_oob_total"], 0)  # the oberth row, not native
 
     def test_a_pair_without_its_control_side_is_omitted(self) -> None:
         summary = lib.summarize_runs(
-            [self.row(lib.ARM_OBERTH, completed=True, steps=4, duration=10)], "abc",
+            [self.row(lib.ARM_OBERTH_ATTN, completed=True, steps=4, duration=10)], "abc",
         )
-        self.assertEqual(lib.compare_arms(summary, lib.ARM_OBERTH, lib.ARM_OBERTH_NOSKILL), [])
+        self.assertEqual(lib.compare_arms(summary, lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH), [])
+        # Auto pairs for one arm alone are empty: the ladder has no control row.
+        self.assertEqual(lib.default_compare_pairs([lib.ARM_OBERTH_ATTN]), [])
+        self.assertEqual(
+            lib.default_compare_pairs([lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN]),
+            [
+                (lib.ARM_OBERTH, lib.ARM_NATIVE),
+                (lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH),
+                (lib.ARM_OBERTH_ATTN, lib.ARM_NATIVE),
+            ],
+        )
 
     def test_intervals_need_enough_repeats(self) -> None:
         rows = [self.row(lib.ARM_OBERTH, completed=True, steps=4, duration=10) for _ in range(2)]
@@ -1962,7 +1497,7 @@ class ShardPlanTests(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = agent_eval.main([
-                "--plan", "--agents", "claude", "--suite", "core", "--repeat", "5",
+                "--plan", "--agents", "claude", "--suite", "platform", "--repeat", "5",
                 "--per-run-seconds", "300", "--budget-minutes", "1",
             ])
         self.assertEqual(code, 1)
@@ -1976,12 +1511,16 @@ class ShardPlanTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = agent_eval.main([
-                "--plan", "--agents", "claude", "--suite", "core", "--repeat", "2",
+                "--plan", "--agents", "claude", "--suite", "platform", "--repeat", "2",
                 "--budget-minutes", "0",
             ])
         self.assertEqual(code, 0)
         plan = json.loads(out.getvalue())
-        self.assertEqual(plan["total_runs"], 6 * 1 * 2)
+        platform_count = len([
+            scenario for scenario in agent_eval.SCENARIOS.values()
+            if scenario.suite == "platform"
+        ])
+        self.assertEqual(plan["total_runs"], platform_count * 3 * 2)
         self.assertTrue(plan["shards"])
 
 

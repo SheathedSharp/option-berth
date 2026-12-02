@@ -100,6 +100,20 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(code, 1)
 
 
+    def test_cli_defaults_to_the_platform_suite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "report.json"
+            source.write_text(json.dumps(report()), encoding="utf-8")
+            out = root / "eval.json"
+            code = export.main([
+                str(source), "--out", str(out),
+                "--run-url", "https://github.com/o/r/actions/runs/1",
+            ])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["suite"], "platform")
+
+
 class SchemaCompatibilityTests(unittest.TestCase):
     def test_current_report_schema_exports(self) -> None:
         payload = report()
@@ -114,6 +128,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
         for bad in (
             "oberth.agent-eval.report/v1",
             "option-berth/agent-eval/v2",
+            "option-berth/agent-eval/v3",
             "option-berth/agent-eval/v99",
         ):
             with self.subTest(schema=bad):
@@ -123,10 +138,63 @@ class SchemaCompatibilityTests(unittest.TestCase):
                     export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/1", suite="large")
 
 
+class ThreeArmTests(unittest.TestCase):
+    def with_attention(self) -> dict:
+        payload = report()
+        payload["schema"] = export.REPORT_SCHEMA
+        payload["arms"] = ["native", "oberth", "oberth+attn"]
+        for scenario in ("s1", "s2"):
+            for repeat, steps in ((1, 3), (2, 5)):
+                payload["runs"].append(run(scenario, "oberth+attn", repeat, steps, duration=9.0))
+        return payload
+
+    def test_the_attention_arm_is_published_when_it_ran(self) -> None:
+        snapshot = export.build_snapshot(
+            self.with_attention(), run_url="https://github.com/o/r/actions/runs/1",
+            suite="platform",
+        )
+        self.assertEqual(snapshot["arms"], ["oberth", "native", "oberth+attn"])
+        attention = snapshot["metrics"]["oberth+attn"]
+        self.assertEqual(set(attention), {
+            "completed", "total", "steps_p50", "steps_p95", "duration_p50_s", "oob_total",
+        })
+        self.assertEqual(attention["completed"], 4)
+        self.assertEqual(attention["total"], 4)
+        self.assertEqual(attention["steps_p50"], 3)
+        # The required two arms keep their own numbers.
+        self.assertEqual(snapshot["metrics"]["native"]["completed"], 3)
+        self.assertEqual(snapshot["runs"], 12)
+
+    def test_a_two_arm_report_keeps_the_two_arm_shape(self) -> None:
+        snapshot = export.build_snapshot(
+            report(), run_url="https://github.com/o/r/actions/runs/1", suite="platform",
+        )
+        self.assertEqual(snapshot["arms"], ["oberth", "native"])
+        self.assertNotIn("oberth+attn", snapshot["metrics"])
+
+    def test_the_site_build_accepts_a_three_arm_snapshot(self) -> None:
+        import importlib.util
+
+        path = Path(__file__).resolve().parent.parent / "site" / "build.py"
+        spec = importlib.util.spec_from_file_location("site_build_three_arm", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        snapshot = export.build_snapshot(
+            self.with_attention(), run_url="https://github.com/o/r/actions/runs/1",
+            suite="platform",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "eval.json"
+            target.write_text(json.dumps(snapshot), encoding="utf-8")
+            values = module.snapshot_values(module.load_snapshot(target))
+        self.assertEqual(values["proof_completion_with"], "4/4")
+        self.assertEqual(values["proof_completion_without"], "3/4")
+
+
 class AgentSelectionTests(unittest.TestCase):
     def multi_agent(self) -> dict:
         payload = report()
-        payload["schema"] = "option-berth/agent-eval/v3"
+        payload["schema"] = export.REPORT_SCHEMA
         payload["agents"] = {"codex": "codex-cli 0.166.0", "claude": "2.1.314"}
         payload["models"] = {"codex": "gpt-6-luna", "claude": "qwen-3.8-flash"}
         for item in payload["runs"]:
@@ -175,7 +243,7 @@ class AgentSelectionTests(unittest.TestCase):
 class TokenMetricTests(unittest.TestCase):
     def with_tokens(self) -> dict:
         payload = report()
-        payload["schema"] = "option-berth/agent-eval/v3"
+        payload["schema"] = export.REPORT_SCHEMA
         for index, item in enumerate(payload["runs"]):
             item["tokens"] = {
                 "input_tokens": 100 * (index + 1),
