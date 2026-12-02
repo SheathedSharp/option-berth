@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -88,6 +89,14 @@ config/catalog_flags.json
 config/auth_repaired.stamp
 __pycache__/
 """
+
+# Untracked fixture inputs that exist on disk in the main checkout but are
+# listed in GITIGNORE, so ``git worktree add`` omits them when creating linked
+# worktrees. Copy them into each linked worktree so its services boot cleanly.
+UNTRACKED_FIXTURE_INPUTS = (
+    "config/jwt_secret.key",
+    "config/catalog_flags.json",
+)
 
 _image_ready = False
 
@@ -577,11 +586,21 @@ def _linked_worktree(
             _manifest(f"platform-bench-{label}", label, ports, machine, slow_auth=slow_auth),
             encoding="utf-8",
         )
+        (linked / "README.md").write_text(
+            _oberth_readme(label, ports, machine),
+            encoding="utf-8",
+        )
     else:
         (linked / "README.md").write_text(
             _native_readme(label, ports, machine, slow_auth=slow_auth),
             encoding="utf-8",
         )
+    for rel in UNTRACKED_FIXTURE_INPUTS:
+        source = main / rel
+        if source.is_file():
+            dest = linked / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
     env.projects.append(linked)
     return linked
 
