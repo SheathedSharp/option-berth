@@ -38,7 +38,7 @@ oberth attn assess --dry-run
 
 `status` 报告实际生效的配置和同意状态，不显示密钥。它的首行把模型分诊的同意与项目里已提交的 hook 接线分开说，避免把「on」读成「这个项目里的助手会收到发现」。`assess --dry-run` 打印将要发送的那份脱敏请求，你可以据此决定运行信息到底要不要离开本机。有脱敏不等于可以不读自己的任务文本。
 
-`on` 和 doctor 里通过的那一行只说明允许评估，并不表示已有会话在观测、发现已经回到你的编程助手，也不表示有人同意那些建议。`oberth attn status` 把这些分开报告：近期有活动时的上次评估状态、项目里已提交的 `.claude/settings.json` 是否启用了 oberth 的 hooks、以及这个工作树的交付租约是否已被消费。`--quality` 把同一本账用普通文本写出来。模型调用次数和缓存命中都不能证明 Attention 帮上了忙。
+`on` 和 doctor 里通过的那一行只说明允许评估，并不表示已有会话在观测、发现已经回到你的编程助手，也不表示有人同意那些建议。`oberth attn status` 把这些分开报告：近期有活动时的上次评估状态、项目里已提交的 `.claude/settings.json` 或 `.codex/hooks.json` 是否启用了 oberth 的 hooks、以及这个工作树在这些宿主上的交付租约是否已被消费。`--quality` 把同一本账用普通文本写出来。模型调用次数和缓存命中都不能证明 Attention 帮上了忙。
 
 ## 配置和同意是两步
 
@@ -69,11 +69,13 @@ oberth attn on
 
 任务上下文必须授权固定选项词表中的一个子集。提示里的选项只是候选，不是授权；模型返回值只有落在词表内才会被接受——它不能生成 shell 命令，也不能扩大权限范围。涉及副作用的建议仍要由人决定。
 
-## 在 Claude Code 中途交付
+## 在 Claude Code 与 Codex 中途交付
 
 `oberth agent claude-hook` 响应 `PostToolUse`，与 `UserPromptSubmit`、`Stop`、`StopFailure` 和 `SessionEnd` 并列。`PostToolUse` 是任务中途那条路径：它不占交付租约，跳过任务边界的密钥派生和同意检查，在锁内读取这个工作树的提示文件，并输出 `hookSpecificOutput` 里至多 500 个字符的 `additionalContext`。每对 `(note, world_revision)` 只交付一次；处在 `OBERTH_CLAUDE_TASK_MODE=edit` 下或工作树没有提示文件时保持沉默。
 
-省略 `--service` 和 `--run` 且工作树里有一份有效的 `oberth.yaml` 时，hook 自动收窄到清单声明的服务；显式选择器总是优先，没有清单时仍返回 `scope_required`。`--print-config` 输出的 `PostToolUse` 条目不带 `onFailure`，所以磁盘再慢也挡不住一次工具调用。请审阅打印出的 JSON 并自行合并进项目的 `.claude/settings.json`；没有任何命令替你写这个文件。完整 hook 合同见 [CLI 参考](cli/handoff.zh.md#原生-claude-项目-hooks)。
+`oberth agent codex-hook` 通过 `.codex/hooks.json` 为 Codex 项目提供相同的 `PostToolUse` 中途交付，并用 `Interrupt` 替代 `StopFailure`、用 `OBERTH_CODEX_TASK_MODE=edit` 进入纯编辑模式。
+
+省略 `--service` 和 `--run` 且工作树里有一份有效的 `oberth.yaml` 时，两条 hook 都会自动收窄到清单声明的服务；显式选择器总是优先，没有清单时仍返回 `scope_required`。`--print-config` 输出的 `PostToolUse` 条目不带 `onFailure`，所以磁盘再慢也挡不住一次工具调用。请审阅打印出的 JSON 并自行合并进项目的 `.claude/settings.json` 或 `.codex/hooks.json`；没有任何命令替你写这两个文件。完整 hook 合同见[原生 Claude 项目 hooks](cli/handoff.zh.md#原生-claude-项目-hooks)和[原生 Codex 项目 hooks](cli/handoff.zh.md#原生-codex-项目-hooks)。
 
 ## 失败不代表可以越权继续
 

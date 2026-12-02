@@ -19,6 +19,12 @@ import (
 
 const projectSettingsLimit = 256 * 1024
 
+// The two native hosts whose project hook files this package reads.
+const (
+	claudeHookCommand = "claude-hook"
+	codexHookCommand  = "codex-hook"
+)
+
 // checkClaudeHooks reports whether the worktree's committable Claude settings
 // already include the option-berth hook command. It never reads
 // settings.local.json, never reads the user-global Claude config, and never
@@ -42,8 +48,8 @@ func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 				"this worktree has "+groups.ConfigName+" but its project Claude settings could not be read",
 				path+": "+err.Error(),
 				"fix the project's .claude/settings.json, then merge hooks from `oberth agent claude-hook --print-config`. doctor does not read settings.local.json")
-		case settingsContainClaudeHook(text):
-			if problems := hookBudgetProblems(text); len(problems) > 0 {
+		case settingsContainHook(text, claudeHookCommand):
+			if problems := hookBudgetProblemsFor(text, claudeHookCommand); len(problems) > 0 {
 				return warn(
 					"project Claude hooks are enabled, but the hook budget is too short",
 					path+": "+strings.Join(problems, "; "),
@@ -60,8 +66,50 @@ func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 		"merge the JSON from `oberth agent claude-hook --project <worktree> --print-config` into the project's .claude/settings.json; do not rely on settings.local.json, and do not install global hooks automatically")
 }
 
+// checkCodexHooks reports whether the worktree's committable Codex hooks file
+// already includes the option-berth hook command. It never reads the
+// user-global Codex hooks file and never writes hook configuration.
+func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
+	if env.Project == "" {
+		return skip("no project directory", "")
+	}
+	if len(nearestManifest(projectConfigDirs(env.Project))) == 0 {
+		return skip("no "+groups.ConfigName+" for this project", "")
+	}
+	var looked []string
+	for _, dir := range projectConfigDirs(env.Project) {
+		path := filepath.Join(dir, ".codex", "hooks.json")
+		text, err := readProjectSettingsJSON(path)
+		switch {
+		case os.IsNotExist(err):
+			looked = append(looked, path)
+		case err != nil:
+			return warn(
+				"this worktree has "+groups.ConfigName+" but its project Codex hooks could not be read",
+				path+": "+err.Error(),
+				"fix the project's .codex/hooks.json, then merge hooks from `oberth agent codex-hook --print-config`. doctor does not read the user-global Codex hooks file")
+		case settingsContainHook(text, codexHookCommand):
+			if problems := hookBudgetProblemsFor(text, codexHookCommand); len(problems) > 0 {
+				return warn(
+					"project Codex hooks are enabled, but the hook budget is too short",
+					path+": "+strings.Join(problems, "; "),
+					"merge a fresh `oberth agent codex-hook --project <worktree> --print-config` into the project's .codex/hooks.json; keep timeout at 20 or higher, and do not pass `--lease 10s`. A newer oberth binary cannot stop Codex from cutting a shorter hook timeout first. doctor does not rewrite this file")
+			}
+			return ok("project .codex/hooks.json enables oberth Codex hooks", path)
+		default:
+			looked = append(looked, path+" (no codex-hook)")
+		}
+	}
+	return warn(
+		"this worktree has "+groups.ConfigName+" but project Codex hooks are not enabled",
+		"looked at "+strings.Join(looked, ", "),
+		"merge the JSON from `oberth agent codex-hook --project <worktree> --print-config` into the project's .codex/hooks.json; do not rely on the user-global Codex hooks file, and do not install global hooks automatically")
+}
+
 func readProjectSettingsJSON(path string) (string, error) {
-	if filepath.Base(path) != "settings.json" {
+	switch filepath.Base(path) {
+	case "settings.json", "hooks.json":
+	default:
 		return "", fmt.Errorf("refusing to read %s", filepath.Base(path))
 	}
 	file, err := os.Open(path)
@@ -82,16 +130,15 @@ func readProjectSettingsJSON(path string) (string, error) {
 	return string(data), nil
 }
 
-func settingsContainClaudeHook(text string) bool {
-	return strings.Contains(text, "claude-hook")
+func settingsContainHook(text, name string) bool {
+	return strings.Contains(text, name)
 }
 
-// hookBudgetProblems reports hook commands whose explicit Claude timeout or
-// --lease is shorter than the hook command budget. A newer binary cannot
-// stop Claude from cutting a shorter explicit timeout first. Omitting
-// timeout is not a short budget: Claude Code uses its own official defaults
-// (30s for UserPromptSubmit, 600s for Stop).
-func hookBudgetProblems(text string) []string {
+// hookBudgetProblemsFor reports hook commands whose explicit timeout or
+// --lease is shorter than the hook command budget. A newer binary cannot stop
+// the host from cutting a shorter explicit timeout first. Omitting timeout is
+// not a short budget: each host uses its own official default.
+func hookBudgetProblemsFor(text, name string) []string {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(text), &doc); err != nil {
 		return nil
@@ -107,7 +154,7 @@ func hookBudgetProblems(text string) []string {
 			for _, hook := range inner {
 				item, _ := hook.(map[string]any)
 				command, _ := item["command"].(string)
-				if !strings.Contains(command, "claude-hook") {
+				if !strings.Contains(command, name) {
 					continue
 				}
 				timeout, hasTimeout := hookCommandTimeout(item)

@@ -76,6 +76,7 @@ func newAgentCommand() *cobra.Command {
 		command.AddCommand(sub)
 	}
 	addClaudeHooks(command)
+	addCodexHooks(command)
 	return command
 }
 

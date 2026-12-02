@@ -200,6 +200,15 @@ type apiQuestion struct {
 	Criteria     any    `json:"criteria,omitempty"`
 }
 
+// scoreCriterion is one labelled point on a score question's numeric scale.
+// The decisions wire schema requires a score question's criteria to be an
+// array of these objects; an object map of "0"/"1" labels is rejected by the
+// provider with HTTP 400 (expected array, received object).
+type scoreCriterion struct {
+	Score       float64 `json:"score"`
+	Description string  `json:"description"`
+}
+
 type apiResponse struct {
 	Model   string               `json:"model"`
 	Answers map[string]apiAnswer `json:"answers"`
@@ -289,9 +298,9 @@ func (c Client) EvaluateObserved(ctx context.Context, artifact attn.Artifact, ta
 		"urgency": {
 			Type:         "score",
 			Instructions: "How soon does this event stop the development task from proceeding usefully, if nothing is done?",
-			Criteria: map[string]string{
-				"0": "the task is unaffected and can continue for now",
-				"1": "the task cannot proceed at all until this is resolved",
+			Criteria: []scoreCriterion{
+				{Score: 0, Description: "the task is unaffected and can continue for now"},
+				{Score: 1, Description: "the task cannot proceed at all until this is resolved"},
 			},
 		},
 	}

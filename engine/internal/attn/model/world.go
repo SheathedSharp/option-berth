@@ -226,7 +226,10 @@ func worldQuestions(options []string) map[string]apiQuestion {
 		"urgency": {
 			Type:         "score",
 			Instructions: "How soon does this state stop the task from proceeding usefully?",
-			Criteria:     map[string]string{"0": "not soon", "1": "immediately"},
+			Criteria: []scoreCriterion{
+				{Score: 0, Description: "not soon"},
+				{Score: 1, Description: "immediately"},
+			},
 		},
 	}
 	if len(options) > 1 {

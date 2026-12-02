@@ -22,9 +22,17 @@ type attnLoopFacts struct {
 	inRepo        bool
 	root          string
 	hooks         claudehook.ProjectSettings
+	codexHooks    claudehook.ProjectSettings
 	delivery      claudehook.DeliveryView
 	artifact      attn.Glance
 	observedAfter bool
+}
+
+// hooksWired is true when either host's committable project hook file enables
+// an oberth hook. The two hosts are alternatives, not a requirement to wire
+// both: a person who only works in Codex is still wired.
+func (f attnLoopFacts) hooksWired() bool {
+	return f.hooks.Enabled || f.codexHooks.Enabled
 }
 
 func collectAttnLoopFacts(project string, activity model.ActivityMetric) attnLoopFacts {
@@ -38,8 +46,11 @@ func collectAttnLoopFacts(project string, activity model.ActivityMetric) attnLoo
 	if hooks, err := claudehook.InspectProjectSettings(facts.root); err == nil {
 		facts.hooks = hooks
 	}
+	if hooks, err := claudehook.InspectCodexProjectHooks(facts.root); err == nil {
+		facts.codexHooks = hooks
+	}
 	home := runner.TelemetryHome()
-	if delivery, err := claudehook.SummarizeDelivery(home, model.WorktreeID(facts.root)); err == nil {
+	if delivery, err := claudehook.SummarizeAllDeliveries(home, model.WorktreeID(facts.root)); err == nil {
 		facts.delivery = delivery
 	}
 	if artifact, err := attn.GlanceAt(home, facts.root); err == nil {
@@ -54,6 +65,7 @@ func applyAttnLoopJSON(state map[string]any, facts attnLoopFacts) {
 		return
 	}
 	state["hooks"] = facts.hooks
+	state["codex_hooks"] = facts.codexHooks
 	state["delivery"] = facts.delivery
 	artifact := map[string]any{"present": facts.artifact.Present}
 	if facts.artifact.Present {
@@ -79,6 +91,14 @@ func writeAttnLoopText(b *strings.Builder, facts attnLoopFacts) {
 		b.WriteString("  hooks     project .claude/settings.json does not enable oberth claude-hook\n")
 	default:
 		b.WriteString("  hooks     this project has no committed .claude/settings.json enabling oberth claude-hook\n")
+	}
+	// The Codex line appears only once the project has such a file: a project
+	// that never used Codex needs no second line saying so.
+	switch {
+	case facts.codexHooks.Enabled:
+		b.WriteString("  codex     project .codex/hooks.json enables oberth codex-hook\n")
+	case facts.codexHooks.Present:
+		b.WriteString("  codex     project .codex/hooks.json does not enable oberth codex-hook\n")
 	}
 	if facts.delivery.Sessions > 0 {
 		line := fmt.Sprintf("  delivery  %d hook session(s); %d consumed, %d not consumed",
@@ -114,8 +134,8 @@ func attnLoopNext(facts attnLoopFacts, consent model.Resolved, activity model.Ac
 	if !consent.Enabled || consent.Reason != "" {
 		return model.ReasonHint(consent.Reason)
 	}
-	if facts.inRepo && !facts.hooks.Enabled {
-		return "merge the JSON from `oberth agent claude-hook --project <worktree> --print-config` into the project's .claude/settings.json; this command does not write that file"
+	if facts.inRepo && !facts.hooksWired() {
+		return "merge the JSON from `oberth agent claude-hook --project <worktree> --print-config` into the project's .claude/settings.json, or `oberth agent codex-hook --project <worktree> --print-config` into .codex/hooks.json; this command does not write either file"
 	}
 	if facts.delivery.Unconsumed > 0 {
 		return "hook findings were not delivered into the current agent turn; model calls alone do not mean Attention helped"
@@ -231,7 +251,7 @@ func attnHooksStep(loop attnLoopFacts) string {
 		// Outside a git worktree there is no project hook to configure, and
 		// saying "not wired" would name something that cannot exist here.
 		return display.GlyphIdle() + " " + label + display.Dim("no worktree")
-	case !loop.hooks.Enabled:
+	case !loop.hooksWired():
 		return display.GlyphIdle() + " " + label + display.Dim("not wired")
 	case loop.delivery.Unconsumed > 0:
 		return display.GlyphWarn() + " " + label +

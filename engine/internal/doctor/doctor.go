@@ -159,13 +159,14 @@ var catalog = []check{
 	{id: "project_config", ask: checkProjectConfig},
 	{id: "agent_integration", ask: checkAgentIntegration},
 	{id: "claude_hooks", ask: checkClaudeHooks},
+	{id: "codex_hooks", ask: checkCodexHooks},
 	{id: "docker", ask: checkDocker},
-	// The claude_hooks row only reads the worktree's committable
-	// .claude/settings.json; it never reads settings.local.json or the
-	// user-global Claude config, and it never writes hooks. option-berth
-	// registers no MCP server. The skill row only reads what a user already
-	// installed, and a single copy is never called outdated; the integration
-	// row only reads the worktree's own instruction files.
+	// The two hooks rows only read the worktree's committable files —
+	// .claude/settings.json and .codex/hooks.json — never a local override or
+	// a user-global config, and they never write hooks. option-berth registers
+	// no MCP server. The skill row only reads what a user already installed,
+	// and a single copy is never called outdated; the integration row only
+	// reads the worktree's own instruction files.
 	{id: "agent_skill", ask: checkSkillVersion},
 	// The optional assessment goes last: it is enrichment, and its row must
 	// never push a fact or a control check off the table.

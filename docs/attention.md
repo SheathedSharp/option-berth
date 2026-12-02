@@ -38,7 +38,7 @@ oberth attn assess --dry-run
 
 `status` reports the effective configuration and consent state and never the key. Its first line names model-triage consent separately from a project's committed hook wiring, so "on" does not read as "an agent in this project will receive findings". `assess --dry-run` prints the exact redacted request, so you can decide whether runtime information should leave this machine at all. Redaction is not a substitute for reading your own task text.
 
-`on` and a passing doctor row mean assessment is allowed — not that a session is being observed, that a finding reached your coding agent, or that a person agreed with the advice. `oberth attn status` keeps those apart: it reports the last assessment state when there is recent activity, whether the project's committed `.claude/settings.json` enables oberth's hooks, and whether delivery leases for this worktree were consumed. `--quality` prints the same ledger in ordinary text. Model calls and cache hits do not prove that Attention helped.
+`on` and a passing doctor row mean assessment is allowed — not that a session is being observed, that a finding reached your coding agent, or that a person agreed with the advice. `oberth attn status` keeps those apart: it reports the last assessment state when there is recent activity, whether the project's committed `.claude/settings.json` or `.codex/hooks.json` enables oberth's hooks, and whether delivery leases across those hosts for this worktree were consumed. `--quality` prints the same ledger in ordinary text. Model calls and cache hits do not prove that Attention helped.
 
 ## Configure and consent separately
 
@@ -69,11 +69,13 @@ Eligible requests carry the fields listed under layer two and nothing else: no f
 
 The task context must authorize a subset of the fixed option vocabulary. Options in a note are candidates, not authorization, and model output is accepted only against that vocabulary — it cannot create a shell command or enlarge the scope. A suggestion with side effects still needs the person's decision.
 
-## Mid-turn delivery in Claude Code
+## Mid-turn delivery in Claude Code and Codex
 
 `oberth agent claude-hook` answers `PostToolUse` alongside `UserPromptSubmit`, `Stop`, `StopFailure` and `SessionEnd`. `PostToolUse` is the mid-turn path: it takes no delivery lease, skips the key derivation and consent work of a task boundary, reads this worktree's notes file under the lock, and emits `hookSpecificOutput` with at most 500 runes of `additionalContext`. It delivers each `(note, world_revision)` pair once and stays silent under `OBERTH_CLAUDE_TASK_MODE=edit` or when the worktree has no notes file.
 
-When `--service` and `--run` are omitted and the worktree has a valid `oberth.yaml`, the hook scopes itself to the manifest's declared services; an explicit selector always wins, and a missing manifest still returns `scope_required`. `--print-config` includes the `PostToolUse` entry without `onFailure`, so a slow disk can never block a tool call. Review the printed JSON and merge it into the project's `.claude/settings.json` yourself; nothing writes that file for you. The full hook contract is in the [CLI reference](cli/handoff.md#native-claude-project-hooks).
+`oberth agent codex-hook` provides the same `PostToolUse` mid-turn delivery for Codex projects via `.codex/hooks.json`, using `Interrupt` instead of `StopFailure` and `OBERTH_CODEX_TASK_MODE=edit` for pure-edit mode.
+
+When `--service` and `--run` are omitted and the worktree has a valid `oberth.yaml`, both hooks scope themselves to the manifest's declared services; an explicit selector always wins, and a missing manifest still returns `scope_required`. `--print-config` includes the `PostToolUse` entry without `onFailure`, so a slow disk can never block a tool call. Review the printed JSON and merge it into the project's `.claude/settings.json` or `.codex/hooks.json` yourself; nothing writes either file for you. The full hook contracts are in [Native Claude project hooks](cli/handoff.md#native-claude-project-hooks) and [Native Codex project hooks](cli/handoff.md#native-codex-project-hooks).
 
 ## Failures are not permission
 

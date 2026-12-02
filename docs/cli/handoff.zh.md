@@ -163,7 +163,22 @@ oberth agent claude-hook --project "$PWD" --service api \
 
 `StopFailure`、`SessionEnd` 只回收，不继续；新提交任务替换并等待旧代际回收。默认且最长不可续租时间为 `10m`，`--lease` 可缩短。丢失或被杀的观察器不会恢复。观察器租约到期时，若 Pending 仍然新鲜，`Stop` 仍可交付；同一会话稍后的 `UserPromptSubmit` 会在开启新代际之前，把上一代未消费发现写入新 prompt 上下文。过期的 Pending 仍会被丢弃。hook 命令预算与 `--print-config` 的 `timeout` 使用同一值，并且大于 Attention 客户端超时，以便 `Stop` 能够等待仍持有 `active.lock` 的评估。成功交付只写入生命周期遥测，不会伪造人工或 Attention feedback 标签。若用户中断没有提供 Stop/SessionEnd，靠下次 prompt 或租约到期回收，不宣称收到即时回调。清理不停止共享服务。`BERTH_HOME/attention/claude/` 只保存少量用户私有交付游标，不是另一份运行 registry。删除项目 hooks 不会同步通知已经持有的租约；可关闭 Attention 撤销评估，或让有界租约结束。不要求会话级或全局 hooks。
 
+## 原生 Codex 项目 hooks
 
+`agent codex-hook` 处理 Codex CLI 官方 `UserPromptSubmit`、`PostToolUse`、`Stop`、`Interrupt` 和 `SessionEnd` JSON 输入。Codex 没有 `StopFailure`：被中断的回合会作为 `Interrupt` 到达，直接关闭租约而不继续。该适配器已通过针对 Codex 官方 hook JSON 模式的 Go 单元与 CLI 测试验证；使用已安装 `codex` 二进制的真实端到端执行由人工验收或 agent eval 覆盖，不宣称为 macOS 本地 TTY 实证。
+
+每个项目只需启用一次，但应先审阅目标范围和只读评估选项：
+
+```sh
+oberth agent codex-hook --project "$PWD" --service api \
+  --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m --print-config
+```
+
+`--print-config` 必须带 `--project <worktree>`，不会从当前目录推断项目，只打印供审阅的 JSON，且仅输出这 5 个事件（`UserPromptSubmit` 带 `onFailure: "block"`，`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` 不带 `onFailure`，各项 `timeout` 均为 `20`）。审阅后把其中 `hooks` 合入项目可提交的 `.codex/hooks.json`（[示例配置](../../examples/codex-hooks/hooks.example.json) 给出最小结构）；没有任何命令会自动写入该文件、安装全局 hooks 或更改 Attention 同意状态。
+
+`codex-hook` 与 `claude-hook` 共用相同的 `--service`、`--run`、`--authorize`、`--lease`（默认且最长不可续租 `10m`）、省略 `--service` 与 `--run` 时从 `oberth.yaml` 自动推导范围、`PostToolUse` 任务中途提示交付（`hookSpecificOutput` 至多 500 个字符的 `additionalContext`，每对 `(note, world_revision)` 只交付一次），以及 `Stop` 单次继续（`decision: "block"` / `reason`）规则。纯编辑模式使用 `OBERTH_CODEX_TASK_MODE=edit`（与 `OBERTH_CLAUDE_TASK_MODE` 相互独立），以 `pure_edit` 关闭观测与上下文注入，并让 `PostToolUse` 保持沉默。
+
+`BERTH_HOME/attention/codex/` 下只保存少量用户私有交付游标，不是另一份运行 registry。`oberth attn status` 同时检查 `.claude/settings.json` 与 `.codex/hooks.json`（在 JSON 中暴露 `codex_hooks`），并汇总两个宿主的交付租约。`oberth doctor --only codex_hooks` 只读检查项目可提交的 `.codex/hooks.json`（绝不读取用户全局 `~/.codex/hooks.json`，也不写入 hooks）；若显式设置了低于 20 秒 hook 命令预算的 `timeout` 或 `--lease` 则发出警告，省略 `timeout` 时沿用 Codex 官方默认值，不按过短预算警告。
 
 ## 显式原生续接
 

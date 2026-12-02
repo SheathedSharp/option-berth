@@ -191,7 +191,22 @@ At `Stop`, the hook cancels and joins only its own observer, then checks consent
 
 `StopFailure` and `SessionEnd` close without continuation. A new submitted task replaces and joins the old generation. The default and maximum non-renewable lease is `10m` (`--lease` can shorten it). A lost or killed observer is never resumed. If a pending finding is still fresh when the observer lease expires, `Stop` may still deliver it; a later `UserPromptSubmit` in the same session delivers an unconsumed previous finding into the new prompt context before starting the next generation. Stale pending findings are discarded. The hook command budget and `--print-config` `timeout` share one value that exceeds the Attention client timeout, so `Stop` can join an in-flight assessment that still holds `active.lock`. A successful delivery writes lifecycle telemetry only; it does not invent a human or Attention feedback label. An interrupt that supplies no Stop/SessionEnd is reclaimed by the next prompt or lease deadline, not claimed as an immediate callback. Cleanup never stops shared services. Only small owner-private delivery cursors live under `BERTH_HOME/attention/claude/`; they are not another runtime registry. Removing project hooks does not synchronously signal an already-owned lease; disable Attention to revoke assessments, or let that bounded lease close. Session-wide or global hooks are not required.
 
+## Native Codex project hooks
 
+`agent codex-hook` handles Codex CLI's official `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt` and `SessionEnd` JSON envelopes. Codex has no `StopFailure`: an interrupted turn arrives as `Interrupt` and closes the lease without continuation. This adapter is verified by Go unit and CLI tests against Codex's official hook JSON schema; live end-to-end execution with an installed `codex` binary is covered by manual acceptance or agent eval and is not claimed as macOS local TTY evidence.
+
+Enable once per project after reviewing its selected scope and read-only evaluation options:
+
+```sh
+oberth agent codex-hook --project "$PWD" --service api \
+  --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m --print-config
+```
+
+`--print-config` requires `--project <worktree>`, prints JSON for review without inferring the current directory, and emits only those 5 events (`UserPromptSubmit` with `onFailure: "block"`, and `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd` without `onFailure`, each with `timeout: 20`). Review the output and merge its `hooks` into the project's committable `.codex/hooks.json` (a minimal configuration is in [the example](../../examples/codex-hooks/hooks.example.json)); nothing writes that file automatically, installs global hooks or changes Attention consent.
+
+`codex-hook` shares the same `--service`, `--run`, `--authorize`, `--lease` (default and maximum non-renewable `10m`), `oberth.yaml` auto-scope when `--service` and `--run` are omitted, `PostToolUse` mid-turn note delivery (`hookSpecificOutput` with at most 500 runes of `additionalContext`, once per `(note, world_revision)` pair), and `Stop` single-continuation (`decision: "block"` / `reason`) rules as `claude-hook`. Pure-edit mode uses `OBERTH_CODEX_TASK_MODE=edit` (independent of `OBERTH_CLAUDE_TASK_MODE`), disabling observation and context with `pure_edit` and keeping `PostToolUse` silent.
+
+Only small owner-private delivery cursors live under `BERTH_HOME/attention/codex/`; they are not another runtime registry. `oberth attn status` inspects both `.claude/settings.json` and `.codex/hooks.json` (exposing `codex_hooks` in JSON) and aggregates delivery leases across both hosts. `oberth doctor --only codex_hooks` runs a read-only check of the project's committable `.codex/hooks.json` (never reading user-global `~/.codex/hooks.json` and never writing hooks), warning if an explicit `timeout` or `--lease` is shorter than the 20-second hook command budget; omitting `timeout` keeps Codex's official default and is not warned as a short budget.
 
 ## Explicit native continuation
 
