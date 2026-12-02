@@ -2,9 +2,9 @@ name: Agent eval / real agent matrix
 
 # This workflow spends real model tokens. It is manual-only. `plan` is cheap and
 # ungated so the cost estimate is on the run page before anyone approves; the
-# `matrix` job is behind the `agent-eval` environment and cannot call a model
-# until a reviewer approves it. Do not add pull_request, push or schedule
-# triggers.
+# `capacity` and `matrix` jobs are behind the `agent-eval` environment and cannot
+# call a model until a reviewer approves them. Do not add pull_request, push or
+# schedule triggers.
 #
 # The matrix is sharded by the cost unit, not by agent: `plan` divides each
 # provider's scenarios into groups sized to a wall-clock target, and `merge`
@@ -19,9 +19,9 @@ on:
         default: claude,codex
         type: string
       suite:
-        description: Scenario suite (diagnosis, worktree, core, large, cold, all)
+        description: Scenario suite (platform, cold, all)
         required: true
-        default: diagnosis
+        default: platform
         type: string
       scenarios:
         description: Comma list of scenario ids, or all
@@ -29,9 +29,9 @@ on:
         default: all
         type: string
       arms:
-        description: Arms to run (oberth,oberth+hooks,oberth-noskill,native). native is the no-product control.
+        description: Arms to run (native,oberth,oberth+attn). native is the no-product control.
         required: true
-        default: oberth,native
+        default: native,oberth,oberth+attn
         type: string
       repeat:
         description: Runs per scenario/agent/arm (>=2 makes rows comparable, >=5 adds intervals; p95 needs >=20)
@@ -41,30 +41,34 @@ on:
       options:
         description: >-
           JSON tuning object; unknown keys are rejected. Keys and defaults:
-          compare (oberth,native), shard_minutes (60), per_run_seconds (240),
+          compare (auto), shard_minutes (60), per_run_seconds (240),
           budget_minutes (240), max_parallel (4), shard_timeout_minutes (120),
-          run_timeout (600), max_consecutive_failures (3), resume_run ("").
+          run_timeout (600), max_consecutive_failures (3), resume_run (""),
+          attn_model (repo var AGENT_EVAL_ATTN_MODEL or jev-latest),
+          attn_protocol (repo var AGENT_EVAL_ATTN_PROTOCOL or decisions),
+          attn_path (repo var AGENT_EVAL_ATTN_PATH or /v1/decisions),
+          attn_mode (assist), attn_timeout_ms (10000).
         required: false
         default: '{}'
         type: string
       claude_model:
-        description: Model for Claude Code through the Anthropic protocol
-        required: true
-        default: qwen-3.8-flash
+        description: Model for Claude Code via Anthropic protocol (empty uses repo var AGENT_EVAL_CLAUDE_MODEL or deepseek-v4.1-flash)
+        required: false
+        default: ''
         type: string
       codex_model:
-        description: Model for Codex through the Responses API
-        required: true
-        default: gpt-6-luna
+        description: Model for Codex via Responses API (empty uses repo var AGENT_EVAL_CODEX_MODEL or gpt-6-luna)
+        required: false
+        default: ''
         type: string
       opencode_model:
         description: Model for OpenCode through the OpenAI chat protocol
-        required: true
+        required: false
         default: step-5-preview
         type: string
       pi_model:
         description: Model for Pi through the OpenAI chat protocol
-        required: true
+        required: false
         default: space-bunny
         type: string
 
@@ -86,10 +90,6 @@ env:
   ARMS: ${{ inputs.arms }}
   REPEAT: ${{ inputs.repeat }}
   OPTIONS: ${{ inputs.options }}
-  CLAUDE_MODEL: ${{ inputs.claude_model }}
-  CODEX_MODEL: ${{ inputs.codex_model }}
-  OPENCODE_MODEL: ${{ inputs.opencode_model }}
-  PI_MODEL: ${{ inputs.pi_model }}
 
 jobs:
   plan:
@@ -98,7 +98,7 @@ jobs:
     timeout-minutes: 30
     # Deliberately not behind the environment: this job builds and preflights
     # but never calls a model, so it can run before the approval and publish the
-    # cost estimate the approver needs. Only `matrix` is gated.
+    # cost estimate the approver needs. Only `capacity` and `matrix` are gated.
     outputs:
       options: ${{ steps.options.outputs.options }}
       shards: ${{ steps.matrix.outputs.shards }}
@@ -111,17 +111,32 @@ jobs:
       - name: Validate the tuning options
         id: options
         shell: bash
+        env:
+          # Dispatch inputs and repo variables are resolved here, once, so every
+          # downstream job reads one answer from the `options` output instead of
+          # repeating the fallback chain. `vars.*` is not allowed in the
+          # workflow-level `env:` block, and must stay out of `on:` too.
+          INPUT_CLAUDE_MODEL: ${{ inputs.claude_model }}
+          VAR_CLAUDE_MODEL: ${{ vars.AGENT_EVAL_CLAUDE_MODEL }}
+          INPUT_CODEX_MODEL: ${{ inputs.codex_model }}
+          VAR_CODEX_MODEL: ${{ vars.AGENT_EVAL_CODEX_MODEL }}
+          INPUT_OPENCODE_MODEL: ${{ inputs.opencode_model }}
+          INPUT_PI_MODEL: ${{ inputs.pi_model }}
+          VAR_ATTN_MODEL: ${{ vars.AGENT_EVAL_ATTN_MODEL }}
+          VAR_ATTN_PROTOCOL: ${{ vars.AGENT_EVAL_ATTN_PROTOCOL }}
+          VAR_ATTN_PATH: ${{ vars.AGENT_EVAL_ATTN_PATH }}
         run: |
           set -euo pipefail
           # One JSON object instead of eight more dispatch inputs (GitHub caps
           # workflow_dispatch at ten). Unknown keys are rejected so a typo does
           # not silently run with a default the operator did not intend.
-          python3 - "$OPTIONS" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$OPTIONS" "$GITHUB_OUTPUT" "$ARMS" "$AGENTS" <<'PY'
           import json
+          import os
           import sys
 
           defaults = {
-              "compare": "oberth,native",
+              "compare": "auto",
               "shard_minutes": 60,
               "per_run_seconds": 240,
               "budget_minutes": 240,
@@ -130,6 +145,11 @@ jobs:
               "run_timeout": 600,
               "max_consecutive_failures": 3,
               "resume_run": "",
+              "attn_model": "",
+              "attn_protocol": "",
+              "attn_path": "",
+              "attn_mode": "assist",
+              "attn_timeout_ms": 10000,
           }
           raw = (sys.argv[1] or "").strip() or "{}"
           try:
@@ -142,24 +162,81 @@ jobs:
           if unknown:
               raise SystemExit("unknown option(s): " + ", ".join(unknown))
           merged = {**defaults, **given}
+
+          def text(name):
+              return os.environ.get(name, "").strip()
+
+          def flat(value):
+              return ("true" if value else "false") if isinstance(value, bool) else value
+
           for key in ("shard_minutes", "per_run_seconds", "run_timeout"):
-              if not isinstance(merged[key], (int, float)) or merged[key] <= 0:
+              value = merged[key]
+              if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                   raise SystemExit(f"options.{key} must be a positive number")
-          if not isinstance(merged["budget_minutes"], (int, float)) or merged["budget_minutes"] < 0:
+          budget = merged["budget_minutes"]
+          if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
               raise SystemExit("options.budget_minutes must be zero or a positive number")
           for key in ("shard_timeout_minutes", "max_parallel", "max_consecutive_failures"):
-              if not isinstance(merged[key], int) or merged[key] < 0:
+              value = merged[key]
+              if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                   raise SystemExit(f"options.{key} must be a non-negative integer")
           if merged["max_parallel"] < 1:
               raise SystemExit("options.max_parallel must be at least 1")
           if merged["shard_timeout_minutes"] < 1:
               raise SystemExit("options.shard_timeout_minutes must be at least 1")
-          if "," not in str(merged["compare"]):
-              raise SystemExit("options.compare must be TREATED,CONTROL")
+
+          # compare is auto, or one or more TREATED,CONTROL pairs separated by
+          # ';'. A pair without both arms would compare a row with nothing.
+          compare = str(merged["compare"]).strip()
+          if compare != "auto":
+              pairs = []
+              for raw_pair in compare.split(";"):
+                  pair = [part.strip() for part in raw_pair.split(",")]
+                  if len(pair) != 2 or not all(pair):
+                      raise SystemExit(
+                          "options.compare must be auto, or TREATED,CONTROL pairs separated by ';'"
+                      )
+                  pairs.append(",".join(pair))
+              compare = ";".join(pairs)
+          merged["compare"] = compare
+
+          # The assessment settings follow the same fallback chain as a person
+          # running `oberth attn config`: explicit option, repo variable, then
+          # the built-in default.
+          merged["attn_model"] = str(merged["attn_model"]).strip() or text("VAR_ATTN_MODEL") or "jev-latest"
+          protocol = str(merged["attn_protocol"]).strip().lower() or text("VAR_ATTN_PROTOCOL").lower() or "decisions"
+          if protocol not in ("decisions", "openai_chat", "anthropic"):
+              raise SystemExit("options.attn_protocol must be decisions, openai_chat or anthropic")
+          merged["attn_protocol"] = protocol
+          path = str(merged["attn_path"]).strip() or text("VAR_ATTN_PATH") or "/v1/decisions"
+          if not path.startswith("/"):
+              raise SystemExit("options.attn_path must start with '/'")
+          merged["attn_path"] = path
+          mode = str(merged["attn_mode"]).strip().lower() or "assist"
+          if mode not in ("strict", "assist", "reconcile"):
+              raise SystemExit("options.attn_mode must be strict, assist or reconcile")
+          merged["attn_mode"] = mode
+          timeout = merged["attn_timeout_ms"]
+          if isinstance(timeout, bool) or not isinstance(timeout, int) or not 250 <= timeout <= 120000:
+              raise SystemExit("options.attn_timeout_ms must be an integer between 250 and 120000")
+
+          # One model per provider, resolved once. An empty dispatch input must
+          # not reach a shard as an empty `--model`.
+          merged["claude_model"] = text("INPUT_CLAUDE_MODEL") or text("VAR_CLAUDE_MODEL") or "deepseek-v4.1-flash"
+          merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "gpt-6-luna"
+          merged["opencode_model"] = text("INPUT_OPENCODE_MODEL") or "step-5-preview"
+          merged["pi_model"] = text("INPUT_PI_MODEL") or "space-bunny"
+
+          arms = [item.strip() for item in sys.argv[3].split(",") if item.strip()]
+          agents = [item.strip() for item in sys.argv[4].split(",") if item.strip()]
+          merged["use_attn"] = "oberth+attn" in arms and any(
+              agent in ("claude", "codex", "reference") for agent in agents
+          )
+
           with open(sys.argv[2], "a", encoding="utf-8") as handle:
               print("options=" + json.dumps(merged), file=handle)
               for key, value in merged.items():
-                  print(f"{key}={value}", file=handle)
+                  print(f"{key}={flat(value)}", file=handle)
           PY
       - name: Check out the engine and the pinned skill
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -178,6 +255,12 @@ jobs:
         with:
           go-version-file: source/engine/go.mod
           cache-dependency-path: source/engine/go.sum
+      - name: Set up Node
+        # The platform benchmark's front end and Node services are built during
+        # preflight, so the fixture environment needs Node before it runs.
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v4
+        with:
+          node-version: '22.20.0'
       - name: Build the engine under test
         working-directory: source
         shell: bash
@@ -194,31 +277,23 @@ jobs:
           set -euo pipefail
           python3 scripts/agent_eval.py --dry-run --scenarios missing-artifact \
             --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight"
-      - name: Preflight the large-stack fixtures
-        # Only the large stacks need Docker. A diagnosis, worktree, core or
-        # cold run must not pull an image or start a container runtime it
-        # never uses.
-        if: ${{ env.SUITE == 'large' || env.SUITE == 'all' || contains(env.SCENARIOS, 'stack-') }}
+      - name: Preflight the platform fixtures
+        # Only the platform benchmark needs Docker and real services. A cold
+        # run must not pull an image or start a container runtime it never
+        # uses.
+        if: ${{ env.SUITE == 'platform' || env.SUITE == 'all' || contains(env.SCENARIOS, 'plat-') }}
         working-directory: source
         shell: bash
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          # Provision every large fixture before any model is called. The
-          # pre-start scenarios bring up ten to thirty real processes here, so
-          # a broken service script fails this step instead of the matrix.
-          python3 scripts/agent_eval.py --dry-run --suite large \
-            --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-large"
-      - name: Provision the diagnosis fixtures
-        if: ${{ env.SUITE == 'diagnosis' || env.SUITE == 'worktree' || env.SUITE == 'all' }}
-        working-directory: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/agent_eval.py --dry-run --suite diagnosis \
-            --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-diagnosis"
+          # Provision every platform fixture before any model is called. These
+          # scenarios bring up the full service stack here, so a broken service
+          # script fails this step instead of the matrix.
+          python3 scripts/agent_eval.py --dry-run --suite platform \
+            --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-platform"
       - name: Provision the cold-start fixtures
-        if: ${{ env.SUITE == 'cold' || env.SUITE == 'all' }}
+        if: ${{ env.SUITE == 'cold' || env.SUITE == 'all' || contains(env.SCENARIOS, 'cold-') }}
         working-directory: source
         shell: bash
         run: |
@@ -237,6 +312,15 @@ jobs:
           PER_RUN_SECONDS: ${{ steps.options.outputs.per_run_seconds }}
           MAX_PARALLEL: ${{ steps.options.outputs.max_parallel }}
           BUDGET_MINUTES: ${{ steps.options.outputs.budget_minutes }}
+          CLAUDE_MODEL: ${{ steps.options.outputs.claude_model }}
+          CODEX_MODEL: ${{ steps.options.outputs.codex_model }}
+          OPENCODE_MODEL: ${{ steps.options.outputs.opencode_model }}
+          PI_MODEL: ${{ steps.options.outputs.pi_model }}
+          ATTN_MODEL: ${{ steps.options.outputs.attn_model }}
+          ATTN_PROTOCOL: ${{ steps.options.outputs.attn_protocol }}
+          ATTN_PATH: ${{ steps.options.outputs.attn_path }}
+          ATTN_MODE: ${{ steps.options.outputs.attn_mode }}
+          USE_ATTN: ${{ steps.options.outputs.use_attn }}
         run: |
           set -euo pipefail
           # The plan is the budget gate: it refuses an experiment whose wall
@@ -250,6 +334,7 @@ jobs:
           python3 - "$RUNNER_TEMP/agent-eval/plan.json" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" \
             "$GITHUB_WORKSPACE/option-berth-skill" <<'PY'
           import json
+          import os
           import subprocess
           import sys
           from pathlib import Path
@@ -284,11 +369,24 @@ jobs:
               f"({plan['total_run_minutes']} runner-min at {plan['max_parallel']} parallel shard(s))",
               f"- shard target: {plan['per_run_seconds']:g} s per run, "
               f"{len(shards)} shard(s)",
+              f"- models: claude `{os.environ.get('CLAUDE_MODEL', '')}` · "
+              f"codex `{os.environ.get('CODEX_MODEL', '')}` · "
+              f"opencode `{os.environ.get('OPENCODE_MODEL', '')}` · "
+              f"pi `{os.environ.get('PI_MODEL', '')}`",
+          ]
+          if os.environ.get("USE_ATTN") == "true":
+              lines.append(
+                  f"- assessment (`oberth+attn`): `{os.environ.get('ATTN_MODEL', '')}` "
+                  f"via {os.environ.get('ATTN_PROTOCOL', '')} at "
+                  f"`{os.environ.get('ATTN_PATH', '')}` "
+                  f"({os.environ.get('ATTN_MODE', '')})"
+              )
+          lines.extend([
               f"- pinned skill: `{skill_sha[:12]}`",
               "",
               "| shard | agent | scenarios | runs | ~min |",
               "|---|---|---|---:|---:|",
-          ]
+          ])
           for shard in shards:
               lines.append(
                   f"| {shard['name']} | {shard['agent']} | {shard['scenarios']} "
@@ -317,16 +415,34 @@ jobs:
         with:
           persist-credentials: false
           path: source
+      - name: Download the engine under test
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-eval-binary
+          path: source/bin
+      - name: Restore the binary's execute bit
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve file modes; the engine probe below runs
+          # the same binary the shards will run.
+          chmod +x source/bin/oberth
       - name: Probe the gateway at the planned concurrency
         working-directory: source
         shell: bash
         env:
           AGENT_GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           AGENT_GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
-          CLAUDE_MODEL: ${{ inputs.claude_model }}
-          CODEX_MODEL: ${{ inputs.codex_model }}
-          OPENCODE_MODEL: ${{ inputs.opencode_model }}
-          PI_MODEL: ${{ inputs.pi_model }}
+          CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
+          OPENCODE_MODEL: ${{ fromJSON(needs.plan.outputs.options).opencode_model }}
+          PI_MODEL: ${{ fromJSON(needs.plan.outputs.options).pi_model }}
+          ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
+          ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
+          ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
+          ATTN_MODE: ${{ fromJSON(needs.plan.outputs.options).attn_mode }}
+          ATTN_TIMEOUT_MS: ${{ fromJSON(needs.plan.outputs.options).attn_timeout_ms }}
+          USE_ATTN: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
           MAX_PARALLEL: ${{ fromJSON(needs.plan.outputs.options).max_parallel }}
         run: |
           set -euo pipefail
@@ -349,6 +465,90 @@ jobs:
               --chat-model "$chat_model" \
               --concurrency "$MAX_PARALLEL"
           done
+          # An `oberth+attn` matrix is billed for the assessment endpoint too.
+          # `--agents ''` keeps the agent endpoints out of this probe, so it
+          # checks the decisions shape alone: the schema the assessment sends,
+          # not a chat completion that happens to answer.
+          if [[ "$USE_ATTN" == "true" && "$ATTN_PROTOCOL" == "decisions" ]]; then
+            python3 scripts/check_agent_gateway.py \
+              --agents '' \
+              --decisions-model "$ATTN_MODEL" \
+              --decisions-path "$ATTN_PATH" \
+              --concurrency "$MAX_PARALLEL"
+          fi
+      - name: Verify the assessment path with the engine
+        # The Python probe checks the decisions wire shape; this checks that the
+        # shipped engine reads the same owner-only settings file the shards will
+        # write, for whichever protocol was configured, and fails here rather
+        # than on every `oberth+attn` row.
+        if: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
+        working-directory: source
+        shell: bash
+        env:
+          AGENT_GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
+          AGENT_GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
+          ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
+          ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
+          ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
+          ATTN_MODE: ${{ fromJSON(needs.plan.outputs.options).attn_mode }}
+          ATTN_TIMEOUT_MS: ${{ fromJSON(needs.plan.outputs.options).attn_timeout_ms }}
+        run: |
+          set -euo pipefail
+          probe_dir="$RUNNER_TEMP/attn-probe"
+          rm -rf "$probe_dir"
+          mkdir -p "$probe_dir"
+          # The settings file holds a key: it is created owner-only and the
+          # directory is removed on every exit path, including a failure.
+          trap 'rm -rf "$probe_dir"' EXIT
+          python3 - "$probe_dir/attn.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          base = os.environ["AGENT_GATEWAY_BASE_URL"].strip().rstrip("/")
+          path = os.environ["ATTN_PATH"].strip()
+          # Operators paste the gateway root with or without one /v1; the
+          # engine's own client joins it the same way.
+          if path.startswith("/v1") and base.endswith("/v1"):
+              base = base[: -len("/v1")].rstrip("/")
+          document = {
+              "schema": "oberth.attn-settings/v1",
+              "enabled": True,
+              "endpoint": base + path,
+              "model": os.environ["ATTN_MODEL"],
+              "api_key": os.environ["AGENT_GATEWAY_API_KEY"],
+              "timeout_ms": int(os.environ["ATTN_TIMEOUT_MS"]),
+              "protocol": os.environ["ATTN_PROTOCOL"],
+              "mode": os.environ["ATTN_MODE"],
+          }
+          fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          try:
+              os.fchmod(fd, 0o600)
+              os.write(fd, (json.dumps(document, indent=2) + "\n").encode("utf-8"))
+          finally:
+              os.close(fd)
+          print(f"wrote an owner-only assessment config for {document['model']}")
+          PY
+          status=0
+          BERTH_HOME="$probe_dir" ./bin/oberth attn test --json > "$probe_dir/result.json" || status=$?
+          python3 - "$probe_dir/result.json" "$status" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path, code = Path(sys.argv[1]), int(sys.argv[2])
+          try:
+              document = json.loads(path.read_text(encoding="utf-8"))
+          except (OSError, json.JSONDecodeError) as exc:
+              raise SystemExit(f"attn test wrote no parseable JSON (exit {code}): {exc}")
+          if code != 0 or document.get("status") != "ok":
+              reason = document.get("reason") or "unknown"
+              hint = document.get("hint") or ""
+              raise SystemExit(
+                  f"attn test failed (exit {code}, status {document.get('status')}): {reason}. {hint}".strip()
+              )
+          print(f"attn test: ok ({document.get('model')}, {document.get('latency_ms')}ms)")
+          PY
 
   matrix:
     name: Agent eval / ${{ matrix.name }}
@@ -365,6 +565,16 @@ jobs:
       AGENT: ${{ matrix.agent }}
       SHARD_NAME: ${{ matrix.name }}
       SHARD_SCENARIOS: ${{ matrix.scenarios }}
+      CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+      CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
+      OPENCODE_MODEL: ${{ fromJSON(needs.plan.outputs.options).opencode_model }}
+      PI_MODEL: ${{ fromJSON(needs.plan.outputs.options).pi_model }}
+      ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
+      ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
+      ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
+      ATTN_MODE: ${{ fromJSON(needs.plan.outputs.options).attn_mode }}
+      ATTN_TIMEOUT_MS: ${{ fromJSON(needs.plan.outputs.options).attn_timeout_ms }}
+      USE_ATTN: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
       COMPARE: ${{ fromJSON(needs.plan.outputs.options).compare }}
       RUN_TIMEOUT: ${{ fromJSON(needs.plan.outputs.options).run_timeout }}
       MAX_CONSECUTIVE_FAILURES: ${{ fromJSON(needs.plan.outputs.options).max_consecutive_failures }}
@@ -395,6 +605,13 @@ jobs:
           # binary by path.
           chmod +x source/bin/oberth
           source/bin/oberth version --json
+      - name: Set up Go
+        # The platform benchmark's Go service is prepared with `go build`, so
+        # the shard runner needs the toolchain before any run starts.
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: source/engine/go.mod
+          cache-dependency-path: source/engine/go.sum
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v4
         with:
@@ -408,7 +625,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/agent-eval"
           case "$AGENT" in
             claude)   package='@anthropic-ai/claude-code@2.1.314' ;;
-            codex)    package='@openai/codex@0.166.0' ;;
+            codex)    package='@openai/codex@0.172.0' ;;
             opencode) package='opencode-ai@1.19.5' ;;
             pi)       package='@earendil-works/pi-coding-agent@1.4.0' ;;
             *) echo "unknown agent: $AGENT" >&2; exit 1 ;;
@@ -456,8 +673,6 @@ jobs:
         shell: bash
         env:
           GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
-          OPENCODE_MODEL_SELECTED: ${{ inputs.opencode_model }}
-          PI_MODEL_SELECTED: ${{ inputs.pi_model }}
         run: |
           set -euo pipefail
           config_dir="$RUNNER_TEMP/agent-eval"
@@ -472,8 +687,8 @@ jobs:
           base = os.environ["GATEWAY_BASE_URL"].rstrip("/")
           if not base.endswith("/v1"):
               base += "/v1"
-          opencode_model = os.environ["OPENCODE_MODEL_SELECTED"]
-          pi_model = os.environ["PI_MODEL_SELECTED"]
+          opencode_model = os.environ["OPENCODE_MODEL"]
+          pi_model = os.environ["PI_MODEL"]
 
           # The gateway key is interpolated by each agent at request time; the
           # key itself never appears in these files.
@@ -517,8 +732,8 @@ jobs:
           # the same model so background calls never reach a different model.
           ANTHROPIC_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.LLM_GATEWAY_API_KEY }}
-          ANTHROPIC_MODEL: ${{ inputs.claude_model }}
-          ANTHROPIC_SMALL_FAST_MODEL: ${{ inputs.claude_model }}
+          ANTHROPIC_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          ANTHROPIC_SMALL_FAST_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
           GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           # One key name for every agent that speaks an OpenAI protocol;
@@ -559,6 +774,11 @@ jobs:
             --agent-arg claude=--permission-mode=bypassPermissions
             --agent-arg codex=--sandbox
             --agent-arg codex=danger-full-access
+            # The oberth arms stage Codex's official project hooks; a headless
+            # run needs the project trusted and the hook bypass flag, or Codex
+            # silently skips them and the arm measures nothing.
+            --agent-arg codex=--trust
+            --agent-arg codex=--dangerously-bypass-hook-trust
             --agent-arg codex=-c
             --agent-arg 'codex=model_provider="gateway"'
             --agent-arg codex=-c
@@ -590,6 +810,26 @@ jobs:
           python3 scripts/agent_eval.py --smoke "${common[@]}" \
             --out "$RUNNER_TEMP/agent-eval/smoke"
 
+          # The `oberth+attn` arm writes its consent file per run. Only a
+          # dispatch that selected that arm is charged for the assessment, and
+          # a gateway root that already ends in /v1 must not get a second one.
+          attn_args=()
+          if [[ "$USE_ATTN" == "true" ]]; then
+            attn_base="${GATEWAY_BASE_URL%/}"
+            if [[ "$attn_base" == */v1 && "$ATTN_PATH" == /v1* ]]; then
+              attn_base="${attn_base%/v1}"
+            fi
+            attn_endpoint="${attn_base%/}${ATTN_PATH}"
+            attn_args=(
+              --attn-endpoint "$attn_endpoint"
+              --attn-model "$ATTN_MODEL"
+              --attn-protocol "$ATTN_PROTOCOL"
+              --attn-mode "$ATTN_MODE"
+              --attn-timeout-ms "$ATTN_TIMEOUT_MS"
+              --attn-key-env GATEWAY_API_KEY
+            )
+          fi
+
           resume=()
           if [[ -n "$RESUME_RUN" ]]; then
             mkdir -p "$RUNNER_TEMP/resume"
@@ -605,7 +845,7 @@ jobs:
             fi
           fi
 
-          python3 scripts/agent_eval.py "${common[@]}" \
+          python3 scripts/agent_eval.py "${common[@]}" "${attn_args[@]}" \
             --execute \
             --suite "$SUITE" \
             --scenarios "$SHARD_SCENARIOS" \
@@ -645,6 +885,16 @@ jobs:
           print(f"- agent: `{agent}`")
           print(f"- runs recorded: **{len(runs)}**{note}")
           print(f"- ok: {ok}, not completed: {len(runs) - ok - failed - harness}, agent errors: {failed}, harness errors: {harness}")
+          hooks = [run for run in runs if isinstance(run.get("hooks"), dict)]
+          if hooks:
+              def total(field):
+                  return sum(int(run["hooks"].get(field) or 0) for run in hooks)
+              staged = sum(1 for run in hooks if run["hooks"].get("staged"))
+              print(
+                  f"- hooks: {staged}/{len(hooks)} runs staged; delivered notes {total('delivered_notes')}, "
+                  f"triaged notes {total('triaged_notes')}, triage model calls {total('triage_model_calls')}, "
+                  f"human required {total('triage_human_required')}, unavailable {total('triage_unavailable')}"
+              )
           for row in report.get("summary") or []:
               print(
                   f"- {row['scenario']} / {row['arm']}: "
@@ -676,7 +926,7 @@ jobs:
     env:
       # `plan` can fail before it emits options; the merge still runs so a
       # partial experiment is visible, and the comparison needs a fallback.
-      COMPARE: ${{ needs.plan.outputs.options && fromJSON(needs.plan.outputs.options).compare || 'oberth,native' }}
+      COMPARE: ${{ needs.plan.outputs.options && fromJSON(needs.plan.outputs.options).compare || 'auto' }}
     steps:
       - name: Check out the engine
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
