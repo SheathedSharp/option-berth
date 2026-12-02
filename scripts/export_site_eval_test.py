@@ -26,7 +26,7 @@ def report() -> dict:
     return {
         "schema": export.REPORT_SCHEMA,
         "generated_at": "2026-11-04T08:34:50Z",
-        "agents": {"codex": "codex-cli 0.166.0"},
+        "agents": {"codex": "codex-cli 0.172.0"},
         # The workflow records every provider's model; the snapshot uses the
         # one agent that actually ran.
         "models": {"codex": "gpt-6-luna", "claude": "qwen-3.8-flash"},
@@ -119,10 +119,10 @@ class SchemaCompatibilityTests(unittest.TestCase):
         payload = report()
         payload["schema"] = export.REPORT_SCHEMA
         snapshot = export.build_snapshot(
-            payload, run_url="https://github.com/o/r/actions/runs/1", suite="diagnosis",
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
         )
         self.assertEqual(snapshot["schema"], export.SCHEMA)
-        self.assertEqual(snapshot["suite"], "diagnosis")
+        self.assertEqual(snapshot["suite"], "platform")
 
     def test_legacy_and_unknown_schemas_are_refused(self) -> None:
         for bad in (
@@ -195,7 +195,7 @@ class AgentSelectionTests(unittest.TestCase):
     def multi_agent(self) -> dict:
         payload = report()
         payload["schema"] = export.REPORT_SCHEMA
-        payload["agents"] = {"codex": "codex-cli 0.166.0", "claude": "2.1.314"}
+        payload["agents"] = {"codex": "codex-cli 0.172.0", "claude": "2.1.314"}
         payload["models"] = {"codex": "gpt-6-luna", "claude": "qwen-3.8-flash"}
         for item in payload["runs"]:
             item["agent"] = "codex"
@@ -207,7 +207,7 @@ class AgentSelectionTests(unittest.TestCase):
     def test_naming_the_agent_publishes_that_agent_only(self) -> None:
         snapshot = export.build_snapshot(
             self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1",
-            suite="diagnosis", agent_id="claude",
+            suite="platform", agent_id="claude",
         )
         self.assertEqual(snapshot["agent"]["id"], "claude")
         self.assertEqual(snapshot["model"], "qwen-3.8-flash")
@@ -217,13 +217,13 @@ class AgentSelectionTests(unittest.TestCase):
         with self.assertRaises(export.ExportError):
             export.build_snapshot(
                 self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1",
-                suite="diagnosis", agent_id="pi",
+                suite="platform", agent_id="unknown",
             )
 
     def test_a_multi_agent_report_still_needs_the_flag(self) -> None:
         with self.assertRaises(export.ExportError):
             export.build_snapshot(
-                self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1", suite="diagnosis",
+                self.multi_agent(), run_url="https://github.com/o/r/actions/runs/1", suite="platform",
             )
 
     def test_cli_accepts_agent(self) -> None:
@@ -234,7 +234,7 @@ class AgentSelectionTests(unittest.TestCase):
             out = root / "eval.json"
             code = export.main([
                 str(source), "--out", str(out), "--agent", "claude",
-                "--run-url", "https://github.com/o/r/actions/runs/1", "--suite", "diagnosis",
+                "--run-url", "https://github.com/o/r/actions/runs/1", "--suite", "platform",
             ])
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["agent"]["id"], "claude")

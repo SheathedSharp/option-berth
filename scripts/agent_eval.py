@@ -861,10 +861,9 @@ def merge_reports(
                 return 1
 
     # Two shards that both configure or run oberth+attn must agree on the
-    # Attention metadata. A shard for a non-hook-capable provider (opencode,
-    # pi) skips oberth+attn and records an empty attn dict; it may still merge
-    # with hook-capable shards from the same dispatch as long as it produced
-    # no oberth+attn runs.
+    # Attention metadata. A shard that recorded no oberth+attn run carries an
+    # empty attn dict; it may still merge with the rest of the same dispatch as
+    # long as it produced none of those rows.
     merged_attn: dict[str, Any] = {}
     for path, doc in shards:
         shard_attn = doc.get("attn") or {}
@@ -1178,8 +1177,6 @@ def main(argv: list[str] | None = None) -> int:
             "Provider autonomy flags are never added by this harness. Pass them explicitly, e.g.\n"
             "  --agent-arg claude=--permission-mode=bypassPermissions\n"
             "  --agent-arg codex=--dangerously-bypass-approvals-and-sandbox\n"
-            "  --agent-arg opencode=--auto\n"
-            "  --agent-arg pi=--approve\n"
             "Credentials are never discovered; name any variable a provider needs with --pass-env.\n"
             f"Common names: {', '.join(COMMON_PROVIDER_ENV)}"
         ),
@@ -1213,7 +1210,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="reuse completed runs from an earlier journal instead of repeating them")
     parser.add_argument("--max-consecutive-failures", type=int, default=3,
                         help="abort the shard after this many consecutive agent/harness failures (0 disables; default: 3)")
-    parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex,opencode,pi)")
+    parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
                         help="scenario suite: platform (the measured fourteen-service benchmark) "
