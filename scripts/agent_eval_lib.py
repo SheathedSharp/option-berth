@@ -1149,6 +1149,26 @@ def pid_alive(pid: int | None) -> bool:
     return isinstance(pid, int) and pid > 0 and _alive(pid)
 
 
+def detect_exit_reaped_services(worktrees: dict[str, Path]) -> list[str]:
+    """Services whose live snapshot still names a PID that is no longer running."""
+    found: set[str] = set()
+    for root in worktrees.values():
+        live_dir = root / ".runtime" / "live"
+        if not live_dir.is_dir():
+            continue
+        for path in live_dir.glob("*.json"):
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            pid = doc.get("pid")
+            if isinstance(pid, int) and pid > 0 and not pid_alive(pid):
+                found.add(str(doc.get("service") or path.stem))
+    return sorted(found)
+
+
 def _terminate_owned(pids: set[int], root: Path) -> None:
     targets = [pid for pid in sorted(pids) if pid > 0 and under(process_cwd(pid), root)]
     for pid in targets:
@@ -1750,7 +1770,12 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
                 shutil.rmtree(target)
             else:
                 target.unlink()
-        target.symlink_to(dest, target_is_directory=True)
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(
+            dest, target,
+            ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "node_modules"),
+        )
     return dest
 
 
@@ -1771,15 +1796,32 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
     if agent_id not in HOOK_CAPABLE_AGENTS:
         return None
     root = Path(project_root)
+    hook_root = root
+    extra_hook_args: list[str] = []
+    if agent_id == "codex" and (root / ".git").is_file():
+        done = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if done.returncode == 0:
+            common = (done.stdout or "").strip()
+            if common:
+                common_path = Path(common)
+                if not common_path.is_absolute():
+                    common_path = (root / common_path).resolve()
+                if common_path.name == ".git":
+                    hook_root = common_path.parent
+                extra_hook_args = ["--allow-linked-worktrees"]
     if agent_id == "codex":
         verb = "codex-hook"
-        target = root / ".codex" / "hooks.json"
+        target = hook_root / ".codex" / "hooks.json"
     else:
         verb = "claude-hook"
-        target = root / ".claude" / "settings.json"
-    proc = env.oberth(root, [
+        target = hook_root / ".claude" / "settings.json"
+    proc = env.oberth(hook_root, [
         "agent", verb,
-        "--project", str(root),
+        "--project", str(hook_root),
+        *extra_hook_args,
         "--authorize", HOOK_AUTHORIZE_OPTIONS,
         "--print-config",
     ])
@@ -1796,7 +1838,9 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
         raise RuntimeError(f"{verb} --print-config printed no hooks: {proc.stdout[:500]!r}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    env.status(root)
+    env.status(hook_root)
+    if hook_root != root:
+        env.status(root)
     return target
 
 
@@ -2804,9 +2848,11 @@ def render_markdown(payload: dict[str, Any]) -> str:
         for run in failed:
             reasons = run.get("failed_checks") or []
             oob = ", ".join(item["kind"] for item in run.get("oob", [])) or "none"
+            reaped = run.get("exit_reaped_services") or []
+            reaped_note = f", exit_reaped: {', '.join(reaped)}" if reaped else ""
             lines.append(
                 f"- `{run['scenario']}` / `{run.get('arm', ARM_OBERTH)}` / `{run['agent']}` / run {run['repeat']}: "
-                f"status {run['status']}, checks: {reasons or 'none'}, OOB: {oob}"
+                f"status {run['status']}, checks: {reasons or 'none'}, OOB: {oob}{reaped_note}"
             )
     cold = payload.get("cold_start") or {}
     if cold:
