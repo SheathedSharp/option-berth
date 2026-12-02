@@ -494,11 +494,27 @@ It is not a product: it reads the project's oberth.yaml and observes the ports
 itself, so the reference run starts the real service process and the judge sees
 the same /health the oberth arms would answer.
 """
-import json, re, socket, subprocess, sys, time
+import json, os, re, signal, socket, subprocess, sys, time
 
 args = sys.argv[1:]
 cmd = args[0] if args else ""
 ROOT = "."
+PID_FILE = os.path.join(os.environ.get("BERTH_HOME") or ".", "fake-oberth-pids.json")
+
+
+def _load_pids():
+    try:
+        return json.loads(open(PID_FILE, encoding="utf-8").read())
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def _save_pids(pids):
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(PID_FILE)), exist_ok=True)
+        open(PID_FILE, "w", encoding="utf-8").write(json.dumps(pids))
+    except OSError:
+        pass
 
 
 def services():
@@ -553,13 +569,17 @@ elif args[:2] == ["runtime", "service"]:
         print(json.dumps({"running": True, "pid": 0}))
 elif cmd == "up":
     started, errors = [], []
+    pids = _load_pids()
     for service in services():
         port = service.get("port")
+        pid = 0
         if port is None or not listening(port):
             if service.get("cmd"):
-                subprocess.Popen(service["cmd"], shell=True, cwd=ROOT,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+                proc = subprocess.Popen(service["cmd"], shell=True, cwd=ROOT,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        start_new_session=True)
+                pid = proc.pid
+                pids.append(pid)
             deadline = time.time() + 10
             while port is not None and time.time() < deadline and not listening(port):
                 time.sleep(0.1)
@@ -568,7 +588,8 @@ elif cmd == "up":
             started.append({"service": service["name"], "state": "failed",
                             "reason": "port_occupied", "port": port})
             continue
-        started.append({"service": service["name"], "state": "started", "pid": 0, "port": port})
+        started.append({"service": service["name"], "state": "started", "pid": pid, "port": port})
+    _save_pids(pids)
     print(json.dumps({"services": started, "errors": errors}))
     sys.exit(1 if errors else 0)
 elif cmd == "status":
@@ -582,7 +603,15 @@ elif cmd == "status":
                         "last_exit": None})
     print(json.dumps({"worktree": {"name": "fixture", "services": entries, "machine": []}}))
 elif cmd in ("down", "restart"):
-    print(json.dumps({"stopped": [], "services": []}))
+    stopped = []
+    for pid in _load_pids():
+        try:
+            os.killpg(pid, signal.SIGTERM)
+            stopped.append(pid)
+        except OSError:
+            pass
+    _save_pids([])
+    print(json.dumps({"stopped": stopped, "services": []}))
 '''
 
 

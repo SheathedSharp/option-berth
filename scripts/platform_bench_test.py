@@ -72,8 +72,10 @@ def free_port() -> int:
 class WireServer:
     """One listener, one connection at a time, stopped by closing it.
 
-    The thread is joined in `__exit__` instead of being left behind, so a
-    failed assertion cannot keep the test process alive.
+    The listener uses a short accept timeout and is shut down before close so
+    Linux kernels (where close alone does not interrupt a concurrent accept)
+    wake the server thread immediately, and `__exit__` verifies the thread
+    exited rather than hanging interpreter shutdown.
     """
 
     def __init__(self, handle) -> None:
@@ -81,9 +83,12 @@ class WireServer:
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(16)
+        self.listener.settimeout(0.1)
         self.port = self.listener.getsockname()[1]
         self._handle = handle
         self._stopping = threading.Event()
+        self._conn_lock = threading.Lock()
+        self._active_conn: socket.socket | None = None
         self._thread = threading.Thread(target=self._serve, name="mock-wire")
         self._thread.start()
 
@@ -91,22 +96,51 @@ class WireServer:
         while not self._stopping.is_set():
             try:
                 conn, _ = self.listener.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
-            with conn:
-                conn.settimeout(5.0)
-                try:
-                    self._handle(conn)
-                except (OSError, ConnectionError):
-                    pass
+            with self._conn_lock:
+                if self._stopping.is_set():
+                    conn.close()
+                    return
+                self._active_conn = conn
+            try:
+                with conn:
+                    conn.settimeout(5.0)
+                    try:
+                        self._handle(conn)
+                    except (OSError, ConnectionError):
+                        pass
+            finally:
+                with self._conn_lock:
+                    if self._active_conn is conn:
+                        self._active_conn = None
 
     def __enter__(self) -> "WireServer":
         return self
 
     def __exit__(self, *exc: object) -> None:
         self._stopping.set()
+        with self._conn_lock:
+            active = self._active_conn
+        if active is not None:
+            try:
+                active.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                active.close()
+            except OSError:
+                pass
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.listener.close()
         self._thread.join(timeout=5)
+        if self._thread.is_alive():
+            raise RuntimeError("mock-wire thread did not exit during teardown")
 
 
 def pg_message(kind: bytes, payload: bytes) -> bytes:
@@ -180,22 +214,22 @@ class MockRedis(WireServer):
         super().__init__(self._handle)
 
     def _handle(self, conn: socket.socket) -> None:
-        reader = conn.makefile("rb")
-        while True:
-            line = reader.readline()
-            if not line:
-                return
-            if not line.startswith(b"*"):
-                return
-            count = int(line[1:])
-            args = []
-            for _ in range(count):
-                size = int(reader.readline()[1:])
-                args.append(reader.read(size))
-                reader.read(2)
-            command = [arg.decode() for arg in args]
-            self.commands.append(command)
-            conn.sendall(self._reply(command))
+        with conn.makefile("rb") as reader:
+            while True:
+                line = reader.readline()
+                if not line:
+                    return
+                if not line.startswith(b"*"):
+                    return
+                count = int(line[1:])
+                args = []
+                for _ in range(count):
+                    size = int(reader.readline()[1:])
+                    args.append(reader.read(size))
+                    reader.read(2)
+                command = [arg.decode() for arg in args]
+                self.commands.append(command)
+                conn.sendall(self._reply(command))
 
     def _reply(self, command: list[str]) -> bytes:
         name = command[0].upper()
@@ -231,40 +265,40 @@ class MockNats(WireServer):
 
     def _handle(self, conn: socket.socket) -> None:
         conn.sendall(b'INFO {"server_id":"MOCKNATS","max_payload":1048576}\r\n')
-        reader = conn.makefile("rb")
-        while True:
-            line = reader.readline()
-            if not line:
-                return
-            text = line.rstrip(b"\r\n")
-            if text == b"PING":
-                conn.sendall(b"PONG\r\n")
-                continue
-            if text == b"PONG":
-                self.pongs += 1
-                continue
-            if text.startswith(b"CONNECT "):
-                self.connects.append(text.decode())
-                continue
-            if text.startswith(b"SUB "):
-                parts = text.split()
-                self.subscriptions[parts[1].decode()] = parts[2].decode()
-                continue
-            if text.startswith(b"PUB "):
-                parts = text.split()
-                subject, size = parts[1].decode(), int(parts[-1])
-                payload = reader.read(size)
-                reader.read(2)
-                self.published.append((subject, payload))
-                sid = self.subscriptions.get(subject)
-                if sid is not None:
-                    conn.sendall(
-                        f"MSG {subject} {sid} {size}\r\n".encode() + payload + b"\r\n"
-                    )
-                    # A real server pings idle clients; the client must answer
-                    # while it is waiting for messages.
-                    conn.sendall(b"PING\r\n")
-                continue
+        with conn.makefile("rb") as reader:
+            while True:
+                line = reader.readline()
+                if not line:
+                    return
+                text = line.rstrip(b"\r\n")
+                if text == b"PING":
+                    conn.sendall(b"PONG\r\n")
+                    continue
+                if text == b"PONG":
+                    self.pongs += 1
+                    continue
+                if text.startswith(b"CONNECT "):
+                    self.connects.append(text.decode())
+                    continue
+                if text.startswith(b"SUB "):
+                    parts = text.split()
+                    self.subscriptions[parts[1].decode()] = parts[2].decode()
+                    continue
+                if text.startswith(b"PUB "):
+                    parts = text.split()
+                    subject, size = parts[1].decode(), int(parts[-1])
+                    payload = reader.read(size)
+                    reader.read(2)
+                    self.published.append((subject, payload))
+                    sid = self.subscriptions.get(subject)
+                    if sid is not None:
+                        conn.sendall(
+                            f"MSG {subject} {sid} {size}\r\n".encode() + payload + b"\r\n"
+                        )
+                        # A real server pings idle clients; the client must answer
+                        # while it is waiting for messages.
+                        conn.sendall(b"PING\r\n")
+                    continue
 
 
 # ---------------------------------------------------------------------------
