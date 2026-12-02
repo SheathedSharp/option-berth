@@ -28,9 +28,9 @@ class BaseTests(unittest.TestCase):
     def test_endpoints_follow_selected_agents(self):
         self.assertEqual(gateway.endpoints_for_agents(["claude"]), ["anthropic"])
         self.assertEqual(gateway.endpoints_for_agents(["codex"]), ["responses", "responses_tools"])
-        self.assertEqual(gateway.endpoints_for_agents(["opencode", "pi"]), ["chat"])
-        self.assertEqual(gateway.endpoints_for_agents(["claude", "codex", "opencode", "pi"]),
-                         ["anthropic", "responses", "responses_tools", "chat"])
+        self.assertEqual(gateway.endpoints_for_agents(["claude", "codex"]),
+                         ["anthropic", "responses", "responses_tools"])
+        self.assertEqual(gateway.endpoints_for_agents(["custom"]), [])
 
 
 class DecisionsTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class DecisionsRunChecksTests(unittest.TestCase):
                 return 200, "application/json", b'{"type":"message","content":[]}'
             return 200, "application/json", b'{"results":[{"ok":true}]}'
 
-        models = {"anthropic": "a", "chat": "c", "responses": "r", "responses_tools": "r"}
+        models = {"anthropic": "a", "responses": "r", "responses_tools": "r"}
         passed, failed = gateway.run_checks(
             "https://example.test/v1", "k", ["claude"], models, post=post,
         )
@@ -137,15 +137,13 @@ class RunChecksTests(unittest.TestCase):
         def post(url, headers, payload, timeout):
             if url.endswith("/messages"):
                 return 200, "application/json", b'{"type":"message","content":[]}'
-            if url.endswith("/chat/completions"):
-                return 200, "text/event-stream", b'data: {"choices":[]}\n\n'
             return 200, "application/json", b'{"object":"response"}'
 
         passed, failed = gateway.run_checks(
-            "https://example.test/v1", "k", ["claude", "codex", "opencode"],
-            {"anthropic": "a", "chat": "c", "responses": "r", "responses_tools": "r"}, post=post,
+            "https://example.test/v1", "k", ["claude", "codex"],
+            {"anthropic": "a", "responses": "r", "responses_tools": "r"}, post=post,
         )
-        self.assertEqual(len(passed), 2)
+        self.assertEqual(len(passed), 1)
         self.assertEqual(len(failed), 2)
         self.assertTrue(any("responses:" in line for line in failed))
         self.assertTrue(any("responses_tools:" in line for line in failed))
@@ -199,19 +197,6 @@ class AnthropicTests(unittest.TestCase):
         with self.assertRaises(gateway.CheckError) as caught:
             gateway.check_anthropic("https://example.test", "k", "m", post=post)
         self.assertIn("HTTP 401", str(caught.exception))
-
-
-class ChatTests(unittest.TestCase):
-    def test_sse_stream_passes(self):
-        body = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n'
-        post = fake_post(200, "text/event-stream; charset=utf-8", body)
-        self.assertIn("ok", gateway.check_chat("https://example.test", "k", "m", post=post))
-
-    def test_json_body_fails(self):
-        post = fake_post(200, "application/json", b'{"choices":[]}')
-        with self.assertRaises(gateway.CheckError) as caught:
-            gateway.check_chat("https://example.test", "k", "m", post=post)
-        self.assertIn("text/event-stream", str(caught.exception))
 
 
 class ResponsesTests(unittest.TestCase):

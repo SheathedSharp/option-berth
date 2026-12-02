@@ -33,6 +33,14 @@ const (
 	maxServiceBytes = 128
 )
 
+// attnUserAgent names this client on every provider request. An explicit
+// application User-Agent and Accept header replace Go's default
+// "Go-http-client/1.1" with no Accept header, which a provider's edge WAF
+// (Cloudflare) can reject with HTTP 403 when the request comes from a cloud
+// runner's IP range: the request looks like an unannounced bot rather than an
+// application asking for JSON.
+const attnUserAgent = "option-berth-attn/1.0"
+
 // ErrUnavailable means that no assessment was made. Callers should leave the
 // fact-only artifact untouched and let the agent ask the user directly.
 var ErrUnavailable = errors.New("attn: model unavailable")
@@ -346,6 +354,8 @@ func (c Client) exchange(ctx context.Context, body []byte, attempted func()) ([]
 		return nil, fmt.Errorf("attn: create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", attnUserAgent)
 	switch Protocol(NormalizeProtocol(string(c.Protocol))) {
 	case ProtocolAnthropic:
 		req.Header.Set("x-api-key", c.APIKey)

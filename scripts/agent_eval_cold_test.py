@@ -66,9 +66,8 @@ def passed_http(names: tuple[str, ...]) -> dict[str, lib.HttpResult]:
 class RegistryTests(unittest.TestCase):
     def test_cold_suite_is_registered_with_its_three_shapes(self) -> None:
         self.assertIn(cold.SUITE, harness.SUITES)
-        # Cheapest first: the two Docker-free diagnosis suites, then the
-        # manifest-based core and large stacks, then the cold starts that pay
-        # for a drafting run.
+        # Platform first, then the three cold start shapes that pay for a
+        # drafting run.
         self.assertEqual(harness.SUITES, ("platform", cold.SUITE))
         identifiers = [key for key, scenario in harness.SCENARIOS.items()
                        if scenario.suite == cold.SUITE]
@@ -512,7 +511,7 @@ class ColdBudgetTests(unittest.TestCase):
 
     def test_a_matrix_without_cold_scenarios_grows_no_field(self) -> None:
         block = harness._cold_start_budget(
-            [self.row("stack-start", repeat=1)], ["stack-start"],
+            [self.row("plat-full-boot", repeat=1)], ["plat-full-boot"],
         )
         self.assertEqual(block, {})
 

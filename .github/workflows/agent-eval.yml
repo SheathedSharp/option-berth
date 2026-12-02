@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       agents:
-        description: Comma list of agents (claude,codex,opencode,pi)
+        description: Comma list of agents (claude,codex)
         required: true
         default: claude,codex
         type: string
@@ -60,16 +60,6 @@ on:
         description: Model for Codex via Responses API (empty uses repo var AGENT_EVAL_CODEX_MODEL or gpt-6-luna)
         required: false
         default: ''
-        type: string
-      opencode_model:
-        description: Model for OpenCode through the OpenAI chat protocol
-        required: false
-        default: step-5-preview
-        type: string
-      pi_model:
-        description: Model for Pi through the OpenAI chat protocol
-        required: false
-        default: space-bunny
         type: string
 
 permissions:
@@ -120,8 +110,6 @@ jobs:
           VAR_CLAUDE_MODEL: ${{ vars.AGENT_EVAL_CLAUDE_MODEL }}
           INPUT_CODEX_MODEL: ${{ inputs.codex_model }}
           VAR_CODEX_MODEL: ${{ vars.AGENT_EVAL_CODEX_MODEL }}
-          INPUT_OPENCODE_MODEL: ${{ inputs.opencode_model }}
-          INPUT_PI_MODEL: ${{ inputs.pi_model }}
           VAR_ATTN_MODEL: ${{ vars.AGENT_EVAL_ATTN_MODEL }}
           VAR_ATTN_PROTOCOL: ${{ vars.AGENT_EVAL_ATTN_PROTOCOL }}
           VAR_ATTN_PATH: ${{ vars.AGENT_EVAL_ATTN_PATH }}
@@ -130,7 +118,7 @@ jobs:
           # One JSON object instead of eight more dispatch inputs (GitHub caps
           # workflow_dispatch at ten). Unknown keys are rejected so a typo does
           # not silently run with a default the operator did not intend.
-          python3 - "$OPTIONS" "$GITHUB_OUTPUT" "$ARMS" "$AGENTS" <<'PY'
+          python3 - "$OPTIONS" "$GITHUB_OUTPUT" "$ARMS" <<'PY'
           import json
           import os
           import sys
@@ -224,14 +212,11 @@ jobs:
           # not reach a shard as an empty `--model`.
           merged["claude_model"] = text("INPUT_CLAUDE_MODEL") or text("VAR_CLAUDE_MODEL") or "deepseek-v4.1-flash"
           merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "gpt-6-luna"
-          merged["opencode_model"] = text("INPUT_OPENCODE_MODEL") or "step-5-preview"
-          merged["pi_model"] = text("INPUT_PI_MODEL") or "space-bunny"
 
           arms = [item.strip() for item in sys.argv[3].split(",") if item.strip()]
-          agents = [item.strip() for item in sys.argv[4].split(",") if item.strip()]
-          merged["use_attn"] = "oberth+attn" in arms and any(
-              agent in ("claude", "codex", "reference") for agent in agents
-          )
+          # Every supported agent stages hooks, so the arm alone decides
+          # whether the assessment endpoint is billed.
+          merged["use_attn"] = "oberth+attn" in arms
 
           with open(sys.argv[2], "a", encoding="utf-8") as handle:
               print("options=" + json.dumps(merged), file=handle)
@@ -314,8 +299,6 @@ jobs:
           BUDGET_MINUTES: ${{ steps.options.outputs.budget_minutes }}
           CLAUDE_MODEL: ${{ steps.options.outputs.claude_model }}
           CODEX_MODEL: ${{ steps.options.outputs.codex_model }}
-          OPENCODE_MODEL: ${{ steps.options.outputs.opencode_model }}
-          PI_MODEL: ${{ steps.options.outputs.pi_model }}
           ATTN_MODEL: ${{ steps.options.outputs.attn_model }}
           ATTN_PROTOCOL: ${{ steps.options.outputs.attn_protocol }}
           ATTN_PATH: ${{ steps.options.outputs.attn_path }}
@@ -370,9 +353,7 @@ jobs:
               f"- shard target: {plan['per_run_seconds']:g} s per run, "
               f"{len(shards)} shard(s)",
               f"- models: claude `{os.environ.get('CLAUDE_MODEL', '')}` · "
-              f"codex `{os.environ.get('CODEX_MODEL', '')}` · "
-              f"opencode `{os.environ.get('OPENCODE_MODEL', '')}` · "
-              f"pi `{os.environ.get('PI_MODEL', '')}`",
+              f"codex `{os.environ.get('CODEX_MODEL', '')}`",
           ]
           if os.environ.get("USE_ATTN") == "true":
               lines.append(
@@ -435,8 +416,6 @@ jobs:
           AGENT_GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
           CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
           CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
-          OPENCODE_MODEL: ${{ fromJSON(needs.plan.outputs.options).opencode_model }}
-          PI_MODEL: ${{ fromJSON(needs.plan.outputs.options).pi_model }}
           ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
           ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
           ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
@@ -452,17 +431,13 @@ jobs:
           # overloaded or rejects the second turn fails here, cheaply.
           for agent in ${AGENTS//,/ }; do
             case "$agent" in
-              claude)   chat_model="$CLAUDE_MODEL" ;;
-              codex)    chat_model="$CODEX_MODEL" ;;
-              opencode) chat_model="$OPENCODE_MODEL" ;;
-              pi)       chat_model="$PI_MODEL" ;;
+              claude|codex) ;;
               *) echo "unknown agent: $agent" >&2; exit 1 ;;
             esac
             python3 scripts/check_agent_gateway.py \
               --agents "$agent" \
               --claude-model "$CLAUDE_MODEL" \
               --codex-model "$CODEX_MODEL" \
-              --chat-model "$chat_model" \
               --concurrency "$MAX_PARALLEL"
           done
           # An `oberth+attn` matrix is billed for the assessment endpoint too.
@@ -567,8 +542,6 @@ jobs:
       SHARD_SCENARIOS: ${{ matrix.scenarios }}
       CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
       CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
-      OPENCODE_MODEL: ${{ fromJSON(needs.plan.outputs.options).opencode_model }}
-      PI_MODEL: ${{ fromJSON(needs.plan.outputs.options).pi_model }}
       ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
       ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
       ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
@@ -621,13 +594,11 @@ jobs:
         run: |
           set -euo pipefail
           # A fresh runner per shard: install only the provider this shard
-          # exercises, not all four.
+          # exercises, not every supported provider.
           mkdir -p "$RUNNER_TEMP/agent-eval"
           case "$AGENT" in
-            claude)   package='@anthropic-ai/claude-code@2.1.314' ;;
-            codex)    package='@openai/codex@0.172.0' ;;
-            opencode) package='opencode-ai@1.19.5' ;;
-            pi)       package='@earendil-works/pi-coding-agent@1.4.0' ;;
+            claude) package='@anthropic-ai/claude-code@2.1.314' ;;
+            codex)  package='@openai/codex@0.172.0' ;;
             *) echo "unknown agent: $AGENT" >&2; exit 1 ;;
           esac
           npm install -g --no-audit --no-fund "$package"
@@ -669,61 +640,6 @@ jobs:
               json.dump(catalog, handle)
           print(f"prepared {path} with direct tools for {model}")
           PY
-      - name: Write provider configuration
-        shell: bash
-        env:
-          GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
-        run: |
-          set -euo pipefail
-          config_dir="$RUNNER_TEMP/agent-eval"
-          mkdir -p "$config_dir/pi"
-          python3 - "$config_dir" <<'PY'
-          import json
-          import os
-          import sys
-          from pathlib import Path
-
-          root = Path(sys.argv[1])
-          base = os.environ["GATEWAY_BASE_URL"].rstrip("/")
-          if not base.endswith("/v1"):
-              base += "/v1"
-          opencode_model = os.environ["OPENCODE_MODEL"]
-          pi_model = os.environ["PI_MODEL"]
-
-          # The gateway key is interpolated by each agent at request time; the
-          # key itself never appears in these files.
-          opencode = {
-              "$schema": "https://opencode.ai/config.json",
-              "autoupdate": False,
-              "snapshot": False,
-              "model": f"gateway/{opencode_model}",
-              "provider": {
-                  "gateway": {
-                      "npm": "@ai-sdk/openai-compatible",
-                      "name": "LLM gateway",
-                      "options": {
-                          "baseURL": base,
-                          "apiKey": "{env:GATEWAY_API_KEY}",
-                      },
-                      "models": {opencode_model: {"name": opencode_model}},
-                  }
-              },
-          }
-          pi = {
-              "$schema": "https://pi.dev/schemas/models.schema.json",
-              "providers": {
-                  "gateway": {
-                      "baseUrl": base,
-                      "api": "openai-completions",
-                      "apiKey": "$GATEWAY_API_KEY",
-                      "models": [{"id": pi_model, "name": pi_model}],
-                  }
-              },
-          }
-          (root / "opencode.json").write_text(json.dumps(opencode, indent=2) + "\n")
-          (root / "pi" / "models.json").write_text(json.dumps(pi, indent=2) + "\n")
-          PY
-          echo "wrote $config_dir/opencode.json and $config_dir/pi/models.json"
       - name: Run this agent's scenario shard
         working-directory: source
         shell: bash
@@ -739,9 +655,6 @@ jobs:
           # One key name for every agent that speaks an OpenAI protocol;
           # Claude uses ANTHROPIC_AUTH_TOKEN above.
           GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
-          OPENCODE_CONFIG: ${{ runner.temp }}/agent-eval/opencode.json
-          PI_CODING_AGENT_DIR: ${{ runner.temp }}/agent-eval/pi
-          PI_OFFLINE: '1'
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -764,13 +677,8 @@ jobs:
             --pass-env ANTHROPIC_SMALL_FAST_MODEL
             --pass-env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
             --pass-env GATEWAY_API_KEY
-            --pass-env OPENCODE_CONFIG
-            --pass-env PI_CODING_AGENT_DIR
-            --pass-env PI_OFFLINE
             --model "claude=$CLAUDE_MODEL"
             --model "codex=$CODEX_MODEL"
-            --model "opencode=$OPENCODE_MODEL"
-            --model "pi=$PI_MODEL"
             --agent-arg claude=--permission-mode=bypassPermissions
             --agent-arg codex=--sandbox
             --agent-arg codex=danger-full-access
@@ -797,12 +705,6 @@ jobs:
             --agent-arg "codex=model_catalog_json=\"$RUNNER_TEMP/agent-eval/codex-models.json\""
             --agent-arg codex=-c
             --agent-arg 'codex=approval_policy="never"'
-            --agent-arg opencode=--auto
-            --agent-arg opencode=--model
-            --agent-arg "opencode=gateway/$OPENCODE_MODEL"
-            --agent-arg pi=--approve
-            --agent-arg pi=--model
-            --agent-arg "pi=gateway/$PI_MODEL"
           )
           # A smoke is one cheap real scenario through this exact configuration.
           # Every shard runs it: a shard is a fresh runner, and a provider that

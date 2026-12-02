@@ -210,7 +210,7 @@ while True:
 # names in help output.
 COMMON_PROVIDER_ENV = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENCODE_API_KEY",
+    "OPENAI_API_KEY", "OPENAI_BASE_URL",
     "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 )
 
@@ -1639,51 +1639,6 @@ def parse_codex(path: Path) -> AgentTrace:
     return AgentTrace(steps if parsed else None, final, error, sum_tokens(tokens))
 
 
-GENERIC_ACTION_TYPES = {
-    "tool_use", "tool_call", "tool-call", "toolCall", "tool_execution_start",
-    "command_execution", "file_change", "file_edit", "patch",
-}
-
-
-def parse_generic(path: Path, text_keys: tuple[str, ...] = ("text", "content", "message", "result")) -> AgentTrace:
-    steps = 0
-    final = None
-    error = None
-    parsed = False
-    tokens: TokenUsage | None = None
-    for obj in _json_lines(path):
-        if not isinstance(obj, dict):
-            continue
-        parsed = True
-        kind = obj.get("type") or obj.get("kind")
-        if isinstance(kind, str) and kind in GENERIC_ACTION_TYPES:
-            steps += 1
-        for key in text_keys:
-            value = obj.get(key)
-            if isinstance(value, str) and value.strip():
-                final = value
-        part = obj.get("part")
-        if isinstance(part, dict):
-            part_type = part.get("type")
-            if isinstance(part_type, str) and part_type in GENERIC_ACTION_TYPES:
-                steps += 1
-            if isinstance(part.get("text"), str):
-                final = part["text"]
-        # Both protocols in this family can say "this turn failed" without a
-        # non-zero exit, so the stream is the only place the verdict exists.
-        if obj.get("is_error") or kind == "error" or (isinstance(part, dict) and part.get("type") == "error"):
-            error = _error_text(obj) or _error_text(part) or "agent reported an error"
-        # There is no documented usage shape across this family, so a record
-        # that carries one is summed as-is; a stream without one reports
-        # nothing rather than pretending the run was free.
-        use = token_usage(obj.get("usage"))
-        if use is not None:
-            if use.total_tokens is None:
-                use.total_tokens = _openai_total(use).total_tokens
-            tokens = sum_tokens([tokens, use]) if tokens is not None else use
-    return AgentTrace(steps if parsed else None, final, error, tokens)
-
-
 @dataclasses.dataclass(frozen=True)
 class AgentSpec:
     id: str
@@ -1727,24 +1682,9 @@ def _codex_argv(cwd: Path, prompt: str, skill: Path | None) -> list[str]:
     return ["codex", "exec", "--json", "--ephemeral", "--", prompt]
 
 
-def _opencode_argv(cwd: Path, prompt: str, skill: Path | None) -> list[str]:
-    _, _ = cwd, skill
-    return ["opencode", "run", "--format", "json", "--", prompt]
-
-
-def _pi_argv(cwd: Path, prompt: str, skill: Path | None) -> list[str]:
-    _ = cwd
-    argv = ["pi", "--print", "--mode", "json"]
-    if skill is not None:
-        argv.extend(["--skill", str(skill)])
-    argv.extend(["--", prompt])
-    return argv
-
-
 SKILL_HOME_DIRS = {
     "claude": Path(".claude/skills/option-berth"),
     "codex": Path(".codex/skills/option-berth"),
-    "opencode": Path(".config/opencode/skills/option-berth"),
 }
 
 
@@ -1753,7 +1693,6 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
 
     Each provider then discovers the same content through its own normal user
     directory, and the copy keeps an agent from editing the source checkout.
-    Pi receives the staged path explicitly with ``--skill``.
     """
     dest = env.home / ".agent-skill"
     if dest.exists():
@@ -2051,8 +1990,6 @@ def stage_local_auth(env: ScenarioEnv, agent_id: str) -> Path | None:
 AGENTS: dict[str, AgentSpec] = {
     "claude": AgentSpec("claude", "Claude Code", "claude", _claude_argv, parse_claude, "home-skill-dir"),
     "codex": AgentSpec("codex", "Codex", "codex", _codex_argv, parse_codex, "home-skill-dir"),
-    "opencode": AgentSpec("opencode", "OpenCode", "opencode", _opencode_argv, parse_generic, "home-skill-dir"),
-    "pi": AgentSpec("pi", "Pi", "pi", _pi_argv, parse_generic, "skill-flag"),
     "reference": AgentSpec("reference", "reference script (harness self-check)", "", lambda c, p, s: [], lambda p: AgentTrace(None, None), "none"),
 }
 

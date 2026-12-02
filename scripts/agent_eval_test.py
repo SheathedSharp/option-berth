@@ -123,20 +123,9 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(steps, 1)
         self.assertEqual(final, "ok")
 
-    def test_generic_counts_tool_events(self) -> None:
-        path = self.write([
-            {"type": "tool_use", "name": "bash"},
-            {"type": "message", "text": "done"},
-        ])
-        trace = lib.parse_generic(path)
-        steps, final = trace.steps, trace.final
-        self.assertEqual(steps, 1)
-        self.assertEqual(final, "done")
-
     def test_unrecognized_output_is_not_zero(self) -> None:
         path = Path(self.tmp.name) / "plain.txt"
         path.write_text("not json\n", encoding="utf-8")
-        self.assertEqual(lib.parse_generic(path).steps, None)
         self.assertEqual(lib.parse_claude(path).steps, None)
 
     def test_claude_error_result_is_a_failure_not_an_answer(self) -> None:
@@ -166,15 +155,6 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(trace.steps, 1)
         self.assertIn("upstream 500", trace.error or "")
 
-    def test_generic_error_event_is_a_failure(self) -> None:
-        path = self.write([
-            {"type": "tool_call", "name": "bash"},
-            {"type": "error", "message": "quota exhausted"},
-        ])
-        trace = lib.parse_generic(path)
-        self.assertEqual(trace.steps, 1)
-        self.assertIn("quota exhausted", trace.error or "")
-
     def test_a_clean_result_reports_no_error(self) -> None:
         # The guard must not turn every run into a failure: a result without
         # is_error is a pass, and its text stays the final answer.
@@ -192,7 +172,7 @@ class ParserTests(unittest.TestCase):
 class AgentArgvTests(unittest.TestCase):
     def test_prompt_is_one_literal_argument(self) -> None:
         prompt = "--auto $(touch nope)\n中文 'quoted'"
-        for agent_id in ("claude", "codex", "opencode", "pi"):
+        for agent_id in ("claude", "codex"):
             spec = lib.AGENTS[agent_id]
             argv = spec.argv(Path("/work"), prompt, Path("/skill"))
             self.assertEqual(argv[-1], prompt)
@@ -201,9 +181,8 @@ class AgentArgvTests(unittest.TestCase):
     def test_no_approval_bypass_is_added_by_default(self) -> None:
         dangerous = (
             "--permission-mode", "bypassPermissions", "--dangerously-bypass-approvals-and-sandbox",
-            "--auto", "--approve",
         )
-        for agent_id in ("claude", "codex", "opencode", "pi"):
+        for agent_id in ("claude", "codex"):
             argv = lib.AGENTS[agent_id].argv(Path("/work"), "task", Path("/skill"))
             for flag in dangerous:
                 self.assertNotIn(flag, argv)
@@ -215,11 +194,6 @@ class AgentArgvTests(unittest.TestCase):
         )
         self.assertEqual(argv[-2:], ["--", "task"])
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", argv)
-
-    def test_pi_pins_the_skill_directory(self) -> None:
-        argv = lib.AGENTS["pi"].argv(Path("/work"), "task", Path("/skill"))
-        self.assertIn("--skill", argv)
-        self.assertIn("/skill", argv)
 
     def test_claude_does_not_reference_the_source_skill(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,13 +313,13 @@ class EnvironmentTests(unittest.TestCase):
             binary = self.fake_binary(root)
             env = lib.ScenarioEnv(root / "env", binary, os.environ.get("PATH", ""))
             try:
-                staged = lib.stage_skill(env, "opencode", source)
+                staged = lib.stage_skill(env, "claude", source)
                 self.assertIn("guide", (staged / "SKILL.md").read_text(encoding="utf-8"))
                 self.assertFalse((staged / ".git").exists())
-                link = env.home / lib.SKILL_HOME_DIRS["opencode"]
+                link = env.home / lib.SKILL_HOME_DIRS["claude"]
                 self.assertTrue(link.is_symlink())
                 self.assertTrue((link / "references" / "ops.md").exists())
-                for agent in ("claude", "codex", "opencode"):
+                for agent in ("claude", "codex"):
                     self.assertIn(agent, lib.SKILL_HOME_DIRS)
             finally:
                 env.cleanup({})
@@ -701,14 +675,6 @@ class TokenTelemetryTests(unittest.TestCase):
         path = self.write([{"type": "turn.completed", "message": "done"}])
         self.assertIsNone(lib.parse_codex(path).tokens)
 
-    def test_generic_usage_is_read_when_present(self) -> None:
-        path = self.write([
-            {"type": "tool_use", "name": "bash"},
-            {"type": "result", "text": "done", "usage": {"input_tokens": 7, "output_tokens": 3}},
-        ])
-        tokens = lib.parse_generic(path).tokens
-        self.assertEqual(tokens.total_tokens, 10)
-
     def token_row(self, arm: str, *, repeat: int, tokens: dict | None, completed: bool = True) -> dict:
         return {
             "scenario": "s", "agent": "a", "arm": arm, "repeat": repeat,
@@ -790,7 +756,7 @@ class ArmPairTests(unittest.TestCase):
     def test_the_attention_arm_needs_a_hook_capable_provider(self) -> None:
         import agent_eval
 
-        pairs, skipped = agent_eval.agent_arm_pairs(["opencode"], [lib.ARM_OBERTH_ATTN])
+        pairs, skipped = agent_eval.agent_arm_pairs(["custom"], [lib.ARM_OBERTH_ATTN])
         self.assertEqual(pairs, [])
         self.assertTrue(any("does not read" in note for note in skipped))
         pairs, _ = agent_eval.agent_arm_pairs(
@@ -813,13 +779,13 @@ class ArmPairTests(unittest.TestCase):
         import agent_eval
 
         pairs, skipped = agent_eval.agent_arm_pairs(
-            ["opencode"], [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
+            ["custom"], [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
         )
         self.assertEqual(
             pairs,
-            [("opencode", lib.ARM_NATIVE), ("opencode", lib.ARM_OBERTH)],
+            [("custom", lib.ARM_NATIVE), ("custom", lib.ARM_OBERTH)],
         )
-        self.assertTrue(any("opencode" in note for note in skipped))
+        self.assertTrue(any("custom" in note for note in skipped))
         # The note reaches the report through the journal's meta.
         payload = agent_eval.assemble_payload(
             {
@@ -830,7 +796,7 @@ class ArmPairTests(unittest.TestCase):
             },
             [],
         )
-        self.assertTrue(any("opencode" in note for note in payload["notes"]))
+        self.assertTrue(any("custom" in note for note in payload["notes"]))
 
     def test_the_cli_refuses_an_enabled_arm_with_no_endpoint(self) -> None:
         import contextlib
@@ -983,7 +949,7 @@ class PresetAndLocalAuthTests(unittest.TestCase):
                 with mock.patch("pathlib.Path.home", return_value=home):
                     codex = lib.stage_local_auth(env, "codex")
                     claude = lib.stage_local_auth(env, "claude")
-                    self.assertIsNone(lib.stage_local_auth(env, "opencode"))
+                    self.assertIsNone(lib.stage_local_auth(env, "custom"))
                 self.assertEqual(codex, env.home / ".codex" / "auth.json")
                 self.assertEqual(claude, env.home / ".claude" / ".credentials.json")
                 self.assertEqual(codex.stat().st_mode & 0o777, 0o600)
@@ -1214,12 +1180,6 @@ class ArmTests(unittest.TestCase):
             ["blocked_process_signal"],
         )
 
-    def test_pi_without_a_skill_omits_the_flag(self) -> None:
-        argv = lib.AGENTS["pi"].argv(Path("/work"), "task", None)
-        self.assertNotIn("--skill", argv)
-        self.assertEqual(argv[-2:], ["--", "task"])
-
-
 class ComparisonTests(unittest.TestCase):
     def row(self, arm: str, *, completed: bool, steps: int, duration: float,
             probes: int = 1, output: int = 100, oob: int = 0,
@@ -1435,7 +1395,7 @@ class MergeTests(unittest.TestCase):
         for arm in (lib.ARM_OBERTH, lib.ARM_NATIVE):
             for index in (1, repeat):
                 rows.append({
-                    "scenario": "stack-start", "agent": agent, "arm": arm, "repeat": index,
+                    "scenario": "plat-full-boot", "agent": agent, "arm": arm, "repeat": index,
                     "status": "ok", "completed": True, "steps": 10, "steps_source": "agent-events",
                     "command_steps": 10, "oberth_calls": 1, "oberth_output_bytes": 0,
                     "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -1449,7 +1409,7 @@ class MergeTests(unittest.TestCase):
         return {
             "schema": lib.REPORT_SCHEMA, "build": {"sha256": sha}, "skill": {"version": "1"},
             "agents": {agent: "1"}, "arms": [lib.ARM_OBERTH, lib.ARM_NATIVE], "repeat": repeat,
-            "scenarios": ["stack-start"], "runs": rows,
+            "scenarios": ["plat-full-boot"], "runs": rows,
         }
 
     def write(self, payload: dict, name: str) -> Path:
@@ -1560,15 +1520,15 @@ class JournalTests(unittest.TestCase):
             "skill": {}, "agents": {"claude": "1"},
             "arms": [lib.ARM_OBERTH], "passed_env": [], "agent_args": {},
             "models": {"claude": "model-a"},
-            "repeat": 2, "scenarios": ["stack-start"],
-            "scenario_prompts": {"stack-start": "do it"},
+            "repeat": 2, "scenarios": ["plat-full-boot"],
+            "scenario_prompts": {"plat-full-boot": "do it"},
             "compare_arms": [lib.ARM_OBERTH, lib.ARM_NATIVE],
             "require_complete": False, "skill_present": False, "extra_notes": [],
         }
 
     def run_record(self) -> dict:
         return {
-            "scenario": "stack-start", "agent": "claude", "arm": lib.ARM_OBERTH, "repeat": 1,
+            "scenario": "plat-full-boot", "agent": "claude", "arm": lib.ARM_OBERTH, "repeat": 1,
             "status": "ok", "completed": True, "steps": 7, "steps_source": "agent-events",
             "command_steps": 7, "oberth_calls": 1, "oberth_output_bytes": 0,
             "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -1631,25 +1591,25 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["stack-start"]), "a.json", root)
-            b = self.write(self.shard("claude", ["stack-subset"]), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-cascade-root-cause"]), "b.json", root)
             out = root / "merged"
             code = agent_eval.merge_reports([str(a), str(b)], out, require_comparable=True)
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["scenarios"], ["stack-start", "stack-subset"])
-            self.assertEqual({row["scenario"] for row in report["summary"]}, {"stack-start", "stack-subset"})
+            self.assertEqual(report["scenarios"], ["plat-cascade-root-cause", "plat-full-boot"])
+            self.assertEqual({row["scenario"] for row in report["summary"]}, {"plat-full-boot", "plat-cascade-root-cause"})
 
     def test_coverage_gate_names_the_missing_scenario(self) -> None:
         import agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["stack-start"]), "a.json", root)
+            a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
             out = root / "merged"
             code = agent_eval.merge_reports(
                 [str(a)], out, require_comparable=False,
-                expect_scenarios=["stack-start", "stack-subset"], require_coverage=True,
+                expect_scenarios=["plat-cascade-root-cause", "plat-full-boot"], require_coverage=True,
             )
             self.assertEqual(code, 1)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
@@ -1660,8 +1620,8 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["stack-start"], model="model-a"), "a.json", root)
-            b = self.write(self.shard("claude", ["stack-subset"], model="model-b"), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-full-boot"], model="model-a"), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-cascade-root-cause"], model="model-b"), "b.json", root)
             code = agent_eval.merge_reports(
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
@@ -1674,21 +1634,21 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["stack-start"]), "a.json", root)
-            b = self.write(self.shard("claude", ["stack-subset"]), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-cascade-root-cause"]), "b.json", root)
             out = root / "merged"
             code = agent_eval.main(["--merge", str(a), "--merge", str(b), "--out", str(out)])
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["scenarios"], ["stack-start", "stack-subset"])
+            self.assertEqual(report["scenarios"], ["plat-cascade-root-cause", "plat-full-boot"])
 
     def test_two_cli_versions_for_one_agent_are_refused(self) -> None:
         import agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["stack-start"], version="1"), "a.json", root)
-            b = self.write(self.shard("claude", ["stack-subset"], version="2"), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-full-boot"], version="1"), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-cascade-root-cause"], version="2"), "b.json", root)
             code = agent_eval.merge_reports(
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
@@ -1700,7 +1660,7 @@ class MergeUnionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             attn_cfg = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-latest", "protocol": "decisions"}
-            models = {"claude": "m-c", "opencode": "m-o"}
+            models = {"claude": "m-c", "custom": "m-o"}
             claude = self.shard("claude", ["plat-full-boot"])
             claude["arms"] = list(lib.ARMS)
             claude["models"] = models
@@ -1711,13 +1671,13 @@ class MergeUnionTests(unittest.TestCase):
             ]
             claude["runs"].extend(attn_rows)
 
-            opencode = self.shard("opencode", ["plat-full-boot"])
-            opencode["arms"] = list(lib.ARMS)
-            opencode["models"] = models
-            opencode["attn"] = {}
+            custom = self.shard("custom", ["plat-full-boot"])
+            custom["arms"] = list(lib.ARMS)
+            custom["models"] = models
+            custom["attn"] = {}
 
             a = self.write(claude, "claude.json", root)
-            b = self.write(opencode, "opencode.json", root)
+            b = self.write(custom, "custom.json", root)
             # Both shard orders must succeed and retain the Attention config.
             for idx, order in enumerate(([str(a), str(b)], [str(b), str(a)])):
                 out = root / f"merged-{idx}"
@@ -1770,7 +1730,7 @@ class TurnPercentileTests(unittest.TestCase):
     def rows(self, count: int) -> list[dict]:
         return [
             {
-                "scenario": "stack-start", "agent": "claude", "arm": lib.ARM_OBERTH,
+                "scenario": "plat-full-boot", "agent": "claude", "arm": lib.ARM_OBERTH,
                 "repeat": index + 1, "status": "ok", "completed": True, "steps": 5 + index,
                 "steps_source": "agent-events", "command_steps": 5 + index,
                 "oberth_calls": 1, "oberth_output_bytes": 0, "process_probe_calls": 0,

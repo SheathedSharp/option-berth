@@ -683,7 +683,7 @@ class StageAgentHooksTests(unittest.TestCase):
     def test_a_provider_that_reads_no_project_hook_file_gets_none(self) -> None:
         env = lib.ScenarioEnv(self.root / "env3", self.binary, os.environ.get("PATH", ""))
         try:
-            self.assertIsNone(lib.stage_agent_hooks(env, "opencode", self.project))
+            self.assertIsNone(lib.stage_agent_hooks(env, "custom", self.project))
             self.assertFalse((self.project / ".claude").exists())
             self.assertFalse((self.project / ".codex").exists())
         finally:
@@ -801,7 +801,7 @@ class TelemetryTests(unittest.TestCase):
     def test_a_provider_without_a_project_hook_file_is_not_staged(self) -> None:
         env = lib.ScenarioEnv(self.root / "env2", self.binary, os.environ.get("PATH", ""))
         try:
-            telemetry = lib.collect_attn_and_hook_telemetry(env, "opencode", self.project)
+            telemetry = lib.collect_attn_and_hook_telemetry(env, "custom", self.project)
             self.assertFalse(telemetry["staged"])
             self.assertEqual(telemetry["sessions"], 0)
             self.assertEqual(telemetry["providers"], {})

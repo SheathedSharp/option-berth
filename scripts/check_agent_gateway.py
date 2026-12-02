@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Check the gateway protocols the agent matrix depends on.
 
-The manual agent-eval workflow calls four endpoints:
+The manual agent-eval workflow calls three endpoints:
 
 - Anthropic Messages for Claude Code;
-- OpenAI chat completions as a streaming SSE response for OpenCode and Pi;
 - OpenAI Responses as a streaming SSE response ending in ``response.completed``
   for Codex;
 - the ``decisions`` schema the ``oberth+attn`` arm asks for a structured
@@ -13,15 +12,15 @@ The manual agent-eval workflow calls four endpoints:
   the provider with HTTP 400, which would silently turn every ``oberth+attn``
   row into an "assessment unavailable" row instead of measuring triage.
 
-A gateway can accept all three agent paths and still break an agent. In
-particular, Codex 0.166 only speaks Responses and treats a non-SSE body as a
-broken stream, even when the request carried ``stream: true``. This check fails
-before any coding agent runs, names the endpoint, and prints what the gateway
-returned. It never prints the key.
+A gateway can accept both agent paths and still break an agent. In particular,
+Codex only speaks Responses and treats a non-SSE body as a broken stream, even
+when the request carried ``stream: true``. This check fails before any coding
+agent runs, names the endpoint, and prints what the gateway returned. It never
+prints the key.
 
     AGENT_GATEWAY_BASE_URL=https://gateway.example \
     AGENT_GATEWAY_API_KEY=... \
-    python3 scripts/check_agent_gateway.py --agents claude,codex,opencode \
+    python3 scripts/check_agent_gateway.py --agents claude,codex \
         --decisions-model <model>
 """
 
@@ -122,21 +121,6 @@ def check_anthropic(base: str, key: str, model: str, *, post: Post = post_json,
     return f"anthropic messages: ok (model={model})"
 
 
-def check_chat(base: str, key: str, model: str, *, post: Post = post_json,
-               timeout: float = TIMEOUT) -> str:
-    status, content_type, body = post(
-        normalize_base(base) + "/chat/completions",
-        {"Authorization": "Bearer " + key},
-        {"model": model, "stream": True,
-         "messages": [{"role": "user", "content": "Reply with ok"}]},
-        timeout,
-    )
-    events = _sse_lines(status, content_type, body)
-    if not events:
-        raise CheckError("chat completions stream contained no data events")
-    return f"chat completions SSE: ok (model={model})"
-
-
 def _responses_events(status: int, content_type: str, body: bytes) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for line in _sse_lines(status, content_type, body):
@@ -163,7 +147,7 @@ def check_responses(base: str, key: str, model: str, *, post: Post = post_json,
                for event in _responses_events(status, content_type, body)):
         raise CheckError(
             "Responses stream did not contain response.completed; "
-            "Codex 0.166 requires Responses SSE, not a single JSON object"
+            "Codex requires Responses SSE, not a single JSON object"
         )
     return f"responses SSE: ok (model={model})"
 
@@ -301,7 +285,6 @@ def check_decisions(base: str, key: str, model: str, *,
 
 CHECKS = {
     "anthropic": check_anthropic,
-    "chat": check_chat,
     "responses": check_responses,
     "responses_tools": check_responses_tools,
     "decisions": check_decisions,
@@ -314,8 +297,6 @@ def endpoints_for_agents(agents: list[str]) -> list[str]:
         needed.append("anthropic")
     if "codex" in agents:
         needed.extend(["responses", "responses_tools"])
-    if "opencode" in agents or "pi" in agents:
-        needed.append("chat")
     return needed
 
 
@@ -385,11 +366,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="gateway root, with or without /v1")
     parser.add_argument("--key-env", default="AGENT_GATEWAY_API_KEY",
                         help="environment variable holding the gateway key")
-    parser.add_argument("--agents", default="claude,codex,opencode,pi",
+    parser.add_argument("--agents", default="claude,codex",
                         help="comma list; each agent selects the endpoint it needs")
     parser.add_argument("--claude-model", default=os.environ.get("CLAUDE_MODEL", ""))
     parser.add_argument("--codex-model", default=os.environ.get("CODEX_MODEL", ""))
-    parser.add_argument("--chat-model", default=os.environ.get("CHAT_MODEL", ""))
     parser.add_argument("--decisions-model", default=os.environ.get("DECISIONS_MODEL", ""),
                         help="model for the oberth+attn assessment endpoint; empty skips the probe")
     parser.add_argument("--decisions-path", default="/v1/decisions",
@@ -413,7 +393,6 @@ def main(argv: list[str] | None = None) -> int:
     agents = [item.strip() for item in args.agents.split(",") if item.strip()]
     models = {
         "anthropic": args.claude_model,
-        "chat": args.chat_model,
         "responses": args.codex_model,
         "responses_tools": args.codex_model,
         "decisions": args.decisions_model,
