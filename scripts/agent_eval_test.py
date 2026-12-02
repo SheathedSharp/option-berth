@@ -1665,6 +1665,77 @@ class MergeUnionTests(unittest.TestCase):
             )
             self.assertEqual(code, 1)
 
+    def test_merge_allows_non_hook_provider_with_empty_attn_alongside_attn_shard(self) -> None:
+        import agent_eval
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            attn_cfg = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-latest", "protocol": "decisions"}
+            models = {"claude": "m-c", "opencode": "m-o"}
+            claude = self.shard("claude", ["plat-full-boot"])
+            claude["arms"] = list(lib.ARMS)
+            claude["models"] = models
+            claude["attn"] = attn_cfg
+            attn_rows = [
+                dict(row, arm=lib.ARM_OBERTH_ATTN)
+                for row in claude["runs"] if row["arm"] == lib.ARM_OBERTH
+            ]
+            claude["runs"].extend(attn_rows)
+
+            opencode = self.shard("opencode", ["plat-full-boot"])
+            opencode["arms"] = list(lib.ARMS)
+            opencode["models"] = models
+            opencode["attn"] = {}
+
+            a = self.write(claude, "claude.json", root)
+            b = self.write(opencode, "opencode.json", root)
+            # Both shard orders must succeed and retain the Attention config.
+            for idx, order in enumerate(([str(a), str(b)], [str(b), str(a)])):
+                out = root / f"merged-{idx}"
+                code = agent_eval.merge_reports(order, out, require_comparable=True)
+                self.assertEqual(code, 0)
+                report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["attn"], attn_cfg)
+
+    def test_merge_refuses_conflicting_or_missing_attn_metadata(self) -> None:
+        import agent_eval
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = {"claude": "m-c", "codex": "m-x"}
+            claude = self.shard("claude", ["plat-full-boot"])
+            claude["arms"] = list(lib.ARMS)
+            claude["models"] = models
+            claude["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-a"}
+            claude["runs"].extend(
+                dict(row, arm=lib.ARM_OBERTH_ATTN)
+                for row in claude["runs"] if row["arm"] == lib.ARM_OBERTH
+            )
+
+            codex_diff = self.shard("codex", ["plat-full-boot"])
+            codex_diff["arms"] = list(lib.ARMS)
+            codex_diff["models"] = models
+            codex_diff["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-b"}
+            codex_diff["runs"].extend(
+                dict(row, arm=lib.ARM_OBERTH_ATTN)
+                for row in codex_diff["runs"] if row["arm"] == lib.ARM_OBERTH
+            )
+
+            codex_missing = self.shard("codex", ["plat-full-boot"])
+            codex_missing["arms"] = list(lib.ARMS)
+            codex_missing["models"] = models
+            codex_missing["attn"] = {}
+            codex_missing["runs"].extend(
+                dict(row, arm=lib.ARM_OBERTH_ATTN)
+                for row in codex_missing["runs"] if row["arm"] == lib.ARM_OBERTH
+            )
+
+            a = self.write(claude, "claude.json", root)
+            b = self.write(codex_diff, "codex-diff.json", root)
+            c = self.write(codex_missing, "codex-missing.json", root)
+            self.assertEqual(agent_eval.merge_reports([str(a), str(b)], root / "m1", require_comparable=False), 1)
+            self.assertEqual(agent_eval.merge_reports([str(a), str(c)], root / "m2", require_comparable=False), 1)
+
 
 class TurnPercentileTests(unittest.TestCase):
     def rows(self, count: int) -> list[dict]:

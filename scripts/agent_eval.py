@@ -852,13 +852,38 @@ def merge_reports(
 
     base = shards[0][1]
     for path, doc in shards[1:]:
-        for key in ("build", "skill", "repeat", "arms", "passed_env", "agent_args", "models", "attn"):
+        for key in ("build", "skill", "repeat", "arms", "passed_env", "agent_args", "models"):
             if doc.get(key) != base.get(key):
                 print(
                     f"merge: shard {path} differs on {key}; refusing to combine incomparable rows",
                     file=sys.stderr,
                 )
                 return 1
+
+    # Two shards that both configure or run oberth+attn must agree on the
+    # Attention metadata. A shard for a non-hook-capable provider (opencode,
+    # pi) skips oberth+attn and records an empty attn dict; it may still merge
+    # with hook-capable shards from the same dispatch as long as it produced
+    # no oberth+attn runs.
+    merged_attn: dict[str, Any] = {}
+    for path, doc in shards:
+        shard_attn = doc.get("attn") or {}
+        has_attn_runs = any(run.get("arm") == ARM_OBERTH_ATTN for run in (doc.get("runs") or []))
+        if has_attn_runs and not shard_attn:
+            print(
+                f"merge: shard {path} has {ARM_OBERTH_ATTN} runs without attn metadata; "
+                "refusing to combine incomparable rows",
+                file=sys.stderr,
+            )
+            return 1
+        if shard_attn:
+            if merged_attn and shard_attn != merged_attn:
+                print(
+                    f"merge: shard {path} differs on attn; refusing to combine incomparable rows",
+                    file=sys.stderr,
+                )
+                return 1
+            merged_attn = shard_attn
 
     # A scenario id measured with a different prompt in another shard is a
     # different task even though the id matches. The control arm's prompt is
@@ -937,7 +962,7 @@ def merge_reports(
         "passed_env": base.get("passed_env") or [],
         "agent_args": base.get("agent_args") or {},
         "models": base.get("models") or {},
-        "attn": base.get("attn") or {},
+        "attn": merged_attn,
         "repeat": base.get("repeat"),
         "scenarios": scenarios,
         "scenario_prompts": scenario_prompts,
