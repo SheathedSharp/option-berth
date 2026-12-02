@@ -147,17 +147,22 @@ func TestProbeOnceSucceedsAndClassifiesFailures(t *testing.T) {
 		// so a working provider has to answer next_option as well.
 		var request struct {
 			Questions map[string]struct {
-				Type     string            `json:"type"`
-				Criteria map[string]string `json:"criteria"`
+				Type     string          `json:"type"`
+				Criteria json.RawMessage `json:"criteria"`
 			} `json:"questions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("probe request: %v", err)
 		} else if choice := request.Questions["next_option"]; choice.Type != "choice" {
 			t.Errorf("probe next_option type = %q, want the multi-option choice question", choice.Type)
-		} else if len(choice.Criteria) != 2 ||
-			choice.Criteria["inspect_logs"] == "" || choice.Criteria["continue_without_action"] == "" {
-			t.Errorf("probe offered criteria %v, want the production two-option set", choice.Criteria)
+		} else {
+			var criteria map[string]string
+			if err := json.Unmarshal(choice.Criteria, &criteria); err != nil {
+				t.Errorf("probe next_option criteria: %v", err)
+			} else if len(criteria) != 2 ||
+				criteria["inspect_logs"] == "" || criteria["continue_without_action"] == "" {
+				t.Errorf("probe offered criteria %v, want the production two-option set", criteria)
+			}
 		}
 		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{
 			"task_relevant":{"type":"noul","noul":0.2},
