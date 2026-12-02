@@ -50,7 +50,10 @@ var statusCmd = &cobra.Command{
 	Use:     "status [path]",
 	Short:   "This project right now, and what changed since you last looked",
 	GroupID: commandGroupFacts,
-	Long: "One read for the start of a work session: what the manifest declares, what is\n" +
+	Long: "`oberth status --json --brief` is the compact runtime read: pair `--json` with\n" +
+		"`--brief` when you only need services, ports, health and exit facts — the same\n" +
+		"fields agents branch on, without manifest copies, git or change ledger.\n\n" +
+		"One read for the start of a work session: what the manifest declares, what is\n" +
 		"actually running, which listeners belong to it, what the repository looks\n" +
 		"like, whether a drafted manifest is waiting to be adopted — and, from the second\n" +
 		"run on, what changed since the last one.\n\n" +
@@ -80,7 +83,7 @@ var statusCmd = &cobra.Command{
 }
 
 func init() {
-	statusCmd.Flags().BoolVar(&statusJSONFlag, "json", false, "Output as JSON")
+	statusCmd.Flags().BoolVar(&statusJSONFlag, "json", false, "Output as JSON (pair with --brief for compact runtime facts)")
 	statusCmd.Flags().BoolVar(&statusNoMarkFlag, "no-mark", false,
 		"Show the change without moving the mark this command compares against")
 	statusCmd.Flags().StringSliceVar(&statusOnlyFlag, "only", nil,

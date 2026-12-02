@@ -6,6 +6,9 @@ What is true right now: declarations, runs, listeners, health and exit history. 
 
 ## oberth status [path] [--json] [--no-mark] [--only services] [--brief]
 
+`oberth status --json --brief` is the usual machine read: `--json` with `--brief` drops manifest
+copies, git, drafts and the change ledger while keeping runtime facts agents branch on.
+
 Reads a worktree's complete current state: the services the manifest declares, run records, listener
 facts, the most recent exit reason and the git summary. When path is omitted the current directory is
 used. The command only leaves a "last look" marker in its own state file, and a second run lists the

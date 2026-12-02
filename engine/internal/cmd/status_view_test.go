@@ -892,6 +892,35 @@ func TestListenerRowIsAnsweredByItsGenerationNotARecycledPid(t *testing.T) {
 
 // A stale generation still holding a port appears in ad_hoc_runs, and it must
 // not carry the current generation's command: the two are different processes.
+func TestStatusServiceJSONOmitsSparseFields(t *testing.T) {
+	changed := false
+	svc := state.Service{
+		Name: "api", Running: true, Cmd: "run-api", Cwd: "/work",
+		PrepareInputs: []string{"package-lock.json"}, Sources: nil,
+		DependsOn: []string{"db"}, CodeChangedSinceStart: &changed,
+	}
+	data, err := json.Marshal(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(data)
+	for _, key := range []string{
+		"description", "icon", "color", "starting", "last_exit",
+		"executable_path", "code_hint",
+	} {
+		if strings.Contains(raw, `"`+key+`"`) {
+			t.Errorf("encoded service still has %q: %s", key, raw)
+		}
+	}
+	for _, key := range []string{
+		`"running"`, `"code_changed_since_start"`, `"sources"`, `"depends_on"`, `"prepare_inputs"`,
+	} {
+		if !strings.Contains(raw, key) {
+			t.Errorf("encoded service missing %s: %s", key, raw)
+		}
+	}
+}
+
 func TestBriefStatusDoesNotLendAStaleGenerationTheCurrentCommand(t *testing.T) {
 	doc := statusScopeFixture()
 	doc.Ports = append(doc.Ports, state.Port{
