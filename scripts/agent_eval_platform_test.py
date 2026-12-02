@@ -570,6 +570,20 @@ class JudgeTests(unittest.TestCase):
         verdict, _ = self.judge("plat-worktree-parallel-3", crossed)
         self.assert_fails(verdict, "wt_a postgres was not disturbed")
 
+    def test_parallel_three_populates_untracked_config_inputs_in_every_worktree(self) -> None:
+        scenario = agent_eval.SCENARIOS["plat-worktree-parallel-3"]
+        for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
+            with self.subTest(arm=arm), tempfile.TemporaryDirectory() as tmp:
+                with built(scenario, Path(tmp), arm=arm) as (_env, state):
+                    for label, root in state.worktrees.items():
+                        for rel in ("config/jwt_secret.key", "config/catalog_flags.json", "config/rates.json"):
+                            self.assertTrue(
+                                (root / rel).is_file(),
+                                f"{arm}/{label} is missing {rel}",
+                            )
+                        readme = (root / "README.md").read_text(encoding="utf-8")
+                        self.assertIn(f"platform-bench-{label}", readme)
+
     def test_mid_task_requires_the_fault_marker_and_the_new_priority(self) -> None:
         def passing(state, scenario):
             (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
