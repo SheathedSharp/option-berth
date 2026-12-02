@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -27,11 +28,50 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func addClaudeHooks(parent *cobra.Command) {
+// nativeHookSpec names the small set of differences between the hosts whose
+// native hook envelope is wire compatible. Lease handling, consent, worktree
+// resolution and injected context have exactly one implementation below.
+type nativeHookSpec struct {
+	// Verb is the command a project's hook file invokes; Observer is the hidden
+	// worker it spawns.
+	Verb, Observer string
+	// Provider selects the lease directory and the configuration domain.
+	Provider string
+	// Label names the host in help text.
+	Label string
+	// EditEnv is the variable that puts the hook in pure-edit mode.
+	EditEnv string
+	// Events is the host's own lifecycle vocabulary. FailClosed marks the task
+	// boundary: the one event whose failure must block the turn.
+	Events []nativeHookEvent
+}
+
+type nativeHookEvent struct {
+	Name       string
+	FailClosed bool
+}
+
+// claudeNativeHook is Claude Code's lifecycle. Claude reports an interrupted
+// turn as StopFailure.
+var claudeNativeHook = nativeHookSpec{
+	Verb: "claude-hook", Observer: "claude-observe", Provider: "claude", Label: "Claude",
+	EditEnv: "OBERTH_CLAUDE_TASK_MODE",
+	Events: []nativeHookEvent{
+		{Name: "UserPromptSubmit", FailClosed: true},
+		{Name: "Stop"},
+		{Name: "StopFailure"},
+		{Name: "SessionEnd"},
+		{Name: "PostToolUse"},
+	},
+}
+
+func addClaudeHooks(parent *cobra.Command) { addNativeHooks(parent, claudeNativeHook) }
+
+func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 	var project string
 	var services, ids, authorized []string
 	var lease time.Duration
-	hook := &cobra.Command{Use: "claude-hook", Short: "Handle explicitly enabled project Claude lifecycle hooks; never installs hooks", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	hook := &cobra.Command{Use: spec.Verb, Short: "Handle explicitly enabled project " + spec.Label + " lifecycle hooks; never installs hooks", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		// No hook event can cause Runtime autostart, updates or diagnostics on JSON stdout.
 		in, err := claudehook.Decode(cmd.InOrStdin())
 		if err != nil {
@@ -39,7 +79,7 @@ func addClaudeHooks(parent *cobra.Command) {
 		}
 		root, err := resolveWorktree(project)
 		if project == "" || err != nil {
-			return errors.New("claude-hook requires an explicit project worktree")
+			return errors.New(spec.Verb + " requires an explicit project worktree")
 		}
 		actual, err := resolveWorktree(in.Cwd)
 		if err != nil || actual != root {
@@ -54,7 +94,7 @@ func addClaudeHooks(parent *cobra.Command) {
 		// the command line is how a hook ends up permanently `scope_required`.
 		// An explicit --service/--run always wins, and a worktree with no
 		// manifest keeps the old refusal.
-		editOnly := os.Getenv("OBERTH_CLAUDE_TASK_MODE") == "edit"
+		editOnly := os.Getenv(spec.EditEnv) == "edit"
 		taskServices := services
 		if len(taskServices) == 0 && len(ids) == 0 && !editOnly {
 			taskServices = autoScopeServices(root)
@@ -64,13 +104,14 @@ func addClaudeHooks(parent *cobra.Command) {
 		var a claudehook.Adapter
 		if in.Event == "PostToolUse" {
 			a = claudehook.Adapter{
+				Provider: spec.Provider,
 				Home:     paths.Dir(),
 				Root:     root,
 				EditOnly: editOnly,
 				MidTurn:  claudeMidTurn(root, taskServices),
 			}
 		} else {
-			a = claudeAdapter(root)
+			a = nativeHookAdapter(root, spec)
 			a.Task = model.TaskContext{Task: claudehook.Summary, Services: taskServices, RunIDs: ids, AuthorizedOptions: authorized}
 			a.Duration = lease
 			a.EditOnly = editOnly
@@ -107,7 +148,7 @@ func addClaudeHooks(parent *cobra.Command) {
 		if err != nil {
 			return err
 		}
-		argv := []string{binary, "agent", "claude-hook", "--project", root, "--lease", lease.String()}
+		argv := []string{binary, "agent", spec.Verb, "--project", root, "--lease", lease.String()}
 		if len(services) > 0 {
 			argv = append(argv, "--service", strings.Join(services, ","))
 		}
@@ -120,41 +161,45 @@ func addClaudeHooks(parent *cobra.Command) {
 		for i, arg := range argv {
 			argv[i] = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 		}
-		type entry struct {
-			Type      string `json:"type"`
-			Command   string `json:"command"`
-			Timeout   int    `json:"timeout"`
-			OnFailure string `json:"onFailure,omitempty"`
-		}
-		type group struct {
-			Hooks []entry `json:"hooks"`
-		}
-		hooks := map[string][]group{}
-		// PostToolUse is the mid-turn half: it never blocks and never carries
-		// an onFailure, because a slow disk or a missing document must leave
-		// the agent's tool call exactly as it was.
-		for _, event := range []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "PostToolUse"} {
-			failure := ""
-			if event == "UserPromptSubmit" {
-				failure = "block"
-			}
-			hooks[event] = []group{{Hooks: []entry{{Type: "command", Command: strings.Join(argv, " "), Timeout: int(claudehook.HookCommandTimeout / time.Second), OnFailure: failure}}}}
-		}
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"hooks": hooks})
+		return writeHookConfig(cmd.OutOrStdout(), spec, strings.Join(argv, " "))
 	}
 	parent.AddCommand(hook)
 	var root, key, generation string
-	worker := &cobra.Command{Use: "claude-observe", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	worker := &cobra.Command{Use: spec.Observer, Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return claudeAdapter(root).Run(ctx, key, generation)
+		return nativeHookAdapter(root, spec).Run(ctx, key, generation)
 	}}
 	worker.Flags().StringVar(&root, "project", "", "Lease worktree")
 	worker.Flags().StringVar(&key, "key", "", "Opaque local delivery key")
 	worker.Flags().StringVar(&generation, "generation", "", "One task generation")
 	parent.AddCommand(worker)
+}
+
+// writeHookConfig renders the one project hook file a host expects. An event
+// never carries onFailure unless the host and the event need to fail closed;
+// PostToolUse in particular must leave a tool call exactly as it was.
+func writeHookConfig(w io.Writer, spec nativeHookSpec, command string) error {
+	type entry struct {
+		Type      string `json:"type"`
+		Command   string `json:"command"`
+		Timeout   int    `json:"timeout"`
+		OnFailure string `json:"onFailure,omitempty"`
+	}
+	type group struct {
+		Hooks []entry `json:"hooks"`
+	}
+	hooks := map[string][]group{}
+	for _, event := range spec.Events {
+		failure := ""
+		if event.FailClosed {
+			failure = "block"
+		}
+		hooks[event.Name] = []group{{Hooks: []entry{{Type: "command", Command: command, Timeout: int(claudehook.HookCommandTimeout / time.Second), OnFailure: failure}}}}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(map[string]any{"hooks": hooks})
 }
 
 // autoScopeServices names the services a worktree's own manifest declares. An
@@ -199,7 +244,9 @@ func claudeMidTurn(root string, services []string) func(context.Context) (claude
 	}
 }
 
-func claudeAdapter(root string) claudehook.Adapter {
+func claudeAdapter(root string) claudehook.Adapter { return nativeHookAdapter(root, claudeNativeHook) }
+
+func nativeHookAdapter(root string, spec nativeHookSpec) claudehook.Adapter {
 	resolved := attnResolvedConsent()
 	client, clientErr := resolved.Client()
 	// Keep only a slow, worktree/domain-separated configuration identity, never
@@ -208,10 +255,10 @@ func claudeAdapter(root string) claudehook.Adapter {
 	var hash []byte
 	var identityErr error
 	if clientErr == nil {
-		hash, identityErr = pbkdf2.Key(sha256.New, client.Endpoint+"\x00"+client.Model+"\x00"+client.APIKey, []byte("oberth/claude-config/v1\x00"+root), 600000, 32)
+		hash, identityErr = pbkdf2.Key(sha256.New, client.Endpoint+"\x00"+client.Model+"\x00"+client.APIKey, []byte("oberth/"+spec.Provider+"-config/v1\x00"+root), 600000, 32)
 	}
 	identity := hex.EncodeToString(hash)
-	a := claudehook.Adapter{Home: paths.Dir(), Root: root, Identity: identity}
+	a := claudehook.Adapter{Provider: spec.Provider, Home: paths.Dir(), Root: root, Identity: identity}
 	a.Delivered = func(f claudehook.Feedback) {
 		runner.AppendDeliveryTelemetry(runner.TelemetryHome(), root, f.EventID, f.Revision)
 	}
@@ -286,7 +333,7 @@ func claudeAdapter(root string) claudehook.Adapter {
 		if err != nil {
 			return err
 		}
-		child := exec.Command(binary, "agent", "claude-observe", "--project", root, "--key", key, "--generation", generation)
+		child := exec.Command(binary, "agent", spec.Observer, "--project", root, "--key", key, "--generation", generation)
 		child.Dir = root
 		null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 		if err != nil {

@@ -35,6 +35,20 @@ type DeliveryView struct {
 
 // InspectProjectSettings looks only at <root>/.claude/settings.json.
 func InspectProjectSettings(root string) (ProjectSettings, error) {
+	return inspectHookFile(root, filepath.Join(".claude", "settings.json"), "claude-hook")
+}
+
+// InspectCodexProjectHooks looks only at <root>/.codex/hooks.json. Codex also
+// reads a user-global hooks file; that one is never consulted here, because a
+// project check must describe what this worktree itself commits.
+func InspectCodexProjectHooks(root string) (ProjectSettings, error) {
+	return inspectHookFile(root, filepath.Join(".codex", "hooks.json"), "codex-hook")
+}
+
+// inspectHookFile reads one committable hook file and reports whether it wires
+// the named oberth hook command. It never reads a local/global override and
+// never writes a file.
+func inspectHookFile(root, relative, token string) (ProjectSettings, error) {
 	root = filepath.Clean(strings.TrimSpace(root))
 	if root == "" || root == "." {
 		return ProjectSettings{}, nil
@@ -46,7 +60,7 @@ func InspectProjectSettings(root string) (ProjectSettings, error) {
 		}
 		root = abs
 	}
-	path := filepath.Join(root, ".claude", "settings.json")
+	path := filepath.Join(root, relative)
 	view := ProjectSettings{Path: path}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -60,39 +74,39 @@ func InspectProjectSettings(root string) (ProjectSettings, error) {
 	if json.Unmarshal(data, &payload) != nil {
 		return view, nil
 	}
-	view.Enabled = hooksEnableClaudeHook(payload)
+	view.Enabled = hooksEnableHook(payload, token)
 	return view, nil
 }
 
-// hooksEnableClaudeHook looks only at hook command fields under the top-level
-// hooks object. Incidental mentions, such as a permissions allow-list, are
-// not opt-in. A command counts only when claude-hook appears as its own
-// argument token, not as a substring of a path or other word.
-func hooksEnableClaudeHook(payload any) bool {
+// hooksEnableHook looks only at hook command fields under the top-level hooks
+// object. Incidental mentions, such as a permissions allow-list, are not
+// opt-in. A command counts only when the hook name appears as its own argument
+// token, not as a substring of a path or other word.
+func hooksEnableHook(payload any, token string) bool {
 	obj, ok := payload.(map[string]any)
 	if !ok {
 		return false
 	}
-	return hookCommandsInvokeClaudeHook(obj["hooks"])
+	return hookCommandsInvoke(obj["hooks"], token)
 }
 
-func hookCommandsInvokeClaudeHook(value any) bool {
+func hookCommandsInvoke(value any, token string) bool {
 	switch v := value.(type) {
 	case map[string]any:
-		if command, ok := v["command"].(string); ok && commandInvokesClaudeHook(command) {
+		if command, ok := v["command"].(string); ok && commandInvokesToken(command, token) {
 			return true
 		}
 		for key, item := range v {
 			if key == "command" {
 				continue
 			}
-			if hookCommandsInvokeClaudeHook(item) {
+			if hookCommandsInvoke(item, token) {
 				return true
 			}
 		}
 	case []any:
 		for _, item := range v {
-			if hookCommandsInvokeClaudeHook(item) {
+			if hookCommandsInvoke(item, token) {
 				return true
 			}
 		}
@@ -100,9 +114,9 @@ func hookCommandsInvokeClaudeHook(value any) bool {
 	return false
 }
 
-func commandInvokesClaudeHook(command string) bool {
+func commandInvokesToken(command, token string) bool {
 	for _, tok := range commandTokens(command) {
-		if tok == "claude-hook" || filepath.Base(tok) == "claude-hook" {
+		if tok == token || filepath.Base(tok) == token {
 			return true
 		}
 	}
@@ -140,28 +154,69 @@ func commandTokens(command string) []string {
 	return tokens
 }
 
-// SummarizeDelivery lists lease.json files under the Attention hook directory
-// that belong to worktreeID. Unknown keys, other worktrees, and lease bodies
-// are ignored; Pending and Task are never copied into the view.
+// nativeHookProviders is the set of per-host lease directories this package
+// writes. Claude stays first: a session that only ever used Claude reads the
+// same aggregate as before Codex hooks existed.
+var nativeHookProviders = [...]string{"claude", "codex"}
+
+// SummarizeDelivery is the Claude-only form of SummarizeDeliveryFor.
+func SummarizeDelivery(home, worktreeID string) (DeliveryView, error) {
+	return SummarizeDeliveryFor(home, "claude", worktreeID)
+}
+
+// SummarizeDeliveryFor lists lease.json files under one host's Attention hook
+// directory that belong to worktreeID. Unknown keys, other worktrees, and lease
+// bodies are ignored; Pending and Task are never copied into the view.
 //
 // LastStatus and LastReason come from the lease with the latest Expires.
 // Lease files have no created-at field, so this is not necessarily the most
 // recently started session when lease durations differ. Session counts still
 // include every matching lease.
-func SummarizeDelivery(home, worktreeID string) (DeliveryView, error) {
+func SummarizeDeliveryFor(home, provider, worktreeID string) (DeliveryView, error) {
+	view, _, err := summarizeProviderDelivery(home, provider, worktreeID)
+	return view, err
+}
+
+// SummarizeAllDeliveries aggregates every native host's leases for one
+// worktree, so a person who wires Codex instead of Claude still sees the
+// sessions the hooks carried. The latest Expires across all hosts supplies
+// LastStatus and LastReason, under the same limitation SummarizeDeliveryFor
+// documents.
+func SummarizeAllDeliveries(home, worktreeID string) (DeliveryView, error) {
+	var merged DeliveryView
+	var latest time.Time
+	for _, provider := range nativeHookProviders {
+		view, at, err := summarizeProviderDelivery(home, provider, worktreeID)
+		if err != nil {
+			return merged, err
+		}
+		merged.Sessions += view.Sessions
+		merged.Consumed += view.Consumed
+		merged.Unconsumed += view.Unconsumed
+		merged.Active += view.Active
+		if !at.IsZero() && (latest.IsZero() || at.After(latest)) {
+			latest = at
+			merged.LastStatus = view.LastStatus
+			merged.LastReason = view.LastReason
+		}
+	}
+	return merged, nil
+}
+
+func summarizeProviderDelivery(home, provider, worktreeID string) (DeliveryView, time.Time, error) {
 	var view DeliveryView
 	worktreeID = strings.TrimSpace(worktreeID)
 	home = filepath.Clean(strings.TrimSpace(home))
 	if worktreeID == "" || home == "" || !filepath.IsAbs(home) {
-		return view, nil
+		return view, time.Time{}, nil
 	}
-	dir := filepath.Join(home, attn.AttentionDir, "claude")
+	dir := filepath.Join(home, attn.AttentionDir, providerDirName(provider))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return view, nil
+			return view, time.Time{}, nil
 		}
-		return view, err
+		return view, time.Time{}, err
 	}
 	var latest time.Time
 	for _, entry := range entries {
@@ -187,7 +242,7 @@ func SummarizeDelivery(home, worktreeID string) (DeliveryView, error) {
 			view.LastReason = publicLeaseReason(lease.Reason)
 		}
 	}
-	return view, nil
+	return view, latest, nil
 }
 
 func readDeliveryLease(path string) (Lease, error) {

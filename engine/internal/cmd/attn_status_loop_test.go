@@ -227,6 +227,115 @@ func TestAttnStatusReportsEnabledProjectHooks(t *testing.T) {
 	}
 }
 
+// Codex is the second host that can wire project hooks. A project that only
+// wires Codex is wired: the triage pipeline must not keep suggesting an opt-in
+// that already happened in another file.
+func TestAttnStatusReportsEnabledCodexProjectHooks(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	initFakeCheckout(t, project)
+	checkout, inRepo := groups.Locate(project)
+	if !inRepo {
+		t.Fatal("expected a fake checkout")
+	}
+	project = checkout.Root
+	writeEnabledAttnSettings(t, home)
+	if err := os.MkdirAll(filepath.Join(project, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"oberth agent codex-hook --project ` + project + `","timeout":20,"onFailure":"block"}]}]}}`
+	if err := os.WriteFile(filepath.Join(project, ".codex", "hooks.json"), []byte(hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := attnStatusText(t, home, project)
+	if !strings.Contains(out, "project .codex/hooks.json enables oberth codex-hook") {
+		t.Fatalf("enabled Codex hooks not reported:\n%s", out)
+	}
+	if !strings.Contains(out, "Hooks wired") {
+		t.Fatalf("the pipeline does not treat Codex wiring as wired:\n%s", out)
+	}
+	if strings.Contains(out, "print-config") {
+		t.Fatalf("suggested hook opt-in even though Codex hooks are enabled:\n%s", out)
+	}
+
+	resetAttnStatusFlags(t)
+	t.Setenv("BERTH_HOME", home)
+	rootCmd.SetArgs([]string{"attn", "status", "--json", "--project", project})
+	var err error
+	raw := captureStdout(t, func() { err = rootCmd.Execute() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	// The Claude field keeps its shape; Codex reports in its own field.
+	hooksDoc, _ := doc["hooks"].(map[string]any)
+	if hooksDoc["enabled"] != false {
+		t.Fatalf("hooks = %v, want the Claude field untouched", hooksDoc)
+	}
+	codexDoc, ok := doc["codex_hooks"].(map[string]any)
+	if !ok || codexDoc["enabled"] != true || codexDoc["settings_present"] != true {
+		t.Fatalf("codex_hooks = %v", doc["codex_hooks"])
+	}
+}
+
+func TestAttnStatusCountsCodexDeliveryLeases(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	initFakeCheckout(t, project)
+	checkout, inRepo := groups.Locate(project)
+	if !inRepo {
+		t.Fatal("expected a fake checkout")
+	}
+	project = checkout.Root
+	writeEnabledAttnSettings(t, home)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	dir := filepath.Join(home, attn.AttentionDir, "codex", strings.Repeat("cd", 32))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := claudehook.Lease{
+		WorktreeID: model.WorktreeID(project),
+		Consumed:   false,
+		Finished:   true,
+		Status:     "stopped",
+		Reason:     "lease_expired",
+		Expires:    now.Add(10 * time.Second),
+	}
+	data, err := json.Marshal(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lease.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := attnStatusText(t, home, project)
+	if !strings.Contains(out, "1 hook session(s); 0 consumed, 1 not consumed") {
+		t.Fatalf("a Codex lease was not counted:\n%s", out)
+	}
+
+	resetAttnStatusFlags(t)
+	t.Setenv("BERTH_HOME", home)
+	rootCmd.SetArgs([]string{"attn", "status", "--json", "--project", project})
+	var jsonErr error
+	raw := captureStdout(t, func() { jsonErr = rootCmd.Execute() })
+	if jsonErr != nil {
+		t.Fatal(jsonErr)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	delivery, _ := doc["delivery"].(map[string]any)
+	if delivery["sessions"] != float64(1) || delivery["last_reason"] != "lease_expired" {
+		t.Fatalf("delivery = %v", delivery)
+	}
+}
+
 func TestAttnStatusDoesNotTreatPermissionAllowListAsHookOptIn(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
@@ -328,6 +437,11 @@ func TestAttnLoopPipelineNamesEachLink(t *testing.T) {
 			name:  "hooks not wired in a checkout",
 			facts: attnLoopFacts{inRepo: true, hooks: claudehook.ProjectSettings{Present: true}},
 			want:  "○ Notes none ──▶ ○ Triage off ──▶ ○ Hooks not wired",
+		},
+		{
+			name:  "codex wired and idle",
+			facts: attnLoopFacts{inRepo: true, codexHooks: claudehook.ProjectSettings{Present: true, Enabled: true}},
+			want:  "○ Notes none ──▶ ○ Triage off ──▶ ● Hooks wired",
 		},
 		{
 			name:    "consent given but unusable",

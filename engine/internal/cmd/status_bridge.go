@@ -156,8 +156,10 @@ func (b *statusBridge) collectAgentFacts(root string) {
 	report, _ := runner.QualityReport(0, "")
 	loop := collectAttnLoopFacts(root, report.Activity)
 
-	b.HooksPresent = loop.hooks.Present
-	b.HooksEnabled = loop.hooks.Enabled
+	// Either host wiring project hooks is what "wired" means downstream; the
+	// delivery counts below already cover both hosts.
+	b.HooksPresent = loop.hooks.Present || loop.codexHooks.Present
+	b.HooksEnabled = loop.hooksWired()
 	b.HookSessions = loop.delivery.Sessions
 	b.HookActive = loop.delivery.Active
 	b.HookConsumed = loop.delivery.Consumed
