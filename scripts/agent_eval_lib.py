@@ -23,6 +23,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -30,6 +31,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -347,7 +349,45 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+# Non-ephemeral loopback port window for fixture allocation: outside both
+# Linux's ip_local_port_range (32768-60999) and macOS's ephemeral range
+# (49152-65535), so outbound TCP connections from services or health probes
+# cannot grab a port between allocation and bind. In-process deduplication
+# prevents repeated calls within one multi-worktree setup from colliding.
+_PORT_POOL_START = 20000
+_PORT_POOL_END = 31999
+_PORT_LOCK = threading.Lock()
+_ALLOCATED_PORTS: set[int] = set()
+
+
+def _try_bind_loopback(port: int) -> int | None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", port))
+            return int(sock.getsockname()[1])
+    except OSError:
+        return None
+
+
 def free_port() -> int:
+    pool_size = _PORT_POOL_END - _PORT_POOL_START + 1
+    with _PORT_LOCK:
+        if len(_ALLOCATED_PORTS) >= pool_size:
+            _ALLOCATED_PORTS.clear()
+        start = random.randrange(_PORT_POOL_START, _PORT_POOL_END + 1)
+        for offset in range(pool_size):
+            candidate = _PORT_POOL_START + ((start - _PORT_POOL_START + offset) % pool_size)
+            if candidate in _ALLOCATED_PORTS:
+                continue
+            bound = _try_bind_loopback(candidate)
+            if bound is not None:
+                _ALLOCATED_PORTS.add(bound)
+                return bound
+        for _ in range(64):
+            bound = _try_bind_loopback(0)
+            if bound is not None and bound not in _ALLOCATED_PORTS:
+                _ALLOCATED_PORTS.add(bound)
+                return bound
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])

@@ -1054,6 +1054,51 @@ class SmokeModeTests(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("without taking a single action", err)
 
+    def test_smoke_skips_docker_preflight_even_with_default_platform_suite(self) -> None:
+        import contextlib
+        import io
+
+        import agent_eval
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "fake-oberth"
+            binary.write_text(FAKE_OBERTH, encoding="utf-8")
+            binary.chmod(0o755)
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(agent_eval, "require_docker", side_effect=AssertionError("docker should not be checked for --smoke")),
+                mock.patch.object(agent_eval, "ensure_platform_images", side_effect=AssertionError("images should not be pulled for --smoke")),
+                mock.patch.object(agent_eval, "preflight") as mock_preflight,
+                mock.patch.object(agent_eval, "smoke", return_value=0) as mock_smoke,
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = agent_eval.main([
+                    "--smoke", "--agents", "claude",
+                    "--binary", str(binary), "--out", str(root / "out"),
+                ])
+        self.assertEqual(code, 0, stderr.getvalue())
+        mock_preflight.assert_called_once()
+        mock_smoke.assert_called_once()
+
+
+class PortAllocationTest(unittest.TestCase):
+    def test_free_port_uses_non_ephemeral_pool_and_deduplicates(self) -> None:
+        ports = [lib.free_port() for _ in range(64)]
+        self.assertEqual(len(set(ports)), len(ports))
+        for port in ports:
+            self.assertGreaterEqual(port, lib._PORT_POOL_START)
+            self.assertLessEqual(port, lib._PORT_POOL_END)
+
+    def test_free_port_skips_busy_loopback_listener(self) -> None:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen(1)
+            busy = holder.getsockname()[1]
+            self.assertIsNone(lib._try_bind_loopback(busy))
+
 
 class RunnerSmokeTest(unittest.TestCase):
     """Exercise the full runner with a scripted binary, not a real engine."""
