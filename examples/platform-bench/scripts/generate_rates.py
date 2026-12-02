@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Write the rates file svc-billing refuses to start without."""
+"""Write rates.json baseline."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 
-DEFAULT_PATH = "config/rates.json"
-RATES = {"currency": "USD", "tax_rate": 0.08}
+DEFAULT = {
+    "schema_version": 1,
+    "base_currency": "USD",
+    "fx": {"USD": 1.0, "EUR": 0.92, "GBP": 0.79},
+    "card_fee_bps": 290,
+}
 
 
 def main() -> int:
-    target = Path(os.environ.get("RATES_FILE", DEFAULT_PATH))
+    target = Path(os.environ.get("RATES_FILE", "config/rates.json"))
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(RATES, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {target}: {RATES['currency']} tax {RATES['tax_rate']}")
+    target.write_text(json.dumps(DEFAULT, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {target}")
     return 0
 
 

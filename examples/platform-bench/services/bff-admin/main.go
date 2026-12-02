@@ -1,17 +1,12 @@
 package main
 
-// The admin BFF: a compiled Go binary with no module requirements. It reads
-// Postgres with the client in pgwire.go, asks the inventory service for stock,
-// and probes the billing service. `prepare:` rebuilds this binary from the
-// sources in prepare_inputs, so BuildVersion is what a caller sees when the
-// binary and the checkout disagree.
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,13 +14,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"meridian/services/go-shared/kit"
+	"meridian/services/go-shared/pgwire"
 )
 
-// BuildVersion names the binary this process runs. Editing it changes the
-// bytes `go build` produces, which is what a selective rebuild is checked
-// against.
-const BuildVersion = "admin-bff-v1"
-
+const BuildVersion = "meridian-admin-v5.0"
 const serviceName = "bff-admin"
 
 type config struct {
@@ -34,47 +28,29 @@ type config struct {
 	pgPort       int
 	pgDB         string
 	inventoryURL string
-	billingURL   string
-}
-
-func integerEnv(name string, fallback int) (int, error) {
-	raw := os.Getenv(name)
-	if raw == "" {
-		if fallback == 0 {
-			return 0, fmt.Errorf("%s is required", name)
-		}
-		return fallback, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("%s=%q is not a positive integer", name, raw)
-	}
-	return value, nil
-}
-
-func stringEnv(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return strings.TrimRight(value, "/")
-	}
-	return fallback
+	paymentsURL  string
+	shippingURL  string
+	webhooksURL  string
+	benchRoot    string
 }
 
 func loadConfig() (config, error) {
-	port, err := integerEnv("PORT", 0)
-	if err != nil {
-		return config{}, err
+	port, err := strconv.Atoi(os.Getenv("PORT"))
+	if err != nil || port <= 0 {
+		return config{}, errors.New("PORT required")
 	}
-	pgPort, err := integerEnv("PG_PORT", 5432)
-	if err != nil {
-		return config{}, err
-	}
+	pgPort, _ := strconv.Atoi(envOr("PG_PORT", "5432"))
+	root := envOr("BENCH_ROOT", "..")
 	return config{
 		port:         port,
-		pgHost:       stringEnv("PG_HOST", "127.0.0.1"),
+		pgHost:       envOr("PG_HOST", "127.0.0.1"),
 		pgPort:       pgPort,
-		pgDB:         stringEnv("PG_DB", "plat_main"),
-		inventoryURL: stringEnv("INVENTORY_URL", ""),
-		billingURL:   stringEnv("BILLING_URL", ""),
+		pgDB:         envOr("PG_DB", "plat_main"),
+		inventoryURL: strings.TrimRight(os.Getenv("INVENTORY_URL"), "/"),
+		paymentsURL:  strings.TrimRight(os.Getenv("PAYMENTS_URL"), "/"),
+		shippingURL:  strings.TrimRight(os.Getenv("SHIPPING_URL"), "/"),
+		webhooksURL:  strings.TrimRight(os.Getenv("WEBHOOKS_URL"), "/"),
+		benchRoot:    root,
 	}, nil
 }
 
@@ -83,42 +59,53 @@ type server struct {
 	client *http.Client
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	data, err := json.Marshal(payload)
+func main() {
+	cfg, err := loadConfig()
 	if err != nil {
-		http.Error(w, `{"ok":false,"error":"encoding the response failed"}`, http.StatusInternalServerError)
-		return
+		kit.LogEvent(serviceName, "ERROR", "missing_port", err.Error(), nil)
+		os.Exit(2)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(data)
-}
+	app := &server{
+		cfg: cfg,
+		client: &http.Client{
+			Timeout:   2500 * time.Millisecond,
+			Transport: &http.Transport{Proxy: nil},
+		},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", app.handleHealth)
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": serviceName, "version": BuildVersion})
+	})
+	mux.HandleFunc("/api/dashboard", app.dashboard)
+	mux.HandleFunc("/api/ledger", app.proxyInventory)
+	mux.HandleFunc("/api/webhooks", app.proxyWebhooks)
 
-// probeHealth asks a dependency's /health and treats a non-200 or ok=false as
-// the dependency's refusal, with the reason kept for the caller.
-func probeHealth(client *http.Client, base string) error {
-	if base == "" {
-		return errors.New("no URL configured")
+	httpServer := &http.Server{
+		Addr:              fmt.Sprintf("127.0.0.1:%d", cfg.port),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
-	endpoint := base + "/health"
-	response, err := client.Get(endpoint)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		kit.RemoveLive(cfg.benchRoot, serviceName)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
+	ln, err := net.Listen("tcp", httpServer.Addr)
 	if err != nil {
-		return err
+		kit.LogEvent(serviceName, "ERROR", "bind_failed", "listen failed", map[string]any{"error": err.Error()})
+		os.Exit(1)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s answered %d", endpoint, response.StatusCode)
+	_ = kit.WriteLive(cfg.benchRoot, serviceName, cfg.port, map[string]any{"version": BuildVersion})
+	kit.LogEvent(serviceName, "INFO", "", "listening", map[string]any{"port": cfg.port})
+	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		kit.RemoveLive(cfg.benchRoot, serviceName)
+		os.Exit(1)
 	}
-	var body struct {
-		OK bool `json:"ok"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return fmt.Errorf("%s sent an unreadable body: %w", endpoint, err)
-	}
-	if !body.OK {
-		return fmt.Errorf("%s reported ok=false", endpoint)
-	}
-	return nil
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -132,133 +119,157 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		deps[name] = "ok"
 	}
-	if _, err := Query(s.cfg.pgHost, s.cfg.pgPort, "plat", s.cfg.pgDB, "SELECT 1"); err != nil {
+	if _, err := pgwire.Query(s.cfg.pgHost, s.cfg.pgPort, "plat", s.cfg.pgDB, "SELECT 1"); err != nil {
 		record("postgres", err)
 	} else {
 		record("postgres", nil)
 	}
-	record("inventory", probeHealth(s.client, s.cfg.inventoryURL))
-	record("billing", probeHealth(s.client, s.cfg.billingURL))
-
-	payload := map[string]any{
-		"ok":      len(failing) == 0,
-		"service": serviceName,
-		"version": BuildVersion,
-		"deps":    deps,
+	for name, url := range map[string]string{
+		"inventory": s.cfg.inventoryURL,
+		"payments":  s.cfg.paymentsURL,
+		"shipping":  s.cfg.shippingURL,
+		"webhooks":  s.cfg.webhooksURL,
+	} {
+		record(name, probeHealth(s.client, url))
 	}
+	ok := len(failing) == 0
 	status := http.StatusOK
-	if len(failing) > 0 {
+	if !ok {
 		status = http.StatusServiceUnavailable
-		payload["failing"] = failing
 	}
-	writeJSON(w, status, payload)
-}
-
-func (s *server) handleVersion(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"service": serviceName, "version": BuildVersion})
-}
-
-func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
-	const countsQuery = "SELECT (SELECT count(*) FROM catalog_items) AS catalog_items, " +
-		"(SELECT count(*) FROM orders) AS orders, " +
-		"(SELECT count(*) FROM fulfillment_receipts) AS fulfillment_receipts"
-	rows, err := Query(s.cfg.pgHost, s.cfg.pgPort, "plat", s.cfg.pgDB, countsQuery)
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "service": serviceName, "error": fmt.Sprintf("postgres: %v", err),
-		})
-		return
-	}
-	counts := map[string]int64{}
-	if len(rows) > 0 {
-		for name, value := range rows[0] {
-			if value == nil {
-				continue
-			}
-			parsed, parseErr := strconv.ParseInt(*value, 10, 64)
-			if parseErr != nil {
-				continue
-			}
-			counts[name] = parsed
-		}
-	}
-
-	stock, err := s.fetchStock()
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "service": serviceName, "error": fmt.Sprintf("svc-inventory: %v", err),
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"version":   BuildVersion,
-		"counts":    counts,
-		"inventory": stock,
+	writeJSON(w, status, map[string]any{
+		"ok": ok, "service": serviceName, "version": BuildVersion, "deps": deps,
 	})
 }
 
-func (s *server) fetchStock() ([]map[string]any, error) {
-	if s.cfg.inventoryURL == "" {
-		return nil, errors.New("no URL configured")
-	}
-	response, err := s.client.Get(s.cfg.inventoryURL + "/stock")
+func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
+	orderRows, err := pgwire.Query(s.cfg.pgHost, s.cfg.pgPort, "plat", s.cfg.pgDB,
+		"SELECT o.id, o.sku, o.qty, o.total_cents, o.status, o.priority, o.created_at, "+
+			"s.id AS shipment_id, s.carrier, s.tracking_code, s.status AS shipment_status, "+
+			"f.shipment_id AS receipt_shipment_id, f.worker_pid "+
+			"FROM orders o "+
+			"LEFT JOIN shipments s ON s.order_id = o.id "+
+			"LEFT JOIN fulfillment_receipts f ON f.order_id = o.id "+
+			"ORDER BY o.created_at DESC LIMIT 50")
 	if err != nil {
-		return nil, err
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false})
+		return
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("answered %d", response.StatusCode)
+	orders := make([]map[string]any, 0, len(orderRows))
+	shipments := map[string]any{}
+	receipts := map[string]any{}
+	for _, row := range orderRows {
+		orderID := deref(row["id"])
+		item := map[string]any{
+			"id": orderID, "sku": deref(row["sku"]), "qty": atoi(deref(row["qty"])),
+			"total_cents": atoi(deref(row["total_cents"])), "status": deref(row["status"]),
+			"priority": deref(row["priority"]), "created_at": deref(row["created_at"]),
+		}
+		if sid := deref(row["shipment_id"]); sid != "" {
+			item["shipment"] = map[string]any{
+				"id": sid, "carrier": deref(row["carrier"]), "tracking_code": deref(row["tracking_code"]),
+				"status": deref(row["shipment_status"]),
+			}
+			shipments[orderID] = item["shipment"]
+		}
+		if rid := deref(row["receipt_shipment_id"]); rid != "" {
+			item["fulfillment_receipt"] = map[string]any{
+				"shipment_id": rid, "worker_pid": atoi(deref(row["worker_pid"])),
+			}
+			receipts[orderID] = item["fulfillment_receipt"]
+		}
+		orders = append(orders, item)
 	}
-	var body struct {
-		Stock []map[string]any `json:"stock"`
+	countRows, _ := pgwire.Query(s.cfg.pgHost, s.cfg.pgPort, "plat", s.cfg.pgDB,
+		"SELECT "+
+			"(SELECT count(*) FROM orders) AS orders, "+
+			"(SELECT count(*) FROM shipments) AS shipments, "+
+			"(SELECT count(*) FROM fulfillment_receipts) AS receipts, "+
+			"(SELECT count(*) FROM webhook_deliveries) AS webhooks, "+
+			"(SELECT count(*) FROM inventory_ledger) AS inventory_skus")
+	counts := map[string]int{}
+	if len(countRows) > 0 {
+		for k, v := range countRows[0] {
+			counts[k] = atoi(deref(v))
+		}
 	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("sent an unreadable body: %w", err)
-	}
-	return body.Stock, nil
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "version": BuildVersion, "orders": orders,
+		"shipments": shipments, "receipts": receipts, "counts": counts,
+	})
 }
 
-func (s *server) routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/version", s.handleVersion)
-	mux.HandleFunc("/api/dashboard", s.dashboard)
-	return mux
+func (s *server) proxyInventory(w http.ResponseWriter, r *http.Request) {
+	proxyGET(s.client, w, s.cfg.inventoryURL+"/stock")
 }
 
-func main() {
-	log.SetFlags(0)
-	log.SetPrefix(serviceName + " ")
+func (s *server) proxyWebhooks(w http.ResponseWriter, r *http.Request) {
+	proxyGET(s.client, w, s.cfg.webhooksURL+"/deliveries")
+}
 
-	cfg, err := loadConfig()
+func proxyGET(client *http.Client, w http.ResponseWriter, url string) {
+	resp, err := client.Get(url)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "FATAL: %s %v (set required environment variables)\n", serviceName, err)
-		os.Exit(2)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false})
+		return
 	}
-	app := &server{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 2500 * time.Millisecond},
-	}
-	httpServer := &http.Server{
-		Addr:              fmt.Sprintf("127.0.0.1:%d", cfg.port),
-		Handler:           app.routes(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
-
-	log.Printf("listening on 127.0.0.1:%d (version %s)", cfg.port, BuildVersion)
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(os.Stderr, "FATAL: %s %v\n", serviceName, err)
-		os.Exit(1)
+func probeHealth(client *http.Client, base string) error {
+	if base == "" {
+		return errors.New("missing url")
 	}
-	log.Print("stopped")
+	resp, err := client.Get(base + "/health")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var payload struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return err
+	}
+	if !payload.OK {
+		return errors.New("ok=false")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		http.Error(w, `{"ok":false}`, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func deref(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+func atoi(v string) int {
+	n, _ := strconv.Atoi(v)
+	return n
 }

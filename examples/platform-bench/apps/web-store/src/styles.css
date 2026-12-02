@@ -1,0 +1,11 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 2rem;
+  color: #1c2430;
+  background: #f6f8fb;
+}
+
+.banner {
+  font-weight: 600;
+  margin-bottom: 1rem;
+}

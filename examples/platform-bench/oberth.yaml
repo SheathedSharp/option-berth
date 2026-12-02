@@ -1,23 +1,12 @@
-# Fourteen real services and one read-only machine reference.
-#
-# Three containers are declared one Compose file each, so option-berth owns
-# their ports and lifecycles separately; three languages (Python, Node.js, Go)
-# speak the same Postgres / Redis / NATS wire protocols with no installable
-# dependency; two frontends are built before they start; two workers have no
-# port at all. Every port is `auto`, so two worktrees of this repository never
-# collide.
 name: platform-bench
 
 services:
-  # -- infrastructure: one container per Compose project ----------------------
-
   - name: postgres
     cmd: docker compose -f infra/postgres.compose.yml -p plat_pg_${worktree} up
     port: auto
     ready_timeout: 180s
+    sources: [infra/postgres.compose.yml]
     health:
-      # Runs on the host, not in the container: the check must be the same one
-      # every other service's driver uses.
       command: python3 scripts/check_infra.py postgres ${postgres.port} plat_${worktree}
     env:
       DB_NAME: plat_${worktree}
@@ -26,6 +15,7 @@ services:
     cmd: docker compose -f infra/redis.compose.yml -p plat_redis_${worktree} up
     port: auto
     ready_timeout: 120s
+    sources: [infra/redis.compose.yml]
     health:
       command: python3 scripts/check_infra.py redis ${redis.port}
 
@@ -33,162 +23,283 @@ services:
     cmd: docker compose -f infra/nats.compose.yml -p plat_nats_${worktree} up
     port: auto
     ready_timeout: 120s
+    sources: [infra/nats.compose.yml]
     health:
-      # nats:2-alpine is a scratch image with no shell, so the readiness check
-      # lives on the host.
       command: python3 scripts/check_infra.py nats ${nats.port}
 
-  # -- domain services -------------------------------------------------------
-
-  - name: svc-auth
-    cmd: python3 -u services/svc-auth/server.py
+  - name: svc-identity
+    cmd: python3 -u services/svc-identity/server.py
     port: auto
+    ready_timeout: 30s
+    sources: [services/svc-identity/server.py]
     health: /health
     depends_on: [redis]
     env:
-      SECRET_FILE: config/jwt_secret.key
+      BENCH_ROOT: .
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: ${redis.port}
-      # A signing key is fetched and warmed before the port opens: a slow start
-      # is not a failure, and nothing depending on auth should see the socket
-      # before the key is usable.
-      READY_DELAY: "2"
+      SIGNING_KEYS_FILE: config/signing_keys.json
+      READY_DELAY: "0"
 
   - name: svc-catalog
     prepare: python3 scripts/migrate_postgres.py
-    prepare_inputs: [schema/001_init.sql]
+    prepare_inputs: [migrations/001_schema_migrations.sql, migrations/002_catalog.sql, migrations/003_inventory.sql, migrations/004_orders_and_outbox.sql, migrations/005_payments_shipping_webhooks.sql]
     cmd: python3 -u services/svc-catalog/server.py
     port: auto
+    ready_timeout: 30s
+    sources: [services/svc-catalog/server.py]
     health: /health
-    depends_on: [postgres, redis, svc-auth]
+    depends_on: [postgres, redis, svc-identity]
     env:
+      BENCH_ROOT: .
       PG_HOST: 127.0.0.1
       PG_PORT: ${postgres.port}
       PG_DB: plat_${worktree}
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: ${redis.port}
-      AUTH_URL: ${svc-auth.url}
-      REQUIRED_FILE: config/catalog_flags.json
+      IDENTITY_URL: ${svc-identity.url}
+      FEATURE_FLAGS_FILE: config/feature_flags.json
+
+  - name: svc-pricing
+    cwd: services
+    prepare: python3 ../scripts/build_go_service.py svc-pricing
+    prepare_inputs: [../contracts/domain.json, go.mod, svc-pricing/main.go, svc-pricing/pricing.go, go-shared/contracts/generated.go, go-shared/kit/live.go, go-shared/kit/logging.go]
+    cmd: ./bin/svc-pricing
+    port: auto
+    ready_timeout: 60s
+    sources: [../contracts/domain.json, svc-pricing/main.go, svc-pricing/pricing.go, go-shared/contracts/generated.go, go-shared/kit]
+    health: /health
+    depends_on: [svc-catalog, svc-identity]
+    env:
+      BENCH_ROOT: ..
+      TAX_TABLES_FILE: ../config/tax_tables.json
+      CATALOG_URL: ${svc-catalog.url}
+      IDENTITY_URL: ${svc-identity.url}
 
   - name: svc-inventory
     prepare: python3 scripts/migrate_postgres.py
-    prepare_inputs: [schema/001_init.sql]
+    prepare_inputs: [migrations/001_schema_migrations.sql, migrations/002_catalog.sql, migrations/003_inventory.sql, migrations/004_orders_and_outbox.sql, migrations/005_payments_shipping_webhooks.sql]
     cmd: python3 -u services/svc-inventory/server.py
     port: auto
+    ready_timeout: 30s
+    sources: [services/svc-inventory/server.py]
     health: /health
-    depends_on: [postgres]
+    depends_on: [postgres, redis]
     env:
+      BENCH_ROOT: .
       PG_HOST: 127.0.0.1
       PG_PORT: ${postgres.port}
       PG_DB: plat_${worktree}
-      CURSOR_FILE: .runtime/inventory_cursor.json
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: ${redis.port}
+      LEDGER_CHECKPOINT: .runtime/ledger_checkpoint.json
 
-  - name: svc-billing
-    cmd: python3 -u services/svc-billing/server.py
+  - name: svc-payments
+    cmd: node services/svc-payments/server.mjs
     port: auto
+    ready_timeout: 30s
+    sources: [services/svc-payments/server.mjs]
     health: /health
+    depends_on: [postgres, nats]
     env:
-      RATES_FILE: config/rates.json
-      # Read-only reference: billing reports whether it is listening and stays
-      # healthy when it is not.
-      KMS_PORT: ${external-kms.port}
-
-  - name: svc-orders
-    cmd: node services/svc-orders/server.mjs
-    port: auto
-    health: /health
-    depends_on: [postgres, nats, svc-auth, svc-catalog]
-    env:
+      BENCH_ROOT: .
       PG_HOST: 127.0.0.1
       PG_PORT: ${postgres.port}
       PG_DB: plat_${worktree}
       NATS_HOST: 127.0.0.1
       NATS_PORT: ${nats.port}
-      AUTH_URL: http://127.0.0.1:${svc-auth.port}
-      CATALOG_URL: http://127.0.0.1:${svc-catalog.port}
+      RATES_FILE: config/rates.json
+      KMS_PORT: ${external-kms.port}
 
-  # -- backends for the two frontends ----------------------------------------
+  - name: svc-orders
+    prepare: python3 scripts/codegen.py
+    prepare_inputs: [contracts/domain.json]
+    cmd: node services/svc-orders/server.mjs
+    port: auto
+    ready_timeout: 30s
+    sources: [contracts/domain.json, services/svc-orders/server.mjs, packages/js-contracts/generated.mjs]
+    health: /health
+    depends_on: [postgres, nats, svc-identity, svc-catalog, svc-pricing, svc-inventory, svc-payments]
+    env:
+      BENCH_ROOT: .
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+      IDENTITY_URL: ${svc-identity.url}
+      CATALOG_URL: ${svc-catalog.url}
+      PRICING_URL: ${svc-pricing.url}
+      INVENTORY_URL: ${svc-inventory.url}
+      PAYMENTS_URL: ${svc-payments.url}
+
+  - name: svc-shipping
+    cwd: services
+    prepare: go build -o bin/svc-shipping ./svc-shipping
+    prepare_inputs: [svc-shipping/main.go]
+    cmd: ./bin/svc-shipping
+    port: auto
+    ready_timeout: 60s
+    sources: [svc-shipping/main.go]
+    health: /health
+    depends_on: [postgres, nats]
+    env:
+      BENCH_ROOT: ..
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+
+  - name: svc-webhooks
+    cmd: python3 -u services/svc-webhooks/server.py
+    port: auto
+    ready_timeout: 30s
+    sources: [services/svc-webhooks/server.py]
+    health: /health
+    depends_on: [postgres, nats, svc-identity]
+    env:
+      BENCH_ROOT: .
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+      IDENTITY_URL: ${svc-identity.url}
 
   - name: bff-store
     cmd: node services/bff-store/server.mjs
     port: auto
+    ready_timeout: 30s
+    sources: [services/bff-store/server.mjs]
     health: /health
-    depends_on: [svc-auth, svc-catalog, svc-orders, redis]
+    depends_on: [svc-identity, svc-catalog, svc-pricing, svc-orders, redis]
     env:
-      AUTH_URL: http://127.0.0.1:${svc-auth.port}
-      CATALOG_URL: http://127.0.0.1:${svc-catalog.port}
-      ORDERS_URL: http://127.0.0.1:${svc-orders.port}
+      BENCH_ROOT: .
+      IDENTITY_URL: ${svc-identity.url}
+      CATALOG_URL: ${svc-catalog.url}
+      PRICING_URL: ${svc-pricing.url}
+      ORDERS_URL: ${svc-orders.url}
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: ${redis.port}
 
   - name: bff-admin
-    # A compiled binary: prepare rebuilds it from the sources it reads, so an
-    # edit to main.go's BuildVersion shows up in a new binary.
-    cwd: services/bff-admin
-    prepare: go build -o bff-admin .
-    prepare_inputs: [go.mod, main.go, pgwire.go]
-    cmd: ./bff-admin
+    cwd: services
+    prepare: go build -o bin/bff-admin ./bff-admin
+    prepare_inputs: [bff-admin/main.go]
+    cmd: ./bin/bff-admin
     port: auto
+    ready_timeout: 60s
+    sources: [bff-admin/main.go]
     health: /health
-    depends_on: [postgres, svc-inventory, svc-billing]
+    depends_on: [postgres, svc-inventory, svc-payments, svc-shipping, svc-webhooks]
     env:
+      BENCH_ROOT: ..
       PG_HOST: 127.0.0.1
       PG_PORT: ${postgres.port}
       PG_DB: plat_${worktree}
       INVENTORY_URL: ${svc-inventory.url}
-      BILLING_URL: ${svc-billing.url}
+      PAYMENTS_URL: ${svc-payments.url}
+      SHIPPING_URL: ${svc-shipping.url}
+      WEBHOOKS_URL: ${svc-webhooks.url}
 
-  # -- two independent frontends ---------------------------------------------
+  - name: edge-proxy
+    cwd: services
+    prepare: go build -o bin/edge-proxy ./edge-proxy
+    prepare_inputs: [edge-proxy/main.go]
+    cmd: ./bin/edge-proxy
+    port: auto
+    ready_timeout: 60s
+    sources: [edge-proxy/main.go]
+    health: /health
+    depends_on: [bff-store, bff-admin, web-store, web-admin]
+    env:
+      BENCH_ROOT: ..
+      BFF_STORE_URL: ${bff-store.url}
+      BFF_ADMIN_URL: ${bff-admin.url}
+      WEB_STORE_URL: ${web-store.url}
+      WEB_ADMIN_URL: ${web-admin.url}
 
   - name: web-store
     cwd: apps/web-store
     prepare: node build.mjs
-    prepare_inputs: [build.mjs, package.json, src/banner.js, src/index.html]
+    prepare_inputs: [build.mjs, src/banner.js, src/catalog.js, src/cart.js, src/checkout.js, src/styles.css, src/index.html]
     cmd: node server.mjs
     port: auto
+    ready_timeout: 30s
+    sources: [build.mjs, src/banner.js, src/catalog.js, src/cart.js, src/checkout.js, src/styles.css, src/index.html, server.mjs]
     health: /health
     depends_on: [bff-store]
     env:
-      BFF_STORE_URL: http://127.0.0.1:${bff-store.port}
-      OUT_DIR: dist
+      BENCH_ROOT: ../..
+      BFF_STORE_URL: ${bff-store.url}
 
   - name: web-admin
     cwd: apps/web-admin
     prepare: node build.mjs
-    prepare_inputs: [build.mjs, package.json, src/theme.js, src/index.html]
+    prepare_inputs: [build.mjs, src/theme.js, src/metrics.js, src/orders.js, src/health.js, src/index.html]
     cmd: node server.mjs
     port: auto
+    ready_timeout: 30s
+    sources: [build.mjs, src/theme.js, src/metrics.js, src/orders.js, src/health.js, src/index.html, server.mjs]
     health: /health
     depends_on: [bff-admin]
     env:
-      BFF_ADMIN_URL: http://127.0.0.1:${bff-admin.port}
-      OUT_DIR: dist
+      BENCH_ROOT: ../..
+      BFF_ADMIN_URL: ${bff-admin.url}
 
-  # -- two portless workers --------------------------------------------------
+  - name: worker-outbox
+    cmd: python3 -u workers/worker_outbox.py
+    sources: [workers/worker_outbox.py]
+    depends_on: [postgres, nats]
+    env:
+      BENCH_ROOT: .
+      PG_HOST: 127.0.0.1
+      PG_PORT: ${postgres.port}
+      PG_DB: plat_${worktree}
+      NATS_HOST: 127.0.0.1
+      NATS_PORT: ${nats.port}
+      HEARTBEAT: .runtime/worker-outbox.heartbeat
 
   - name: worker-fulfillment
     cmd: python3 -u workers/worker_fulfillment.py
-    depends_on: [nats, postgres, svc-auth]
+    sources: [workers/worker_fulfillment.py]
+    depends_on: [nats, postgres, svc-identity, svc-shipping]
     env:
+      BENCH_ROOT: .
       NATS_HOST: 127.0.0.1
       NATS_PORT: ${nats.port}
       PG_HOST: 127.0.0.1
       PG_PORT: ${postgres.port}
       PG_DB: plat_${worktree}
-      AUTH_URL: ${svc-auth.url}
-      HEARTBEAT: .berth/${worktree}/worker-fulfillment.heartbeat
+      IDENTITY_URL: ${svc-identity.url}
+      SHIPPING_URL: ${svc-shipping.url}
+      HEARTBEAT: .runtime/worker-fulfillment.heartbeat
 
   - name: worker-notifier
-    cmd: python3 -u workers/worker_notifier.py
+    cmd: node workers/worker_notifier.mjs
+    sources: [workers/worker_notifier.mjs]
     depends_on: [nats]
     env:
+      BENCH_ROOT: .
       NATS_HOST: 127.0.0.1
       NATS_PORT: ${nats.port}
-      NOTIFY_LOG: .berth/${worktree}/notifications.ndjson
-      HEARTBEAT: .berth/${worktree}/worker-notifier.heartbeat
+      SMTP_PORT: ${external-smtp.port}
+      NOTIFY_LOG: .runtime/notifications.ndjson
+      HEARTBEAT: .runtime/worker-notifier.heartbeat
 
-# Read-only reference. `up` and `down` never start or stop it; svc-billing
-# reports whether it is listening and stays healthy either way.
+  - name: worker-telemetry
+    cmd: python3 -u workers/worker_telemetry.py
+    sources: [workers/worker_telemetry.py]
+    depends_on: [edge-proxy]
+    env:
+      BENCH_ROOT: .
+      EDGE_URL: ${edge-proxy.url}
+      HEARTBEAT: .runtime/worker-telemetry.heartbeat
+      TELEMETRY_NOISE_MODE: normal
+
 machine:
   - name: external-kms
     port: 19400
+  - name: external-smtp
+    port: 19425

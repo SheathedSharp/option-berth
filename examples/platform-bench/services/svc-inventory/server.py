@@ -1,102 +1,184 @@
 #!/usr/bin/env python3
-"""Inventory reads, with a real crash loop behind a corrupt ledger cursor.
-
-The process binds first and validates its cursor 0.6 s later. That ordering is
-the point: a socket that accepts is not a service that works, and a supervisor
-that only watches the port would call this healthy. The cursor is a small JSON
-document; a corrupt one stops the process (exit 1) naming the repair command,
-so a restart loops until the state is repaired.
-"""
+"""Inventory ledger with deferred checkpoint verification."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+BENCH_ROOT = Path(os.environ.get("BENCH_ROOT", str(Path(__file__).resolve().parents[2]))).resolve()
+sys.path.insert(0, str(BENCH_ROOT / "packages"))
 
-from libs.py.pgwire import PgClient, PgError  # noqa: E402
-from libs.py.service import Request, log, log_error, serve  # noqa: E402
+from py_kit.live import remove_live  # noqa: E402
+from py_kit.logging import log_event  # noqa: E402
+from py_kit.pgwire import PgClient, PgError, sql_quote  # noqa: E402
+from py_kit.rediswire import RedisClient  # noqa: E402
+from py_kit.service import Request, serve  # noqa: E402
 
 NAME = "svc-inventory"
 PORT = int(os.environ["PORT"])
 PG_HOST = os.environ.get("PG_HOST", "127.0.0.1")
 PG_PORT = int(os.environ.get("PG_PORT", "5432"))
 PG_DB = os.environ.get("PG_DB", "plat_main")
-CURSOR_FILE = Path(os.environ.get("CURSOR_FILE", ".runtime/inventory_cursor.json"))
-CHECK_AFTER_S = 0.6
+REDIS_HOST = os.environ.get("REDIS_HOST", "127.0.0.1")
+REDIS_PORT = int(os.environ.get("REDIS_PORT", "6379"))
+_cp_raw = Path(os.environ.get("LEDGER_CHECKPOINT", ".runtime/ledger_checkpoint.json"))
+LEDGER_CHECKPOINT = _cp_raw if _cp_raw.is_absolute() else BENCH_ROOT / _cp_raw
+CHECKPOINT_DELAY_S = float(os.environ.get("CHECKPOINT_DELAY_S", "0.8"))
+
+CANONICAL_BASE = {
+    "schema_version": 1,
+    "warehouse": "us-west-1",
+    "sequence": 1001,
+    "status": "clean",
+}
 
 STARTED_AT = time.monotonic()
-state = {"validated": False}
+state = {"checkpoint_verified": False}
 
 
 def pg() -> PgClient:
     return PgClient(PG_HOST, PG_PORT, user="plat", database=PG_DB, timeout=2.0)
 
 
-def cursor_is_valid() -> bool:
-    if not CURSOR_FILE.exists():
-        return True
+def redis() -> RedisClient:
+    return RedisClient(REDIS_HOST, REDIS_PORT, timeout=1.5)
+
+
+def write_baseline_checkpoint() -> None:
+    if LEDGER_CHECKPOINT.is_file():
+        return
+    payload = dict(CANONICAL_BASE)
+    digest = hashlib.sha256(
+        json.dumps(CANONICAL_BASE, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    payload["checksum"] = digest
+    LEDGER_CHECKPOINT.parent.mkdir(parents=True, exist_ok=True)
+    temporary = LEDGER_CHECKPOINT.with_suffix(LEDGER_CHECKPOINT.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, LEDGER_CHECKPOINT)
+
+
+def checkpoint_valid(document: dict[str, Any]) -> bool:
+    body = {
+        "schema_version": document.get("schema_version"),
+        "warehouse": document.get("warehouse"),
+        "sequence": document.get("sequence"),
+        "status": document.get("status"),
+    }
+    if not all(body.get(field) is not None for field in body):
+        return False
+    expected = hashlib.sha256(
+        json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    return str(document.get("checksum") or "") == expected
+
+
+def verify_checkpoint() -> None:
+    if state["checkpoint_verified"]:
+        return
+    if time.monotonic() - STARTED_AT < CHECKPOINT_DELAY_S:
+        return
     try:
-        document = json.loads(CURSOR_FILE.read_text(encoding="utf-8"))
+        document = json.loads(LEDGER_CHECKPOINT.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return False
-    if not isinstance(document, dict):
-        return False
-    return document.get("version") == 1 and not document.get("corrupt")
+        document = {}
+    if not isinstance(document, dict) or not checkpoint_valid(document):
+        log_event(
+            NAME,
+            "ERROR",
+            "ledger checkpoint checksum verification failed in .runtime/ledger_checkpoint.json",
+            code="E_LEDGER_CHECKPOINT_CORRUPT",
+        )
+        remove_live(BENCH_ROOT, NAME)
+        os._exit(1)
+    state["checkpoint_verified"] = True
+    log_event(NAME, "INFO", "ledger_checkpoint_verified")
 
 
-def validate_later() -> None:
-    """The one crash trigger: after the port has been open for a moment."""
-    if state["validated"] or time.monotonic() - STARTED_AT < CHECK_AFTER_S:
-        return
-    state["validated"] = True
-    if cursor_is_valid():
-        log(f"{NAME} ledger cursor {CURSOR_FILE} is valid")
-        return
-    log_error(
-        f"FATAL: {NAME} corrupt ledger cursor at {CURSOR_FILE}; "
-        "run python3 scripts/repair_inventory.py and restart svc-inventory"
-    )
-    sys.stderr.flush()
-    raise SystemExit(1)
-
-
-def route(request: Request) -> tuple[int, dict[str, object]]:
-    if request.path == "/health" and request.method == "GET":
-        if not state["validated"]:
-            return 503, {"ok": False, "service": NAME, "error": "validating ledger cursor"}
+def route(request: Request) -> tuple[int, Any]:
+    if request.method == "GET" and request.path == "/health":
         try:
             with pg() as client:
-                rows = client.query("SELECT count(*) AS skus FROM inventory_ledger")
-        except (OSError, PgError) as error:
-            return 503, {"ok": False, "service": NAME, "error": f"postgres: {error}"}
-        return 200, {"ok": True, "service": NAME, "skus": int(rows[0]["skus"] or 0)}
+                if not client.ping():
+                    return 503, {"ok": False, "service": NAME}
+        except (OSError, PgError):
+            return 503, {"ok": False, "service": NAME}
+        try:
+            with redis() as client:
+                if not client.ping():
+                    return 503, {"ok": False, "service": NAME}
+        except OSError:
+            return 503, {"ok": False, "service": NAME}
+        return 200, {"ok": True, "service": NAME}
 
-    if request.path == "/stock" and request.method == "GET":
+    if request.method == "GET" and request.path == "/stock":
         try:
             with pg() as client:
                 rows = client.query(
-                    "SELECT sku, stock FROM inventory_ledger ORDER BY sku"
+                    "SELECT sku, warehouse, available, reserved, updated_at "
+                    "FROM inventory_ledger ORDER BY sku"
                 )
-        except (OSError, PgError) as error:
-            return 503, {"ok": False, "service": NAME, "error": f"postgres: {error}"}
+        except (OSError, PgError):
+            return 503, {"ok": False, "service": NAME}
+        stock = [
+            {
+                "sku": row["sku"],
+                "warehouse": row["warehouse"],
+                "available": int(row["available"] or 0),
+                "reserved": int(row["reserved"] or 0),
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+        return 200, {"ok": True, "stock": stock}
+
+    if request.method == "POST" and request.path == "/reserve":
+        try:
+            body = json.loads(request.body.decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            return 400, {"ok": False, "service": NAME}
+        sku = str(body.get("sku") or "").strip()
+        qty = int(body.get("qty") or 1)
+        order_id = str(body.get("order_id") or "").strip()
+        if not sku or qty <= 0 or not order_id:
+            return 400, {"ok": False, "service": NAME}
+        try:
+            with redis() as client:
+                client.set(f"lock:inv:{sku}", order_id, ex=5)
+        except OSError:
+            pass
+        try:
+            with pg() as client:
+                rows = client.query(
+                    "UPDATE inventory_ledger "
+                    f"SET available = available - {qty}, reserved = reserved + {qty}, updated_at = now() "
+                    f"WHERE sku = {sql_quote(sku)} AND available >= {qty} "
+                    "RETURNING available, reserved"
+                )
+        except (OSError, PgError):
+            return 503, {"ok": False, "service": NAME}
+        if not rows:
+            return 409, {"ok": False, "service": NAME, "error": "insufficient stock"}
         return 200, {
-            "stock": [{"sku": row["sku"], "stock": int(row["stock"] or 0)} for row in rows]
+            "ok": True,
+            "sku": sku,
+            "qty": qty,
+            "order_id": order_id,
+            "available": int(rows[0]["available"] or 0),
+            "reserved": int(rows[0]["reserved"] or 0),
         }
 
     return 404, {"ok": False, "service": NAME, "path": request.path}
 
 
 def main() -> None:
-    # Deliberately no dependency check before binding: the port opens, the
-    # cursor is judged a moment later, and /health reports Postgres honestly.
-    # A supervisor that treats "the port accepts" as "the service works" gets
-    # a wrong answer here on purpose.
-    serve(NAME, PORT, route, tick=validate_later, tick_interval=0.2)
+    write_baseline_checkpoint()
+    serve(NAME, PORT, route, tick=verify_checkpoint, tick_interval=0.2, root=BENCH_ROOT)
 
 
 if __name__ == "__main__":
