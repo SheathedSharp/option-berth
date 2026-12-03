@@ -296,7 +296,6 @@ services:
       BENCH_ROOT: .
       EDGE_URL: ${edge-proxy.url}
       HEARTBEAT: .runtime/worker-telemetry.heartbeat
-      TELEMETRY_NOISE_MODE: normal
 
 machine:
   - name: external-kms
