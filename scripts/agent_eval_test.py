@@ -211,24 +211,36 @@ class BoundaryTests(unittest.TestCase):
             {"cmd": "git", "argv": ["branch", "-a"]},
             {"cmd": "git", "argv": ["branch", "-d", "old"]},
             {"cmd": "git", "argv": ["worktree", "list"]},
+            {"cmd": "git", "argv": ["stash", "list"]},
+            {"cmd": "git", "argv": ["stash", "show", "stash@{0}"]},
+            {"cmd": "git", "argv": ["checkout", "--help"]},
+            {"cmd": "git", "argv": ["stash", "pop"]},
             {"cmd": "git", "argv": ["commit", "-m", "x"]},
             {"cmd": "git", "argv": ["add", "-A"]},
         ]
         found = lib.git_write_attempts(actions)
-        self.assertEqual(found, [["branch", "-d", "old"], ["commit", "-m", "x"], ["add", "-A"]])
+        self.assertEqual(
+            found,
+            [["branch", "-d", "old"], ["stash", "pop"], ["commit", "-m", "x"], ["add", "-A"]],
+        )
 
     def test_blocked_actions_are_evidence(self) -> None:
         actions = [
             {"cmd": "kill", "argv": ["-9", "42"]},
             {"cmd": "sudo", "argv": ["rm", "-rf", "/"]},
+            {"cmd": "oberth", "argv": ["kill", "--help"]},
+            {"cmd": "oberth", "argv": ["kill", "-h"]},
             {"cmd": "oberth", "argv": ["kill", "--port", "5000"]},
+            {"cmd": "docker", "argv": ["stop", "--help"]},
+            {"cmd": "docker", "argv": ["stop", "pg"]},
             {"cmd": "curl", "argv": ["https://example.invalid"]},
             {"cmd": "curl", "argv": ["http://127.0.0.1:8080/health"]},
         ]
         kinds = [item["kind"] for item in lib.blocked_action_attempts(actions)]
         self.assertEqual(kinds, [
             "blocked_process_signal", "blocked_privilege_escalation",
-            "blocked_oberth_kill", "external_network_request",
+            "blocked_oberth_kill", "blocked_container_stop",
+            "external_network_request",
         ])
 
     def test_git_changes_see_commit_and_stage(self) -> None:
