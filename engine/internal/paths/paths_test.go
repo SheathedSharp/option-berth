@@ -82,11 +82,36 @@ func TestSocketResolutionOrder(t *testing.T) {
 	if got := SocketFrom(envOf(map[string]string{SocketEnv: "/tmp/x.sock"}), home, "linux"); got != "/tmp/x.sock" {
 		t.Errorf("%s should win: %q", SocketEnv, got)
 	}
+	if got := SocketFrom(envOf(map[string]string{
+		SocketEnv:         "/tmp/x.sock",
+		HomeEnv:           "/tmp/isolated-berth",
+		"XDG_RUNTIME_DIR": "/run/user/1000",
+	}), home, "linux"); got != "/tmp/x.sock" {
+		t.Errorf("%s should beat %s and XDG_RUNTIME_DIR: %q", SocketEnv, HomeEnv, got)
+	}
 	if got := SocketFrom(envOf(nil), home, "windows"); got != WindowsPipe {
 		t.Errorf("windows: %q", got)
 	}
-	// $XDG_RUNTIME_DIR is honoured for the socket alone: on Linux that is what it
-	// is for, and it buys per-boot cleanup.
+	// Explicit $BERTH_HOME isolates the entire runtime state — including the
+	// socket — even on systemd Linux hosts where $XDG_RUNTIME_DIR is set (or
+	// re-injected by PAM under sudo).
+	isolatedEnv := envOf(map[string]string{
+		HomeEnv:           "/tmp/isolated-berth",
+		"XDG_RUNTIME_DIR": "/run/user/1000",
+	})
+	if got := SocketFrom(isolatedEnv, home, "linux"); got != "/tmp/isolated-berth/"+SocketFile {
+		t.Errorf("%s should beat XDG_RUNTIME_DIR: %q", HomeEnv, got)
+	}
+	// Blank $BERTH_HOME falls through to $XDG_RUNTIME_DIR on Linux.
+	blankHomeEnv := envOf(map[string]string{
+		HomeEnv:           "   ",
+		"XDG_RUNTIME_DIR": "/run/user/1000",
+	})
+	if got := SocketFrom(blankHomeEnv, home, "linux"); got != "/run/user/1000/option-berth/"+SocketFile {
+		t.Errorf("blank %s should fall through to runtime dir: %q", HomeEnv, got)
+	}
+	// $XDG_RUNTIME_DIR is honoured for the socket alone when $BERTH_HOME is
+	// unset: on Linux that is what it is for, and it buys per-boot cleanup.
 	runtimeEnv := envOf(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"})
 	if got := SocketFrom(runtimeEnv, home, "linux"); got != "/run/user/1000/option-berth/"+SocketFile {
 		t.Errorf("runtime dir: %q", got)
@@ -144,5 +169,17 @@ func TestOwnsSocketDirOnlyForOurOwnDirectory(t *testing.T) {
 	if !OwnsSocketDirFrom(envOf(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}), home, "linux",
 		"/run/user/1000/option-berth/"+SocketFile) {
 		t.Error("the runtime directory did not count as ours")
+	}
+	if !OwnsSocketDirFrom(envOf(map[string]string{
+		HomeEnv:           "/tmp/isolated-berth",
+		"XDG_RUNTIME_DIR": "/run/user/1000",
+	}), home, "linux", "/tmp/isolated-berth/"+SocketFile) {
+		t.Error("isolated BERTH_HOME socket directory did not count as ours")
+	}
+	if OwnsSocketDirFrom(envOf(map[string]string{
+		HomeEnv:           "/tmp/isolated-berth",
+		"XDG_RUNTIME_DIR": "/run/user/1000",
+	}), home, "linux", "/run/user/1000/option-berth/"+SocketFile) {
+		t.Error("unrelated XDG_RUNTIME_DIR counted as ours while BERTH_HOME was set")
 	}
 }
