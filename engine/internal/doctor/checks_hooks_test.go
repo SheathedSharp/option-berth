@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -250,6 +251,65 @@ func TestCodexHooksWarnWhenTheHookBudgetIsTooShort(t *testing.T) {
 				t.Fatalf("detail = %q, want %q", row.Detail, tc.want)
 			}
 		})
+	}
+}
+
+func initGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s %v", out, err)
+	}
+	if out, err := exec.Command("git", "-C", dir,
+		"-c", "user.name=test", "-c", "user.email=test@example.invalid",
+		"commit", "--allow-empty", "-qm", "init").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %s %v", out, err)
+	}
+}
+
+func TestCodexHooksWarnWhenHooksOnlyInLinkedWorktree(t *testing.T) {
+	main := t.TempDir()
+	initGitRepo(t, main)
+	linked := filepath.Join(t.TempDir(), "linked")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-b", "feat", linked).CombinedOutput(); err != nil {
+		t.Fatalf("worktree add: %s %v", out, err)
+	}
+	write(t, filepath.Join(linked, "oberth.yaml"), "name: demo\nservices: []\n")
+	write(t, filepath.Join(linked, ".codex", "hooks.json"), `{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20,"onFailure":"block"}]}]
+  }
+}`)
+	env := fakeEnv(t)
+	env.Project = linked
+	row := run(t, env, checkCodexHooks)
+	wantStatus(t, row, StatusWarn)
+	if !strings.Contains(row.Summary, "linked git worktree") {
+		t.Fatalf("summary = %q", row.Summary)
+	}
+	if !strings.Contains(row.Fix, "--allow-linked-worktrees") {
+		t.Fatalf("fix = %q", row.Fix)
+	}
+}
+
+func TestCodexHooksOKWhenPrimaryEnablesAllowLinked(t *testing.T) {
+	main := t.TempDir()
+	initGitRepo(t, main)
+	linked := filepath.Join(t.TempDir(), "linked")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-b", "feat", linked).CombinedOutput(); err != nil {
+		t.Fatalf("worktree add: %s %v", out, err)
+	}
+	write(t, filepath.Join(linked, "oberth.yaml"), "name: demo\nservices: []\n")
+	write(t, filepath.Join(main, ".codex", "hooks.json"), `{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/main --allow-linked-worktrees --lease 10m","timeout":20,"onFailure":"block"}]}]
+  }
+}`)
+	env := fakeEnv(t)
+	env.Project = linked
+	row := run(t, env, checkCodexHooks)
+	wantStatus(t, row, StatusOK)
+	if !strings.Contains(row.Summary, "primary checkout") {
+		t.Fatalf("summary = %q", row.Summary)
 	}
 }
 

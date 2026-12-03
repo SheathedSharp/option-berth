@@ -71,6 +71,7 @@ func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 	var project string
 	var services, ids, authorized []string
 	var lease time.Duration
+	var allowLinkedWorktrees bool
 	hook := &cobra.Command{Use: spec.Verb, Short: "Handle explicitly enabled project " + spec.Label + " lifecycle hooks; never installs hooks", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		// No hook event can cause Runtime autostart, updates or diagnostics on JSON stdout.
 		in, err := claudehook.Decode(cmd.InOrStdin())
@@ -82,11 +83,20 @@ func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 			return errors.New(spec.Verb + " requires an explicit project worktree")
 		}
 		actual, err := resolveWorktree(in.Cwd)
-		if err != nil || actual != root {
+		if err != nil {
 			if in.Event == "UserPromptSubmit" {
 				return errors.New("hook_worktree_mismatch")
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(claudehook.Response{Message: "Oberth Runtime: not_attached (worktree_mismatch)."})
+		}
+		if actual != root {
+			if !allowLinkedWorktrees || !sameGitRepository(root, actual) {
+				if in.Event == "UserPromptSubmit" {
+					return errors.New("hook_worktree_mismatch")
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(claudehook.Response{Message: "Oberth Runtime: not_attached (worktree_mismatch)."})
+			}
+			root = actual
 		}
 		in.Cwd = actual
 		// A project that declares its services has already said what a task in
@@ -130,6 +140,8 @@ func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 	hook.Flags().StringSliceVar(&ids, "run", nil, "Exact registered ad-hoc run IDs; no adoption by name")
 	hook.Flags().StringSliceVar(&authorized, "authorize", nil, "Explicit fixed read-only Attention option IDs")
 	hook.Flags().DurationVar(&lease, "lease", claudehook.MaxLease, "Non-renewable observer lease, at most 10m")
+	hook.Flags().BoolVar(&allowLinkedWorktrees, "allow-linked-worktrees", false,
+		"Allow sibling linked Git worktrees of the same repository when --project names the primary checkout")
 	var printConfig bool
 	hook.Flags().BoolVar(&printConfig, "print-config", false, "Print project hook configuration for review, without changing files")
 	run := hook.RunE
@@ -149,6 +161,9 @@ func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 			return err
 		}
 		argv := []string{binary, "agent", spec.Verb, "--project", root, "--lease", lease.String()}
+		if allowLinkedWorktrees {
+			argv = append(argv, "--allow-linked-worktrees")
+		}
 		if len(services) > 0 {
 			argv = append(argv, "--service", strings.Join(services, ","))
 		}

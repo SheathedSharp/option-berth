@@ -84,9 +84,8 @@ var gitDiffCmd = &cobra.Command{
 		"historical commit ID from `oberth git graph`; its first parent is used,\n" +
 		"and a root commit is compared with the empty tree.\n\n" +
 		"Exit codes:\n" +
-		"  0  there is a patch, or nothing changed at all\n" +
-		"  1  not a repository, git could not be asked, no such path, or that path\n" +
-		"     has no changes to show",
+		"  0  there is a patch, or nothing changed at all (including an unchanged --file)\n" +
+		"  1  not a repository, git could not be asked, or no such path",
 	Args: cobra.MaximumNArgs(1),
 	RunE: gitDiffRun,
 }
@@ -199,10 +198,6 @@ func readGitCommitDiff(ctx context.Context, dir, commit, file string) (git.Patch
 
 func mapGitDiffError(patch git.Patch, err error, dir, file string) (git.Patch, error) {
 	switch {
-	case errors.Is(err, git.ErrNoChanges):
-		return git.Patch{}, failHint("not_found",
-			fmt.Sprintf("%s has no changes to show", file),
-			"the file is there, but it differs from HEAD in no way")
 	case errors.Is(err, git.ErrNoSuchFile):
 		return git.Patch{}, failHint("not_found",
 			fmt.Sprintf("%s is not in that repository", file),
