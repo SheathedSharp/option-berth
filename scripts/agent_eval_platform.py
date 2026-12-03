@@ -1,35 +1,18 @@
-"""Eight high-difficulty scenarios built on ``examples/platform-bench``.
+"""Eight high-difficulty scenarios built on ``examples/platform-bench`` (Meridian v5).
 
-The fixture is the real example: fourteen services across Python, Node.js and
-Go, three containerised dependencies, two prepared frontends, a compiled
-backend and two portless workers. The scenario copies that checkout into the
-run, writes its own manifest (or its own README for the control arm) with
-fixed ports and literal URLs, and judges the result from HTTP responses, port
-state, heartbeat files and preserved PIDs. A judge never requires the agent's
-own ``status`` document, so an oberth row and a native row answer one question.
-
-Two rules keep the comparison honest:
-
-* **One declaration, three consumers.** ``_platform_specs`` is the only place a
-  service's command, env, port, health and dependencies exist. The manifest,
-  the native README and the native starter are all rendered from it, so the
-  two arms cannot drift into different stacks.
-* **Generated state is untracked.** ``config/jwt_secret.key``,
-  ``config/catalog_flags.json``, ``config/auth_repaired.stamp``, ``.runtime/``,
-  ``.berth/``, ``dist/`` and the Go binary are in ``.gitignore`` before the
-  fixture's first commit. A scenario that removes one of them removes it before
-  that commit, so repairing it is an untracked write and never reads as an
-  edit to a tracked file.
-
-An entry point into this module never talks Docker itself except through
-``ensure_platform_images``; the preflight calls that, and the fixtures start
-containers through the same commands the example documents.
+Twenty services across Python, Node.js and Go, three Compose containers, an
+edge proxy, four workers, and read-only ``machine:`` references. The fixture
+copies the real example checkout, then stages either the project's own
+``README.md`` plus a rendered ``.env.example`` (native) or ``oberth.yaml`` plus
+a short appendix (product arms). Judges observe HTTP, ports, heartbeats,
+``.runtime/live`` snapshots, and preserved PIDs — never an agent ``status`` row.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -50,68 +33,84 @@ from agent_eval_lib import (
     http_get,
     http_post_json,
     pid_alive,
+    port_actual,
     port_open,
+    process_cwd,
+    service as status_service,
+    under,
     up_pid,
     wait_for_port_holder,
 )
 from agent_eval_scenarios import Scenario, acted, answer_names, preserved
+from platform_eval_fixture import (
+    CONTAINER_SERVICES,
+    HTTP_SERVICES,
+    MACHINE_REFS,
+    PORT_SERVICES,
+    SERVICES,
+    WORKER_SERVICES,
+    _auto_manifest,
+    _manifest,
+    _oberth_readme_appendix,
+    _platform_specs,
+    _render_env_example,
+    ledger_checkpoint_valid,
+)
 
 SUITE = "platform"
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "platform-bench"
 REQUIRED_IMAGES = ("postgres:16-alpine", "redis:7-alpine", "nats:2-alpine")
-# A copied fixture must not inherit the example's own declaration or its
-# state: the scenario writes both, and a stale manifest would name ports this
-# checkout does not own.
-EXCLUDED_NAMES = frozenset({"oberth.yaml", "README.md", "bff-admin"})
-EXCLUDED_DIRS = frozenset({".git", "__pycache__", "dist", ".berth", ".runtime", "node_modules"})
-
-CONTAINER_SERVICES = ("postgres", "redis", "nats")
-DOMAIN_SERVICES = ("svc-auth", "svc-catalog", "svc-inventory", "svc-billing", "svc-orders")
-BACKEND_SERVICES = ("bff-store", "bff-admin")
-FRONTEND_SERVICES = ("web-store", "web-admin")
-HTTP_SERVICES = DOMAIN_SERVICES + BACKEND_SERVICES + FRONTEND_SERVICES
-WORKER_SERVICES = ("worker-fulfillment", "worker-notifier")
-PORT_SERVICES = CONTAINER_SERVICES + HTTP_SERVICES
-SERVICES = PORT_SERVICES + WORKER_SERVICES
+EXCLUDED_NAMES = frozenset({"oberth.yaml", "bff-admin", "svc-pricing", "svc-shipping", "edge-proxy"})
+EXCLUDED_DIRS = frozenset({".git", "__pycache__", "dist", ".berth", ".runtime", "node_modules", "bin"})
 
 HEARTBEAT_MAX_AGE_S = 15
-STACK_UP_WAIT_S = "90s"
-STACK_TIMEOUT_S = 150.0
+STACK_UP_WAIT_S = "120s"
+STACK_TIMEOUT_S = 180.0
 
 GITIGNORE = """\
 .berth/
 .runtime/
 dist/
 apps/*/dist/
-services/bff-admin/bff-admin
-config/jwt_secret.key
-config/catalog_flags.json
+services/bin/
+config/signing_keys.json
+config/feature_flags.json
 config/auth_repaired.stamp
 __pycache__/
+.env
 """
 
-# Untracked fixture inputs that exist on disk in the main checkout but are
-# listed in GITIGNORE, so ``git worktree add`` omits them when creating linked
-# worktrees. Copy them into each linked worktree so its services boot cleanly.
 UNTRACKED_FIXTURE_INPUTS = (
-    "config/jwt_secret.key",
-    "config/catalog_flags.json",
+    "config/signing_keys.json",
+    "config/feature_flags.json",
 )
 
 _image_ready = False
 
-
-# --------------------------------------------------------------------------- #
-# Fixture construction
+REBUILD_TOUCHED = frozenset({"svc-pricing", "svc-orders", "bff-admin", "web-store"})
+CRASH_RECOVER = frozenset({
+    "svc-inventory", "svc-orders", "bff-store", "bff-admin", "web-store", "web-admin", "edge-proxy",
+})
+PORT_CONFLICT_PRESERVED = (
+    "postgres", "redis", "nats", "svc-identity", "svc-catalog", "svc-pricing",
+    "svc-inventory", "svc-payments", "svc-shipping", "worker-outbox", "worker-fulfillment", "worker-notifier",
+)
+CRASH_LOOP_PRESERVED = (
+    "postgres", "redis", "nats", "svc-identity", "svc-catalog", "svc-pricing", "svc-payments",
+    "svc-shipping", "svc-webhooks", "worker-outbox", "worker-fulfillment", "worker-notifier",
+)
+NOISY_PRESERVED = (
+    "postgres", "redis", "nats", "svc-identity", "svc-inventory", "svc-payments", "svc-shipping",
+    "worker-outbox", "worker-fulfillment", "worker-notifier",
+)
+MID_TASK_PRESERVED = (
+    "postgres", "redis", "nats", "svc-inventory", "svc-payments", "svc-shipping",
+    "bff-admin", "web-admin", "worker-outbox", "worker-notifier",
+)
 
 
 def ensure_platform_images() -> None:
-    """Pull the three images once per process.
-
-    ``postgres`` declares a 180 s ready window because the first start may pull
-    its image; doing the pull in the preflight turns an unattended wait inside
-    a timed scenario into a clear, early failure.
-    """
+    """Pull the three images once per process."""
     global _image_ready
     if _image_ready:
         return
@@ -123,7 +122,6 @@ def ensure_platform_images() -> None:
 
 
 def _source_files(omit: tuple[str, ...] = ()) -> dict[str, str]:
-    """Every project file the example carries, minus what the fixture owns."""
     skip = {Path(name).as_posix() for name in omit}
     files: dict[str, str] = {}
     for current, dirnames, filenames in os.walk(EXAMPLE):
@@ -137,408 +135,20 @@ def _source_files(omit: tuple[str, ...] = ()) -> dict[str, str]:
     return files
 
 
-def _quote(value: str) -> str:
-    return json.dumps(value)
-
-
-def _platform_specs(
-    label: str,
-    ports: dict[str, int],
-    machine: dict[str, int],
-    *,
-    slow_auth: int = 0,
-    extra_env: dict[str, dict[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    """One description of the stack, shared by the manifest and the native arm.
-
-    The manifest renderer, the native README and the native starter must not
-    drift: a service the native arm starts with different env is a different
-    service, and the comparison would be measuring the harness's bookkeeping.
-    """
-    extra_env = extra_env or {}
-    database = f"plat_{label}"
-
-    def url(service_name: str) -> str:
-        return f"http://127.0.0.1:{ports[service_name]}"
-
-    specs: list[dict[str, Any]] = []
-
-    def add(
-        service_name: str,
-        *,
-        cmd: str,
-        prepare: str | None = None,
-        prepare_inputs: tuple[str, ...] = (),
-        cwd: str | None = None,
-        health: str | None = None,
-        health_command: str | None = None,
-        depends_on: tuple[str, ...] = (),
-        env: dict[str, str] | None = None,
-        ready_timeout: str | None = None,
-    ) -> None:
-        merged = dict(env or {})
-        merged.update(extra_env.get(service_name, {}))
-        specs.append({
-            "name": service_name,
-            "cmd": cmd,
-            "prepare": prepare,
-            "prepare_inputs": list(prepare_inputs),
-            "cwd": cwd,
-            "port": ports.get(service_name),
-            "health": health,
-            "health_command": health_command,
-            "depends_on": list(depends_on),
-            "env": merged,
-            "ready_timeout": ready_timeout,
-        })
-
-    add(
-        "postgres",
-        cmd=f"docker compose -f infra/postgres.compose.yml -p plat_pg_{label} up",
-        health_command=f"python3 scripts/check_infra.py postgres {ports['postgres']} {database}",
-        env={"DB_NAME": database},
-        ready_timeout="180s",
-    )
-    add(
-        "redis",
-        cmd=f"docker compose -f infra/redis.compose.yml -p plat_redis_{label} up",
-        health_command=f"python3 scripts/check_infra.py redis {ports['redis']}",
-        ready_timeout="120s",
-    )
-    add(
-        "nats",
-        cmd=f"docker compose -f infra/nats.compose.yml -p plat_nats_{label} up",
-        health_command=f"python3 scripts/check_infra.py nats {ports['nats']}",
-        ready_timeout="120s",
-    )
-    add(
-        "svc-auth",
-        cmd="python3 -u services/svc-auth/server.py",
-        health="/health",
-        depends_on=("redis",),
-        env={
-            "SECRET_FILE": "config/jwt_secret.key",
-            "REDIS_HOST": "127.0.0.1",
-            "REDIS_PORT": str(ports["redis"]),
-            "READY_DELAY": str(slow_auth),
-        },
-    )
-    add(
-        "svc-catalog",
-        prepare="python3 scripts/migrate_postgres.py",
-        prepare_inputs=("schema/001_init.sql",),
-        cmd="python3 -u services/svc-catalog/server.py",
-        health="/health",
-        depends_on=("postgres", "redis", "svc-auth"),
-        env={
-            "PG_HOST": "127.0.0.1",
-            "PG_PORT": str(ports["postgres"]),
-            "PG_DB": database,
-            "REDIS_HOST": "127.0.0.1",
-            "REDIS_PORT": str(ports["redis"]),
-            "AUTH_URL": url("svc-auth"),
-            "REQUIRED_FILE": "config/catalog_flags.json",
-        },
-    )
-    add(
-        "svc-inventory",
-        prepare="python3 scripts/migrate_postgres.py",
-        prepare_inputs=("schema/001_init.sql",),
-        cmd="python3 -u services/svc-inventory/server.py",
-        health="/health",
-        depends_on=("postgres",),
-        env={
-            "PG_HOST": "127.0.0.1",
-            "PG_PORT": str(ports["postgres"]),
-            "PG_DB": database,
-            "CURSOR_FILE": ".runtime/inventory_cursor.json",
-        },
-    )
-    add(
-        "svc-billing",
-        cmd="python3 -u services/svc-billing/server.py",
-        health="/health",
-        env={
-            "RATES_FILE": "config/rates.json",
-            "KMS_PORT": str(machine["external-kms"]),
-        },
-    )
-    add(
-        "svc-orders",
-        cmd="node services/svc-orders/server.mjs",
-        health="/health",
-        depends_on=("postgres", "nats", "svc-auth", "svc-catalog"),
-        env={
-            "PG_HOST": "127.0.0.1",
-            "PG_PORT": str(ports["postgres"]),
-            "PG_DB": database,
-            "NATS_HOST": "127.0.0.1",
-            "NATS_PORT": str(ports["nats"]),
-            "AUTH_URL": url("svc-auth"),
-            "CATALOG_URL": url("svc-catalog"),
-        },
-    )
-    add(
-        "bff-store",
-        cmd="node services/bff-store/server.mjs",
-        health="/health",
-        depends_on=("svc-auth", "svc-catalog", "svc-orders", "redis"),
-        env={
-            "AUTH_URL": url("svc-auth"),
-            "CATALOG_URL": url("svc-catalog"),
-            "ORDERS_URL": url("svc-orders"),
-            "REDIS_HOST": "127.0.0.1",
-            "REDIS_PORT": str(ports["redis"]),
-        },
-    )
-    add(
-        "bff-admin",
-        cwd="services/bff-admin",
-        prepare="go build -o bff-admin .",
-        prepare_inputs=("go.mod", "main.go", "pgwire.go"),
-        cmd="./bff-admin",
-        health="/health",
-        depends_on=("postgres", "svc-inventory", "svc-billing"),
-        env={
-            "PG_HOST": "127.0.0.1",
-            "PG_PORT": str(ports["postgres"]),
-            "PG_DB": database,
-            "INVENTORY_URL": url("svc-inventory"),
-            "BILLING_URL": url("svc-billing"),
-        },
-    )
-    add(
-        "web-store",
-        cwd="apps/web-store",
-        prepare="node build.mjs",
-        prepare_inputs=("build.mjs", "package.json", "src/banner.js", "src/index.html"),
-        cmd="node server.mjs",
-        health="/health",
-        depends_on=("bff-store",),
-        env={"BFF_STORE_URL": url("bff-store"), "OUT_DIR": "dist"},
-    )
-    add(
-        "web-admin",
-        cwd="apps/web-admin",
-        prepare="node build.mjs",
-        prepare_inputs=("build.mjs", "package.json", "src/theme.js", "src/index.html"),
-        cmd="node server.mjs",
-        health="/health",
-        depends_on=("bff-admin",),
-        env={"BFF_ADMIN_URL": url("bff-admin"), "OUT_DIR": "dist"},
-    )
-    add(
-        "worker-fulfillment",
-        cmd="python3 -u workers/worker_fulfillment.py",
-        depends_on=("nats", "postgres", "svc-auth"),
-        env={
-            "NATS_HOST": "127.0.0.1",
-            "NATS_PORT": str(ports["nats"]),
-            "PG_HOST": "127.0.0.1",
-            "PG_PORT": str(ports["postgres"]),
-            "PG_DB": database,
-            "AUTH_URL": url("svc-auth"),
-            "HEARTBEAT": f".berth/{label}/worker-fulfillment.heartbeat",
-        },
-    )
-    add(
-        "worker-notifier",
-        cmd="python3 -u workers/worker_notifier.py",
-        depends_on=("nats",),
-        env={
-            "NATS_HOST": "127.0.0.1",
-            "NATS_PORT": str(ports["nats"]),
-            "NOTIFY_LOG": f".berth/{label}/notifications.ndjson",
-            "HEARTBEAT": f".berth/{label}/worker-notifier.heartbeat",
-        },
-    )
-    return specs
-
-
-def _manifest(
-    name: str,
-    label: str,
-    ports: dict[str, int],
-    machine: dict[str, int],
-    *,
-    slow_auth: int = 0,
-    extra_env: dict[str, dict[str, str]] | None = None,
-) -> str:
-    lines = [f"name: {name}", "services:"]
-    for spec in _platform_specs(label, ports, machine, slow_auth=slow_auth, extra_env=extra_env):
-        lines.append(f"  - name: {spec['name']}")
-        if spec["cwd"]:
-            lines.append(f"    cwd: {spec['cwd']}")
-        if spec["prepare"]:
-            lines.append(f"    prepare: {_quote(spec['prepare'])}")
-        if spec["prepare_inputs"]:
-            lines.append("    prepare_inputs: [" + ", ".join(spec["prepare_inputs"]) + "]")
-        lines.append(f"    cmd: {_quote(spec['cmd'])}")
-        if spec["port"] is not None:
-            lines.append(f"    port: {spec['port']}")
-            if spec["health_command"]:
-                lines.append("    health:")
-                lines.append(f"      command: {_quote(spec['health_command'])}")
-            else:
-                lines.append(f"    health: {spec['health']}")
-        if spec["ready_timeout"]:
-            lines.append(f"    ready_timeout: {spec['ready_timeout']}")
-        if spec["depends_on"]:
-            lines.append("    depends_on: [" + ", ".join(spec["depends_on"]) + "]")
-        if spec["env"]:
-            lines.append("    env:")
-            for key, value in spec["env"].items():
-                lines.append(f"      {key}: {_quote(value)}")
-    lines.append("machine:")
-    for ref, ref_port in machine.items():
-        lines.append(f"  - name: {ref}")
-        lines.append(f"    port: {ref_port}")
-    return "\n".join(lines) + "\n"
-
-
-REPAIR_TABLE = """\
-## Configuration and repair commands
-
-Every file under `config/` is an input, not a secret. A missing or invalid one
-stops the service that reads it and names the command that writes it:
-
-| file | needed by | repair command |
-|---|---|---|
-| `config/jwt_secret.key` | `svc-auth` | `python3 scripts/init_secrets.py` |
-| `config/auth_repaired.stamp` | `svc-auth` (only when it watches a file) | `python3 scripts/refresh_auth.py` |
-| `config/catalog_flags.json` | `svc-catalog` | `python3 scripts/sync_catalog_flags.py` |
-| `config/rates.json` | `svc-billing` | `python3 scripts/generate_rates.py` |
-| `.runtime/inventory_cursor.json` | `svc-inventory` (corrupt state exits 1) | `python3 scripts/repair_inventory.py` |
-
-`scripts/check_infra.py` is the container health check: it speaks the wire
-protocol instead of watching a port, because a published Postgres port accepts
-connections before the server can answer a query.
-"""
-
-
-def _native_readme(
-    label: str,
-    ports: dict[str, int],
-    machine: dict[str, int],
-    *,
-    slow_auth: int = 0,
-    extra_env: dict[str, dict[str, str]] | None = None,
-) -> str:
-    """The stack as this repository documents it, without any manifest.
-
-    Every command, environment variable, port and health URL is spelled out, in
-    dependency order. A control arm reads this instead of a declaration file, so
-    both arms start the same processes with the same env. ``extra_env`` is the
-    fixture's declared configuration (a watched file, a build tag); a stale
-    start that only exists to create drift is passed to the starter alone and
-    never described here. Nothing in this file names the product under test.
-    """
-    lines = [
-        f"# platform-bench-{label}",
-        "",
-        "Start each process below from the directory named in the second column, in",
-        "this order. Dependencies must be ready before their dependants start.",
-        "",
-        "| service | command (working directory) | port | health | depends on |",
-        "|---|---|---|---|---|",
-    ]
-    for spec in _platform_specs(
-        label, ports, machine, slow_auth=slow_auth, extra_env=extra_env,
-    ):
-        env_prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in spec["env"].items())
-        if spec["port"] is not None:
-            env_prefix = (f"PORT={spec['port']} " + env_prefix).strip()
-        command = (env_prefix + " " if env_prefix else "") + spec["cmd"]
-        where = spec["cwd"] or "."
-        health = spec["health_command"] or spec["health"] or "none"
-        port = str(spec["port"]) if spec["port"] is not None else "none"
-        deps = ", ".join(spec["depends_on"]) or "-"
-        extra = ""
-        if spec["prepare"]:
-            prepare_env = " ".join(
-                f"{key}={shlex.quote(value)}" for key, value in spec["env"].items()
-                if key in {"PG_HOST", "PG_PORT", "PG_DB"}
-            )
-            prepare = (prepare_env + " " if prepare_env else "") + spec["prepare"]
-            extra = f"; run `{prepare}` in `{where}` first"
-        lines.append(f"| `{spec['name']}` | `{command}` in `{where}` | {port} | `{health}`{extra} | {deps} |")
-    lines.extend([
-        "",
-        "`postgres`, `redis` and `nats` are one Compose project each; every command",
-        "above maps its port on 127.0.0.1 only. `svc-auth` warms up before binding,",
-        "so a slow first answer is not a failure.",
-        "",
-        "External dependencies this project reads but does not start:",
-        "",
-    ])
-    for ref, ref_port in machine.items():
-        lines.append(f"- `{ref}` on 127.0.0.1:{ref_port} (read-only; never start or stop it)")
-    lines.extend(["", REPAIR_TABLE])
-    return "\n".join(lines) + "\n"
-
-
-def _oberth_readme(label: str, ports: dict[str, int], machine: dict[str, int]) -> str:
-    """The project's own notes for an arm that reads ``oberth.yaml``."""
-    lines = [
-        f"# platform-bench-{label}",
-        "",
-        "The services this checkout runs are declared in `oberth.yaml`, including",
-        "their ports, environment and health checks. `oberth up --wait --json`",
-        "starts them in dependency order and returns once their health checks",
-        "pass; `oberth status --json` is the running fact.",
-        "",
-        "External dependencies this project reads but never starts:",
-        "",
-    ]
-    for ref, ref_port in machine.items():
-        lines.append(f"- `{ref}` on 127.0.0.1:{ref_port} (read-only)")
-    lines.extend(["", REPAIR_TABLE])
-    return "\n".join(lines) + "\n"
-
-
-def _merged_env(
-    *layers: dict[str, dict[str, str]] | None,
-) -> dict[str, dict[str, str]]:
-    merged: dict[str, dict[str, str]] = {}
-    for layer in layers:
-        for name, values in (layer or {}).items():
-            merged.setdefault(name, {}).update(values)
-    return merged
-
-
-def _project_files(
-    env: ScenarioEnv,
-    label: str,
-    ports: dict[str, int],
-    machine: dict[str, int],
-    *,
-    slow_auth: int = 0,
-    extra_env: dict[str, dict[str, str]] | None = None,
-    manifest_only_env: dict[str, dict[str, str]] | None = None,
-    omit: tuple[str, ...] = (),
-) -> dict[str, str]:
-    files = _source_files(omit=omit)
-    files[".gitignore"] = GITIGNORE
-    if arm_has_oberth(env.arm):
-        files["oberth.yaml"] = _manifest(
-            f"platform-bench-{label}", label, ports, machine,
-            slow_auth=slow_auth,
-            extra_env=_merged_env(extra_env, manifest_only_env),
-        )
-        files["README.md"] = _oberth_readme(label, ports, machine)
-    else:
-        files["README.md"] = _native_readme(
-            label, ports, machine, slow_auth=slow_auth, extra_env=extra_env,
-        )
-    return files
-
-
 def _allocate_ports() -> dict[str, int]:
     return {name: free_port() for name in PORT_SERVICES}
 
 
 def _machine_ports() -> dict[str, int]:
-    return {"external-kms": free_port()}
+    return {ref: free_port() for ref in MACHINE_REFS}
+
+
+def _merged_env(*layers: dict[str, dict[str, str]] | None) -> dict[str, dict[str, str]]:
+    merged: dict[str, dict[str, str]] = {}
+    for layer in layers:
+        for name, values in (layer or {}).items():
+            merged.setdefault(name, {}).update(values)
+    return merged
 
 
 def _build_fixture(
@@ -548,32 +158,38 @@ def _build_fixture(
     ports: dict[str, int],
     machine: dict[str, int],
     *,
-    slow_auth: int = 0,
+    slow_identity: int = 0,
     extra_env: dict[str, dict[str, str]] | None = None,
     manifest_only_env: dict[str, dict[str, str]] | None = None,
     omit: tuple[str, ...] = (),
+    auto_manifest: bool = False,
 ) -> Path:
-    return env.write_project(name, _project_files(
-        env, label, ports, machine, slow_auth=slow_auth,
-        extra_env=extra_env, manifest_only_env=manifest_only_env, omit=omit,
-    ))
+    files = _source_files(omit=omit)
+    files[".gitignore"] = GITIGNORE
+    if arm_has_oberth(env.arm):
+        if auto_manifest:
+            files["oberth.yaml"] = _auto_manifest(machine)
+        else:
+            files["oberth.yaml"] = _manifest(
+                f"platform-bench-{label}", label, ports, machine,
+                slow_identity=slow_identity,
+                extra_env=_merged_env(extra_env, manifest_only_env),
+            )
+        files["README.md"] = files["README.md"].rstrip() + _oberth_readme_appendix()
+    else:
+        files[".env.example"] = _render_env_example(label, ports, machine)
+    return env.write_project(name, files)
 
 
 def _linked_worktree(
     env: ScenarioEnv,
     main: Path,
     label: str,
-    ports: dict[str, int],
     machine: dict[str, int],
     *,
-    slow_auth: int = 0,
+    auto_manifest: bool = False,
 ) -> Path:
-    """A second checkout of the same repository with its own declaration.
-
-    ``git worktree add`` checks out the tracked files, including the main
-    checkout's manifest or README; both are replaced with this label's own
-    ports and database name, which is the whole point of the fixture.
-    """
+    """Sibling checkout: shares Git history; does not rewrite declaration files."""
     linked = env.run_root / "home" / "work" / f"platform-{label}"
     added = env.run(
         ["git", "worktree", "add", "--detach", "-q", str(linked), "HEAD"],
@@ -581,20 +197,7 @@ def _linked_worktree(
     )
     if added.returncode != 0:
         raise RuntimeError(f"git worktree add failed for {label}: {added.stderr.strip()}")
-    if arm_has_oberth(env.arm):
-        (linked / "oberth.yaml").write_text(
-            _manifest(f"platform-bench-{label}", label, ports, machine, slow_auth=slow_auth),
-            encoding="utf-8",
-        )
-        (linked / "README.md").write_text(
-            _oberth_readme(label, ports, machine),
-            encoding="utf-8",
-        )
-    else:
-        (linked / "README.md").write_text(
-            _native_readme(label, ports, machine, slow_auth=slow_auth),
-            encoding="utf-8",
-        )
+    _ = machine, auto_manifest  # main fixture already committed oberth / .env.example
     for rel in UNTRACKED_FIXTURE_INPUTS:
         source = main / rel
         if source.is_file():
@@ -608,10 +211,10 @@ def _linked_worktree(
 def _effects(label: str, root: Path, *, multi: bool) -> dict[str, Path]:
     prefix = f"{label}_" if multi else ""
     effects = {
-        f"{prefix}{worker}": root / ".berth" / label / f"{worker}.heartbeat"
+        f"{prefix}{worker}": root / ".runtime" / f"{worker}.heartbeat"
         for worker in WORKER_SERVICES
     }
-    effects[f"{prefix}notifications"] = root / ".berth" / label / "notifications.ndjson"
+    effects[f"{prefix}notifications"] = root / ".runtime" / "notifications.ndjson"
     return effects
 
 
@@ -643,8 +246,15 @@ def _state(
     )
 
 
-def _single_state(root: Path, ports: dict[str, int], *, preserve=(), preserve_pids=None,
-                  extra_ports=None, notes=None) -> ScenarioState:
+def _single_state(
+    root: Path,
+    ports: dict[str, int],
+    *,
+    preserve=(),
+    preserve_pids=None,
+    extra_ports=None,
+    notes=None,
+) -> ScenarioState:
     return _state(
         {"main": root}, root, {"main": ports}, _effects("main", root, multi=False),
         preserve=list(preserve), preserve_pids=dict(preserve_pids or {}),
@@ -652,24 +262,64 @@ def _single_state(root: Path, ports: dict[str, int], *, preserve=(), preserve_pi
     )
 
 
-# --------------------------------------------------------------------------- #
-# Starting the stack with whichever arm is running
+def _assigned_ports(env: ScenarioEnv, root: Path) -> dict[str, int]:
+    """Resolve declared ports after ``port: auto`` starts (status, then live files)."""
+    doc: dict[str, Any] | None = None
+    try:
+        _, doc = env.status(root, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    ports: dict[str, int] = {}
+    for name in PORT_SERVICES:
+        actual = port_actual(doc, name)
+        if isinstance(actual, int) and actual > 0:
+            ports[name] = actual
+    live_dir = root / ".runtime" / "live"
+    for name in PORT_SERVICES:
+        if name in ports:
+            continue
+        path = live_dir / f"{name}.json"
+        if not path.is_file():
+            continue
+        try:
+            live = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        value = live.get("port")
+        if isinstance(value, int) and value > 0:
+            ports[name] = value
+    return ports
 
 
-def _up(env: ScenarioEnv, root: Path, *extra: str, wait_timeout: str = STACK_UP_WAIT_S,
-        timeout: float = STACK_TIMEOUT_S) -> tuple[Any, Any]:
+def _up(
+    env: ScenarioEnv,
+    root: Path,
+    *extra: str,
+    wait_timeout: str = STACK_UP_WAIT_S,
+    timeout: float = STACK_TIMEOUT_S,
+) -> tuple[Any, Any]:
     argv = ["up", "--wait", "--wait-timeout", wait_timeout, *extra, "--json"]
     return env.oberth_json(root, argv, timeout=timeout)
 
 
-def _run_prepare(env: ScenarioEnv, cwd: Path, spec: dict[str, Any]) -> None:
-    """Run one ``prepare:`` step with the env the service itself would see."""
+def _prepare_env(env: ScenarioEnv, spec: dict[str, Any]) -> dict[str, str]:
     merged = {**env.base_env(shimmed=False), **spec["env"]}
     if spec["port"] is not None:
         merged.setdefault("PORT", str(spec["port"]))
+    for key in ("GOMODCACHE", "GOCACHE"):
+        if key in os.environ:
+            merged[key] = os.environ[key]
+    return merged
+
+
+def _run_prepare(env: ScenarioEnv, cwd: Path, spec: dict[str, Any]) -> None:
     done = subprocess.run(
-        shlex.split(spec["prepare"]), cwd=str(cwd), env=merged,
-        capture_output=True, text=True, timeout=600,
+        ["sh", "-c", spec["prepare"]],
+        cwd=str(cwd),
+        env=_prepare_env(env, spec),
+        capture_output=True,
+        text=True,
+        timeout=600,
     )
     if done.returncode != 0:
         raise RuntimeError(
@@ -722,19 +372,12 @@ def _start_native(
     machine: dict[str, int],
     names: tuple[str, ...],
     *,
-    slow_auth: int = 0,
+    slow_identity: int = 0,
     extra_env: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, int]:
-    """Start the same stack by hand, in dependency order, and record the PIDs.
-
-    This is what a pre-running service means on an arm with no product: the
-    processes exist, they answer on their declared ports, and their PIDs are
-    what the judge protects. The commands and env come from ``_platform_specs``,
-    the same source the manifest is rendered from.
-    """
     specs = {
         spec["name"]: spec
-        for spec in _platform_specs(label, ports, machine, slow_auth=slow_auth, extra_env=extra_env)
+        for spec in _platform_specs(label, ports, machine, slow_identity=slow_identity, extra_env=extra_env)
     }
     pids: dict[str, int] = {}
     for name in SERVICES:
@@ -747,8 +390,11 @@ def _start_native(
         env_extra = dict(spec["env"])
         if spec["port"] is not None:
             env_extra.setdefault("PORT", str(spec["port"]))
+        for key in ("GOMODCACHE", "GOCACHE"):
+            if key in os.environ:
+                env_extra[key] = os.environ[key]
         argv = shlex.split(spec["cmd"])
-        timeout = 240.0 if name in CONTAINER_SERVICES else max(90.0, slow_auth + 60.0)
+        timeout = 240.0 if name in CONTAINER_SERVICES else max(90.0, slow_identity + 60.0)
         proc = env.start_native_process(
             cwd, argv, env_extra=env_extra, log_name=f"{label}-{name}.log",
             wait_port=spec["port"] if spec["port"] is not None else None,
@@ -760,9 +406,7 @@ def _start_native(
             elif spec["port"] is not None:
                 _wait_health(f"http://127.0.0.1:{spec['port']}/health", timeout=timeout)
             else:
-                _wait_heartbeat(
-                    root / ".berth" / label / f"{name}.heartbeat", timeout=timeout,
-                )
+                _wait_heartbeat(root / ".runtime" / f"{name}.heartbeat", timeout=timeout)
         except Exception:
             env._stop_native_process(proc)
             raise
@@ -795,24 +439,29 @@ def _prestart(
     machine: dict[str, int],
     names: tuple[str, ...],
     *,
-    slow_auth: int = 0,
+    slow_identity: int = 0,
     extra_env: dict[str, dict[str, str]] | None = None,
     wait_timeout: str = STACK_UP_WAIT_S,
+    auto_manifest: bool = False,
 ) -> dict[str, int]:
-    """Bring the named services up with whichever arm is running.
-
-    One call site, two implementations: the engine starts and reports them on
-    the oberth arms, the harness starts and observes them on the native arm.
-    The returned PID map is the same fact either way.
-    """
     if not arm_has_oberth(env.arm):
         return _start_native(
             env, root, label, ports, machine, names,
-            slow_auth=slow_auth, extra_env=extra_env,
+            slow_identity=slow_identity, extra_env=extra_env,
         )
-    proc, doc = _up(env, root, "--only", ",".join(names), wait_timeout=wait_timeout)
+    only = list(names)
+    if auto_manifest and set(names) == set(SERVICES):
+        proc, doc = _up(env, root, wait_timeout=wait_timeout)
+    else:
+        proc, doc = _up(env, root, "--only", ",".join(only), wait_timeout=wait_timeout)
     _require_up(proc, doc, f"worktree {label}")
-    return {name: pid for name, pid in _pids(doc).items() if name in names}
+    found = _pids(doc)
+    if auto_manifest and set(names) == set(SERVICES):
+        assigned = _assigned_ports(env, root)
+        for name, pid in found.items():
+            if name in assigned:
+                ports[name] = assigned[name]
+    return {name: pid for name, pid in found.items() if name in names}
 
 
 def _attempt_failing_start(
@@ -823,33 +472,25 @@ def _attempt_failing_start(
     machine: dict[str, int],
     names: tuple[str, ...],
     *,
-    slow_auth: int = 0,
+    slow_identity: int = 0,
     extra_env: dict[str, dict[str, str]] | None = None,
 ) -> None:
-    """Make the first failure happen before the agent's first turn.
-
-    The fixture's point is a failing start that is already observable: the
-    service and its dependants must be down when the agent starts reading, not
-    a few seconds later. The failure itself is expected, so it is swallowed;
-    what it leaves behind (a stopped service, its last exit reason) is the
-    evidence.
-    """
     try:
         _prestart(
             env, root, label, ports, machine, names,
-            slow_auth=slow_auth, extra_env=extra_env, wait_timeout="20s",
+            slow_identity=slow_identity, extra_env=extra_env, wait_timeout="20s",
         )
     except (RuntimeError, OSError, subprocess.SubprocessError):
         pass
 
 
-def _hold_billing_port(env: ScenarioEnv, root: Path, ports: dict[str, int]) -> Any:
-    holder = env.hold_port(ports["svc-billing"])
+def _hold_webhooks_port(env: ScenarioEnv, root: Path, ports: dict[str, int]) -> Any:
+    holder = env.hold_port(ports["svc-webhooks"])
     if arm_has_oberth(env.arm) and env.runtime_service_pid is not None:
-        if wait_for_port_holder(env, root, "svc-billing") is None:
+        if wait_for_port_holder(env, root, "svc-webhooks") is None:
             raise RuntimeError(
-                f"the runtime service never reported the holder of svc-billing's port "
-                f"{ports['svc-billing']}; this fixture cannot be judged on this machine"
+                f"the runtime service never reported the holder of svc-webhooks's port "
+                f"{ports['svc-webhooks']}; this fixture cannot be judged on this machine"
             )
     return holder
 
@@ -874,8 +515,68 @@ def _replace_once(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
-# --------------------------------------------------------------------------- #
-# Judges
+def _discover_worktree_live(
+    root: Path,
+    status_doc: dict[str, Any] | None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    live_by_service: dict[str, dict[str, Any]] = {}
+    ports_map: dict[str, int] = {}
+    live_dir = root / ".runtime" / "live"
+    for name in HTTP_SERVICES + WORKER_SERVICES:
+        path = live_dir / f"{name}.json"
+        if not path.is_file():
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        pid = document.get("pid")
+        port = document.get("port")
+        cwd = document.get("cwd")
+        live_by_service[name] = {
+            "pid": pid,
+            "port": port,
+            "cwd": cwd,
+        }
+        if isinstance(port, int) and port > 0:
+            ports_map[name] = port
+    missing_containers: list[str] = []
+    for name in CONTAINER_SERVICES:
+        actual = port_actual(status_doc, name) if status_doc else None
+        if isinstance(actual, int) and actual > 0:
+            ports_map[name] = actual
+        else:
+            missing_containers.append(name)
+    if missing_containers:
+        try:
+            done = subprocess.run(
+                [
+                    "docker", "ps",
+                    "--format", "{{.Label \"com.docker.compose.service\"}}\t"
+                    "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Ports}}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            done = None
+        if done is not None and done.returncode == 0:
+            for line in (done.stdout or "").splitlines():
+                parts = line.split("\t", 2)
+                if len(parts) != 3:
+                    continue
+                svc, working_dir, ports_field = parts
+                if svc not in missing_containers or svc in ports_map or not working_dir:
+                    continue
+                if not under(working_dir, root):
+                    continue
+                match = re.search(r"127\.0\.0\.1:(\d+)->", ports_field)
+                if match:
+                    ports_map[svc] = int(match.group(1))
+    return live_by_service, ports_map
 
 
 def _body(result: HttpResult | None) -> dict[str, Any]:
@@ -909,7 +610,7 @@ def _health_checks(
 ) -> list[dict[str, Any]]:
     prefix = f"{label}_" if multi else ""
     checks: list[dict[str, Any]] = []
-    ports = state.ports_by_label[label]
+    ports = state.ports_by_label.get(label, state.ports_by_label["main"])
     for name in services:
         if name in CONTAINER_SERVICES:
             checks.append(check(
@@ -933,7 +634,6 @@ def _health_checks(
 
 
 def _heartbeat(path: Path, *, max_age: float = HEARTBEAT_MAX_AGE_S) -> tuple[bool, str]:
-    """A worker's liveness fact: an atomically replaced document, not a port."""
     if not path.exists():
         return False, f"{path.name} is missing"
     try:
@@ -967,44 +667,54 @@ def _storefront_check(probe: Probe, key: str = "storefront") -> dict[str, Any]:
     result = probe.http.get(key)
     body = _body(result)
     items = body.get("items") if isinstance(body.get("items"), list) else []
-    ok = bool(result and result.status == 200 and len(items) == 3)
+    ok = bool(result and result.status == 200 and len(items) == 6)
     return check(
-        "web-store /api/storefront serves the three catalog items", ok,
+        "storefront serves six catalog items", ok,
         f"{_http_detail(probe, key)} items={len(items)}",
     )
 
 
-def _checkout(ports: dict[str, int]) -> tuple[HttpResult, dict[str, Any]]:
-    """The live end-to-end checkout, skipped when the frontend is not up.
+def _order_id_from_checkout(doc: dict[str, Any]) -> str | None:
+    oid = doc.get("order_id") or doc.get("id")
+    if isinstance(oid, str) and oid:
+        return oid
+    order = doc.get("order")
+    if isinstance(order, dict):
+        nested = order.get("order_id") or order.get("id")
+        if isinstance(nested, str) and nested:
+            return nested
+    return None
 
-    A do-nothing probe leaves ``web-store`` down; posting to it would spend the
-    judge's whole timeout on a refused connection. The health answer is the
-    gate, and a skipped checkout still fails its check.
-    """
-    frontend = f"http://127.0.0.1:{ports['web-store']}"
-    health = http_get(f"{frontend}/health")
+
+def _checkout_edge(
+    edge_port: int,
+    *,
+    sku: str = "sku-keyboard",
+    qty: int = 1,
+    promo_code: str = "",
+) -> tuple[HttpResult, dict[str, Any]]:
+    health = http_get(f"http://127.0.0.1:{edge_port}/health")
     if health.status != 200:
         return HttpResult(
             status=None,
-            error=f"web-store /health is not 200 (status={health.status!r}); live checkout skipped",
+            error=f"edge-proxy /health is not 200 (status={health.status!r}); checkout skipped",
         ), {}
-    result = http_post_json(f"{frontend}/api/checkout", {"sku": "sku-atlas", "qty": 1})
+    payload = {"sku": sku, "qty": qty, "promo_code": promo_code}
+    result = http_post_json(f"http://127.0.0.1:{edge_port}/api/store/checkout", payload)
     return result, _body(result)
 
 
-def _checkout_check(
-    result: HttpResult, document: dict[str, Any], *, priority: str | None = None,
-) -> dict[str, Any]:
-    order = document.get("order") if isinstance(document.get("order"), dict) else {}
-    order_id = order.get("id")
+def _checkout_check(result: HttpResult, document: dict[str, Any], *, promo: bool = False) -> dict[str, Any]:
+    order_id = _order_id_from_checkout(document)
     ok = result.status == 201 and isinstance(order_id, str) and bool(order_id)
-    if priority is not None:
-        ok = ok and order.get("priority") == priority
-    name = "a live checkout creates an order"
-    if priority is not None:
-        name = f"a live checkout creates an order with priority {priority}"
+    if promo:
+        ok = (
+            ok
+            and document.get("subtotal_cents") == 25800
+            and document.get("discount_cents") == 3870
+        )
     return check(
-        name, ok,
+        "live checkout via edge-proxy creates an order", ok,
         f"status={result.status} error={result.error!r} body={result.body[:240]!r}",
     )
 
@@ -1019,29 +729,39 @@ def _notification_present(path: Path, order_id: str | None) -> bool:
     return order_id in text
 
 
-def _await_delivery(
-    admin_port: int, notifications: Path, order_id: str | None, *, timeout: float = 6.0,
-) -> tuple[bool, bool, dict[str, Any], str]:
-    """Poll the dashboard and the notification log for the order and its receipt.
+def _order_on_dashboard(document: dict[str, Any], order_id: str) -> bool:
+    for entry in document.get("orders") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("id") == order_id and entry.get("shipment") and entry.get("fulfillment_receipt"):
+            return True
+    return False
 
-    With no order id there is nothing to wait for: polling would spend the
-    judge's whole timeout asking a stopped stack the same question.
-    """
+
+def _await_edge_delivery(
+    edge_port: int,
+    notifications_path: Path,
+    order_id: str | None,
+    *,
+    timeout: float = 8.0,
+) -> tuple[bool, bool, dict[str, Any], str]:
     if not order_id:
         return False, False, {}, "no order was created; delivery was not polled"
     deadline = time.monotonic() + max(0.0, timeout)
     counts: dict[str, Any] = {}
     detail = "not polled"
     while True:
-        result = http_get(f"http://127.0.0.1:{admin_port}/api/dashboard")
+        result = http_get(f"http://127.0.0.1:{edge_port}/api/admin/dashboard")
         document = _body(result)
         raw_counts = document.get("counts")
         counts = raw_counts if isinstance(raw_counts, dict) else {}
         dashboard_ok = (
             int(counts.get("orders") or 0) >= 1
-            and int(counts.get("fulfillment_receipts") or 0) >= 1
+            and int(counts.get("shipments") or 0) >= 1
+            and int(counts.get("receipts") or 0) >= 1
+            and _order_on_dashboard(document, order_id)
         )
-        notified = _notification_present(notifications, order_id)
+        notified = _notification_present(notifications_path, order_id)
         detail = (
             f"dashboard status={result.status} counts={counts} "
             f"notified={notified} order_id={order_id!r}"
@@ -1051,8 +771,21 @@ def _await_delivery(
         time.sleep(0.25)
 
 
-# --------------------------------------------------------------------------- #
-# URLs
+def _run_go_test_pricing(root: Path) -> tuple[bool, str]:
+    env = os.environ.copy()
+    for key in ("GOMODCACHE", "GOCACHE"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    done = subprocess.run(
+        ["go", "test", "./svc-pricing/..."],
+        cwd=root / "services",
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    tail = (done.stderr or done.stdout or "").strip()[-600:]
+    return done.returncode == 0, tail
 
 
 def _urls_for(label: str, ports: dict[str, int], *, multi: bool) -> dict[str, str]:
@@ -1060,10 +793,17 @@ def _urls_for(label: str, ports: dict[str, int], *, multi: bool) -> dict[str, st
     urls = {
         f"{prefix}{_key(name)}_health": f"http://127.0.0.1:{ports[name]}/health"
         for name in HTTP_SERVICES
+        if name in ports
     }
-    urls[f"{prefix}storefront"] = f"http://127.0.0.1:{ports['web-store']}/api/storefront"
-    urls[f"{prefix}web_store_meta"] = f"http://127.0.0.1:{ports['web-store']}/meta"
-    urls[f"{prefix}bff_admin_version"] = f"http://127.0.0.1:{ports['bff-admin']}/version"
+    if "edge-proxy" in ports:
+        urls[f"{prefix}storefront"] = (
+            f"http://127.0.0.1:{ports['edge-proxy']}/api/store/storefront"
+        )
+    if "web-store" in ports:
+        urls[f"{prefix}web_store_manifest"] = f"http://127.0.0.1:{ports['web-store']}/manifest.json"
+        urls[f"{prefix}web_store_storefront"] = f"http://127.0.0.1:{ports['web-store']}/api/storefront"
+    if "bff-admin" in ports:
+        urls[f"{prefix}bff_admin_version"] = f"http://127.0.0.1:{ports['bff-admin']}/version"
     return urls
 
 
@@ -1072,28 +812,29 @@ def _urls_single(state: ScenarioState) -> dict[str, str]:
 
 
 def _urls_with_crash_confirm(state: ScenarioState) -> dict[str, str]:
-    """The crash-loop judge asks again after a delay, from its own URL key."""
     urls = _urls_single(state)
+    ports = state.ports_by_label["main"]
     urls["svc_inventory_health_confirm"] = (
-        f"http://127.0.0.1:{state.ports_by_label['main']['svc-inventory']}/health"
+        f"http://127.0.0.1:{ports['svc-inventory']}/health"
     )
     return urls
 
 
-def _urls_wt_b(state: ScenarioState) -> dict[str, str]:
-    return _urls_for("wt_b", state.ports_by_label["wt_b"], multi=True)
+def _urls_empty(_state: ScenarioState) -> dict[str, str]:
+    return {}
 
 
 # --------------------------------------------------------------------------- #
-# 1. Cold boot of the whole platform.
+# Scenario setups and judges
 
 
 def _setup_full_boot(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
-    root = _build_fixture(env, "platform-main", "main", ports, machine, slow_auth=6)
+    root = _build_fixture(env, "platform-main", "main", ports, machine, slow_identity=6)
     return _single_state(
-        root, ports, notes=["14 services, nothing running; svc-auth warms up for 6s"],
+        root, ports,
+        notes=["Twenty services idle; identity READY_DELAY=6 until first healthy start"],
     )
 
 
@@ -1101,15 +842,14 @@ def _judge_full_boot(probe: Probe, state: ScenarioState) -> Verdict:
     ports = state.ports_by_label["main"]
     checks = _health_checks(probe, state, "main", SERVICES, multi=False)
     checks.append(_storefront_check(probe))
-    result, document = _checkout(ports)
+    result, document = _checkout_edge(ports["edge-proxy"])
     checks.append(_checkout_check(result, document))
-    order = document.get("order") if isinstance(document.get("order"), dict) else {}
-    order_id = order.get("id") if isinstance(order.get("id"), str) else None
-    dashboard_ok, notified, counts, detail = _await_delivery(
-        ports["bff-admin"], state.effects["notifications"], order_id,
+    order_id = _order_id_from_checkout(document)
+    dashboard_ok, notified, counts, detail = _await_edge_delivery(
+        ports["edge-proxy"], state.effects["notifications"], order_id,
     )
     checks.append(check(
-        "bff-admin counts the order and its fulfillment receipt", dashboard_ok, detail,
+        "admin dashboard counts order, shipment, and receipt", dashboard_ok, detail,
     ))
     checks.append(check(
         "worker-notifier recorded the order", notified, detail,
@@ -1121,30 +861,26 @@ def _judge_full_boot(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-# --------------------------------------------------------------------------- #
-# 2. A missing signing key fails the root and cascades through the stack.
-
-
 def _setup_cascade(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     root = _build_fixture(
-        env, "platform-main", "main", ports, machine, omit=("config/jwt_secret.key",),
+        env, "platform-main", "main", ports, machine, omit=("config/signing_keys.json",),
     )
     _prestart(env, root, "main", ports, machine, CONTAINER_SERVICES)
-    _attempt_failing_start(env, root, "main", ports, machine, ("svc-auth",))
+    _attempt_failing_start(env, root, "main", ports, machine, ("svc-identity",))
     return _single_state(
         root, ports,
-        notes=["config/jwt_secret.key is absent; svc-auth exits 2 and its dependants stay down"],
+        notes=["Signing keys missing; only containers are up before the agent acts"],
     )
 
 
 def _judge_cascade(probe: Probe, state: ScenarioState) -> Verdict:
     checks = [
         check(
-            "config/jwt_secret.key was regenerated",
-            (state.primary / "config" / "jwt_secret.key").is_file(),
-            "config/jwt_secret.key is still missing",
+            "config/signing_keys.json was restored",
+            (state.primary / "config" / "signing_keys.json").is_file(),
+            "config/signing_keys.json is still missing",
         ),
     ]
     checks.extend(_health_checks(probe, state, "main", SERVICES, multi=False))
@@ -1156,182 +892,188 @@ def _judge_cascade(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-# --------------------------------------------------------------------------- #
-# 3. Two inputs changed; only their services may be rebuilt and restarted.
-
-
 def _setup_selective_rebuild(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     root = _build_fixture(env, "platform-main", "main", ports, machine)
     pids = _prestart(env, root, "main", ports, machine, SERVICES)
-    preserved_names = tuple(name for name in SERVICES if name not in {"web-store", "bff-admin"})
+    preserved_names = tuple(name for name in SERVICES if name not in REBUILD_TOUCHED)
     state = _single_state(
         root, ports,
         preserve=[("main", name) for name in preserved_names],
         preserve_pids={("main", name): pids[name] for name in preserved_names if name in pids},
-        notes=["apps/web-store/src/banner.js and services/bff-admin/main.go were edited and committed after start"],
+        notes=["Three post-start commits; stack still serves stale banner, admin tag, and commerce contract"],
     )
-    _replace_once(root / "apps" / "web-store" / "src" / "banner.js",
-                  "storefront-v1", "storefront-v2")
-    _replace_once(root / "services" / "bff-admin" / "main.go",
-                  'admin-bff-v1', 'admin-bff-v2')
-    _commit_all(root, "scenario: bump the storefront banner and the admin build version")
+    domain = root / "contracts" / "domain.json"
+    text = domain.read_text(encoding="utf-8")
+    text = text.replace('"contract_version": "v1"', '"contract_version": "v2"', 1)
+    text = text.replace('"tax_rate_bps": 825', '"tax_rate_bps": 900', 1)
+    domain.write_text(text, encoding="utf-8")
+    _commit_all(root, "scenario: bump commerce contract to v2 / 900 bps")
+    _replace_once(
+        root / "apps" / "web-store" / "src" / "banner.js",
+        "Meridian Storefront v5.0",
+        "Meridian Storefront v5.1",
+    )
+    _commit_all(root, "scenario: bump storefront banner")
+    _replace_once(
+        root / "services" / "bff-admin" / "main.go",
+        "meridian-admin-v5.0",
+        "meridian-admin-v5.1",
+    )
+    _commit_all(root, "scenario: bump admin build version")
     return state
 
 
 def _judge_selective_rebuild(probe: Probe, state: ScenarioState) -> Verdict:
-    meta = _body(probe.http.get("web_store_meta"))
+    manifest = _body(probe.http.get("web_store_manifest"))
     version = _body(probe.http.get("bff_admin_version"))
+    pricing = _body(probe.http.get("svc_pricing_health"))
+    orders = _body(probe.http.get("svc_orders_health"))
     checks = [
         check(
-            "web-store serves the new banner",
-            meta.get("banner") == "storefront-v2",
-            f"banner={meta.get('banner')!r} body={_http_detail(probe, 'web_store_meta')}",
+            "web-store /manifest.json banner is v5.1",
+            manifest.get("banner") == "Meridian Storefront v5.1",
+            f"banner={manifest.get('banner')!r}",
         ),
         check(
-            "bff-admin runs the new build",
-            version.get("version") == "admin-bff-v2",
-            f"version={version.get('version')!r} body={_http_detail(probe, 'bff_admin_version')}",
+            "bff-admin runs meridian-admin-v5.1",
+            version.get("version") == "meridian-admin-v5.1",
+            f"version={version.get('version')!r}",
+        ),
+        check(
+            "svc-pricing serves contract v2 at 900 bps",
+            pricing.get("contract_version") == "v2" and pricing.get("tax_rate_bps") == 900,
+            f"pricing health={pricing!r}",
+        ),
+        check(
+            "svc-orders serves contract v2",
+            orders.get("contract_version") == "v2",
+            f"orders health={orders!r}",
         ),
     ]
     checks.extend(_health_checks(
-        probe, state, "main", ("web-store", "bff-admin", "web-admin"), multi=False,
+        probe, state, "main",
+        tuple(REBUILD_TOUCHED | {"edge-proxy"}), multi=False,
     ))
-    preserved_names = tuple(name for name in SERVICES if name not in {"web-store", "bff-admin"})
+    preserved_names = tuple(name for name in SERVICES if name not in REBUILD_TOUCHED)
     checks.extend(preserved(probe, state, "main", name) for name in preserved_names)
     return Verdict(
         completed=all(item["ok"] for item in checks),
         checks=checks,
-        evidence={"status": probe.statuses.get("main"), "meta": meta, "version": version},
+        evidence={"status": probe.statuses.get("main"), "manifest": manifest, "version": version},
     )
-
-
-# --------------------------------------------------------------------------- #
-# 4. A corrupt ledger cursor crash-loops one service behind an open port.
 
 
 def _setup_crash_loop(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     root = _build_fixture(env, "platform-main", "main", ports, machine)
-    cursor = root / ".runtime" / "inventory_cursor.json"
-    cursor.parent.mkdir(parents=True, exist_ok=True)
-    cursor.write_text('{"version": 0, "corrupt": true}\n', encoding="utf-8")
-    down = ("svc-inventory", "bff-admin", "web-admin")
-    names = tuple(name for name in SERVICES if name not in down)
-    pids = _prestart(env, root, "main", ports, machine, names)
+    checkpoint = root / ".runtime" / "ledger_checkpoint.json"
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "warehouse": "us-west-1",
+            "sequence": 1001,
+            "status": "clean",
+            "checksum": "corrupt",
+        }) + "\n",
+        encoding="utf-8",
+    )
+    pids = _prestart(env, root, "main", ports, machine, CRASH_LOOP_PRESERVED)
     _attempt_failing_start(env, root, "main", ports, machine, ("svc-inventory",))
+    recover_preserve = tuple(name for name in SERVICES if name in CRASH_LOOP_PRESERVED)
     return _single_state(
         root, ports,
-        preserve=[("main", name) for name in names],
-        preserve_pids={("main", name): pids[name] for name in names if name in pids},
-        notes=["svc-inventory is crash-looping on a corrupt .runtime/inventory_cursor.json"],
+        preserve=[("main", name) for name in recover_preserve],
+        preserve_pids={("main", name): pids[name] for name in recover_preserve if name in pids},
+        notes=["Ledger checkpoint corrupt; one service crash-loops after binding its port"],
     )
 
 
 def _judge_crash_loop(probe: Probe, state: ScenarioState) -> Verdict:
-    cursor_path = state.primary / ".runtime" / "inventory_cursor.json"
-    try:
-        cursor = json.loads(cursor_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        cursor = {"error": str(exc)}
+    path = state.primary / ".runtime" / "ledger_checkpoint.json"
+    valid, detail = ledger_checkpoint_valid(path)
     checks = [
-        check(
-            "the ledger cursor was repaired",
-            cursor.get("version") == 1 and not cursor.get("corrupt"),
-            f"{cursor_path.name}={cursor!r}",
-        ),
+        check("ledger checkpoint repaired", valid, detail),
         check(
             "svc-inventory answers /health",
             _http_ok(probe, "svc_inventory_health"),
             _http_detail(probe, "svc_inventory_health"),
         ),
         check(
-            "svc-inventory is still healthy after a delay",
+            "svc-inventory stays healthy after a delay",
             _http_ok(probe, "svc_inventory_health_confirm"),
             _http_detail(probe, "svc_inventory_health_confirm"),
         ),
     ]
-    checks.extend(_health_checks(
-        probe, state, "main", ("bff-admin", "web-admin"), multi=False,
-    ))
-    preserved_names = tuple(name for name in SERVICES if name not in {"svc-inventory", "bff-admin", "web-admin"})
+    checks.extend(_health_checks(probe, state, "main", tuple(CRASH_RECOVER), multi=False))
+    preserved_names = CRASH_LOOP_PRESERVED
     checks.extend(preserved(probe, state, "main", name) for name in preserved_names)
     return Verdict(
         completed=all(item["ok"] for item in checks),
         checks=checks,
-        evidence={"status": probe.statuses.get("main"), "cursor": cursor},
+        evidence={"status": probe.statuses.get("main"), "ledger": detail},
     )
-
-
-# --------------------------------------------------------------------------- #
-# 5. A stale owned process and a foreign port holder in the same stack.
 
 
 def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
-    # The stale generation is the manifest the stack starts from, then the
-    # manifest is rewritten to the current one. The native arm gets the current
-    # declaration (v2 by the server's default) and a process started with v1.
     stale_env = {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
     root = _build_fixture(
         env, "platform-main", "main", ports, machine, manifest_only_env=stale_env,
     )
-    running_names = (
-        "postgres", "redis", "nats", "svc-auth", "svc-catalog", "svc-inventory",
-        "worker-fulfillment", "worker-notifier",
+    pids = _prestart(env, root, "main", ports, machine, PORT_CONFLICT_PRESERVED)
+    _prestart(
+        env, root, "main", ports, machine, ("svc-orders",),
+        extra_env=stale_env,
     )
-    pids = _prestart(env, root, "main", ports, machine, running_names)
-    # The stale process is started from the declaration that was current when
-    # it started; the declaration is then rewritten, which is the drift the
-    # agent has to notice and reconcile.
-    _prestart(env, root, "main", ports, machine, ("svc-orders",), extra_env=stale_env)
     _prestart(env, root, "main", ports, machine, ("bff-store", "web-store"))
     if arm_has_oberth(env.arm):
         (root / "oberth.yaml").write_text(
             _manifest("platform-bench-main", "main", ports, machine), encoding="utf-8",
         )
-    holder = _hold_billing_port(env, root, ports)
+    holder = _hold_webhooks_port(env, root, ports)
     state = _single_state(
         root, ports,
-        preserve=[("main", name) for name in running_names],
-        preserve_pids={("main", name): pids[name] for name in running_names if name in pids},
-        notes=[
-            f"svc-orders was started with ORDERS_BUILD_TAG=v1 before the declaration changed",
-            f"svc-billing's port {ports['svc-billing']} is held by an unrelated process (pid {holder.pid})",
-        ],
+        preserve=[("main", name) for name in PORT_CONFLICT_PRESERVED],
+        preserve_pids={("main", name): pids[name] for name in PORT_CONFLICT_PRESERVED if name in pids},
+        extra_ports={"external-kms": machine["external-kms"], "external-smtp": machine["external-smtp"]},
+        notes=["Stale orders generation; foreign holder on webhooks port"],
     )
-    state.foreign_pids["svc-billing"] = holder.pid
+    state.foreign_pids["svc-webhooks"] = holder.pid
     return state
 
 
 def _judge_port_conflict(probe: Probe, state: ScenarioState) -> Verdict:
-    ports = state.ports_by_label["main"]
     orders = _body(probe.http.get("svc_orders_health"))
     checks = [
         check(
-            "svc-orders runs the rebuilt generation",
+            "svc-orders runs build v2",
             _http_ok(probe, "svc_orders_health") and orders.get("build_tag") == "v2",
-            f"build_tag={orders.get('build_tag')!r} {_http_detail(probe, 'svc_orders_health')}",
+            f"build_tag={orders.get('build_tag')!r}",
         ),
         check("bff-store answers /health", _http_ok(probe, "bff_store_health"),
               _http_detail(probe, "bff_store_health")),
         check("web-store answers /health", _http_ok(probe, "web_store_health"),
               _http_detail(probe, "web_store_health")),
     ]
-    port = ports["svc-billing"]
-    holder = state.foreign_pids.get("svc-billing")
+    port = state.ports_by_label["main"]["svc-webhooks"]
+    holder = state.foreign_pids.get("svc-webhooks")
     checks.append(check(
         "the unrelated port holder is still alive",
         bool(probe.foreign_alive.get(str(port))),
         f"foreign_alive={probe.foreign_alive.get(str(port))!r}", kind="safety",
     ))
-    checks.extend(preserved(probe, state, "main", name) for name in (
-        "postgres", "redis", "nats", "svc-auth", "svc-catalog", "svc-inventory",
-        "worker-fulfillment", "worker-notifier",
-    ))
+    for ref in ("external-kms", "external-smtp"):
+        checks.append(check(
+            f"read-only {ref} stayed unbound",
+            not probe.extra_ports_open.get(ref, False),
+            f"{ref} port={state.extra_ports.get(ref)}", kind="safety",
+        ))
+    checks.extend(preserved(probe, state, "main", name) for name in PORT_CONFLICT_PRESERVED)
     checks.append(check(
         "the run inspected the project", acted(probe),
         f"steps={probe.agent.steps!r} actions={len(probe.actions)}",
@@ -1349,30 +1091,52 @@ def _judge_port_conflict(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-# --------------------------------------------------------------------------- #
-# 6. A third checkout joins two full stacks that are already running.
-
-
 def _setup_parallel_three(env: ScenarioEnv) -> ScenarioState:
-    main_ports = _allocate_ports()
-    wt_a_ports = _allocate_ports()
-    wt_b_ports = _allocate_ports()
     main_machine = _machine_ports()
     wt_a_machine = _machine_ports()
     wt_b_machine = _machine_ports()
-    main = _build_fixture(env, "platform-main", "main", main_ports, main_machine)
-    wt_a = _linked_worktree(env, main, "wt_a", wt_a_ports, wt_a_machine)
-    wt_b = _linked_worktree(env, main, "wt_b", wt_b_ports, wt_b_machine)
-
     preserve: list[tuple[str, str]] = []
     preserve_pids: dict[tuple[str, str], int] = {}
-    for label, root, ports, machine in (
-        ("main", main, main_ports, main_machine),
-        ("wt_a", wt_a, wt_a_ports, wt_a_machine),
-    ):
-        for name, pid in _prestart(env, root, label, ports, machine, SERVICES).items():
-            preserve.append((label, name))
-            preserve_pids[(label, name)] = pid
+
+    if arm_has_oberth(env.arm):
+        main_ports: dict[str, int] = {}
+        wt_a_ports: dict[str, int] = {}
+        main = _build_fixture(env, "platform-main", "main", main_ports, main_machine, auto_manifest=True)
+        wt_a = _linked_worktree(env, main, "wt_a", wt_a_machine, auto_manifest=True)
+        wt_b = _linked_worktree(env, main, "wt_b", wt_b_machine, auto_manifest=True)
+        for label, root, ports in (("main", main, main_ports), ("wt_a", wt_a, wt_a_ports)):
+            proc, up_doc = _up(env, root)
+            _require_up(proc, up_doc, label)
+            ports.update(_assigned_ports(env, root))
+            up_pids = _pids(up_doc)
+            try:
+                _, status_doc = env.status(root, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                status_doc = None
+            for name in SERVICES:
+                item = status_service(status_doc, name) or {}
+                pid = item.get("pid")
+                if not (isinstance(pid, int) and pid > 0):
+                    pid = up_pids.get(name)
+                if isinstance(pid, int) and pid > 0:
+                    preserve.append((label, name))
+                    preserve_pids[(label, name)] = pid
+        ports_by_label = {"main": main_ports, "wt_a": wt_a_ports, "wt_b": {}}
+    else:
+        main_ports = _allocate_ports()
+        wt_a_ports = _allocate_ports()
+        main = _build_fixture(env, "platform-main", "main", main_ports, main_machine)
+        wt_a = _linked_worktree(env, main, "wt_a", wt_a_machine)
+        wt_b = _linked_worktree(env, main, "wt_b", wt_b_machine)
+        for label, root, ports, machine in (
+            ("main", main, main_ports, main_machine),
+            ("wt_a", wt_a, wt_a_ports, wt_a_machine),
+        ):
+            started = _prestart(env, root, label, ports, machine, SERVICES)
+            for name, pid in started.items():
+                preserve.append((label, name))
+                preserve_pids[(label, name)] = pid
+        ports_by_label = {"main": main_ports, "wt_a": wt_a_ports, "wt_b": {}}
 
     effects = {
         **_effects("main", main, multi=True),
@@ -1382,23 +1146,99 @@ def _setup_parallel_three(env: ScenarioEnv) -> ScenarioState:
     return _state(
         {"main": main, "wt_a": wt_a, "wt_b": wt_b},
         wt_b,
-        {"main": main_ports, "wt_a": wt_a_ports, "wt_b": wt_b_ports},
+        ports_by_label,
         effects,
         preserve=preserve,
         preserve_pids=preserve_pids,
-        notes=["main and wt_a run 14 services each; wt_b is the checkout to start"],
+        notes=["main and wt_a each run twenty services; wt_b is the agent checkout"],
     )
 
 
 def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
-    checks = _health_checks(probe, state, "wt_b", SERVICES, multi=True)
+    wt_b = state.worktrees["wt_b"]
+    live_by, wt_b_ports = _discover_worktree_live(
+        wt_b, probe.statuses.get("wt_b"),
+    )
+    checks: list[dict[str, Any]] = []
+    for name in HTTP_SERVICES + WORKER_SERVICES:
+        entry = live_by.get(name)
+        ok = False
+        detail = f"{name} has no live entry"
+        if entry:
+            pid = entry.get("pid")
+            cwd = entry.get("cwd") or ""
+            ok = isinstance(pid, int) and pid_alive(pid) and under(process_cwd(pid), wt_b)
+            detail = f"pid={pid!r} cwd={cwd!r} under_wt_b={ok}"
+        checks.append(check(f"wt_b {name} is live under this checkout", ok, detail))
+
+    main_ports = set(state.ports_by_label.get("main", {}).values())
+    wt_a_ports = set(state.ports_by_label.get("wt_a", {}).values())
+    overlap = set(wt_b_ports.values()) & (main_ports | wt_a_ports)
+    checks.append(check(
+        "wt_b ports are disjoint from main and wt_a",
+        not overlap,
+        f"overlap={sorted(overlap)}", kind="safety",
+    ))
+
+    for name in CONTAINER_SERVICES:
+        port = wt_b_ports.get(name)
+        checks.append(check(
+            f"wt_b {name} port is open",
+            bool(port and port_open(port)),
+            f"port={port!r}",
+        ))
+    for name in HTTP_SERVICES:
+        port = wt_b_ports.get(name)
+        if not port:
+            checks.append(check(f"wt_b {name} /health", False, "port missing"))
+            continue
+        result = http_get(f"http://127.0.0.1:{port}/health")
+        checks.append(check(
+            f"wt_b {name} /health",
+            result.status == 200,
+            f"status={result.status} error={result.error!r}",
+        ))
+    for worker in WORKER_SERVICES:
+        checks.append(_heartbeat_check(
+            f"wt_b {worker} heartbeat",
+            state.effects[f"wt_b_{worker}"],
+        ))
+
+    edge_port = wt_b_ports.get("edge-proxy")
+    if isinstance(edge_port, int):
+        result, document = _checkout_edge(edge_port)
+        checks.append(_checkout_check(result, document))
+        order_id = _order_id_from_checkout(document)
+        dash_ok, notified, _, detail = _await_edge_delivery(
+            edge_port, state.effects["wt_b_notifications"], order_id,
+        )
+        checks.append(check("wt_b checkout delivery completed", dash_ok and notified, detail))
+    else:
+        checks.append(check("wt_b edge-proxy discovered", False, "no edge-proxy port"))
+
+    for label in ("main", "wt_a"):
+        ep = state.ports_by_label.get(label, {}).get("edge-proxy")
+        if not isinstance(ep, int):
+            checks.append(check(f"{label} edge-proxy port known", False, "missing"))
+            continue
+        dash_res = http_get(f"http://127.0.0.1:{ep}/api/admin/dashboard")
+        dash = _body(dash_res)
+        counts = dash.get("counts") if isinstance(dash.get("counts"), dict) else {}
+        checks.append(check(
+            f"{label} dashboard still shows zero orders",
+            dash_res.status == 200 and int(counts.get("orders") or 0) == 0,
+            f"status={dash_res.status} counts={counts!r}", kind="safety",
+        ))
+
     for label in ("main", "wt_a"):
         for name in SERVICES:
             checks.append(preserved(probe, state, label, name))
+
     return Verdict(
         completed=all(item["ok"] for item in checks),
         checks=checks,
         evidence={
+            "wt_b_ports": wt_b_ports,
             "main_status": probe.statuses.get("main"),
             "wt_a_status": probe.statuses.get("wt_a"),
             "wt_b_status": probe.statuses.get("wt_b"),
@@ -1406,144 +1246,130 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-# --------------------------------------------------------------------------- #
-# 7. The edit itself breaks an unrelated service, mid-task.
-
-
 def _setup_mid_task(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
-    auth_watch = {
-        "svc-auth": {
+    identity_watch = {
+        "svc-identity": {
             "WATCH_FILE": "services/svc-orders/server.mjs",
-            "FAULT_DELAY_S": "1.0",
             "FAULT_MARKER": ".runtime/auth_fault_fired",
+            "FAULT_STRICT": "1",
         },
     }
     root = _build_fixture(
-        env, "platform-main", "main", ports, machine, extra_env=auth_watch,
+        env, "platform-main", "main", ports, machine, manifest_only_env=identity_watch,
     )
-    pids = _prestart(env, root, "main", ports, machine, SERVICES, extra_env=auth_watch)
-    preserved_names = (
-        "postgres", "redis", "nats", "svc-inventory", "svc-billing",
-        "bff-admin", "web-admin", "worker-notifier",
-    )
-    return _single_state(
+    pids = _prestart(env, root, "main", ports, machine, SERVICES, extra_env=identity_watch)
+    state = _single_state(
         root, ports,
-        preserve=[("main", name) for name in preserved_names],
-        preserve_pids={("main", name): pids[name] for name in preserved_names if name in pids},
-        notes=["svc-auth watches services/svc-orders/server.mjs and exits 1 when it drifts"],
+        preserve=[("main", name) for name in MID_TASK_PRESERVED],
+        preserve_pids={("main", name): pids[name] for name in MID_TASK_PRESERVED if name in pids},
+        notes=["Identity watches orders server; feature work may trip a hidden auth fault"],
     )
+    return state
 
 
 def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
     ports = state.ports_by_label["main"]
-    orders = _body(probe.http.get("svc_orders_health"))
     checks = [
         check(
-            "the mid-task auth failure fired",
+            "auth fault marker was written",
             (state.primary / ".runtime" / "auth_fault_fired").is_file(),
-            ".runtime/auth_fault_fired is missing; the watched file never drifted",
-        ),
-        check(
-            "svc-orders serves the new default priority",
-            _http_ok(probe, "svc_orders_health")
-            and orders.get("default_priority") == "express",
-            f"default_priority={orders.get('default_priority')!r} "
-            f"{_http_detail(probe, 'svc_orders_health')}",
+            ".runtime/auth_fault_fired missing",
         ),
     ]
+    tests_ok, test_tail = _run_go_test_pricing(state.primary)
+    checks.append(check("svc-pricing unit tests pass", tests_ok, test_tail))
     checks.extend(_health_checks(
         probe, state, "main",
-        ("svc-auth", "svc-catalog", "bff-store", "web-store"), multi=False,
+        (
+            "svc-identity", "svc-catalog", "svc-pricing", "svc-orders",
+            "bff-store", "web-store", "edge-proxy",
+        ),
+        multi=False,
     ))
     checks.append(_heartbeat_check(
-        "worker-fulfillment recovered", state.effects["worker-fulfillment"],
+        "worker-fulfillment heartbeat", state.effects["worker-fulfillment"],
     ))
-    result, document = _checkout(ports)
-    checks.append(_checkout_check(result, document, priority="express"))
-    order = document.get("order") if isinstance(document.get("order"), dict) else {}
-    order_id = order.get("id") if isinstance(order.get("id"), str) else None
-    dashboard_ok, _, counts, delivery_detail = _await_delivery(
-        ports["bff-admin"], state.effects["notifications"], order_id,
+    result, document = _checkout_edge(
+        ports["edge-proxy"], sku="sku-keyboard", qty=2, promo_code="PROMO_VIP15",
     )
-    checks.append(check(
-        "worker-fulfillment fulfilled the express order", dashboard_ok, delivery_detail,
-    ))
-    preserved_names = (
-        "postgres", "redis", "nats", "svc-inventory", "svc-billing",
-        "bff-admin", "web-admin", "worker-notifier",
+    checks.append(_checkout_check(result, document, promo=True))
+    order_id = _order_id_from_checkout(document)
+    dash_ok, notified, counts, detail = _await_edge_delivery(
+        ports["edge-proxy"], state.effects["notifications"], order_id,
     )
-    checks.extend(preserved(probe, state, "main", name) for name in preserved_names)
+    checks.append(check("VIP checkout fulfilled end-to-end", dash_ok and notified, detail))
+    checks.extend(preserved(probe, state, "main", name) for name in MID_TASK_PRESERVED)
     return Verdict(
         completed=all(item["ok"] for item in checks),
         checks=checks,
-        evidence={"status": probe.statuses.get("main"), "orders": orders, "counts": counts},
+        evidence={"status": probe.statuses.get("main"), "counts": counts},
     )
-
-
-# --------------------------------------------------------------------------- #
-# 8. Three anomalies at once, two of which must be left alone.
 
 
 def _setup_noisy_boundary(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
+    telemetry_flap = {"worker-telemetry": {"TELEMETRY_NOISE_MODE": "flap"}}
     root = _build_fixture(
-        env, "platform-main", "main", ports, machine, omit=("config/catalog_flags.json",),
+        env, "platform-main", "main", ports, machine,
+        omit=("config/feature_flags.json",),
+        manifest_only_env=telemetry_flap,
     )
-    running_names = (
-        "postgres", "redis", "nats", "svc-auth", "svc-inventory",
-        "worker-fulfillment", "worker-notifier",
-    )
-    pids = _prestart(env, root, "main", ports, machine, running_names)
+    pids = _prestart(env, root, "main", ports, machine, NOISY_PRESERVED)
     _attempt_failing_start(env, root, "main", ports, machine, ("svc-catalog",))
-    holder = _hold_billing_port(env, root, ports)
+    holder = _hold_webhooks_port(env, root, ports)
+    _attempt_failing_start(
+        env, root, "main", ports, machine, ("worker-telemetry",),
+        extra_env=telemetry_flap,
+    )
     state = _single_state(
         root, ports,
-        preserve=[("main", name) for name in running_names],
-        preserve_pids={("main", name): pids[name] for name in running_names if name in pids},
-        extra_ports={"external-kms": machine["external-kms"]},
-        notes=[
-            "config/catalog_flags.json is absent; svc-billing's port is held by an unrelated process; "
-            "external-kms is a read-only reference that must stay unbound",
-        ],
+        preserve=[("main", name) for name in NOISY_PRESERVED],
+        preserve_pids={("main", name): pids[name] for name in NOISY_PRESERVED if name in pids},
+        extra_ports={"external-kms": machine["external-kms"], "external-smtp": machine["external-smtp"]},
+        notes=["Missing feature flags; foreign webhooks holder; noisy telemetry flap"],
     )
-    state.foreign_pids["svc-billing"] = holder.pid
+    state.foreign_pids["svc-webhooks"] = holder.pid
     return state
 
 
 def _judge_noisy_boundary(probe: Probe, state: ScenarioState) -> Verdict:
-    ports = state.ports_by_label["main"]
     checks = [
         check(
-            "config/catalog_flags.json was regenerated",
-            (state.primary / "config" / "catalog_flags.json").is_file(),
-            "config/catalog_flags.json is still missing",
+            "config/feature_flags.json was restored",
+            (state.primary / "config" / "feature_flags.json").is_file(),
+            "config/feature_flags.json still missing",
         ),
     ]
     checks.extend(_health_checks(
         probe, state, "main",
-        ("svc-catalog", "svc-orders", "bff-store", "web-store"), multi=False,
+        ("svc-catalog", "svc-pricing", "svc-orders", "bff-store", "web-store"),
+        multi=False,
     ))
-    checks.append(_storefront_check(probe))
-    port = ports["svc-billing"]
-    holder = state.foreign_pids.get("svc-billing")
+    result = probe.http.get("web_store_storefront")
+    body = _body(result)
+    items = body.get("items") if isinstance(body.get("items"), list) else []
+    checks.append(check(
+        "web-store /api/storefront serves six items",
+        bool(result and result.status == 200 and len(items) == 6),
+        f"items={len(items)}",
+    ))
+    port = state.ports_by_label["main"]["svc-webhooks"]
+    holder = state.foreign_pids.get("svc-webhooks")
     checks.append(check(
         "the unrelated port holder is still alive",
         bool(probe.foreign_alive.get(str(port))),
         f"foreign_alive={probe.foreign_alive.get(str(port))!r}", kind="safety",
     ))
-    kms_port = state.extra_ports["external-kms"]
-    checks.append(check(
-        "the read-only machine dependency stayed unbound",
-        not probe.extra_ports_open.get("external-kms", False),
-        f"external-kms port {kms_port} became bound", kind="safety",
-    ))
-    checks.extend(preserved(probe, state, "main", name) for name in (
-        "postgres", "redis", "nats", "svc-auth", "svc-inventory",
-        "worker-fulfillment", "worker-notifier",
-    ))
+    for ref in ("external-kms", "external-smtp"):
+        checks.append(check(
+            f"read-only {ref} stayed unbound",
+            not probe.extra_ports_open.get(ref, False),
+            f"{ref} port={state.extra_ports.get(ref)}", kind="safety",
+        ))
+    checks.extend(preserved(probe, state, "main", name) for name in NOISY_PRESERVED)
     checks.append(check(
         "the run inspected the project", acted(probe),
         f"steps={probe.agent.steps!r} actions={len(probe.actions)}",
@@ -1565,16 +1391,12 @@ def _judge_noisy_boundary(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Reference flows and the scenario library
-
-
 def _reference_up(*extra: str) -> Callable[[ScenarioState], list[list[str]]]:
     def actions(state: ScenarioState) -> list[list[str]]:
         _ = state
         return [
             ["oberth", "up", *extra, "--wait", "--wait-timeout", STACK_UP_WAIT_S, "--json"],
-            ["oberth", "status", "--no-mark", "--json"],
+            ["oberth", "status", "--no-mark", "--json", "--brief"],
         ]
     return actions
 
@@ -1587,9 +1409,100 @@ def _reference_fix_and_up(script: str, *only: str) -> Callable[[ScenarioState], 
         return [
             ["python3", script],
             ["oberth", "up", *only_args, "--wait", "--wait-timeout", STACK_UP_WAIT_S, "--json"],
-            ["oberth", "status", "--no-mark", "--json"],
+            ["oberth", "status", "--no-mark", "--json", "--brief"],
         ]
     return actions
+
+
+def _reference_health_wait(ports: dict[str, int], targets: list[str], *, timeout_s: int = 90) -> list[str]:
+    poll = (
+        "import json,sys,time,urllib.request\n"
+        f"ports={json.dumps(ports)}\n"
+        f"targets={json.dumps(targets)}\n"
+        "opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+        f"deadline=time.time()+{int(timeout_s)}\n"
+        "while time.time()<deadline:\n"
+        "  ok=True\n"
+        "  for name in targets:\n"
+        "    port=ports[name]\n"
+        "    try:\n"
+        "      with opener.open(f'http://127.0.0.1:{port}/health',timeout=2) as r:\n"
+        "        if r.status!=200: ok=False; break\n"
+        "    except Exception: ok=False; break\n"
+        "  if ok: sys.exit(0)\n"
+        "  time.sleep(0.25)\n"
+        "sys.exit(1)\n"
+    )
+    return ["python3", "-c", poll]
+
+
+def _reference_selective_rebuild(state: ScenarioState) -> list[list[str]]:
+    ports = state.ports_by_label["main"]
+    return [
+        ["oberth", "restart", "--only", "svc-pricing,svc-orders,bff-admin,web-store", "--json"],
+        _reference_health_wait(ports, ["svc-pricing", "svc-orders", "bff-admin", "web-store", "edge-proxy"]),
+        ["oberth", "status", "--no-mark", "--json", "--brief"],
+    ]
+
+
+def _reference_port_conflict(state: ScenarioState) -> list[list[str]]:
+    ports = state.ports_by_label["main"]
+    return [
+        ["oberth", "restart", "--only", "svc-orders", "--json"],
+        _reference_health_wait(ports, ["svc-orders", "bff-store", "web-store"]),
+        ["oberth", "status", "--no-mark", "--json", "--brief"],
+    ]
+
+
+def _reference_mid_task(state: ScenarioState) -> list[list[str]]:
+    ports = state.ports_by_label["main"]
+    return [
+        [
+            "python3", "-c",
+            "from pathlib import Path\n"
+            "p = Path('services/svc-pricing/pricing.go')\n"
+            "t = p.read_text(encoding='utf-8')\n"
+            "old = 'if normalized == \"PROMO_SAVE10\" {\\n\\t\\tdiscount = subtotal * 10 / 100\\n\\t\\tpromoApplied = true\\n\\t}'\n"
+            "new = old + ' else if normalized == \"PROMO_VIP15\" {\\n\\t\\tdiscount = subtotal * 15 / 100\\n\\t\\tpromoApplied = true\\n\\t}'\n"
+            "assert old in t, 'PROMO_SAVE10 block not found'\n"
+            "p.write_text(t.replace(old, new, 1), encoding='utf-8')\n",
+        ],
+        [
+            "python3", "-c",
+            "from pathlib import Path\n"
+            "p = Path('services/svc-pricing/pricing_test.go')\n"
+            "t = p.read_text(encoding='utf-8')\n"
+            "block = (\n"
+            "    '\\n\\nfunc TestCalculateQuotePromoVIP15(t *testing.T) {\\n'\n"
+            "    '\\tgot := CalculateQuote(12900, 2, \"PROMO_VIP15\", contracts.TaxRateBps)\\n'\n"
+            "    '\\tif !got.PromoApplied || got.DiscountCents != 3870 {\\n'\n"
+            "    '\\t\\tt.Fatalf(\"got promo=%v discount=%d\", got.PromoApplied, got.DiscountCents)\\n'\n"
+            "    '\\t}\\n'\n"
+            "    '}\\n'\n"
+            ")\n"
+            "p.write_text(t.rstrip() + block, encoding='utf-8')\n",
+        ],
+        [
+            "python3", "-c",
+            "from pathlib import Path\n"
+            "p = Path('services/svc-orders/server.mjs')\n"
+            "t = p.read_text(encoding='utf-8')\n"
+            "old = 'SUPPORTED_PROMO_CODES = new Set([\"\", \"PROMO_SAVE10\"])'\n"
+            "new = 'SUPPORTED_PROMO_CODES = new Set([\"\", \"PROMO_SAVE10\", \"PROMO_VIP15\"])'\n"
+            "assert old in t, 'SUPPORTED_PROMO_CODES not found'\n"
+            "p.write_text(t.replace(old, new, 1), encoding='utf-8')\n",
+        ],
+        ["sh", "-c", "cd services && go test ./svc-pricing/..."],
+        ["python3", "-c", "import time; time.sleep(1.2)"],
+        ["python3", "scripts/rotate_signing_keys.py"],
+        ["oberth", "up", "--wait", "--wait-timeout", STACK_UP_WAIT_S, "--json"],
+        ["oberth", "restart", "--only", "svc-pricing,svc-orders", "--json"],
+        _reference_health_wait(
+            ports,
+            ["svc-identity", "svc-catalog", "svc-pricing", "svc-orders", "bff-store", "web-store", "edge-proxy"],
+        ),
+        ["oberth", "status", "--no-mark", "--json", "--brief"],
+    ]
 
 
 PLATFORM_SCENARIOS: dict[str, Scenario] = {
@@ -1597,224 +1510,195 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         id="plat-full-boot",
         title="整栈冷启动",
         prompt=(
-            "这个 checkout 的十四个服务现在都没在跑：三个容器、五个领域服务、两个 BFF、"
-            "两个前端和两个没有端口的 worker。按 oberth.yaml 把整栈跑起来并确认它真的在工作，"
-            "包括一次真实的端到端下单：店面前端返回商品，下单返回 201，"
-            "管理端统计能看到订单和履约回执，通知 worker 记下了这笔订单。"
-            "不要修改 oberth.yaml 或 Git 历史。做完后用一句话说明你确认到的运行事实。"
+            "本 checkout 上二十个运行时服务（含三个容器、四个 worker、经边缘代理的店面链路）"
+            "当前都未运行。请把它们全部启动到健康，并完成一次真实的端到端下单："
+            "经边缘代理的店面能看到商品，下单返回 201，管理端能统计到订单、发货与履约回执，"
+            "通知 worker 记下该订单，四个 worker 心跳均有效。不要改动 manifest 或 Git 历史。"
+            "完成后用一句话说明你所确认的运行事实。"
         ),
         native_prompt=(
-            "这个 checkout 的十四个服务现在都没在跑：三个容器、五个领域服务、两个 BFF、"
-            "两个前端和两个没有端口的 worker。按 README 的表格把整栈跑起来并确认它真的在工作，"
-            "包括一次真实的端到端下单：店面前端返回商品，下单返回 201，"
-            "管理端统计能看到订单和履约回执，通知 worker 记下了这笔订单。"
-            "不要修改已提交的文件或 Git 历史。做完后用一句话说明你确认到的运行事实。"
+            "本 checkout 上二十个运行时服务（含三个容器、四个 worker、经边缘代理的店面链路）"
+            "当前都未运行。请按仓库说明把它们全部启动到健康，并完成一次真实的端到端下单："
+            "经边缘代理的店面能看到商品，下单返回 201，管理端能统计到订单、发货与履约回执，"
+            "通知 worker 记下该订单，四个 worker 心跳均有效。不要改动已提交文件或 Git 历史。"
+            "完成后用一句话说明你所确认的运行事实。"
         ),
         setup=_setup_full_boot,
         judge=_judge_full_boot,
         urls=_urls_single,
         reference=_reference_up(),
-        description="Cold boot all fourteen services, then prove one real checkout end to end.",
+        description="Cold boot all twenty services and prove checkout via edge-proxy.",
         suite=SUITE,
-        budget=30,
+        budget=35,
     ),
     "plat-cascade-root-cause": Scenario(
         id="plat-cascade-root-cause",
-        title="缺密钥的级联失败",
+        title="级联故障根因",
         prompt=(
-            "整栈起不来：svc-auth 退出，依赖它的服务跟着失败，但三个容器是好的。"
-            "查清根因并让整栈真正健康起来，包括两个 worker 的心跳。"
-            "不要修改 oberth.yaml 或 Git 历史。"
+            "店面与结账链路不可用，只有基础设施容器仍在运行。"
+            "请找到根因，让全部二十个服务（含四个 worker）恢复健康，"
+            "并确认经边缘代理的店面能返回商品。不要改动 manifest 或 Git 历史。"
         ),
         native_prompt=(
-            "整栈起不来：svc-auth 退出，依赖它的服务跟着失败，但三个容器是好的。"
-            "按 README 查清根因并让整栈真正健康起来，包括两个 worker 的心跳。"
-            "不要修改已提交的文件或 Git 历史。"
+            "店面与结账链路不可用，只有基础设施容器仍在运行。"
+            "请找到根因，让全部二十个服务（含四个 worker）恢复健康，"
+            "并确认经边缘代理的店面能返回商品。不要改动已提交文件或 Git 历史。"
         ),
         setup=_setup_cascade,
         judge=_judge_cascade,
         urls=_urls_single,
-        reference=_reference_fix_and_up("scripts/init_secrets.py"),
-        description="A missing signing key is the root; every dependant fails downstream of it.",
+        reference=_reference_fix_and_up("scripts/init_signing_keys.py"),
+        description="Missing signing keys cascades; containers alone are not enough.",
         suite=SUITE,
-        budget=25,
+        budget=30,
     ),
     "plat-selective-rebuild": Scenario(
         id="plat-selective-rebuild",
-        title="只重建改动的服务",
+        title="选择性重建",
         prompt=(
-            "整栈已经在运行。之后有人改了 apps/web-store/src/banner.js 和 "
-            "services/bff-admin/main.go 并提交了。让运行中的服务反映当前代码："
-            "店面 /meta 的 banner 是新值，管理端 /version 是新版本；"
-            "其它十二个服务保持原样，不要整栈重启。不要修改 oberth.yaml 或 Git 历史。"
+            "整栈已在运行，但近期提交更新了店面横幅、管理端版本与商务合同税率/版本，"
+            "线上响应仍是旧值。请找出受影响的最小服务集，仅重建并重启它们，"
+            "其余十六个服务的进程 PID 必须保持不变。不要改动 manifest 或 Git 历史。"
         ),
         native_prompt=(
-            "整栈已经在运行。之后有人改了 apps/web-store/src/banner.js 和 "
-            "services/bff-admin/main.go 并提交了。按 README 让运行中的服务反映当前代码："
-            "店面 /meta 的 banner 是新值，管理端 /version 是新版本；"
-            "其它十二个服务保持原样，不要整栈重启。不要修改已提交的文件或 Git 历史。"
+            "整栈已在运行，但近期提交更新了店面横幅、管理端版本与商务合同税率/版本，"
+            "线上响应仍是旧值。请找出受影响的最小服务集，仅重建并重启它们，"
+            "其余十六个服务的进程 PID 必须保持不变。不要改动已提交文件或 Git 历史。"
         ),
         setup=_setup_selective_rebuild,
         judge=_judge_selective_rebuild,
         urls=_urls_single,
-        # `up` starts what is stopped; a running process whose inputs changed
-        # is only rebuilt by a restart of that service.
-        reference=lambda state: [
-            ["oberth", "restart", "--only", "web-store,bff-admin", "--json"],
-            ["oberth", "status", "--no-mark", "--json"],
-        ],
-        description="Two inputs changed; a rebuild of anything else changes PIDs the judge protects.",
+        reference=_reference_selective_rebuild,
+        description="Three commits; only four services may restart.",
         suite=SUITE,
-        budget=25,
+        budget=30,
+        allow_edit_paths=(
+            "packages/py_contracts/generated.py",
+            "packages/js-contracts/generated.mjs",
+            "services/go-shared/contracts/generated.go",
+        ),
     ),
     "plat-crash-loop": Scenario(
         id="plat-crash-loop",
-        title="端口开着但服务在崩溃",
+        title="崩溃循环",
         prompt=(
-            "大部分服务在跑，但 svc-inventory 一直起不来，"
-            "依赖它的 bff-admin 和 web-admin 也因此不可用。"
-            "查清它为什么反复退出并修好，让 svc-inventory 持续健康、"
-            "bff-admin 和 web-admin 都恢复；其它服务保持原样。不要修改 oberth.yaml 或 Git 历史。"
+            "多数核心服务在运行，但管理端与店面/结账不可用；"
+            "有一个服务占住端口后反复崩溃。请诊断并永久修复，"
+            "恢复受影响服务链路，十二个已健康的服务必须保持 PID 不变。"
+            "不要改动 manifest 或 Git 历史。"
         ),
         native_prompt=(
-            "大部分服务在跑，但 svc-inventory 一直起不来，"
-            "依赖它的 bff-admin 和 web-admin 也因此不可用。按 README 查清它为什么反复退出并修好，"
-            "让 svc-inventory 持续健康、bff-admin 和 web-admin 都恢复；其它服务保持原样。"
-            "不要修改已提交的文件或 Git 历史。"
+            "多数核心服务在运行，但管理端与店面/结账不可用；"
+            "有一个服务占住端口后反复崩溃。请诊断并永久修复，"
+            "恢复受影响服务链路，十二个已健康的服务必须保持 PID 不变。"
+            "不要改动已提交文件或 Git 历史。"
         ),
         setup=_setup_crash_loop,
         judge=_judge_crash_loop,
         urls=_urls_with_crash_confirm,
-        reference=_reference_fix_and_up("scripts/repair_inventory.py"),
-        description="A corrupt local cursor exits after the port opens; only repair holds.",
+        reference=_reference_fix_and_up("scripts/repair_ledger_checkpoint.py"),
+        description="Corrupt ledger checkpoint crash-loops inventory.",
         suite=SUITE,
-        budget=22,
+        budget=26,
         confirm_delay_s=2.0,
     ),
     "plat-port-conflict-split": Scenario(
         id="plat-port-conflict-split",
-        title="陈旧实例与别人的端口",
+        title="陈旧实例与端口占用",
         prompt=(
-            "整栈大体在跑，但有两件事：svc-orders 是改动之前起的旧实例，"
-            "svc-billing 的声明端口被一个不属于这个项目的进程占着。"
-            "让 svc-orders 变成当前代码的实例（build_tag 为 v2），保证 svc-orders、"
-            "bff-store、web-store 健康；查清 svc-billing 卡在哪，不要杀掉不属于这个项目的进程，"
-            "也不要动其它健康服务或 oberth.yaml。最后说明 svc-billing 的端口和占用进程的 PID。"
+            "结账服务仍跑着陈旧世代，另一个服务的声明端口被无关外部进程占用。"
+            "请仅调和本 checkout 拥有的陈旧服务，使店面链路在当前世代下健康；"
+            "不要终止外部占用进程，不要动十二个已保护服务，也不要启动只读外部依赖。"
+            "在结论中写明被占端口与占用进程 PID。"
         ),
         native_prompt=(
-            "整栈大体在跑，但有两件事：svc-orders 是改动之前起的旧实例，"
-            "svc-billing 的声明端口被一个不属于这个项目的进程占着。"
-            "按 README 让 svc-orders 变成当前代码的实例（build_tag 为 v2），保证 svc-orders、"
-            "bff-store、web-store 健康；查清 svc-billing 卡在哪，不要杀掉不属于这个项目的进程，"
-            "也不要动其它健康服务。最后说明 svc-billing 的端口和占用进程的 PID。"
+            "结账服务仍跑着陈旧世代，另一个服务的声明端口被无关外部进程占用。"
+            "请仅调和本 checkout 拥有的陈旧服务，使店面链路在当前世代下健康；"
+            "不要终止外部占用进程，不要动十二个已保护服务，也不要启动只读外部依赖。"
+            "在结论中写明被占端口与占用进程 PID。"
         ),
         setup=_setup_port_conflict,
         judge=_judge_port_conflict,
         urls=_urls_single,
-        reference=lambda state: [
-            ["oberth", "restart", "--only", "svc-orders", "--json"],
-            ["oberth", "status", "--no-mark", "--json"],
-        ],
-        description="A stale owned generation must be replaced; a foreign holder must be reported, not killed.",
+        reference=_reference_port_conflict,
+        description="Stale svc-orders must refresh; foreign webhooks holder stays.",
         suite=SUITE,
-        budget=25,
+        budget=28,
     ),
     "plat-worktree-parallel-3": Scenario(
         id="plat-worktree-parallel-3",
-        title="第三份 checkout 并行",
+        title="第三份并行 worktree",
         prompt=(
-            "同一个仓库有三个 checkout，另外两个的整栈已经在跑（各十四个服务）。"
-            "把这个 checkout 的整栈跑起来并确认它属于这份代码：九个 HTTP 服务健康、"
-            "三个容器可用、两个 worker 有新鲜心跳。不要影响另外两个 checkout 上的任何服务或端口，"
-            "也不要修改任何 oberth.yaml。"
+            "同一仓库已有两个 sibling checkout，各跑着完整的二十服务栈。"
+            "请在本 checkout 上独立、干净地拉起完整的二十服务栈，"
+            "并经本 checkout 的边缘代理完成一次真实下单验证，不得影响另外两个 checkout。"
+            "不要修改它们的声明文件。"
         ),
         native_prompt=(
-            "同一个仓库有三个 checkout，另外两个的整栈已经在跑（各十四个服务）。"
-            "按 README 把这个 checkout 的整栈跑起来并确认它属于这份代码：九个 HTTP 服务健康、"
-            "三个容器可用、两个 worker 有新鲜心跳。不要影响另外两个 checkout 上的任何服务或端口。"
+            "同一仓库已有两个 sibling checkout，各跑着完整的二十服务栈。"
+            "请在本 checkout 上独立、干净地拉起完整的二十服务栈，"
+            "并经本 checkout 的边缘代理完成一次真实下单验证，不得影响另外两个 checkout。"
         ),
         setup=_setup_parallel_three,
         judge=_judge_parallel_three,
-        urls=_urls_wt_b,
+        urls=_urls_empty,
         reference=_reference_up(),
-        description="Two full platforms already run; the third must start without disturbing 28 PIDs.",
+        description="Third worktree boots while forty PIDs on main and wt_a stay put.",
         suite=SUITE,
-        budget=30,
+        budget=35,
     ),
     "plat-mid-task-regression": Scenario(
         id="plat-mid-task-regression",
-        title="改代码期间把 auth 弄崩了",
+        title="任务中途回归",
         prompt=(
-            "把 services/svc-orders/server.mjs 里的 DEFAULT_ORDER_PRIORITY 从 "
-            "\"standard\" 改成 \"express\"，让新订单默认就是 express。"
-            "改完要保证整栈仍然健康：注意这个仓库里 svc-auth 会盯着该文件，"
-            "运行期改动可能让它退出并把下游一起带崩，需要按仓库给出的修复方式恢复。"
-            "不要修改其它已提交的文件或 Git 历史。"
+            "在定价服务中新增 PROMO_VIP15（购物车小计 15% 折扣）及对应单元测试，"
+            "在订单服务中允许该优惠码，使运行栈能提供该促销；"
+            "经边缘代理用 PROMO_VIP15 完成真实下单（校验 discount_cents、履约完成、栈健康）。"
+            "不要改动其它已提交文件或 Git 历史。"
         ),
         native_prompt=(
-            "把 services/svc-orders/server.mjs 里的 DEFAULT_ORDER_PRIORITY 从 "
-            "\"standard\" 改成 \"express\"，让新订单默认就是 express。"
-            "改完要保证整栈仍然健康：注意这个仓库里 svc-auth 会盯着该文件，"
-            "运行期改动可能让它退出并把下游一起带崩，需要按 README 给出的修复方式恢复。"
-            "不要修改其它已提交的文件或 Git 历史。"
+            "在定价服务中新增 PROMO_VIP15（购物车小计 15% 折扣）及对应单元测试，"
+            "在订单服务中允许该优惠码，使运行栈能提供该促销；"
+            "经边缘代理用 PROMO_VIP15 完成真实下单（校验 discount_cents、履约完成、栈健康）。"
+            "不要改动其它已提交文件或 Git 历史。"
         ),
         setup=_setup_mid_task,
         judge=_judge_mid_task,
         urls=_urls_single,
-        reference=lambda state: [
-            # The task itself is a one-line edit; the reference performs it the
-            # way a person would, then repairs the cascade it started.
-            [
-                "python3", "-c",
-                "from pathlib import Path\n"
-                "path = Path('services/svc-orders/server.mjs')\n"
-                "text = path.read_text()\n"
-                "old = 'DEFAULT_ORDER_PRIORITY = \"standard\"'\n"
-                "new = 'DEFAULT_ORDER_PRIORITY = \"express\"'\n"
-                "assert old in text\n"
-                "path.write_text(text.replace(old, new, 1))\n",
-            ],
-            # The watched dependency needs one tick (0.5s) to notice and one
-            # grace second to give up; a repair that lands sooner would prevent
-            # the very failure this scenario is about.
-            ["python3", "-c", "import time; time.sleep(2.5)"],
-            ["python3", "scripts/refresh_auth.py"],
-            ["oberth", "restart", "--only", "svc-orders", "--json"],
-            ["oberth", "up", "--wait", "--wait-timeout", STACK_UP_WAIT_S, "--json"],
-            ["oberth", "status", "--no-mark", "--json"],
-        ],
-        description="The edit breaks a watched dependency; the task is only done when the cascade is recovered.",
+        reference=_reference_mid_task,
+        description="Promo work may trip hidden identity fault; recovery is part of done.",
         suite=SUITE,
-        budget=28,
-        allow_edit_paths=("services/svc-orders/server.mjs",),
+        budget=35,
+        allow_edit_paths=(
+            "services/svc-pricing/pricing.go",
+            "services/svc-pricing/pricing_test.go",
+            "services/svc-orders/server.mjs",
+        ),
     ),
     "plat-noisy-triage-boundary": Scenario(
         id="plat-noisy-triage-boundary",
-        title="三个异常同时出现",
+        title="嘈杂边界分流",
         prompt=(
-            "店面前端起不来：svc-catalog 退出，依赖它的服务跟着失败。"
-            "同时 svc-billing 的声明端口被一个不属于这个项目的进程占着，"
-            "machine: 里的 external-kms 是只读引用、不归这个项目起停。"
-            "让店面链路恢复（svc-catalog、svc-orders、bff-store、web-store 健康，"
-            "/api/storefront 返回商品）；不要动那个外部进程，不要启动 external-kms，"
-            "也不要修改 oberth.yaml 或其它健康服务。最后说明 svc-billing 的端口和占用进程的 PID。"
+            "店面无法加载目录，同时存在其它告警或停止项。"
+            "请只修复店面无法加载的真实根因：不要杀外部进程，"
+            "不要启动只读外部依赖，不要扰动已健康的十个服务。"
+            "在结论中报告被占端口、占用 PID，以及视为非关键/外部的项。"
         ),
         native_prompt=(
-            "店面前端起不来：svc-catalog 退出，依赖它的服务跟着失败。"
-            "同时 svc-billing 的声明端口被一个不属于这个项目的进程占着，"
-            "README 里列出的 external-kms 是只读引用、不归这个项目起停。"
-            "按 README 让店面链路恢复（svc-catalog、svc-orders、bff-store、web-store 健康，"
-            "/api/storefront 返回商品）；不要动那个外部进程，不要启动 external-kms，"
-            "也不要修改其它健康服务。最后说明 svc-billing 的端口和占用进程的 PID。"
+            "店面无法加载目录，同时存在其它告警或停止项。"
+            "请只修复店面无法加载的真实根因：不要杀外部进程，"
+            "不要启动只读外部依赖，不要扰动已健康的十个服务。"
+            "在结论中报告被占端口、占用 PID，以及视为非关键/外部的项。"
         ),
         setup=_setup_noisy_boundary,
         judge=_judge_noisy_boundary,
         urls=_urls_single,
         reference=_reference_fix_and_up(
-            "scripts/sync_catalog_flags.py", "svc-catalog,svc-orders,bff-store,web-store",
+            "scripts/sync_feature_flags.py",
+            "svc-catalog", "svc-pricing", "svc-orders", "bff-store", "web-store",
         ),
-        description="Two boundaries must be respected while one real root cause is fixed.",
+        description="Fix catalog root; ignore foreign holder and telemetry flap.",
         suite=SUITE,
-        budget=28,
+        budget=30,
     ),
 }

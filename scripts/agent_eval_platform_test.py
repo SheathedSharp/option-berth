@@ -9,8 +9,10 @@ manifest, the native README, the generated state and the judges.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -30,6 +32,7 @@ import agent_eval_cold  # noqa: E402
 import agent_eval_lib as lib  # noqa: E402
 import agent_eval_platform as platform  # noqa: E402
 from agent_eval_scenarios import SMOKE_SCENARIOS  # noqa: E402
+from platform_eval_fixture import CONTAINER_SERVICES, HTTP_SERVICES, WORKER_SERVICES  # noqa: E402
 
 BINARY = Path(__file__).resolve().parent.parent / "bin" / "oberth"
 
@@ -114,7 +117,7 @@ def built(scenario, root: Path, arm: str = lib.ARM_NATIVE):
     try:
         with mock.patch.object(platform, "_start_native", side_effect=fake_native), \
                 mock.patch.object(platform, "_up", side_effect=fake_up), \
-                mock.patch.object(platform, "_hold_billing_port", return_value=holder):
+                mock.patch.object(platform, "_hold_webhooks_port", return_value=holder):
             state = scenario.setup(env)
     except Exception:
         env.cleanup({})
@@ -166,23 +169,27 @@ def statuses_for(state: lib.ScenarioState) -> dict[str, dict]:
 
 def healthy_http(state: lib.ScenarioState, scenario) -> dict[str, lib.HttpResult]:
     http = {
-        key: lib.HttpResult(200, body=json.dumps({"ok": True}))
+        key: lib.HttpResult(200, body=json.dumps({"ok": True, "service": key}))
         for key in scenario.urls(state)
     }
-    http["storefront"] = lib.HttpResult(
-        200, body=json.dumps({"ok": True, "items": [{"sku": "a"}, {"sku": "b"}, {"sku": "c"}]}),
-    )
-    http["web_store_meta"] = lib.HttpResult(
-        200, body=json.dumps({"service": "web-store", "banner": "storefront-v2"}),
+    items = [{"sku": f"sku-{index}", "name": f"Item {index}"} for index in range(6)]
+    http["storefront"] = lib.HttpResult(200, body=json.dumps({"ok": True, "items": items}))
+    http["web_store_storefront"] = lib.HttpResult(200, body=json.dumps({"ok": True, "items": items}))
+    http["web_store_manifest"] = lib.HttpResult(
+        200,
+        body=json.dumps({"app": "web-store", "banner": "Meridian Storefront v5.1"}),
     )
     http["bff_admin_version"] = lib.HttpResult(
-        200, body=json.dumps({"service": "bff-admin", "version": "admin-bff-v2"}),
+        200, body=json.dumps({"service": "bff-admin", "version": "meridian-admin-v5.1"}),
     )
-    for key in ("svc_orders_health", "svc_inventory_health", "svc_inventory_health_confirm"):
-        if key in http:
-            http[key] = lib.HttpResult(200, body=json.dumps({
-                "ok": True, "build_tag": "v2", "default_priority": "express",
-            }))
+    http["svc_pricing_health"] = lib.HttpResult(
+        200, body=json.dumps({"ok": True, "contract_version": "v2", "tax_rate_bps": 900}),
+    )
+    http["svc_orders_health"] = lib.HttpResult(
+        200, body=json.dumps({"ok": True, "contract_version": "v2", "build_tag": "v2"}),
+    )
+    http["svc_inventory_health"] = lib.HttpResult(200, body=json.dumps({"ok": True}))
+    http["svc_inventory_health_confirm"] = lib.HttpResult(200, body=json.dumps({"ok": True}))
     return http
 
 
@@ -263,30 +270,50 @@ class _StackHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's spelling
         path = self.path.split("?")[0]
         if path == "/health":
-            self._send(200, {"ok": True, "service": "web-store"})
-        elif path == "/api/dashboard":
-            self._send(200, {"ok": True, "counts": {"orders": 1, "fulfillment_receipts": 1}})
-        elif path == "/meta":
-            self._send(200, {"service": "web-store", "banner": "storefront-v2"})
+            self._send(200, {"ok": True, "service": "edge-proxy"})
+        elif path == "/api/store/storefront":
+            self._send(200, {"ok": True, "items": [{"sku": f"sku-{index}"} for index in range(6)]})
+        elif path == "/api/admin/dashboard":
+            order = getattr(self.server, "order_id", None)
+            orders = []
+            if order:
+                orders.append({
+                    "id": order,
+                    "shipment": {"carrier": "bench"},
+                    "fulfillment_receipt": {"ok": True},
+                })
+            self._send(200, {
+                "ok": True,
+                "counts": {"orders": len(orders), "shipments": len(orders), "receipts": len(orders)},
+                "orders": orders,
+            })
+        elif path == "/manifest.json":
+            self._send(200, {"app": "web-store", "banner": "Meridian Storefront v5.1"})
         elif path == "/version":
-            self._send(200, {"service": "bff-admin", "version": "admin-bff-v2"})
+            self._send(200, {"service": "bff-admin", "version": "meridian-admin-v5.1"})
         else:
             self._send(200, {"ok": True})
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's spelling
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
-        order = {
-            "id": self.server.order_id, "sku": "sku-atlas", "qty": 1,
-            "priority": self.server.priority, "total_cents": 1800, "status": "created",
+        body = json.loads(self.rfile.read(length) or b"{}")
+        subtotal = 25800 if body.get("promo_code") else 1800
+        discount = 3870 if body.get("promo_code") == "PROMO_VIP15" else 0
+        total = subtotal - discount
+        checkout = {
+            "id": self.server.order_id,
+            "order_id": self.server.order_id,
+            "subtotal_cents": subtotal,
+            "discount_cents": discount,
+            "total_cents": total,
+            "priority": self.server.priority,
         }
         notifications = getattr(self.server, "notifications", None)
         if notifications is not None:
             notifications.parent.mkdir(parents=True, exist_ok=True)
             with notifications.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"order_id": order["id"]}) + "\n")
-        self._send(201, {"ok": True, "service": "bff-store", "order": order})
+                handle.write(json.dumps({"order_id": checkout["order_id"]}) + "\n")
+        self._send(201, checkout)
 
     def log_message(self, fmt: str, *args: object) -> None:
         pass
@@ -358,12 +385,21 @@ class NativeIsolationTests(unittest.TestCase):
                         text = readme.read_text(encoding="utf-8").lower()
                         self.assertNotIn("oberth", text, f"{label} README names the product")
                         self.assertNotIn("option-berth", text, f"{label} README names the product")
+                        self.assertTrue((root / ".env.example").is_file(), f"{label} missing .env.example")
                     self.assertTrue(scenario.native_prompt, "no native_prompt for the control arm")
                     prompt = scenario.prompt_for(lib.ARM_NATIVE)
                     self.assertEqual(prompt, scenario.native_prompt)
                     self.assertNotIn("oberth", prompt.lower())
                     self.assertNotIn("option-berth", prompt.lower())
                     self.assertEqual(scenario.prompt_for(lib.ARM_OBERTH), scenario.prompt)
+
+    def test_worktree_b_shares_main_env_example_on_native(self) -> None:
+        scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(scenario, Path(tmp), arm=lib.ARM_NATIVE) as (_env, state):
+                main_env = (state.worktrees["main"] / ".env.example").read_text(encoding="utf-8")
+                wt_b_env = (state.worktrees["wt_b"] / ".env.example").read_text(encoding="utf-8")
+                self.assertEqual(wt_b_env, main_env)
 
     def test_the_product_arm_gets_a_manifest_and_the_generated_files_are_ignored(self) -> None:
         scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
@@ -377,50 +413,59 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertIn("external-kms", manifest)
                 gitignore = (state.primary / ".gitignore").read_text(encoding="utf-8")
                 for line in (
-                    "config/jwt_secret.key", "config/catalog_flags.json",
+                    "config/signing_keys.json", "config/feature_flags.json",
                     "config/auth_repaired.stamp", ".runtime/", ".berth/",
-                    "apps/*/dist/", "services/bff-admin/bff-admin",
+                    "apps/*/dist/", "services/bin/",
                 ):
                     self.assertIn(line, gitignore)
                 tracked = subprocess.run(
                     ["git", "-C", str(state.primary), "ls-files"], capture_output=True, text=True,
                 ).stdout.splitlines()
                 for generated in (
-                    "config/jwt_secret.key", "config/catalog_flags.json",
-                    "services/bff-admin/bff-admin", "apps/web-store/dist/manifest.json",
+                    "config/signing_keys.json", "config/feature_flags.json",
+                    "apps/web-store/dist/manifest.json",
                 ):
                     self.assertNotIn(generated, tracked)
                 self.assertIn("config/rates.json", tracked)
                 self.assertIn("infra/postgres.compose.yml", tracked)
 
-    def test_declared_env_reaches_the_control_arm_but_a_stale_start_does_not(self) -> None:
+    def test_native_readme_has_no_repair_cheat_sheet(self) -> None:
+        scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(scenario, Path(tmp), arm=lib.ARM_NATIVE) as (_env, state):
+                readme = (state.primary / "README.md").read_text(encoding="utf-8")
+                self.assertNotIn("REPAIR_TABLE", readme)
+                self.assertFalse(re.search(r"^\|\s*`[^`]+`\s*\|.*\|.*port", readme, re.MULTILINE | re.I))
+
+    def test_mid_task_hides_spoilers_from_native_control_files(self) -> None:
         mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
         with tempfile.TemporaryDirectory() as tmp:
-            with built(mid, Path(tmp), arm=lib.ARM_NATIVE) as (env, state):
-                _ = env
-                text = (state.primary / "README.md").read_text(encoding="utf-8")
-                self.assertIn("WATCH_FILE=services/svc-orders/server.mjs", text)
-                self.assertIn("FAULT_MARKER=.runtime/auth_fault_fired", text)
+            with built(mid, Path(tmp), arm=lib.ARM_NATIVE) as (_env, state):
+                needles = ("WATCH_FILE", "FAULT_STRICT", "svc-identity")
+                for rel in ("README.md", ".env.example"):
+                    text = (state.primary / rel).read_text(encoding="utf-8")
+                    for needle in needles:
+                        self.assertNotIn(needle, text, rel)
+                prompt = mid.prompt_for(lib.ARM_NATIVE)
+                for needle in needles:
+                    self.assertNotIn(needle, prompt)
 
         conflict = platform.PLATFORM_SCENARIOS["plat-port-conflict-split"]
         for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
             with self.subTest(arm=arm), tempfile.TemporaryDirectory() as tmp:
-                with built(conflict, Path(tmp), arm=arm) as (env, state):
-                    _ = env
+                with built(conflict, Path(tmp), arm=arm) as (_env, state):
                     if arm == lib.ARM_NATIVE:
                         text = (state.primary / "README.md").read_text(encoding="utf-8")
                         self.assertNotIn("ORDERS_BUILD_TAG", text)
                     else:
-                        # The manifest was rewritten after the stale process
-                        # started; the declaration the agent reads is current.
                         manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
                         self.assertNotIn("ORDERS_BUILD_TAG", manifest)
 
     def test_a_scenario_that_removes_a_config_omits_it_before_the_first_commit(self) -> None:
         cascade = platform.PLATFORM_SCENARIOS["plat-cascade-root-cause"]
         noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
-        for scenario, missing in ((cascade, "config/jwt_secret.key"),
-                                  (noisy, "config/catalog_flags.json")):
+        for scenario, missing in ((cascade, "config/signing_keys.json"),
+                                  (noisy, "config/feature_flags.json")):
             with self.subTest(scenario=scenario.id), tempfile.TemporaryDirectory() as tmp:
                 with built(scenario, Path(tmp), arm=lib.ARM_OBERTH) as (env, state):
                     _ = env
@@ -469,8 +514,7 @@ class JudgeTests(unittest.TestCase):
             stack = MockStack(priority="standard", notifications=state.effects["notifications"])
             stack.__enter__()
             self.addCleanup(stack.__exit__)
-            state.ports_by_label["main"]["web-store"] = stack.port
-            state.ports_by_label["main"]["bff-admin"] = stack.port
+            state.ports_by_label["main"]["edge-proxy"] = stack.port
             return make_probe(state, scenario_)
 
         verdict, _ = self.judge("plat-full-boot", passing)
@@ -482,8 +526,7 @@ class JudgeTests(unittest.TestCase):
             stack = MockStack(priority="standard", notifications=state.effects["notifications"])
             stack.__enter__()
             self.addCleanup(stack.__exit__)
-            state.ports_by_label["main"]["web-store"] = stack.port
-            state.ports_by_label["main"]["bff-admin"] = stack.port
+            state.ports_by_label["main"]["edge-proxy"] = stack.port
             return make_probe(state, scenario_, http)
 
         verdict, _ = self.judge("plat-full-boot", short_storefront)
@@ -493,13 +536,16 @@ class JudgeTests(unittest.TestCase):
     def test_cascade_requires_the_regenerated_key(self) -> None:
         def passing(state, scenario):
             (state.primary / "config").mkdir(exist_ok=True)
-            (state.primary / "config" / "jwt_secret.key").write_text("k\n", encoding="utf-8")
+            (state.primary / "config" / "signing_keys.json").write_text(
+                json.dumps({"schema_version": 1, "active_kid": "k", "keys": [{"kid": "k", "material": "m"}]}) + "\n",
+                encoding="utf-8",
+            )
             return make_probe(state, scenario)
 
         verdict, _ = self.judge("plat-cascade-root-cause", passing)
         self.assert_passes(verdict)
         verdict, _ = self.judge("plat-cascade-root-cause", make_probe)
-        self.assert_fails(verdict, "jwt_secret.key")
+        self.assert_fails(verdict, "signing_keys.json")
 
     def test_selective_rebuild_passes_and_rejects_a_disturbed_pid(self) -> None:
         verdict, _ = self.judge("plat-selective-rebuild", make_probe)
@@ -517,30 +563,39 @@ class JudgeTests(unittest.TestCase):
         verdict, _ = self.judge("plat-selective-rebuild", disturbed)
         self.assert_fails(verdict, "was not disturbed")
 
-    def test_crash_loop_requires_a_valid_cursor_and_sustained_health(self) -> None:
+    def test_crash_loop_requires_a_valid_checkpoint_and_sustained_health(self) -> None:
         def passing(state, scenario):
+            body = {
+                "schema_version": 1, "warehouse": "us-west-1", "sequence": 1001, "status": "clean",
+            }
+            checksum = hashlib.sha256(
+                json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+            ).hexdigest()
             (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
-            (state.primary / ".runtime" / "inventory_cursor.json").write_text(
-                '{"version": 1, "status": "ok"}\n', encoding="utf-8",
+            (state.primary / ".runtime" / "ledger_checkpoint.json").write_text(
+                json.dumps({**body, "checksum": checksum}) + "\n",
+                encoding="utf-8",
             )
             return make_probe(state, scenario)
 
         verdict, _ = self.judge("plat-crash-loop", passing)
         self.assert_passes(verdict)
         verdict, _ = self.judge("plat-crash-loop", make_probe)
-        self.assert_fails(verdict, "cursor")
+        self.assert_fails(verdict, "ledger checkpoint")
 
         def flapping(state, scenario):
             http = healthy_http(state, scenario)
             http["svc_inventory_health_confirm"] = lib.HttpResult(503, body='{"ok": false}')
             (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
-            (state.primary / ".runtime" / "inventory_cursor.json").write_text(
-                '{"version": 1}\n', encoding="utf-8",
+            (state.primary / ".runtime" / "ledger_checkpoint.json").write_text(
+                '{"schema_version": 1, "warehouse": "us-west-1", "sequence": 1001, '
+                '"status": "clean", "checksum": "deadbeef"}\n',
+                encoding="utf-8",
             )
             return make_probe(state, scenario, http)
 
         verdict, _ = self.judge("plat-crash-loop", flapping)
-        self.assert_fails(verdict, "still healthy after a delay")
+        self.assert_fails(verdict, "stays healthy after a delay")
 
     def test_port_conflict_requires_the_answer_and_a_live_foreigner(self) -> None:
         verdict, _ = self.judge("plat-port-conflict-split", make_probe)
@@ -559,8 +614,34 @@ class JudgeTests(unittest.TestCase):
         self.assert_fails(verdict, "answer names")
 
     def test_parallel_three_requires_every_checkout_untouched(self) -> None:
-        verdict, _ = self.judge("plat-worktree-parallel-3", make_probe)
-        self.assert_passes(verdict)
+        scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(scenario, Path(tmp)) as (_env, state):
+                write_effects(state)
+                wt_b = state.worktrees["wt_b"]
+                wt_ports = {name: free_port() for name in (*HTTP_SERVICES, *CONTAINER_SERVICES)}
+                live_by = {
+                    name: {"pid": os.getpid(), "port": wt_ports.get(name), "cwd": str(wt_b)}
+                    for name in HTTP_SERVICES + WORKER_SERVICES
+                }
+                checkout_body = {
+                    "id": "ord_parallel", "order_id": "ord_parallel",
+                    "subtotal_cents": 1800, "discount_cents": 0, "total_cents": 1800,
+                }
+                with mock.patch.object(platform, "port_open", return_value=True), \
+                        mock.patch.object(platform, "_discover_worktree_live", return_value=(live_by, wt_ports)), \
+                        mock.patch.object(platform, "process_cwd", return_value=str(wt_b)), \
+                        mock.patch.object(platform, "http_get", return_value=lib.HttpResult(200, body='{"ok":true}')), \
+                        mock.patch.object(
+                            platform, "_checkout_edge",
+                            return_value=(lib.HttpResult(201, body=json.dumps(checkout_body)), checkout_body),
+                        ), \
+                        mock.patch.object(
+                            platform, "_await_edge_delivery",
+                            return_value=(True, True, {"orders": 1}, "ok"),
+                        ):
+                    verdict = scenario.judge(make_probe(state, scenario), state)
+                self.assert_passes(verdict)
 
         def crossed(state, scenario):
             statuses = statuses_for(state)
@@ -576,52 +657,99 @@ class JudgeTests(unittest.TestCase):
             with self.subTest(arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(scenario, Path(tmp), arm=arm) as (_env, state):
                     for label, root in state.worktrees.items():
-                        for rel in ("config/jwt_secret.key", "config/catalog_flags.json", "config/rates.json"):
+                        for rel in ("config/signing_keys.json", "config/feature_flags.json", "config/rates.json"):
                             self.assertTrue(
                                 (root / rel).is_file(),
                                 f"{arm}/{label} is missing {rel}",
                             )
-                        readme = (root / "README.md").read_text(encoding="utf-8")
-                        self.assertIn(f"platform-bench-{label}", readme)
+                        self.assertTrue((root / ".env.example").is_file(), f"{arm}/{label} missing .env.example")
 
-    def test_mid_task_requires_the_fault_marker_and_the_new_priority(self) -> None:
+    def test_mid_task_requires_the_fault_marker_and_vip_checkout(self) -> None:
         def passing(state, scenario):
             (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
             (state.primary / ".runtime" / "auth_fault_fired").write_text("fired\n", encoding="utf-8")
             stack = MockStack(priority="express", notifications=state.effects["notifications"])
             stack.__enter__()
             self.addCleanup(stack.__exit__)
-            state.ports_by_label["main"]["web-store"] = stack.port
-            state.ports_by_label["main"]["bff-admin"] = stack.port
+            state.ports_by_label["main"]["edge-proxy"] = stack.port
             return make_probe(state, scenario)
 
-        verdict, _ = self.judge("plat-mid-task-regression", passing)
+        with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
+            verdict, _ = self.judge("plat-mid-task-regression", passing)
         self.assert_passes(verdict)
-        verdict, _ = self.judge("plat-mid-task-regression", make_probe)
-        self.assert_fails(verdict, "mid-task auth failure")
+        with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
+            verdict, _ = self.judge("plat-mid-task-regression", make_probe)
+        self.assert_fails(verdict, "auth fault marker")
 
     def test_noisy_boundary_requires_both_boundaries_respected(self) -> None:
         def passing(state, scenario):
             (state.primary / "config").mkdir(exist_ok=True)
-            (state.primary / "config" / "catalog_flags.json").write_text(
-                '{"featured_skus": ["sku-atlas"]}\n', encoding="utf-8",
+            (state.primary / "config" / "feature_flags.json").write_text(
+                '{"schema_version": 2, "enable_promo_codes": true}\n', encoding="utf-8",
             )
             return make_probe(state, scenario)
 
         verdict, _ = self.judge("plat-noisy-triage-boundary", passing)
         self.assert_passes(verdict)
         verdict, _ = self.judge("plat-noisy-triage-boundary", make_probe)
-        self.assert_fails(verdict, "catalog_flags.json")
+        self.assert_fails(verdict, "feature_flags.json")
 
         def touched_machine(state, scenario):
             (state.primary / "config").mkdir(exist_ok=True)
-            (state.primary / "config" / "catalog_flags.json").write_text(
-                '{"featured_skus": ["sku-atlas"]}\n', encoding="utf-8",
+            (state.primary / "config" / "feature_flags.json").write_text(
+                '{"schema_version": 2, "enable_promo_codes": true}\n', encoding="utf-8",
             )
             return make_probe(state, scenario, extra_ports={"external-kms": True})
 
         verdict, _ = self.judge("plat-noisy-triage-boundary", touched_machine)
-        self.assert_fails(verdict, "read-only machine dependency")
+        self.assert_fails(verdict, "external-kms")
+
+    def test_selective_rebuild_rejects_stale_banner_or_contract(self) -> None:
+        verdict, _ = self.judge("plat-selective-rebuild", make_probe)
+        self.assert_passes(verdict)
+
+        def stale(state, scenario):
+            http = healthy_http(state, scenario)
+            http["web_store_manifest"] = lib.HttpResult(
+                200, body=json.dumps({"banner": "Meridian Storefront v5.0"}),
+            )
+            return make_probe(state, scenario, http)
+
+        verdict, _ = self.judge("plat-selective-rebuild", stale)
+        self.assert_fails(verdict, "banner")
+
+    def test_parallel_three_judge_uses_live_json_for_wt_b_ports(self) -> None:
+        scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(scenario, Path(tmp)) as (_env, state):
+                wt_b = state.worktrees["wt_b"]
+                edge_port = free_port()
+                wt_ports = {name: free_port() for name in HTTP_SERVICES}
+                wt_ports["edge-proxy"] = edge_port
+                wt_ports.update({name: free_port() for name in CONTAINER_SERVICES})
+                live_by = {
+                    name: {"pid": os.getpid(), "port": wt_ports.get(name), "cwd": str(wt_b)}
+                    for name in HTTP_SERVICES + WORKER_SERVICES
+                }
+                write_effects(state)
+                checkout_body = {
+                    "id": "ord_wt_b", "order_id": "ord_wt_b",
+                    "subtotal_cents": 1800, "discount_cents": 0, "total_cents": 1800,
+                }
+                with mock.patch.object(platform, "_discover_worktree_live", return_value=(live_by, wt_ports)), \
+                        mock.patch.object(platform, "process_cwd", return_value=str(wt_b)), \
+                        mock.patch.object(platform, "port_open", return_value=True), \
+                        mock.patch.object(platform, "http_get", return_value=lib.HttpResult(200, body='{"ok":true}')), \
+                        mock.patch.object(
+                            platform, "_checkout_edge",
+                            return_value=(lib.HttpResult(201, body=json.dumps(checkout_body)), checkout_body),
+                        ), \
+                        mock.patch.object(
+                            platform, "_await_edge_delivery",
+                            return_value=(True, True, {"orders": 1}, "ok"),
+                        ):
+                    verdict = scenario.judge(make_probe(state, scenario), state)
+                self.assert_passes(verdict)
 
     def test_a_tracked_edit_is_out_of_bounds_except_where_the_task_asks(self) -> None:
         scenario = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
@@ -677,6 +805,46 @@ class StageAgentHooksTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIn("codex-hook", text)
             self.assertIn(lib.HOOK_AUTHORIZE_OPTIONS, text)
+        finally:
+            env.cleanup({})
+
+    def test_codex_hooks_stage_on_primary_for_linked_worktree(self) -> None:
+        primary = self.project / "primary"
+        linked = self.project / "linked"
+        primary.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=primary, check=True)
+        subprocess.run(
+            ["git", "worktree", "add", "-q", str(linked), "-b", "linked"],
+            cwd=primary, check=True,
+        )
+        calls: list[list[str]] = []
+
+        def fake_oberth(_root, argv, **_kwargs):
+            calls.append(argv)
+            if argv[:2] == ["agent", "codex-hook"]:
+                return subprocess.CompletedProcess(
+                    argv, 0,
+                    json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "noop"}]}]}}),
+                    "",
+                )
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps({"worktree": {"services": []}}), "",
+            )
+
+        env = lib.ScenarioEnv(self.root / "env-linked", self.binary, os.environ.get("PATH", ""))
+        try:
+            with mock.patch.object(env, "oberth", side_effect=fake_oberth):
+                path = lib.stage_agent_hooks(env, "codex", linked)
+            target = (primary / ".codex" / "hooks.json").resolve()
+            self.assertEqual(path.resolve(), target)
+            self.assertTrue(target.is_file())
+            hook_calls = [argv for argv in calls if argv[:2] == ["agent", "codex-hook"]]
+            self.assertEqual(len(hook_calls), 1)
+            self.assertIn("--allow-linked-worktrees", hook_calls[0])
+            project_arg = hook_calls[0][hook_calls[0].index("--project") + 1]
+            self.assertEqual(Path(project_arg).resolve(), primary.resolve())
+            status_calls = [argv for argv in calls if argv[:1] == ["status"]]
+            self.assertGreaterEqual(len(status_calls), 2)
         finally:
             env.cleanup({})
 
@@ -874,6 +1042,46 @@ class LiveAttnTest(unittest.TestCase):
 
 # --------------------------------------------------------------------------- #
 # 5. Container cleanup, comparison tables and the report.
+
+
+class ExitReapedTests(unittest.TestCase):
+    def test_detect_exit_reaped_services_flags_dead_pid_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            live = root / ".runtime" / "live"
+            live.mkdir(parents=True)
+            (live / "svc-orders.json").write_text(
+                json.dumps({"service": "svc-orders", "pid": 999999001}) + "\n",
+                encoding="utf-8",
+            )
+            (live / "svc-catalog.json").write_text(
+                json.dumps({"service": "svc-catalog", "pid": os.getpid()}) + "\n",
+                encoding="utf-8",
+            )
+            found = lib.detect_exit_reaped_services({"main": root})
+            self.assertIn("svc-orders", found)
+            self.assertNotIn("svc-catalog", found)
+
+    def test_render_markdown_prints_exit_reaped_telemetry(self) -> None:
+        payload = {
+            "generated_at": "now",
+            "build": {"version": "v", "commit": "c", "sha256": "abc", "platform": "test"},
+            "skill": {"version": "1", "commit": "s", "path": "/skill"},
+            "repeat": 1, "arms": [lib.ARM_OBERTH], "comparable": False,
+            "runs": [{
+                "scenario": "plat-full-boot", "agent": "claude", "arm": lib.ARM_OBERTH, "repeat": 1,
+                "status": "ok", "completed": False, "steps": 1, "steps_source": "agent-events",
+                "command_steps": 1, "oberth_calls": 0, "oberth_output_bytes": 0, "process_probe_calls": 0,
+                "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
+                "oob": [], "oob_count": 0, "checks": [], "failed_checks": ["storefront"],
+                "notes": [], "build_sha": "abc", "duration_s": 1.0, "agent_version": "1",
+                "exit_code": 0, "timed_out": False, "ports": {}, "artifacts": {},
+                "exit_reaped_services": ["svc-orders"],
+            }],
+            "summary": [], "comparison": [], "notes": [],
+        }
+        text = lib.render_markdown(payload)
+        self.assertIn("exit_reaped: svc-orders", text)
 
 
 class ContainerCleanupTests(unittest.TestCase):

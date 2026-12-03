@@ -1,6 +1,8 @@
-.berth/
 .runtime/
-dist/
-__pycache__/
+.berth/
+services/bin/
+apps/*/dist/
 config/auth_repaired.stamp
-services/bff-admin/bff-admin
+__pycache__/
+*.pyc
+.env

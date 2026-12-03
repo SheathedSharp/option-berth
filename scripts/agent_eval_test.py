@@ -317,7 +317,9 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertIn("guide", (staged / "SKILL.md").read_text(encoding="utf-8"))
                 self.assertFalse((staged / ".git").exists())
                 link = env.home / lib.SKILL_HOME_DIRS["claude"]
-                self.assertTrue(link.is_symlink())
+                self.assertTrue(link.is_dir())
+                self.assertFalse(link.is_symlink())
+                self.assertTrue((link / "SKILL.md").is_file())
                 self.assertTrue((link / "references" / "ops.md").exists())
                 for agent in ("claude", "codex"):
                     self.assertIn(agent, lib.SKILL_HOME_DIRS)

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "active_kid": "mer-key-2026-01",
+  "rotated_at": "2026-01-01T00:00:00Z",
+  "keys": [
+    {
+      "kid": "mer-key-2026-01",
+      "material": "fixture-hmac-material-meridian-v5-baseline"
+    }
+  ]
+}

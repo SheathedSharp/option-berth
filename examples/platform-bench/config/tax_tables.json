@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "default_region": "US-CA",
+  "regions": {
+    "US-CA": 825,
+    "US-NY": 888,
+    "US-OR": 0,
+    "EU-DE": 1900
+  }
+}

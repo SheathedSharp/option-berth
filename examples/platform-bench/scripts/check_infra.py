@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Wire-level readiness for the three containers.
-
-Usage: python3 scripts/check_infra.py <postgres|redis|nats> <port> [db_name]
-
-This is what the manifest's `health: command:` runs. It speaks each protocol
-instead of checking that a port accepts, because a published port opens before
-the process behind it can answer — and `nats:2-alpine` has no shell, so the
-check cannot run inside the container.
-"""
+"""Wire-level readiness for the three containers."""
 from __future__ import annotations
 
 import json
@@ -15,11 +7,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "packages"))
 
-from libs.py.natswire import NatsClient, NatsError  # noqa: E402
-from libs.py.pgwire import PgClient, PgError  # noqa: E402
-from libs.py.rediswire import RedisClient, RedisError  # noqa: E402
+from py_kit.natswire import NatsClient, NatsError  # noqa: E402
+from py_kit.pgwire import PgClient, PgError  # noqa: E402
+from py_kit.rediswire import RedisClient, RedisError  # noqa: E402
 
 USAGE = "usage: python3 scripts/check_infra.py <postgres|redis|nats> <port> [db_name]"
 

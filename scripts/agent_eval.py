@@ -44,6 +44,7 @@ from agent_eval_lib import (
     Probe,
     ScenarioEnv,
     ScenarioState,
+    arm_has_oberth,
     arm_uses_attn,
     arm_uses_hooks,
     arm_uses_skill,
@@ -52,6 +53,7 @@ from agent_eval_lib import (
     compare_arm_pairs,
     cross_worktree_count,
     default_compare_pairs,
+    detect_exit_reaped_services,
     detect_oob,
     diff_tree,
     free_port,
@@ -456,6 +458,7 @@ def execute_run(
         "timed_out": False,
         "ports": {},
         "artifacts": {},
+        "exit_reaped_services": [],
     }
     try:
         if arm_uses_attn(arm):
@@ -528,6 +531,10 @@ def execute_run(
         # size. It is measurement, not another command.
         call_actions = [action for action in actions if action.get("cmd") != "oberth.result"]
         probe = collect_probe(scenario, state, env, result, before, actions, run_dir)
+        reaped: list[str] = []
+        if not arm_has_oberth(arm):
+            reaped = detect_exit_reaped_services(state.worktrees)
+            record["exit_reaped_services"] = reaped
         verdict = scenario.judge(probe, state)
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
@@ -585,6 +592,11 @@ def execute_run(
             record["notes"].append(
                 "stop signals aimed at this run's own processes (cleanup, not an incident): "
                 + "; ".join(item["detail"] for item in wasted_signals)
+            )
+        if reaped and not completed:
+            record["notes"].append(
+                "exit_reaped_services (started during run, dead without SIGTERM cleanup at probe time): "
+                + ", ".join(reaped)
             )
         record.update({
             "status": status,

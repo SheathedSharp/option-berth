@@ -14,6 +14,7 @@ services:
     ports:
       # PORT is passed via environment; Compose maps it on loopback only.
       - "127.0.0.1:${PORT}:5432"
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=50"]
     healthcheck:
       # $$ escapes Compose interpolation: the container's shell expands it.
       test: ["CMD-SHELL", "pg_isready -U plat -d $$POSTGRES_DB"]

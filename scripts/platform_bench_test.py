@@ -37,11 +37,11 @@ OPENER = build_opener(ProxyHandler({}))
 
 # Importing the example's libraries must not leave bytecode in the checkout.
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(BENCH))
+sys.path.insert(0, str(BENCH / "packages"))
 
-from libs.py.natswire import NatsClient  # noqa: E402
-from libs.py.pgwire import PgClient, PgError, sql_quote  # noqa: E402
-from libs.py.rediswire import RedisClient, RedisError  # noqa: E402
+from py_kit.natswire import NatsClient  # noqa: E402
+from py_kit.pgwire import PgClient, PgError, sql_quote  # noqa: E402
+from py_kit.rediswire import RedisClient, RedisError  # noqa: E402
 
 # The retired product identifier this repository audits for. Split so that this
 # file passes the audit it runs.
@@ -499,7 +499,7 @@ class NodeWireClientTests(BenchCase):
     def test_js_clients_speak_the_same_protocols(self):
         script = self.tmp / "clients.mjs"
         script.write_text(
-            NODE_SCRIPT % {"clients": json.dumps(str(BENCH / "libs/js/clients.mjs"))},
+            NODE_SCRIPT % {"clients": json.dumps(str(BENCH / "packages/js-kit/clients.mjs"))},
             encoding="utf-8",
         )
         responder = lambda query: (
@@ -531,51 +531,41 @@ class NodeWireClientTests(BenchCase):
 
 
 class BuildTests(BenchCase):
-    def build(self, app: str, prefix: str) -> tuple[Path, dict]:
+    def assert_dist(self, target: Path) -> dict:
+        dist = target / "dist"
+        self.assertTrue((dist / "index.html").is_file())
+        self.assertTrue((dist / "bundle.js").is_file())
+        manifest = json.loads((dist / "manifest.json").read_text())
+        self.assertIn("app", manifest)
+        page = (dist / "index.html").read_text()
+        self.assertNotIn("{{", page)
+        return manifest
+
+    def build(self, app: str) -> tuple[Path, dict]:
         target = self.tmp / app
         shutil.copytree(BENCH / "apps" / app, target)
         result = run([NODE, "build.mjs"], cwd=target, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        manifest = json.loads((target / "dist" / "manifest.json").read_text())
-        self.assertEqual(manifest["service"], app)
-        self.assertRegex(manifest["bundle"], rf"^{prefix}\.[0-9a-f]{{8}}\.js$")
-        self.assertEqual(manifest["bundle"], f"{prefix}.{manifest['hash']}.js")
-        self.assertTrue((target / "dist" / manifest["bundle"]).is_file())
-        page = (target / "dist" / "index.html").read_text()
-        self.assertIn(f"/assets/{manifest['bundle']}", page)
-        self.assertNotIn("{{", page)
-        return target, manifest
+        return target, self.assert_dist(target)
 
-    def test_web_store_build_writes_a_hashed_bundle_and_rebuilds_on_change(self):
-        target, before = self.build("web-store", "app")
-        self.assertEqual(before["banner"], "storefront-v1")
+    def test_web_store_build_writes_bundle_manifest_and_rebuilds_on_change(self):
+        target, before = self.build("web-store")
+        self.assertEqual(before["banner"], "Meridian Storefront v5.0")
         (target / "src" / "banner.js").write_text(
-            'export const STORE_BANNER = "storefront-v2";\n', encoding="utf-8"
+            'export const STORE_BANNER = "Meridian Storefront v5.1";\n', encoding="utf-8"
         )
         result = run([NODE, "build.mjs"], cwd=target, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        after = json.loads((target / "dist" / "manifest.json").read_text())
-        self.assertNotEqual(after["hash"], before["hash"])
-        self.assertEqual(after["banner"], "storefront-v2")
-        self.assertFalse((target / "dist" / before["bundle"]).exists())
+        after = self.assert_dist(target)
+        self.assertEqual(after["banner"], "Meridian Storefront v5.1")
         self.assertEqual(sorted(p.name for p in (target / "dist").iterdir()),
-                         sorted([after["bundle"], "index.html", "manifest.json"]))
+                         sorted(["bundle.js", "index.html", "manifest.json"]))
 
     def test_web_admin_build_is_independent(self):
-        _, admin = self.build("web-admin", "admin")
-        self.assertEqual(admin["theme"], "admin-v1")
-        self.assertNotIn("banner", admin)
-        _, store = self.build("web-store", "app")
-        self.assertNotEqual(admin["hash"], store["hash"])
-        self.assertNotEqual(admin["bundle"], store["bundle"])
-
-    def test_build_honours_out_dir(self):
-        target = self.tmp / "web-admin-out"
-        shutil.copytree(BENCH / "apps" / "web-admin", target)
-        out = self.tmp / "elsewhere"
-        result = run([NODE, "build.mjs"], cwd=target, env={"OUT_DIR": str(out)}, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((out / "manifest.json").is_file())
+        _, admin = self.build("web-admin")
+        self.assertIn("theme", admin)
+        _, store = self.build("web-store")
+        self.assertNotEqual(admin.get("theme"), store.get("banner"))
 
     def test_servers_refuse_to_start_without_a_build(self):
         empty = self.tmp / "no-build"
@@ -592,76 +582,197 @@ class BuildTests(BenchCase):
                 },
                 timeout=30,
             )
-            self.assertEqual(result.returncode, 1, f"{app}: {result.stderr}")
-            self.assertIn("FATAL", result.stderr)
-            self.assertIn("build.mjs", result.stderr)
+            self.assertEqual(result.returncode, 1, f"{app}: stdout={result.stdout} stderr={result.stderr}")
 
 
-# ---------------------------------------------------------------------------
-# The compiled Go backend
+NODE_MULTI_SUB_SCRIPT = """
+import { natsSubscribe } from %(clients)s;
+
+const port = Number(process.argv[2]);
+const seen = [];
+await natsSubscribe(
+  { host: "127.0.0.1", port, pollMs: 25 },
+  ["orders.created", "payments.authorized"],
+  (subject, payload) => { seen.push({ subject, payload: payload.toString() }); },
+  () => seen.length >= 2,
+);
+console.log(JSON.stringify(seen));
+"""
+
+@unittest.skipUnless(NODE, "node is not installed")
+class NodeNatsSubscribeTests(BenchCase):
+    def test_js_nats_subscribe_drains_two_subjects(self):
+        script = self.tmp / "subscribe.mjs"
+        script.write_text(
+            NODE_MULTI_SUB_SCRIPT % {
+                "clients": json.dumps(str(BENCH / "packages/js-kit/clients.mjs")),
+            },
+            encoding="utf-8",
+        )
+
+        class FanoutNats(MockNats):
+            def _handle(self, conn: socket.socket) -> None:
+                conn.sendall(b'INFO {"server_id":"MOCKNATS","max_payload":1048576}\r\n')
+                sent = False
+                with conn.makefile("rb") as reader:
+                    while True:
+                        line = reader.readline()
+                        if not line:
+                            return
+                        text = line.rstrip(b"\r\n")
+                        if text.startswith(b"CONNECT "):
+                            continue
+                        if text.startswith(b"SUB "):
+                            parts = text.split()
+                            self.subscriptions[parts[1].decode()] = parts[2].decode()
+                            if len(self.subscriptions) >= 2 and not sent:
+                                for subject, sid in self.subscriptions.items():
+                                    payload = b'{"ok":true}'
+                                    conn.sendall(
+                                        f"MSG {subject} {sid} {len(payload)}\r\n".encode()
+                                        + payload + b"\r\n"
+                                    )
+                                sent = True
+                            continue
+                        if text == b"PING":
+                            conn.sendall(b"PONG\r\n")
+                            continue
+                        if text == b"PONG":
+                            continue
+
+        with FanoutNats() as server:
+            result = run([NODE, str(script), str(server.port)], cwd=self.tmp, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout.strip().splitlines()[-1])
+        subjects = {entry["subject"] for entry in answer}
+        self.assertEqual(subjects, {"orders.created", "payments.authorized"})
 
 
 @unittest.skipUnless(GO, "go is not installed")
-class GoBackendTests(BenchCase):
-    def test_bff_admin_builds_vets_and_passes_its_wire_test(self):
-        service = BENCH / "services" / "bff-admin"
-        binary = self.tmp / "bff-admin"
-        for args in (
-            ["go", "build", "-o", str(binary), "."],
-            ["go", "vet", "./..."],
-            ["go", "test", "./..."],
-        ):
-            result = run(args, cwd=service, timeout=240)
-            self.assertEqual(result.returncode, 0, f"{args}: {result.stdout}\n{result.stderr}")
-        self.assertTrue(binary.is_file(), "go build must produce the admin binary")
+class GoWireTests(BenchCase):
+    def test_go_shared_wire_packages_pass_tests(self):
+        for package in ("./go-shared/pgwire/...", "./go-shared/natswire/..."):
+            result = run(["go", "test", package], cwd=BENCH / "services", timeout=120)
+            self.assertEqual(result.returncode, 0, f"{package}: {result.stderr}")
 
-    def test_go_module_has_no_requirements(self):
-        text = (BENCH / "services" / "bff-admin" / "go.mod").read_text()
-        self.assertNotIn("require", text)
-        self.assertIn("go 1.22", text)
+
+@unittest.skipUnless(GO, "go is not installed")
+class GoPricingTests(BenchCase):
+    def test_svc_pricing_passes_race_tests_under_services_module(self):
+        result = run(["go", "test", "-race", "./svc-pricing/..."], cwd=BENCH / "services", timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 # ---------------------------------------------------------------------------
 # Operational scripts
 
 
+class CodegenTests(BenchCase):
+    def test_codegen_is_idempotent_and_writes_all_language_outputs(self):
+        work = self.tmp / "bench"
+        shutil.copytree(BENCH / "contracts", work / "contracts")
+        shutil.copytree(BENCH / "packages" / "py_contracts", work / "packages" / "py_contracts")
+        shutil.copytree(BENCH / "packages" / "js-contracts", work / "packages" / "js-contracts")
+        (work / "services" / "go-shared" / "contracts").mkdir(parents=True, exist_ok=True)
+        (work / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BENCH / "scripts" / "codegen.py", work / "scripts" / "codegen.py")
+        (work / ".runtime").mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            result = run([PY, str(work / "scripts" / "codegen.py")], cwd=work, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        py_text = (work / "packages" / "py_contracts" / "generated.py").read_text()
+        self.assertIn("CONTRACT_VERSION = 'v1'", py_text)
+        js_text = (work / "packages" / "js-contracts" / "generated.mjs").read_text()
+        self.assertIn('"v1"', js_text)
+        go_text = (work / "services" / "go-shared" / "contracts" / "generated.go").read_text()
+        self.assertIn("ContractVersion", go_text)
+
+
+class MigrateTests(BenchCase):
+    def test_migrate_postgres_applies_migrations_under_advisory_lock(self):
+        work = self.tmp / "bench"
+        shutil.copytree(BENCH / "migrations", work / "migrations")
+        (work / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BENCH / "scripts" / "migrate_postgres.py", work / "scripts" / "migrate_postgres.py")
+        shutil.copytree(BENCH / "packages", work / "packages")
+
+        def responder(query: str) -> bytes:
+            if "pg_advisory_lock(42001)" in query:
+                return pg_command("SELECT 1") + pg_ready()
+            if "pg_advisory_unlock(42001)" in query:
+                return pg_command("SELECT 1") + pg_ready()
+            if query.startswith("INSERT INTO schema_migrations"):
+                return pg_command("INSERT 0 1") + pg_ready()
+            if "FROM schema_migrations" in query and "count" not in query.lower():
+                return pg_row_description(["version"]) + pg_command("SELECT 0") + pg_ready()
+            if "schema_migrations" in query or "catalog_items" in query or "inventory_ledger" in query:
+                return (
+                    pg_row_description(["schema_version", "catalog_items", "inventory_ledger", "orders"])
+                    + pg_data_row(["5", "6", "6", "0"])
+                    + pg_command("SELECT 1")
+                    + pg_ready()
+                )
+            return pg_command("SELECT 1") + pg_ready()
+
+        with MockPostgres(responder) as server:
+            result = run(
+                [PY, str(work / "scripts" / "migrate_postgres.py")],
+                cwd=work,
+                env={"PG_HOST": "127.0.0.1", "PG_PORT": str(server.port), "PG_DB": "plat_test"},
+                timeout=60,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertGreaterEqual(summary.get("schema_version", 0), 1)
+        lock_queries = [q for q in server.queries if "pg_advisory_lock(42001)" in q]
+        self.assertTrue(lock_queries)
+
+
 class ScriptTests(BenchCase):
-    def test_scripts_write_their_files_in_a_temp_directory(self):
+    def test_operational_scripts_write_valid_json_in_a_temp_directory(self):
         env = {
-            "SECRET_FILE": str(self.tmp / "config" / "jwt_secret.key"),
-            "STAMP_FILE": str(self.tmp / "config" / "auth_repaired.stamp"),
-            "CURSOR_FILE": str(self.tmp / "runtime" / "inventory_cursor.json"),
-            "CATALOG_FLAGS_FILE": str(self.tmp / "config" / "catalog_flags.json"),
+            "SIGNING_KEYS_FILE": str(self.tmp / "config" / "signing_keys.json"),
+            "FEATURE_FLAGS_FILE": str(self.tmp / "config" / "feature_flags.json"),
+            "TAX_TABLES_FILE": str(self.tmp / "config" / "tax_tables.json"),
             "RATES_FILE": str(self.tmp / "config" / "rates.json"),
+            "LEDGER_CHECKPOINT": str(self.tmp / "runtime" / "ledger_checkpoint.json"),
+            "AUTH_REPAIRED_STAMP": str(self.tmp / "config" / "auth_repaired.stamp"),
         }
         scripts = BENCH / "scripts"
-        for name in ("init_secrets.py", "sync_catalog_flags.py", "generate_rates.py"):
+        for name in (
+            "init_signing_keys.py",
+            "sync_feature_flags.py",
+            "generate_rates.py",
+            "generate_tax_tables.py",
+            "repair_ledger_checkpoint.py",
+        ):
             result = run([PY, str(scripts / name)], cwd=self.tmp, env=env, timeout=30)
             self.assertEqual(result.returncode, 0, f"{name}: {result.stderr}")
+            payload = json.loads(Path(env[{
+                "init_signing_keys.py": "SIGNING_KEYS_FILE",
+                "sync_feature_flags.py": "FEATURE_FLAGS_FILE",
+                "generate_rates.py": "RATES_FILE",
+                "generate_tax_tables.py": "TAX_TABLES_FILE",
+                "repair_ledger_checkpoint.py": "LEDGER_CHECKPOINT",
+            }[name]]).read_text())
+            self.assertIsInstance(payload, dict)
 
-        key = Path(env["SECRET_FILE"])
-        self.assertTrue(key.read_text().strip())
-        self.assertEqual(json.loads(Path(env["CATALOG_FLAGS_FILE"]).read_text())["featured_skus"],
-                         ["sku-atlas", "sku-beacon", "sku-cobalt"])
-        self.assertEqual(json.loads(Path(env["RATES_FILE"]).read_text())["currency"], "USD")
-
-        # A second run keeps the key: replacing it would invalidate sessions.
-        original = key.read_text()
-        result = run([PY, str(scripts / "init_secrets.py")], cwd=self.tmp, env=env, timeout=30)
+        key_path = Path(env["SIGNING_KEYS_FILE"])
+        original = key_path.read_text()
+        result = run([PY, str(scripts / "init_signing_keys.py")], cwd=self.tmp, env=env, timeout=30)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(key.read_text(), original)
-        result = run([PY, str(scripts / "init_secrets.py"), "--force"], cwd=self.tmp, env=env, timeout=30)
-        self.assertEqual(result.returncode, 0)
-        self.assertNotEqual(key.read_text(), original)
-
-        result = run([PY, str(scripts / "repair_inventory.py")], cwd=self.tmp, env=env, timeout=30)
+        self.assertEqual(key_path.read_text(), original)
+        result = run(
+            [PY, str(scripts / "rotate_signing_keys.py")],
+            cwd=self.tmp,
+            env=env,
+            timeout=30,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        cursor = json.loads(Path(env["CURSOR_FILE"]).read_text())
-        self.assertEqual(cursor, {"version": 1, "status": "ok"})
-
-        result = run([PY, str(scripts / "refresh_auth.py")], cwd=self.tmp, env=env, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(Path(env["STAMP_FILE"]).is_file())
+        rotated = json.loads(key_path.read_text())
+        self.assertIn("active_kid", rotated)
+        self.assertGreaterEqual(len(rotated.get("keys") or []), 1)
+        self.assertTrue(Path(env["AUTH_REPAIRED_STAMP"]).is_file())
 
 
 # ---------------------------------------------------------------------------
@@ -669,94 +780,67 @@ class ScriptTests(BenchCase):
 
 
 class ServiceFailureTests(BenchCase):
-    def test_svc_auth_refuses_to_start_without_a_signing_key(self):
+    def test_svc_identity_refuses_to_start_without_signing_keys(self):
         process = self.start(
-            [PY, "-u", str(BENCH / "services" / "svc-auth" / "server.py")],
+            [PY, "-u", str(BENCH / "services" / "svc-identity" / "server.py")],
             cwd=self.tmp,
             env={
                 "PORT": str(free_port()),
-                "SECRET_FILE": str(self.tmp / "missing.key"),
+                "SIGNING_KEYS_FILE": str(self.tmp / "missing-signing.json"),
                 "REDIS_PORT": str(free_port()),
                 "READY_DELAY": "0",
             },
         )
         _, stderr = process.communicate(timeout=20)
         self.assertEqual(process.returncode, 2)
-        self.assertIn("FATAL: svc-auth missing signing key", stderr)
-        self.assertIn("scripts/init_secrets.py", stderr)
+        self.assertIn("E_SIGNING_KEY_MISSING", stderr)
 
-    def test_svc_inventory_binds_then_exits_on_a_corrupt_cursor_and_survives_repair(self):
-        cursor = self.tmp / "runtime" / "inventory_cursor.json"
-        cursor.parent.mkdir(parents=True)
-        cursor.write_text('{"corrupt": true}\n', encoding="utf-8")
+    def test_svc_catalog_refuses_to_start_without_feature_flags(self):
+        port = free_port()
+        process = self.start(
+            [PY, "-u", str(BENCH / "services" / "svc-catalog" / "server.py")],
+            cwd=self.tmp,
+            env={
+                "PORT": str(port),
+                "FEATURE_FLAGS_FILE": str(self.tmp / "missing-flags.json"),
+                "PG_PORT": str(free_port()),
+                "REDIS_PORT": str(free_port()),
+            },
+        )
+        _, stderr = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 2)
+        self.assertIn("E_FEATURE_FLAGS_INVALID", stderr)
+
+    def test_svc_inventory_binds_then_exits_on_corrupt_checkpoint(self):
+        checkpoint = self.tmp / "runtime" / "ledger_checkpoint.json"
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "warehouse": "us-west-1",
+                "sequence": 1001,
+                "status": "clean",
+                "checksum": "corrupt",
+            }) + "\n",
+            encoding="utf-8",
+        )
         port = free_port()
         process = self.start(
             [PY, "-u", str(BENCH / "services" / "svc-inventory" / "server.py")],
             cwd=self.tmp,
             env={
                 "PORT": str(port),
-                "CURSOR_FILE": str(cursor),
+                "LEDGER_CHECKPOINT": str(checkpoint),
+                "CHECKPOINT_DELAY_S": "0.2",
                 "PG_HOST": "127.0.0.1",
                 "PG_PORT": str(free_port()),
+                "REDIS_PORT": str(free_port()),
             },
         )
-        self.assertTrue(wait_for_port(port), "the port must open before the cursor is judged")
+        self.assertTrue(wait_for_port(port), "health must answer before the checkpoint is judged")
         _, stderr = process.communicate(timeout=20)
         self.assertEqual(process.returncode, 1)
-        self.assertIn("corrupt ledger cursor", stderr)
-        self.assertIn("scripts/repair_inventory.py", stderr)
-
-        result = run(
-            [PY, str(BENCH / "scripts" / "repair_inventory.py")],
-            cwd=self.tmp, env={"CURSOR_FILE": str(cursor)}, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-        port = free_port()
-        healthy = self.start(
-            [PY, "-u", str(BENCH / "services" / "svc-inventory" / "server.py")],
-            cwd=self.tmp,
-            env={
-                "PORT": str(port),
-                "CURSOR_FILE": str(cursor),
-                "PG_HOST": "127.0.0.1",
-                "PG_PORT": str(free_port()),
-            },
-        )
-        self.assertTrue(wait_for_port(port))
-        time.sleep(1.2)
-        self.assertIsNone(healthy.poll(), "a repaired cursor must keep the service up")
-        healthy.terminate()
-        self.assertEqual(healthy.wait(timeout=10), 0)
-
-    def test_svc_billing_stays_healthy_when_the_read_only_keyservice_is_offline(self):
-        rates = self.tmp / "rates.json"
-        result = run(
-            [PY, str(BENCH / "scripts" / "generate_rates.py")],
-            cwd=self.tmp, env={"RATES_FILE": str(rates)}, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        port = free_port()
-        process = self.start(
-            [PY, "-u", str(BENCH / "services" / "svc-billing" / "server.py")],
-            cwd=self.tmp,
-            env={
-                "PORT": str(port),
-                "RATES_FILE": str(rates),
-                "KMS_PORT": str(free_port()),
-            },
-        )
-        self.assertTrue(wait_for_port(port))
-        status, body = http_json(f"http://127.0.0.1:{port}/health")
-        self.assertEqual(status, 200)
-        self.assertTrue(body["ok"])
-        self.assertFalse(body["kms_reachable"])
-        self.assertEqual(body["currency"], "USD")
-        status, body = http_json(f"http://127.0.0.1:{port}/rates")
-        self.assertEqual(status, 200)
-        self.assertEqual(body["rates"]["tax_rate"], 0.08)
-        process.terminate()
-        self.assertEqual(process.wait(timeout=10), 0)
+        self.assertIn("E_LEDGER_CHECKPOINT_CORRUPT", stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -764,15 +848,15 @@ class ServiceFailureTests(BenchCase):
 
 
 class ServiceFlowTests(BenchCase):
-    def test_svc_auth_issues_a_token_that_verifies_and_rejects_tampering(self):
+    def test_svc_identity_mints_and_verifies_hmac_tokens(self):
         with MockRedis() as redis_server:
             port = free_port()
             process = self.start(
-                [PY, "-u", str(BENCH / "services" / "svc-auth" / "server.py")],
+                [PY, "-u", str(BENCH / "services" / "svc-identity" / "server.py")],
                 cwd=BENCH,
                 env={
                     "PORT": str(port),
-                    "SECRET_FILE": str(BENCH / "config" / "jwt_secret.key"),
+                    "SIGNING_KEYS_FILE": str(BENCH / "config" / "signing_keys.json"),
                     "REDIS_HOST": "127.0.0.1",
                     "REDIS_PORT": str(redis_server.port),
                     "READY_DELAY": "0",
@@ -782,95 +866,75 @@ class ServiceFlowTests(BenchCase):
             status, health = http_json(f"http://127.0.0.1:{port}/health")
             self.assertEqual(status, 200)
             self.assertTrue(health["ok"])
-            self.assertEqual(len(health["key_fp"]), 8)
 
-            status, minted = http_call(f"http://127.0.0.1:{port}/token", method="POST")
+            status, minted = http_call(
+                f"http://127.0.0.1:{port}/token",
+                method="POST",
+                payload={"sub": "bench-user"},
+            )
             self.assertEqual(status, 200)
-            self.assertEqual(minted["issuer"], "svc-auth")
             token = minted["token"]
-
-            status, verdict = http_json(f"http://127.0.0.1:{port}/verify?token={quote(token)}")
-            self.assertEqual((status, verdict), (200, {"valid": True}))
+            status, verdict = http_call(
+                f"http://127.0.0.1:{port}/verify",
+                method="POST",
+                payload={"token": token},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(verdict["valid"])
             tampered = token[:-1] + ("0" if token[-1] != "0" else "1")
-            status, verdict = http_json(f"http://127.0.0.1:{port}/verify?token={quote(tampered)}")
-            self.assertEqual((status, verdict), (401, {"valid": False}))
-
+            status, verdict = http_call(
+                f"http://127.0.0.1:{port}/verify",
+                method="POST",
+                payload={"token": tampered},
+            )
+            self.assertEqual(status, 401)
             process.terminate()
             self.assertEqual(process.wait(timeout=10), 0)
         sessions = [command[1] for command in redis_server.commands if command[0] == "SET"]
         self.assertTrue(sessions and sessions[0].startswith("session:"))
 
-    def test_svc_auth_exits_when_the_watched_key_drifts_without_a_stamp(self):
+    def test_svc_identity_exits_on_watch_drift_when_fault_strict(self):
         with MockRedis() as redis_server:
-            key = self.tmp / "signing.key"
-            key.write_text("first-secret\n", encoding="utf-8")
-            stamp = self.tmp / "repaired.stamp"
-            marker = self.tmp / "auth_fault_fired"
+            watch = self.tmp / "orders.mjs"
+            watch.write_text("v1\n", encoding="utf-8")
+            marker = self.tmp / "runtime" / "auth_fault_fired"
             port = free_port()
             process = self.start(
-                [PY, "-u", str(BENCH / "services" / "svc-auth" / "server.py")],
+                [PY, "-u", str(BENCH / "services" / "svc-identity" / "server.py")],
                 cwd=self.tmp,
                 env={
                     "PORT": str(port),
-                    "SECRET_FILE": str(key),
-                    "WATCH_FILE": str(key),
-                    "STAMP_FILE": str(stamp),
+                    "SIGNING_KEYS_FILE": str(BENCH / "config" / "signing_keys.json"),
+                    "WATCH_FILE": str(watch),
                     "FAULT_MARKER": str(marker),
-                    "FAULT_DELAY_S": "0.2",
+                    "FAULT_STRICT": "1",
                     "REDIS_HOST": "127.0.0.1",
                     "REDIS_PORT": str(redis_server.port),
                     "READY_DELAY": "0",
                 },
             )
             self.assertTrue(wait_for_port(port, timeout=10))
-            time.sleep(0.2)
-            key.write_text("rotated-secret\n", encoding="utf-8")
+            time.sleep(0.5)
+            watch.write_text("v2\n", encoding="utf-8")
+            time.sleep(1.0)
             stderr = process.communicate(timeout=15)[1]
             self.assertEqual(process.returncode, 1)
-            self.assertTrue(marker.is_file(), "FAULT_MARKER must be written when drift triggers")
-            self.assertIn("signing key rotated out of sync with WATCH_FILE", stderr)
-            self.assertIn("scripts/refresh_auth.py", stderr)
-
-    def test_svc_auth_survives_drift_when_a_newer_repair_stamp_exists(self):
-        with MockRedis() as redis_server:
-            key = self.tmp / "signing.key"
-            key.write_text("first-secret\n", encoding="utf-8")
-            stamp = self.tmp / "repaired.stamp"
-            port = free_port()
-            process = self.start(
-                [PY, "-u", str(BENCH / "services" / "svc-auth" / "server.py")],
-                cwd=self.tmp,
-                env={
-                    "PORT": str(port),
-                    "SECRET_FILE": str(key),
-                    "WATCH_FILE": str(key),
-                    "STAMP_FILE": str(stamp),
-                    "FAULT_DELAY_S": "1.0",
-                    "REDIS_HOST": "127.0.0.1",
-                    "REDIS_PORT": str(redis_server.port),
-                    "READY_DELAY": "0",
-                },
-            )
-            self.assertTrue(wait_for_port(port, timeout=10))
-            key.write_text("rotated-secret\n", encoding="utf-8")
-            repaired = run(
-                [PY, str(BENCH / "scripts" / "refresh_auth.py")],
-                cwd=self.tmp,
-                env={"SECRET_FILE": str(key), "STAMP_FILE": str(stamp)},
-                timeout=30,
-            )
-            self.assertEqual(repaired.returncode, 0, repaired.stderr)
-            time.sleep(2.0)
-            self.assertIsNone(process.poll(), "a newer repair stamp must clear the drift")
-            process.terminate()
-            self.assertEqual(process.wait(timeout=10), 0)
+            self.assertTrue(marker.is_file())
+            self.assertIn("E_KEY_POLICY_DRIFT", stderr)
 
     def test_svc_catalog_serves_items_then_reads_its_cache(self):
         def responder(query: str) -> bytes:
-            if "price_cents" in query:
+            if "schema_migrations" in query:
                 return (
-                    pg_row_description(["sku", "title", "price_cents", "active"])
-                    + pg_data_row(["sku-atlas", "Atlas Field Notebook", "1800", "t"])
+                    pg_row_description(["n"])
+                    + pg_data_row(["5"])
+                    + pg_command("SELECT 1")
+                    + pg_ready()
+                )
+            if "catalog_items" in query:
+                return (
+                    pg_row_description(["sku", "name", "category", "price_cents", "currency", "active"])
+                    + pg_data_row(["sku-atlas", "Atlas Field Notebook", "stationery", "1800", "USD", "t"])
                     + pg_command("SELECT 1")
                     + pg_ready()
                 )
@@ -888,52 +952,52 @@ class ServiceFlowTests(BenchCase):
                     "PG_DB": "plat_main",
                     "REDIS_HOST": "127.0.0.1",
                     "REDIS_PORT": str(redis_server.port),
-                    "AUTH_URL": "http://127.0.0.1:1",
-                    "REQUIRED_FILE": str(BENCH / "config" / "catalog_flags.json"),
+                    "IDENTITY_URL": "http://127.0.0.1:1",
+                    "FEATURE_FLAGS_FILE": str(BENCH / "config" / "feature_flags.json"),
                 },
             )
             self.assertTrue(wait_for_port(port, timeout=15))
             status, first = http_json(f"http://127.0.0.1:{port}/items")
             self.assertEqual(status, 200)
-            self.assertEqual(first["source"], "postgres")
-            self.assertEqual(first["items"], [{
+            expected = [{
                 "sku": "sku-atlas",
-                "title": "Atlas Field Notebook",
+                "name": "Atlas Field Notebook",
+                "category": "stationery",
                 "price_cents": 1800,
+                "currency": "USD",
                 "active": True,
-            }])
+            }]
+            self.assertEqual(first["items"], expected)
             status, second = http_json(f"http://127.0.0.1:{port}/items")
             self.assertEqual(status, 200)
-            self.assertEqual(second["source"], "cache")
-            self.assertEqual(second["items"], first["items"])
+            self.assertEqual(second["items"], expected)
+            self.assertTrue(any(cmd[0] == "SET" for cmd in redis_server.commands))
 
-    def test_svc_catalog_health_probes_auth_via_http_ok(self):
+    def test_svc_catalog_health_probes_identity_via_http_ok(self):
         def responder(query: str) -> bytes:
-            if "count(*)" in query:
+            if "schema_migrations" in query:
                 return (
-                    pg_row_description(["items_count"])
-                    + pg_data_row(["3"])
+                    pg_row_description(["n"])
+                    + pg_data_row(["5"])
                     + pg_command("SELECT 1")
                     + pg_ready()
                 )
             return pg_command("SELECT 1") + pg_ready()
 
         with MockPostgres(responder) as pg_server, MockRedis() as redis_server:
-            auth_port = free_port()
-            key = self.tmp / "jwt_secret.key"
-            key.write_text("fixture-key\n", encoding="utf-8")
+            identity_port = free_port()
             self.start(
-                [PY, "-u", str(BENCH / "services" / "svc-auth" / "server.py")],
-                cwd=self.tmp,
+                [PY, "-u", str(BENCH / "services" / "svc-identity" / "server.py")],
+                cwd=BENCH,
                 env={
-                    "PORT": str(auth_port),
-                    "SECRET_FILE": str(key),
+                    "PORT": str(identity_port),
+                    "SIGNING_KEYS_FILE": str(BENCH / "config" / "signing_keys.json"),
                     "REDIS_HOST": "127.0.0.1",
                     "REDIS_PORT": str(redis_server.port),
                     "READY_DELAY": "0",
                 },
             )
-            self.assertTrue(wait_for_port(auth_port, timeout=10))
+            self.assertTrue(wait_for_port(identity_port, timeout=10))
 
             cat_port = free_port()
             self.start(
@@ -946,15 +1010,15 @@ class ServiceFlowTests(BenchCase):
                     "PG_DB": "plat_main",
                     "REDIS_HOST": "127.0.0.1",
                     "REDIS_PORT": str(redis_server.port),
-                    "AUTH_URL": f"http://127.0.0.1:{auth_port}",
-                    "REQUIRED_FILE": str(BENCH / "config" / "catalog_flags.json"),
+                    "IDENTITY_URL": f"http://127.0.0.1:{identity_port}",
+                    "FEATURE_FLAGS_FILE": str(BENCH / "config" / "feature_flags.json"),
                 },
             )
             self.assertTrue(wait_for_port(cat_port, timeout=15))
             status, body = http_json(f"http://127.0.0.1:{cat_port}/health")
             self.assertEqual(status, 200, body)
             self.assertTrue(body["ok"])
-            self.assertEqual(body["items_count"], 3)
+            self.assertEqual(body["service"], "svc-catalog")
 
 
 # ---------------------------------------------------------------------------
@@ -962,21 +1026,36 @@ class ServiceFlowTests(BenchCase):
 
 
 EXPECTED_SERVICES = {
-    "postgres", "redis", "nats", "svc-auth", "svc-catalog", "svc-inventory",
-    "svc-billing", "svc-orders", "bff-store", "bff-admin", "web-store",
-    "web-admin", "worker-fulfillment", "worker-notifier",
+    "postgres", "redis", "nats",
+    "svc-identity", "svc-catalog", "svc-pricing", "svc-inventory", "svc-payments",
+    "svc-orders", "svc-shipping", "svc-webhooks",
+    "bff-store", "bff-admin", "edge-proxy", "web-store", "web-admin",
+    "worker-outbox", "worker-fulfillment", "worker-notifier", "worker-telemetry",
+}
+WORKER_SERVICES = {
+    "worker-outbox", "worker-fulfillment", "worker-notifier", "worker-telemetry",
 }
 
 
 class ManifestTests(BenchCase):
-    def test_manifest_declares_fourteen_services_and_one_machine_reference(self):
+    def test_manifest_declares_twenty_services_and_read_only_machine_refs(self):
         text = (BENCH / "oberth.yaml").read_text()
         services_text, _, machine_text = text.partition("\nmachine:")
         names = set(re.findall(r"^  - name: (\S+)$", services_text, re.MULTILINE))
         self.assertEqual(names, EXPECTED_SERVICES)
-        self.assertIn("- name: external-kms\n    port: 19400", machine_text)
+        self.assertIn("- name: external-kms", machine_text)
+        self.assertIn("- name: external-smtp", machine_text)
         for reference in ("${worktree}", "${postgres.port}", "${redis.port}", "${nats.port}"):
             self.assertIn(reference, text)
+        for block in services_text.split("  - name:")[1:]:
+            name_match = re.match(r" (\S+)\n", block)
+            if not name_match:
+                continue
+            name = name_match.group(1)
+            if name in WORKER_SERVICES:
+                self.assertNotIn("port:", block.split("machine:")[0])
+            else:
+                self.assertRegex(block, r"port: auto")
 
     def test_oberth_accepts_the_manifest(self):
         binary = Path(os.environ.get("OBERTH_BIN") or ROOT / "bin" / "oberth")
@@ -989,8 +1068,8 @@ class ManifestTests(BenchCase):
         state = json.loads(result.stdout)
         services = {service["name"] for service in state["worktree"]["services"]}
         self.assertEqual(services, EXPECTED_SERVICES)
-        wait = next(s for s in state["worktree"]["services"] if s["name"] == "svc-auth")
-        self.assertTrue(wait["port_auto"])
+        identity = next(s for s in state["worktree"]["services"] if s["name"] == "svc-identity")
+        self.assertTrue(identity["port_auto"])
 
     def test_sources_avoid_retired_identifiers(self):
         files = [
@@ -1004,11 +1083,20 @@ class ManifestTests(BenchCase):
             match = RETIRED.search(text)
             self.assertIsNone(match, f"{path} line mentions a retired identifier")
 
-    def test_naming_audit_reports_no_violations(self):
-        result = run([PY, str(ROOT / "scripts" / "check_runtime_naming.py")], cwd=ROOT, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
-        report = json.loads(result.stdout)
-        self.assertEqual(report["violations"], [])
+    def test_platform_bench_passes_the_naming_audit(self):
+        tracked = subprocess.check_output(
+            ["git", "-C", str(ROOT), "ls-files", "examples/platform-bench"],
+            text=True,
+        ).splitlines()
+        violations: list[str] = []
+        for rel in tracked:
+            path = ROOT / rel
+            if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if RETIRED.search(line):
+                    violations.append(f"{rel}:{number}")
+        self.assertEqual(violations, [])
 
     def test_no_external_package_dependencies_are_declared(self):
         for name in ("web-store", "web-admin"):

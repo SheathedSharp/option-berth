@@ -1,4 +1,10 @@
 {
-  "currency": "USD",
-  "tax_rate": 0.08
+  "schema_version": 1,
+  "base_currency": "USD",
+  "fx": {
+    "USD": 1.0,
+    "EUR": 0.92,
+    "GBP": 0.79
+  },
+  "card_fee_bps": 290
 }
