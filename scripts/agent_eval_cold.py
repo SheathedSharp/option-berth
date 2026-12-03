@@ -896,9 +896,8 @@ def write_reference_draft(env: ScenarioEnv, state: ScenarioState, template: str)
     flow adopts it through the ordinary command rather than around it.
     """
     path = draft_path(env, state)
-    path.parent.mkdir(parents=True, exist_ok=True)
     values = {f"{name}_port": port for name, port in state.ports.items()}
-    path.write_text(template.format(**values), encoding="utf-8")
+    env.write_agent_file(path, template.format(**values))
     return path
 
 
@@ -931,9 +930,9 @@ def adopt_draft(env: ScenarioEnv, state: ScenarioState) -> dict[str, Any]:
     """
     manifest = state.primary / "oberth.yaml"
     if manifest.is_file():
-        return {"drafted": draft_path(env, state).is_file(), "adopted_by": AGENT_ADOPTER}
+        return {"drafted": env.agent_file_exists(draft_path(env, state)), "adopted_by": AGENT_ADOPTER}
     draft = draft_path(env, state)
-    if not draft.is_file():
+    if not env.agent_file_exists(draft):
         return {"drafted": False, "adopted_by": None,
                 "note": "no draft was left for this worktree"}
     preview = env.oberth(state.primary, ["init", "adopt", "--replace", "--dry-run", "--json"], timeout=60)
