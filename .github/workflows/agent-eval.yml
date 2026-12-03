@@ -44,6 +44,7 @@ on:
           compare (auto), shard_minutes (60), per_run_seconds (240),
           budget_minutes (240), max_parallel (4), shard_timeout_minutes (120),
           run_timeout (600), max_consecutive_failures (3), resume_run (""),
+          retry_agent_errors (false),
           attn_model (repo var AGENT_EVAL_ATTN_MODEL or jev-latest),
           attn_protocol (repo var AGENT_EVAL_ATTN_PROTOCOL or decisions),
           attn_path (repo var AGENT_EVAL_ATTN_PATH or /v1/decisions),
@@ -133,6 +134,7 @@ jobs:
               "run_timeout": 600,
               "max_consecutive_failures": 3,
               "resume_run": "",
+              "retry_agent_errors": False,
               "attn_model": "",
               "attn_protocol": "",
               "attn_path": "",
@@ -172,6 +174,8 @@ jobs:
               raise SystemExit("options.max_parallel must be at least 1")
           if merged["shard_timeout_minutes"] < 1:
               raise SystemExit("options.shard_timeout_minutes must be at least 1")
+          if not isinstance(merged["retry_agent_errors"], bool):
+              raise SystemExit("options.retry_agent_errors must be a boolean")
 
           # compare is auto, or one or more TREATED,CONTROL pairs separated by
           # ';'. A pair without both arms would compare a row with nothing.
@@ -552,6 +556,7 @@ jobs:
       RUN_TIMEOUT: ${{ fromJSON(needs.plan.outputs.options).run_timeout }}
       MAX_CONSECUTIVE_FAILURES: ${{ fromJSON(needs.plan.outputs.options).max_consecutive_failures }}
       RESUME_RUN: ${{ fromJSON(needs.plan.outputs.options).resume_run }}
+      RETRY_AGENT_ERRORS: ${{ fromJSON(needs.plan.outputs.options).retry_agent_errors }}
     steps:
       - name: Check out the engine and the pinned skill
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -640,6 +645,58 @@ jobs:
               json.dump(catalog, handle)
           print(f"prepared {path} with direct tools for {model}")
           PY
+      - name: Isolate the agent under a low-privilege user
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Run the Runtime Service, fixture services, and coding agent as a
+          # dedicated unprivileged user (`evalagent`) so the harness source,
+          # skill checkout, report directory, and private action log stay
+          # unreadable at the OS permission boundary (0700 runner).
+          if ! id -u evalagent >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash -G docker evalagent
+          else
+            sudo usermod -aG docker evalagent
+          fi
+          printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/evalagent
+          sudo visudo -cf /etc/sudoers.d/evalagent
+
+          # Copy the engine binary and Codex catalog to neutral system paths so
+          # evalagent can invoke them without traversing `source` or RUNNER_TEMP.
+          sudo install -d -m 0755 /usr/local/libexec/oberth /usr/local/share/oberth-eval
+          sudo install -m 0755 "$GITHUB_WORKSPACE/source/bin/oberth" /usr/local/libexec/oberth/oberth
+          if [[ -f "$RUNNER_TEMP/agent-eval/codex-models.json" ]]; then
+            sudo install -m 0644 "$RUNNER_TEMP/agent-eval/codex-models.json" /usr/local/share/oberth-eval/codex-models.json
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/agent-eval-report"
+          chmod 700 "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/option-berth-skill" \
+            "$RUNNER_TEMP/agent-eval" "$GITHUB_WORKSPACE/agent-eval-report"
+
+          # Fail fast before spending model tokens: prove evalagent cannot read
+          # harness/skill files, yet can execute the agent CLI, toolchain,
+          # neutral oberth binary, and Docker with preserved environment + PATH.
+          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/scripts/agent_eval_platform.py"); then
+            echo "isolation check failed: evalagent can read harness source" >&2
+            exit 1
+          fi
+          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/option-berth-skill/SKILL.md"); then
+            echo "isolation check failed: evalagent can read skill checkout" >&2
+            exit 1
+          fi
+          if (cd /tmp && sudo -n -u evalagent test -r "$RUNNER_TEMP/agent-eval"); then
+            echo "isolation check failed: evalagent can read RUNNER_TEMP/agent-eval" >&2
+            exit 1
+          fi
+          (
+            cd /tmp
+            EVAL_ENV_PROBE=ok sudo -n -u evalagent --preserve-env=EVAL_ENV_PROBE -- /usr/bin/env PATH="$PATH" \
+              python3 -c 'import os, shutil, sys; assert os.environ.get("EVAL_ENV_PROBE") == "ok"; missing = [t for t in (sys.argv[1], "go", "node", "python3", "docker") if not shutil.which(t)]; sys.exit(f"missing tools for evalagent: {missing}") if missing else None' "$AGENT"
+            sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" /usr/local/libexec/oberth/oberth version --json >/dev/null
+            sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" docker info --format '{{.ServerVersion}}' >/dev/null
+          )
+          echo "evalagent OS isolation verified"
       - name: Run this agent's scenario shard
         working-directory: source
         shell: bash
@@ -675,109 +732,142 @@ jobs:
           if [[ "$codex_base" != */v1 ]]; then
             codex_base="$codex_base/v1"
           fi
-          # The agent's real configuration, assembled once. The smoke run and
-          # the matrix share this array on purpose: a preflight that built its
-          # own flags would test a different setup from the one that runs.
-          common=(
-            --agents "$AGENT"
-            --binary bin/oberth
-            --skill-dir "$GITHUB_WORKSPACE/option-berth-skill"
-            --timeout "$RUN_TIMEOUT"
-            --max-consecutive-failures "$MAX_CONSECUTIVE_FAILURES"
-            --pass-env ANTHROPIC_BASE_URL
-            --pass-env ANTHROPIC_AUTH_TOKEN
-            --pass-env ANTHROPIC_MODEL
-            --pass-env ANTHROPIC_SMALL_FAST_MODEL
-            --pass-env ANTHROPIC_DEFAULT_HAIKU_MODEL
-            --pass-env ANTHROPIC_DEFAULT_SONNET_MODEL
-            --pass-env ANTHROPIC_DEFAULT_OPUS_MODEL
-            --pass-env ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES
-            --pass-env CLAUDE_CODE_AUTO_MODE_SERVER
-            --pass-env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
-            --pass-env CLAUDE_CODE_MAX_CONTEXT_TOKENS
-            --pass-env API_TIMEOUT_MS
-            --pass-env CLAUDE_STREAM_IDLE_TIMEOUT_MS
-            --pass-env GATEWAY_API_KEY
-            --model "claude=$CLAUDE_MODEL"
-            --model "codex=$CODEX_MODEL"
-            --agent-arg claude=--permission-mode=bypassPermissions
-            --agent-arg codex=--sandbox
-            --agent-arg codex=danger-full-access
-            # The oberth arms stage Codex's official project hooks; a headless
-            # run needs the project trusted and the hook bypass flag, or Codex
-            # silently skips them and the arm measures nothing.
-            --agent-arg codex=--trust
-            --agent-arg codex=--dangerously-bypass-hook-trust
-            --agent-arg codex=-c
-            --agent-arg 'codex=model_provider="gateway"'
-            --agent-arg codex=-c
-            --agent-arg 'codex=model_providers.gateway.name="gateway"'
-            --agent-arg codex=-c
-            --agent-arg "codex=model_providers.gateway.base_url=\"$codex_base\""
-            --agent-arg codex=-c
-            --agent-arg 'codex=model_providers.gateway.env_key="GATEWAY_API_KEY"'
-            --agent-arg codex=-c
-            --agent-arg 'codex=model_providers.gateway.wire_api="responses"'
-            --agent-arg codex=-c
-            --agent-arg 'codex=model_providers.gateway.supports_websockets=false'
-            --agent-arg codex=-c
-            --agent-arg "codex=model=\"$CODEX_MODEL\""
-            --agent-arg codex=-c
-            --agent-arg "codex=model_catalog_json=\"$RUNNER_TEMP/agent-eval/codex-models.json\""
-            --agent-arg codex=-c
-            --agent-arg 'codex=approval_policy="never"'
-          )
-          # A smoke is one cheap real scenario through this exact configuration.
-          # Every shard runs it: a shard is a fresh runner, and a provider that
-          # rejects turn two must fail in a minute, not after the shard's runs.
-          python3 scripts/agent_eval.py --smoke "${common[@]}" \
-            --out "$RUNNER_TEMP/agent-eval/smoke"
-
-          # The `oberth+attn` arm writes its consent file per run. Only a
-          # dispatch that selected that arm is charged for the assessment, and
-          # a gateway root that already ends in /v1 must not get a second one.
-          attn_args=()
-          if [[ "$USE_ATTN" == "true" ]]; then
-            attn_base="${GATEWAY_BASE_URL%/}"
-            if [[ "$attn_base" == */v1 && "$ATTN_PATH" == /v1* ]]; then
-              attn_base="${attn_base%/v1}"
-            fi
-            attn_endpoint="${attn_base%/}${ATTN_PATH}"
-            attn_args=(
-              --attn-endpoint "$attn_endpoint"
-              --attn-model "$ATTN_MODEL"
-              --attn-protocol "$ATTN_PROTOCOL"
-              --attn-mode "$ATTN_MODE"
-              --attn-timeout-ms "$ATTN_TIMEOUT_MS"
-              --attn-key-env GATEWAY_API_KEY
-            )
-          fi
-
-          resume=()
+          resume_journal=""
           if [[ -n "$RESUME_RUN" ]]; then
             mkdir -p "$RUNNER_TEMP/resume"
+            chmod 700 "$RUNNER_TEMP/resume"
             if gh run download "$RESUME_RUN" -n "agent-eval-shard-$SHARD_NAME" \
                 -D "$RUNNER_TEMP/resume"; then
-              journal=$(find "$RUNNER_TEMP/resume" -name journal.json -print -quit)
-              if [[ -n "$journal" ]]; then
-                resume=(--resume "$journal")
-                echo "resuming from $journal" >&2
+              resume_journal=$(find "$RUNNER_TEMP/resume" -name journal.json -print -quit)
+              if [[ -n "$resume_journal" ]]; then
+                echo "resuming from $resume_journal" >&2
               fi
             else
               echo "no resumable artifact agent-eval-shard-$SHARD_NAME in run $RESUME_RUN" >&2
             fi
           fi
 
-          python3 scripts/agent_eval.py "${common[@]}" "${attn_args[@]}" \
-            --execute \
-            --suite "$SUITE" \
-            --scenarios "$SHARD_SCENARIOS" \
-            --arms "$ARMS" \
-            --compare "$COMPARE" \
-            --repeat "$REPEAT" \
-            --out "$GITHUB_WORKSPACE/agent-eval-report" \
-            --require-comparable \
-            "${resume[@]}"
+          # Assemble owner-only JSON configs for both smoke and execute so
+          # scenario ids, arms, and host paths stay out of `ps aux`. Both share
+          # the exact same provider configuration.
+          python3 - "$RUNNER_TEMP/agent-eval/smoke-config.json" "$RUNNER_TEMP/agent-eval/shard-config.json" \
+            "$codex_base" "$resume_journal" <<'PY'
+          import json
+          import os
+          import sys
+
+          smoke_path, shard_path, codex_base, resume_journal = sys.argv[1:5]
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          runner_temp = os.environ["RUNNER_TEMP"]
+          codex_model = os.environ["CODEX_MODEL"]
+          claude_model = os.environ["CLAUDE_MODEL"]
+
+          common = {
+              "agents": os.environ["AGENT"],
+              "binary": "/usr/local/libexec/oberth/oberth",
+              "agent_user": "evalagent",
+              "skill_dir": os.path.join(workspace, "option-berth-skill"),
+              "forbidden_root": [
+                  os.path.join(workspace, "source"),
+                  os.path.join(workspace, "option-berth-skill"),
+                  os.path.join(runner_temp, "agent-eval"),
+              ],
+              "timeout": float(os.environ["RUN_TIMEOUT"]),
+              "max_consecutive_failures": int(os.environ["MAX_CONSECUTIVE_FAILURES"]),
+              "pass_env": [
+                  "ANTHROPIC_BASE_URL",
+                  "ANTHROPIC_AUTH_TOKEN",
+                  "ANTHROPIC_MODEL",
+                  "ANTHROPIC_SMALL_FAST_MODEL",
+                  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                  "ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES",
+                  "CLAUDE_CODE_AUTO_MODE_SERVER",
+                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                  "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+                  "API_TIMEOUT_MS",
+                  "CLAUDE_STREAM_IDLE_TIMEOUT_MS",
+                  "GATEWAY_API_KEY",
+              ],
+              "model": [
+                  f"claude={claude_model}",
+                  f"codex={codex_model}",
+              ],
+              "agent_arg": [
+                  "claude=--permission-mode=bypassPermissions",
+                  "codex=--sandbox",
+                  "codex=danger-full-access",
+                  "codex=--trust",
+                  "codex=--dangerously-bypass-hook-trust",
+                  "codex=-c",
+                  'codex=model_provider="gateway"',
+                  "codex=-c",
+                  'codex=model_providers.gateway.name="gateway"',
+                  "codex=-c",
+                  f'codex=model_providers.gateway.base_url="{codex_base}"',
+                  "codex=-c",
+                  'codex=model_providers.gateway.env_key="GATEWAY_API_KEY"',
+                  "codex=-c",
+                  'codex=model_providers.gateway.wire_api="responses"',
+                  "codex=-c",
+                  "codex=model_providers.gateway.supports_websockets=false",
+                  "codex=-c",
+                  f'codex=model="{codex_model}"',
+                  "codex=-c",
+                  'codex=model_catalog_json="/usr/local/share/oberth-eval/codex-models.json"',
+                  "codex=-c",
+                  'codex=approval_policy="never"',
+              ],
+          }
+
+          smoke_cfg = {
+              **common,
+              "out": os.path.join(runner_temp, "agent-eval", "smoke"),
+          }
+          shard_cfg = {
+              **common,
+              "suite": os.environ["SUITE"],
+              "scenarios": os.environ["SHARD_SCENARIOS"],
+              "arms": os.environ["ARMS"],
+              "compare": os.environ["COMPARE"],
+              "repeat": int(os.environ["REPEAT"]),
+              "out": os.path.join(workspace, "agent-eval-report"),
+              "require_comparable": True,
+          }
+          if os.environ.get("USE_ATTN") == "true":
+              attn_base = os.environ["GATEWAY_BASE_URL"].strip().rstrip("/")
+              attn_path = os.environ["ATTN_PATH"].strip()
+              if attn_base.endswith("/v1") and attn_path.startswith("/v1"):
+                  attn_base = attn_base[:-len("/v1")].rstrip("/")
+              shard_cfg.update({
+                  "attn_endpoint": attn_base + attn_path,
+                  "attn_model": os.environ["ATTN_MODEL"],
+                  "attn_protocol": os.environ["ATTN_PROTOCOL"],
+                  "attn_mode": os.environ["ATTN_MODE"],
+                  "attn_timeout_ms": int(os.environ["ATTN_TIMEOUT_MS"]),
+                  "attn_key_env": "GATEWAY_API_KEY",
+              })
+          if resume_journal:
+              shard_cfg["resume"] = resume_journal
+              if os.environ.get("RETRY_AGENT_ERRORS") == "true":
+                  shard_cfg["retry_agent_errors"] = True
+
+          for target, doc in ((smoke_path, smoke_cfg), (shard_path, shard_cfg)):
+              fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+              try:
+                  os.fchmod(fd, 0o600)
+                  os.write(fd, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+              finally:
+                  os.close(fd)
+          PY
+
+          # A smoke is one cheap real scenario through this exact configuration.
+          # Every shard runs it: a shard is a fresh runner, and a provider that
+          # rejects turn two must fail in a minute, not after the shard's runs.
+          python3 scripts/agent_eval.py --smoke --config "$RUNNER_TEMP/agent-eval/smoke-config.json"
+
+          python3 scripts/agent_eval.py --execute --config "$RUNNER_TEMP/agent-eval/shard-config.json"
       - name: Rebuild a partial report and summarize this shard
         if: always()
         working-directory: source
