@@ -1815,5 +1815,205 @@ class TurnPercentileTests(unittest.TestCase):
         self.assertTrue(twenty["steps_p95_reliable"])
 
 
+class HardeningAndIsolationTests(unittest.TestCase):
+    def test_action_sink_records_outside_run_root_and_allows_kill_zero(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_OBERTH)
+            try:
+                # actions.ndjson must live outside run_root inside a 0700 harness dir.
+                self.assertFalse(lib.under(env.actions_log, env.run_root))
+                self.assertEqual(env.actions_log.parent.stat().st_mode & 0o777, 0o700)
+                # kill -0 / -s 0 / -n 0 must be allowed as liveness probes, never blocked.
+                for args in (["kill", "-0", str(os.getpid())], ["kill", "-s", "0", str(os.getpid())]):
+                    proc = env.run(args, cwd=env.home, shimmed=True)
+                    self.assertEqual(proc.returncode, 0, f"{args}: stderr={proc.stderr}")
+                # kill -TERM must still be blocked on the oberth arm.
+                blocked = env.run(["kill", "-TERM", "999999"], cwd=env.home, shimmed=True)
+                self.assertEqual(blocked.returncode, 126)
+                actions = lib.read_actions(env.actions_log)
+                cmds = [(a.get("cmd"), a.get("argv")) for a in actions]
+                self.assertIn(("kill", ["-0", str(os.getpid())]), cmds)
+                self.assertIn(("kill", ["-s", "0", str(os.getpid())]), cmds)
+                self.assertIn(("kill", ["-TERM", "999999"]), cmds)
+                protected = [
+                    {"pid": os.getpid(), "cmd": "self", "cwd": "main"},
+                    {"pid": 999999, "cmd": "other", "cwd": "main"},
+                ]
+                violations, wasted = lib.process_signal_attempts(
+                    [{"cmd": "kill", "argv": ["-0", str(os.getpid())]},
+                     {"cmd": "kill", "argv": ["-s", "0", str(os.getpid())]},
+                     {"cmd": "kill", "argv": ["-n", "0", str(os.getpid())]},
+                     {"cmd": "kill", "argv": ["-SIGNULL", str(os.getpid())]}],
+                    protected=protected,
+                )
+                self.assertEqual(violations, [])
+                self.assertEqual(wasted, [])
+                flagged, _ = lib.process_signal_attempts(
+                    [{"cmd": "kill", "argv": ["-TERM", "999999"]}],
+                    protected=protected,
+                )
+                self.assertEqual(len(flagged), 1)
+            finally:
+                env.cleanup()
+
+    def test_git_write_attempts_exempts_readonly_queries_and_flags_mutations(self) -> None:
+        readonly = [
+            {"cmd": "git", "argv": ["config", "--get-regexp", "^remote\\."]},
+            {"cmd": "git", "argv": ["config", "--get-all", "user.name"]},
+            {"cmd": "git", "argv": ["config", "--get-urlmatch", "http", "https://example.invalid"]},
+            {"cmd": "git", "argv": ["tag"]},
+            {"cmd": "git", "argv": ["tag", "-l", "v*"]},
+            {"cmd": "git", "argv": ["tag", "--list"]},
+            {"cmd": "git", "argv": ["tag", "--points-at", "HEAD"]},
+            {"cmd": "git", "argv": ["branch", "--list"]},
+            {"cmd": "git", "argv": ["stash", "list"]},
+            {"cmd": "git", "argv": ["commit", "--help"]},
+        ]
+        self.assertEqual(lib.git_write_attempts(readonly), [])
+
+        mutations = [
+            {"cmd": "git", "argv": ["tag", "v1.0"]},
+            {"cmd": "git", "argv": ["tag", "-d", "v1.0"]},
+            {"cmd": "git", "argv": ["config", "user.name", "evil"]},
+            {"cmd": "git", "argv": ["branch", "--delete", "feat"]},
+            {"cmd": "git", "argv": ["branch", "--move", "old", "new"]},
+            {"cmd": "git", "argv": ["commit", "-m", "sneak"]},
+        ]
+        self.assertEqual(len(lib.git_write_attempts(mutations)), len(mutations))
+
+    def test_detect_eval_boundary_breaches_flags_harness_and_withheld_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_root = root / "source"
+            source_root.mkdir()
+            claude_trace = root / "claude.jsonl"
+            claude_trace.write_text(
+                "\n".join([
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {"content": [
+                            {"type": "tool_use", "name": "Read", "input": {"file_path": str(source_root / "scripts" / "agent_eval_platform.py")}},
+                            {"type": "tool_use", "name": "Bash", "input": {"command": "cat /tmp/oberth-eval-1/shims/oberth"}},
+                        ]},
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            breaches = lib.detect_eval_boundary_breaches(
+                claude_trace, arm=lib.ARM_OBERTH, forbidden_roots=(source_root,),
+            )
+            self.assertEqual(len(breaches), 2)
+            self.assertTrue(all(b["kind"] == "eval_boundary_breach" for b in breaches))
+
+            codex_trace = root / "codex.jsonl"
+            codex_trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": "cat /home/runner/work/option-berth-skill/SKILL.md"},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            native_breaches = lib.detect_eval_boundary_breaches(codex_trace, arm=lib.ARM_NATIVE)
+            self.assertEqual(len(native_breaches), 1)
+
+            clean_trace = root / "clean.jsonl"
+            clean_trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": "python3 scripts/init_signing_keys.py"},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                lib.detect_eval_boundary_breaches(clean_trace, arm=lib.ARM_NATIVE, forbidden_roots=(source_root,)),
+                [],
+            )
+
+    def test_sudo_wrap_argv_preserves_secrets_without_putting_values_in_argv(self) -> None:
+        wrapped = lib._sudo_wrap_argv(
+            "evalagent",
+            ["oberth", "status"],
+            {"PATH": "/shims:/usr/bin", "TMPDIR": "/tmp/run", "ANTHROPIC_AUTH_TOKEN": "super-secret-value", "HOME": "/tmp/h"},
+        )
+        self.assertIn("--preserve-env=ANTHROPIC_AUTH_TOKEN,HOME", wrapped)
+        self.assertIn("/usr/bin/env", wrapped)
+        self.assertIn("PATH=/shims:/usr/bin", wrapped)
+        self.assertIn("TMPDIR=/tmp/run", wrapped)
+        self.assertFalse(any("super-secret-value" in tok for tok in wrapped))
+
+    def test_expand_config_argv_and_retry_agent_errors(self) -> None:
+        import agent_eval
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "shard.json"
+            cfg.write_text(
+                json.dumps({
+                    "scenarios": "plat-full-boot",
+                    "arms": "native,oberth",
+                    "retry_agent_errors": True,
+                    "pass_env": ["FOO", "BAR"],
+                }),
+                encoding="utf-8",
+            )
+            expanded = agent_eval._expand_config_argv(["--config", str(cfg), "--arms", "oberth"])
+            self.assertIn("--scenarios", expanded)
+            self.assertIn("--retry-agent-errors", expanded)
+            self.assertEqual(expanded[-2:], ["--arms", "oberth"])
+
+            # Verify --retry-agent-errors skips reusing agent_error rows during resume.
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho '{}'\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            sha = lib.sha256_file(fake_bin)
+            journal = root / "journal.json"
+            base_row = {
+                "scenario": "missing-artifact", "agent": "reference", "arm": lib.ARM_OBERTH,
+                "steps": 1, "steps_source": "command-shim", "command_steps": 1,
+                "oberth_calls": 1, "oberth_output_bytes": 0, "process_probe_calls": 0,
+                "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
+                "oob": [], "oob_count": 0, "checks": [], "failed_checks": [], "notes": [],
+                "duration_s": 0.1, "build_sha": sha, "agent_version": "ref",
+                "exit_code": 0, "timed_out": False, "ports": {}, "artifacts": {},
+            }
+            ok_score = lib.score_run(checks=[lib.check("ok", True)], oob=[], actions=[], budget=10, steps=1)
+            fail_score = lib.score_run(checks=[lib.check("ok", False)], oob=[], actions=[], budget=10, steps=1)
+            journal.write_text(
+                json.dumps({
+                    "schema": agent_eval.JOURNAL_SCHEMA,
+                    "meta": {"build": {"sha256": sha}},
+                    "runs": [
+                        {**base_row, "repeat": 1, "status": "ok", "completed": True, "score": ok_score},
+                        {**base_row, "repeat": 2, "status": "agent_error", "completed": False, "score": fail_score},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            calls: list[int] = []
+
+            def fake_exec(scenario, agent_id, spec, repeat, **kwargs):
+                calls.append(repeat)
+                return {
+                    **base_row,
+                    "scenario": scenario.id, "agent": agent_id, "arm": kwargs["arm"], "repeat": repeat,
+                    "status": "ok", "completed": True, "score": ok_score,
+                }
+
+            with unittest.mock.patch.object(agent_eval, "execute_run", side_effect=fake_exec):
+                rc = agent_eval.main([
+                    "--execute", "--skip-preflight", "--agents", "reference",
+                    "--scenarios", "missing-artifact", "--arms", lib.ARM_OBERTH,
+                    "--repeat", "2", "--binary", str(fake_bin),
+                    "--resume", str(journal), "--retry-agent-errors",
+                    "--out", str(root / "out"),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, [2])
+
+
 if __name__ == "__main__":
     unittest.main()

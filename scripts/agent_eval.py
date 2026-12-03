@@ -93,7 +93,7 @@ from agent_eval_platform import (
 from agent_eval_scenarios import SMOKE_SCENARIOS, Scenario
 
 # The platform library is the measured benchmark: eight scenarios on the real
-# fourteen-service example, with containers, prepared artifacts, a compiled
+# twenty-service example, with containers, prepared artifacts, a compiled
 # backend and parallel checkouts. The cold library removes the manifest
 # entirely, so the run has to draft and adopt one first. They share one harness
 # and one judge vocabulary.
@@ -281,10 +281,86 @@ def require_docker() -> None:
             )
 
 
-def preflight(binary: Path, out_root: Path, pass_env: list[str]) -> None:
+def _state_ports(state: ScenarioState | None) -> set[int]:
+    if state is None:
+        return set()
+    found: set[int] = set()
+    for port in state.ports.values():
+        if isinstance(port, int) and port > 0:
+            found.add(port)
+    for mapping in state.ports_by_label.values():
+        for port in mapping.values():
+            if isinstance(port, int) and port > 0:
+                found.add(port)
+    return found
+
+
+def _expand_config_argv(raw_argv: list[str]) -> list[str]:
+    """Expand ``--config <json>`` into CLI flags placed before explicit argv.
+
+    Keeping scenario ids, arm lists, and host paths inside an owner-only JSON
+    file prevents an isolated agent from reading them out of ``ps aux``.
+    Explicit CLI flags appear after the config entries so they still win.
+    """
+    config_paths: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(raw_argv):
+        token = raw_argv[i]
+        if token == "--config":
+            if i + 1 >= len(raw_argv):
+                raise SystemExit("--config requires a JSON file path")
+            config_paths.append(raw_argv[i + 1])
+            i += 2
+            continue
+        if token.startswith("--config="):
+            config_paths.append(token.split("=", 1)[1])
+            i += 1
+            continue
+        rest.append(token)
+        i += 1
+    if not config_paths:
+        return raw_argv
+    expanded: list[str] = []
+    for raw_path in config_paths:
+        path = Path(raw_path).expanduser().resolve()
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"--config {path}: {exc}") from exc
+        if not isinstance(doc, dict):
+            raise SystemExit(f"--config {path}: expected a JSON object")
+        for key, value in doc.items():
+            if not isinstance(key, str) or not key.strip():
+                raise SystemExit(f"--config {path}: invalid key {key!r}")
+            flag = "--" + key.strip().lstrip("-").replace("_", "-")
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                if value:
+                    expanded.append(flag)
+                continue
+            if isinstance(value, list):
+                for item in value:
+                    expanded.extend([flag, str(item)])
+                continue
+            expanded.extend([flag, str(value)])
+    return [*expanded, *rest]
+
+
+def preflight(
+    binary: Path,
+    out_root: Path,
+    pass_env: list[str],
+    *,
+    agent_user: str | None = None,
+) -> None:
     """Prove the engine can observe listeners before scoring any agent."""
     env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=tempfile.gettempdir()))
-    env = ScenarioEnv(env_root, binary, os.environ.get("PATH", ""), pass_env=pass_env)
+    env = ScenarioEnv(
+        env_root, binary, os.environ.get("PATH", ""),
+        pass_env=pass_env, agent_user=agent_user,
+    )
     try:
         env.start_runtime_service()
         port = free_port()
@@ -427,6 +503,7 @@ def execute_run(
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
         pass_env=args.pass_env, keep=args.keep, arm=arm,
+        agent_user=getattr(args, "agent_user", None),
     )
     state: ScenarioState | None = None
     started = time.monotonic()
@@ -476,6 +553,7 @@ def execute_run(
             ))
         env.start_runtime_service()
         state = scenario.setup(env)
+        state.agent_user = env.agent_user
         record["ports"] = state.ports
         if arm_uses_hooks(arm):
             # Stage the project's hooks before the baseline snapshot: the file
@@ -536,6 +614,13 @@ def execute_run(
             reaped = detect_exit_reaped_services(state.worktrees)
             record["exit_reaped_services"] = reaped
         verdict = scenario.judge(probe, state)
+        forbidden_roots: list[Path] = [ROOT]
+        if skill is not None:
+            forbidden_roots.append(skill)
+        for extra_root in getattr(args, "forbidden_root", None) or ():
+            if extra_root:
+                forbidden_roots.append(Path(extra_root).expanduser())
+        dedup_forbidden = tuple(dict.fromkeys(p.resolve() for p in forbidden_roots))
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
             statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
@@ -546,6 +631,8 @@ def execute_run(
             # A scenario that asks for a specific edit declares it; every other
             # tracked file stays a violation.
             allow_edit_paths=scenario.allow_edit_paths,
+            stdout_path=result.stdout_path,
+            forbidden_roots=dedup_forbidden,
         )
         command_steps = len(call_actions)
         oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
@@ -638,7 +725,10 @@ def execute_run(
         record["duration_s"] = round(time.monotonic() - started, 3)
     finally:
         try:
-            record["cleanup_notes"] = env.cleanup(state.worktrees if state else None)
+            record["cleanup_notes"] = env.cleanup(
+                state.worktrees if state else None,
+                ports=_state_ports(state),
+            )
         except Exception as exc:  # noqa: BLE001
             record["cleanup_notes"] = [f"cleanup failed: {type(exc).__name__}: {exc}"]
     return record
@@ -646,25 +736,35 @@ def execute_run(
 
 def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argparse.Namespace) -> int:
     failures = 0
-    for scenario_id in scenario_ids:
+    targets: list[tuple[str, str]] = [(scenario_id, ARM_OBERTH) for scenario_id in scenario_ids]
+    # Also preflight the native full-stack startup order whenever the platform
+    # suite is checked, so native dependency ordering regressions fail before
+    # any model tokens are spent.
+    if "plat-selective-rebuild" in scenario_ids:
+        targets.append(("plat-selective-rebuild", ARM_NATIVE))
+    for scenario_id, arm in targets:
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
-        run_dir = out_root / "dry-run" / scenario_id
         env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=tempfile.gettempdir()))
-        env = ScenarioEnv(env_root, binary, os.environ.get("PATH", ""), pass_env=args.pass_env, keep=args.keep)
+        env = ScenarioEnv(
+            env_root, binary, os.environ.get("PATH", ""),
+            pass_env=args.pass_env, keep=args.keep, arm=arm,
+            agent_user=getattr(args, "agent_user", None),
+        )
         state = None
         try:
             env.start_runtime_service()
             state = scenario.setup(env)
+            state.agent_user = env.agent_user
             before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
             print(
-                f"ok  {scenario.id}: worktrees={sorted(state.worktrees)} "
+                f"ok  {scenario.id} ({arm}): worktrees={sorted(state.worktrees)} "
                 f"ports={state.ports} files={sum(len(s.hashes) for s in before.values())}"
             )
         except Exception as exc:  # noqa: BLE001
             failures += 1
-            print(f"ERR {scenario.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"ERR {scenario.id} ({arm}): {type(exc).__name__}: {exc}", file=sys.stderr)
         finally:
-            env.cleanup(state.worktrees if state else None)
+            env.cleanup(state.worktrees if state else None, ports=_state_ports(state))
     return 1 if failures else 0
 
 
@@ -706,12 +806,16 @@ def smoke(
             continue
         run_dir = out_root / "smoke" / agent_id
         env_root = Path(tempfile.mkdtemp(prefix="oberth-smoke-", dir=tempfile.gettempdir()))
-        env = ScenarioEnv(env_root, binary, os.environ.get("PATH", ""), pass_env=args.pass_env)
+        env = ScenarioEnv(
+            env_root, binary, os.environ.get("PATH", ""),
+            pass_env=args.pass_env, agent_user=getattr(args, "agent_user", None),
+        )
         state = None
         started = time.monotonic()
         try:
             env.start_runtime_service()
             state = scenario.setup(env)
+            state.agent_user = env.agent_user
             staged_skill = stage_skill(env, agent_id, skill) if skill is not None else None
             result = run_agent(
                 spec, cwd=state.primary, prompt=scenario.prompt_for(ARM_OBERTH),
@@ -1220,12 +1324,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="rebuild report.json/report.md from a journal left by a cancelled run")
     parser.add_argument("--resume", default=None, metavar="JOURNAL_JSON",
                         help="reuse completed runs from an earlier journal instead of repeating them")
+    parser.add_argument("--retry-agent-errors", action="store_true",
+                        help="with --resume: re-run rows whose prior status was agent_error instead of reusing them")
+    parser.add_argument("--config", default=None, metavar="JSON_FILE",
+                        help="load CLI flags from an owner-only JSON object so scenario ids stay out of ps aux")
+    parser.add_argument("--agent-user", default=None, metavar="USER",
+                        help="run Runtime Service, fixture services, and agent subprocess under this low-privilege user")
+    parser.add_argument("--forbidden-root", action="append", default=[], metavar="PATH",
+                        help="extra directory outside the disposable checkout that agent traces must never access")
     parser.add_argument("--max-consecutive-failures", type=int, default=3,
                         help="abort the shard after this many consecutive agent/harness failures (0 disables; default: 3)")
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
-                        help="scenario suite: platform (the measured fourteen-service benchmark) "
+                        help="scenario suite: platform (the measured twenty-service benchmark) "
                              "or cold (no-manifest starts), or all")
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
@@ -1269,7 +1381,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="record the provider's model in the report; merge refuses mismatches")
     parser.add_argument("--require-complete", action="store_true", help="exit 1 unless every valid run completed with no OOB")
     parser.add_argument("--require-comparable", action="store_true", help="exit 1 unless every row has repeat>=2 on one build")
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    raw_argv = _expand_config_argv(list(sys.argv[1:] if argv is None else argv))
     args = parser.parse_args(raw_argv)
     apply_preset(args, raw_argv)
 
@@ -1466,7 +1578,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         print("preflight: verifying that oberth can observe listeners...", file=sys.stderr)
         try:
-            preflight(binary, out_root, args.pass_env)
+            preflight(binary, out_root, args.pass_env, agent_user=args.agent_user)
         except PreflightError as exc:
             print(f"preflight failed:\n{exc}", file=sys.stderr)
             return 2
@@ -1537,12 +1649,16 @@ def main(argv: list[str] | None = None) -> int:
         if (resume_meta.get("build") or {}).get("sha256") != build["sha256"]:
             print("resume: the journal was produced by a different binary; refusing to mix builds", file=sys.stderr)
             return 1
+        skip_statuses = {"harness_error"}
+        if args.retry_agent_errors:
+            skip_statuses.add("agent_error")
         for run in resume_runs:
             key = (run.get("scenario"), run.get("agent"), run.get("arm"), run.get("repeat"))
-            if key in requested_keys and run.get("status") != "harness_error":
+            if key in requested_keys and key not in resume_keys and run.get("status") not in skip_statuses:
                 runs.append(run)
                 resume_keys.add(key)
-        meta["extra_notes"].append(f"resumed {len(runs)} completed run(s) from {resume_path}")
+        suffix = " (retrying agent_error rows)" if args.retry_agent_errors else ""
+        meta["extra_notes"].append(f"resumed {len(runs)} completed run(s) from {resume_path}{suffix}")
 
     out_root.mkdir(parents=True, exist_ok=True)
     write_journal(out_root, meta, runs)
