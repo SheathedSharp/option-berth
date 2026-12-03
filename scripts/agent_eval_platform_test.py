@@ -1199,5 +1199,39 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("Hooks & Attention telemetry", text)
         self.assertNotIn("- attn:", text)
 
+class NativeStartOrderTests(unittest.TestCase):
+    def test_services_and_native_start_order_respect_all_depends_on(self) -> None:
+        ports = {name: 20000 + i for i, name in enumerate(platform.PORT_SERVICES)}
+        machine = {name: 25000 + i for i, name in enumerate(platform.MACHINE_REFS)}
+        specs = {
+            spec["name"]: spec
+            for spec in platform._platform_specs("main", ports, machine)
+        }
+        for seq_name, order in (
+            ("SERVICES", list(platform.SERVICES)),
+            ("_native_start_order(SERVICES)", platform._native_start_order(specs, platform.SERVICES)),
+            ("_native_start_order(reversed)", platform._native_start_order(specs, list(reversed(platform.SERVICES)))),
+        ):
+            pos = {name: i for i, name in enumerate(order)}
+            self.assertEqual(set(order), set(platform.SERVICES), seq_name)
+            for name, spec in specs.items():
+                for dep in spec.get("depends_on") or ():
+                    if dep in pos:
+                        self.assertLess(
+                            pos[dep], pos[name],
+                            f"{seq_name}: {dep} must start before {name}",
+                        )
+            self.assertLess(pos["web-store"], pos["edge-proxy"], seq_name)
+            self.assertLess(pos["web-admin"], pos["edge-proxy"], seq_name)
+
+    def test_native_start_order_detects_dependency_cycles(self) -> None:
+        specs = {
+            "a": {"name": "a", "depends_on": ["b"]},
+            "b": {"name": "b", "depends_on": ["a"]},
+        }
+        with self.assertRaises(RuntimeError):
+            platform._native_start_order(specs, ("a", "b"))
+
+
 if __name__ == "__main__":
     unittest.main()

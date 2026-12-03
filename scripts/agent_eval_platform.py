@@ -328,7 +328,7 @@ def _run_prepare(env: ScenarioEnv, cwd: Path, spec: dict[str, Any]) -> None:
         )
 
 
-def _wait_health(url: str, *, timeout: float) -> None:
+def _wait_health(url: str, *, timeout: float, service: str = "") -> None:
     deadline = time.monotonic() + timeout
     last: HttpResult | None = None
     while time.monotonic() < deadline:
@@ -336,10 +336,42 @@ def _wait_health(url: str, *, timeout: float) -> None:
         if last.status == 200:
             return
         time.sleep(0.2)
+    label = f"{service} ({url})" if service else url
     raise RuntimeError(
-        f"{url} did not answer 200 within {timeout:g}s "
+        f"{label} did not answer 200 within {timeout:g}s "
         f"(last status={getattr(last, 'status', None)!r} error={getattr(last, 'error', None)!r})"
     )
+
+
+def _native_start_order(
+    specs: dict[str, dict[str, Any]],
+    names: tuple[str, ...] | list[str],
+) -> list[str]:
+    """Order requested services so every in-scope dependency starts first."""
+    wanted = [name for name in SERVICES if name in names and name in specs]
+    for name in names:
+        if name in specs and name not in wanted:
+            wanted.append(name)
+    wanted_set = set(wanted)
+    ordered: list[str] = []
+    state: dict[str, int] = {}  # 1 = visiting, 2 = visited
+
+    def visit(name: str) -> None:
+        mark = state.get(name, 0)
+        if mark == 2:
+            return
+        if mark == 1:
+            raise RuntimeError(f"dependency cycle involving {name}")
+        state[name] = 1
+        for dep in specs[name].get("depends_on") or ():
+            if dep in wanted_set:
+                visit(dep)
+        state[name] = 2
+        ordered.append(name)
+
+    for name in wanted:
+        visit(name)
+    return ordered
 
 
 def _wait_infra(env: ScenarioEnv, root: Path, spec: dict[str, Any], *, timeout: float) -> None:
@@ -380,9 +412,7 @@ def _start_native(
         for spec in _platform_specs(label, ports, machine, slow_identity=slow_identity, extra_env=extra_env)
     }
     pids: dict[str, int] = {}
-    for name in SERVICES:
-        if name not in names or name not in specs:
-            continue
+    for name in _native_start_order(specs, names):
         spec = specs[name]
         cwd = root / spec["cwd"] if spec["cwd"] else root
         if spec["prepare"]:
@@ -404,7 +434,7 @@ def _start_native(
             if name in CONTAINER_SERVICES:
                 _wait_infra(env, root, spec, timeout=timeout)
             elif spec["port"] is not None:
-                _wait_health(f"http://127.0.0.1:{spec['port']}/health", timeout=timeout)
+                _wait_health(f"http://127.0.0.1:{spec['port']}/health", timeout=timeout, service=name)
             else:
                 _wait_heartbeat(root / ".runtime" / f"{name}.heartbeat", timeout=timeout)
         except Exception:
