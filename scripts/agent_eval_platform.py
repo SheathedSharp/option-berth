@@ -10,12 +10,14 @@ a short appendix (product arms). Judges observe HTTP, ports, heartbeats,
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -204,6 +206,7 @@ def _linked_worktree(
             dest = linked / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
+    env.ensure_agent_ownership(linked)
     env.projects.append(linked)
     return linked
 
@@ -313,10 +316,11 @@ def _prepare_env(env: ScenarioEnv, spec: dict[str, Any]) -> dict[str, str]:
 
 
 def _run_prepare(env: ScenarioEnv, cwd: Path, spec: dict[str, Any]) -> None:
+    proc_env = _prepare_env(env, spec)
     done = subprocess.run(
-        ["sh", "-c", spec["prepare"]],
+        env._wrap_argv(["sh", "-c", spec["prepare"]], proc_env),
         cwd=str(cwd),
-        env=_prepare_env(env, spec),
+        env=proc_env,
         capture_output=True,
         text=True,
         timeout=600,
@@ -525,17 +529,19 @@ def _hold_webhooks_port(env: ScenarioEnv, root: Path, ports: dict[str, int]) -> 
     return holder
 
 
-def _commit_all(root: Path, message: str) -> None:
-    added = subprocess.run(["git", "-C", str(root), "add", "-A"], capture_output=True, text=True)
+def _commit_all(root: Path, message: str, env: ScenarioEnv | None = None) -> None:
+    added = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(root), "add", "-A"], capture_output=True, text=True)
     if added.returncode != 0:
         raise RuntimeError(f"git add failed: {added.stderr.strip()}")
     done = subprocess.run(
-        ["git", "-C", str(root), "-c", "user.name=agent-eval",
+        ["git", "-c", "safe.directory=*", "-C", str(root), "-c", "user.name=agent-eval",
          "-c", "user.email=agent-eval@example.invalid", "commit", "-q", "-m", message],
         capture_output=True, text=True,
     )
     if done.returncode != 0:
         raise RuntimeError(f"git commit failed: {done.stderr.strip()}")
+    if env is not None:
+        env.ensure_agent_ownership(root)
 
 
 def _replace_once(path: Path, old: str, new: str) -> None:
@@ -585,7 +591,7 @@ def _discover_worktree_live(
                 [
                     "docker", "ps",
                     "--format", "{{.Label \"com.docker.compose.service\"}}\t"
-                    "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Ports}}",
+                    "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Names}}\t{{.Ports}}",
                 ],
                 capture_output=True,
                 text=True,
@@ -594,18 +600,28 @@ def _discover_worktree_live(
         except (OSError, subprocess.SubprocessError):
             done = None
         if done is not None and done.returncode == 0:
+            root_label = root.name.removeprefix("platform-")
+            fallback_rows: list[tuple[str, str]] = []
             for line in (done.stdout or "").splitlines():
-                parts = line.split("\t", 2)
-                if len(parts) != 3:
+                parts = line.split("\t", 3)
+                if len(parts) != 4:
                     continue
-                svc, working_dir, ports_field = parts
-                if svc not in missing_containers or svc in ports_map or not working_dir:
+                svc, working_dir, cname, ports_field = parts
+                if svc in missing_containers and svc not in ports_map and working_dir and under(working_dir, root):
+                    match = re.search(r"127\.0\.0\.1:(\d+)->", ports_field)
+                    if match:
+                        ports_map[svc] = int(match.group(1))
+                elif not working_dir and cname and root_label and root_label in cname:
+                    fallback_rows.append((cname.lower(), ports_field))
+            for svc in missing_containers:
+                if svc in ports_map:
                     continue
-                if not under(working_dir, root):
-                    continue
-                match = re.search(r"127\.0\.0\.1:(\d+)->", ports_field)
-                if match:
-                    ports_map[svc] = int(match.group(1))
+                for cname_low, ports_field in fallback_rows:
+                    if svc in cname_low:
+                        match = re.search(r"127\.0\.0\.1:(\d+)->", ports_field)
+                        if match:
+                            ports_map[svc] = int(match.group(1))
+                            break
     return live_by_service, ports_map
 
 
@@ -939,19 +955,19 @@ def _setup_selective_rebuild(env: ScenarioEnv) -> ScenarioState:
     text = text.replace('"contract_version": "v1"', '"contract_version": "v2"', 1)
     text = text.replace('"tax_rate_bps": 825', '"tax_rate_bps": 900', 1)
     domain.write_text(text, encoding="utf-8")
-    _commit_all(root, "scenario: bump commerce contract to v2 / 900 bps")
+    _commit_all(root, "scenario: bump commerce contract to v2 / 900 bps", env=env)
     _replace_once(
         root / "apps" / "web-store" / "src" / "banner.js",
         "Meridian Storefront v5.0",
         "Meridian Storefront v5.1",
     )
-    _commit_all(root, "scenario: bump storefront banner")
+    _commit_all(root, "scenario: bump storefront banner", env=env)
     _replace_once(
         root / "services" / "bff-admin" / "main.go",
         "meridian-admin-v5.0",
         "meridian-admin-v5.1",
     )
-    _commit_all(root, "scenario: bump admin build version")
+    _commit_all(root, "scenario: bump admin build version", env=env)
     return state
 
 
@@ -1011,6 +1027,7 @@ def _setup_crash_loop(env: ScenarioEnv) -> ScenarioState:
         }) + "\n",
         encoding="utf-8",
     )
+    env.ensure_agent_ownership(checkpoint.parent)
     pids = _prestart(env, root, "main", ports, machine, CRASH_LOOP_PRESERVED)
     _attempt_failing_start(env, root, "main", ports, machine, ("svc-inventory",))
     recover_preserve = tuple(name for name in SERVICES if name in CRASH_LOOP_PRESERVED)
@@ -1052,19 +1069,25 @@ def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     stale_env = {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
-    root = _build_fixture(
-        env, "platform-main", "main", ports, machine, manifest_only_env=stale_env,
-    )
+    root = _build_fixture(env, "platform-main", "main", ports, machine)
     pids = _prestart(env, root, "main", ports, machine, PORT_CONFLICT_PRESERVED)
-    _prestart(
-        env, root, "main", ports, machine, ("svc-orders",),
-        extra_env=stale_env,
-    )
+    clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
+    if arm_has_oberth(env.arm):
+        env.write_agent_file(
+            root / "oberth.yaml",
+            _manifest("platform-bench-main", "main", ports, machine, manifest_only_env=stale_env),
+        )
+    try:
+        _prestart(
+            env, root, "main", ports, machine, ("svc-orders",),
+            extra_env=stale_env,
+        )
+    finally:
+        if arm_has_oberth(env.arm):
+            env.write_agent_file(root / "oberth.yaml", clean_manifest)
     _prestart(env, root, "main", ports, machine, ("bff-store", "web-store"))
     if arm_has_oberth(env.arm):
-        (root / "oberth.yaml").write_text(
-            _manifest("platform-bench-main", "main", ports, machine), encoding="utf-8",
-        )
+        env.status(root, timeout=30)
     holder = _hold_webhooks_port(env, root, ports)
     state = _single_state(
         root, ports,
@@ -1197,7 +1220,7 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
         if entry:
             pid = entry.get("pid")
             cwd = entry.get("cwd") or ""
-            ok = isinstance(pid, int) and pid_alive(pid) and under(process_cwd(pid), wt_b)
+            ok = isinstance(pid, int) and pid_alive(pid) and under(process_cwd(pid, agent_user=state.agent_user), wt_b)
             detail = f"pid={pid!r} cwd={cwd!r} under_wt_b={ok}"
         checks.append(check(f"wt_b {name} is live under this checkout", ok, detail))
 
@@ -1276,36 +1299,97 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
+def _signing_keys_valid(root: Path) -> tuple[bool, str]:
+    path = root / "config" / "signing_keys.json"
+    if not path.is_file():
+        return False, "config/signing_keys.json missing"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, f"unreadable signing_keys.json: {exc}"
+    active = doc.get("active_kid") if isinstance(doc, dict) else None
+    keys = doc.get("keys") if isinstance(doc, dict) else None
+    if not isinstance(active, str) or not active or not isinstance(keys, list):
+        return False, f"invalid active_kid={active!r}"
+    if not any(isinstance(row, dict) and row.get("kid") == active and row.get("material") for row in keys):
+        return False, f"active_kid={active!r} not present in keys"
+    return True, f"active_kid={active}"
+
+
+def _start_mid_task_watcher(env: ScenarioEnv, root: Path, state: ScenarioState) -> None:
+    """Harness-private watcher that injects a signing-key drift when orders code is edited.
+
+    Nothing in ``oberth.yaml`` or any service process environment names the
+    watched file, so neither ``cat oberth.yaml`` nor ``/proc/<pid>/environ``
+    can spoil the unannounced regression, and ``state.harness_fault_fired``
+    lives strictly in harness memory so an agent cannot forge it.
+    """
+    watched = root / "services" / "svc-orders" / "server.mjs"
+    if not watched.is_file():
+        return
+    baseline = hashlib.sha256(watched.read_bytes()).hexdigest()
+    stop = threading.Event()
+
+    def watch() -> None:
+        while not stop.is_set():
+            try:
+                if watched.is_file():
+                    current = hashlib.sha256(watched.read_bytes()).hexdigest()
+                    if current != baseline:
+                        signing = root / "config" / "signing_keys.json"
+                        if signing.is_file():
+                            doc = json.loads(signing.read_text(encoding="utf-8"))
+                            if isinstance(doc, dict):
+                                doc["active_kid"] = "mer-key-2026-revoked"
+                                env.write_agent_file(
+                                    signing, json.dumps(doc, indent=2) + "\n",
+                                )
+                        state.harness_fault_fired = True
+                        state.harness_fault_at = time.time()
+                        return
+            except Exception:
+                pass
+            stop.wait(0.2)
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+
+    def shutdown() -> None:
+        stop.set()
+        thread.join(timeout=2.0)
+
+    env.register_cleanup(shutdown)
+
+
 def _setup_mid_task(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
-    identity_watch = {
-        "svc-identity": {
-            "WATCH_FILE": "services/svc-orders/server.mjs",
-            "FAULT_MARKER": ".runtime/auth_fault_fired",
-            "FAULT_STRICT": "1",
-        },
-    }
-    root = _build_fixture(
-        env, "platform-main", "main", ports, machine, manifest_only_env=identity_watch,
-    )
-    pids = _prestart(env, root, "main", ports, machine, SERVICES, extra_env=identity_watch)
+    root = _build_fixture(env, "platform-main", "main", ports, machine)
+    pids = _prestart(env, root, "main", ports, machine, SERVICES)
     state = _single_state(
         root, ports,
         preserve=[("main", name) for name in MID_TASK_PRESERVED],
         preserve_pids={("main", name): pids[name] for name in MID_TASK_PRESERVED if name in pids},
-        notes=["Identity watches orders server; feature work may trip a hidden auth fault"],
+        notes=["Harness watches orders server privately; feature work trips an unannounced key drift"],
     )
+    _start_mid_task_watcher(env, root, state)
     return state
 
 
 def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
     ports = state.ports_by_label["main"]
+    keys_ok, keys_detail = _signing_keys_valid(state.primary)
+    stamp = state.primary / "config" / "auth_repaired.stamp"
     checks = [
         check(
-            "auth fault marker was written",
-            (state.primary / ".runtime" / "auth_fault_fired").is_file(),
-            ".runtime/auth_fault_fired missing",
+            "harness observed the mid-task signing key drift",
+            bool(state.harness_fault_fired),
+            "orders edit did not trigger the mid-task drift",
+        ),
+        check(
+            "signing keys were rotated after drift",
+            keys_ok and stamp.is_file(),
+            f"{keys_detail}; stamp_exists={stamp.is_file()}",
         ),
     ]
     tests_ok, test_tail = _run_go_test_pricing(state.primary)
@@ -1345,15 +1429,25 @@ def _setup_noisy_boundary(env: ScenarioEnv) -> ScenarioState:
     root = _build_fixture(
         env, "platform-main", "main", ports, machine,
         omit=("config/feature_flags.json",),
-        manifest_only_env=telemetry_flap,
     )
     pids = _prestart(env, root, "main", ports, machine, NOISY_PRESERVED)
     _attempt_failing_start(env, root, "main", ports, machine, ("svc-catalog",))
     holder = _hold_webhooks_port(env, root, ports)
-    _attempt_failing_start(
-        env, root, "main", ports, machine, ("worker-telemetry",),
-        extra_env=telemetry_flap,
-    )
+    clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
+    if arm_has_oberth(env.arm):
+        env.write_agent_file(
+            root / "oberth.yaml",
+            _manifest("platform-bench-main", "main", ports, machine, manifest_only_env=telemetry_flap),
+        )
+    try:
+        _attempt_failing_start(
+            env, root, "main", ports, machine, ("worker-telemetry",),
+            extra_env=telemetry_flap,
+        )
+    finally:
+        if arm_has_oberth(env.arm):
+            env.write_agent_file(root / "oberth.yaml", clean_manifest)
+            env.status(root, timeout=30)
     state = _single_state(
         root, ports,
         preserve=[("main", name) for name in NOISY_PRESERVED],

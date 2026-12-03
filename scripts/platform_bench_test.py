@@ -893,33 +893,43 @@ class ServiceFlowTests(BenchCase):
         sessions = [command[1] for command in redis_server.commands if command[0] == "SET"]
         self.assertTrue(sessions and sessions[0].startswith("session:"))
 
-    def test_svc_identity_exits_on_watch_drift_when_fault_strict(self):
+    def test_svc_identity_exits_on_key_revocation_and_hot_reloads_rotation(self):
         with MockRedis() as redis_server:
-            watch = self.tmp / "orders.mjs"
-            watch.write_text("v1\n", encoding="utf-8")
-            marker = self.tmp / "runtime" / "auth_fault_fired"
+            keys_path = self.tmp / "config" / "signing_keys.json"
+            keys_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(BENCH / "config" / "signing_keys.json", keys_path)
             port = free_port()
             process = self.start(
                 [PY, "-u", str(BENCH / "services" / "svc-identity" / "server.py")],
                 cwd=self.tmp,
                 env={
                     "PORT": str(port),
-                    "SIGNING_KEYS_FILE": str(BENCH / "config" / "signing_keys.json"),
-                    "WATCH_FILE": str(watch),
-                    "FAULT_MARKER": str(marker),
-                    "FAULT_STRICT": "1",
+                    "SIGNING_KEYS_FILE": str(keys_path),
                     "REDIS_HOST": "127.0.0.1",
                     "REDIS_PORT": str(redis_server.port),
                     "READY_DELAY": "0",
                 },
             )
             self.assertTrue(wait_for_port(port, timeout=10))
-            time.sleep(0.5)
-            watch.write_text("v2\n", encoding="utf-8")
-            time.sleep(1.0)
+            status, health = http_json(f"http://127.0.0.1:{port}/health")
+            self.assertEqual(status, 200)
+            self.assertTrue(health["ok"])
+
+            # Hot-reload to a valid rotated key must stay alive and serve new kid.
+            doc = json.loads(keys_path.read_text(encoding="utf-8"))
+            doc["keys"].append({"kid": "mer-key-2026-rot", "material": "rotated-material-test"})
+            doc["active_kid"] = "mer-key-2026-rot"
+            keys_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+            time.sleep(0.6)
+            status, health = http_json(f"http://127.0.0.1:{port}/health")
+            self.assertEqual(status, 200)
+            self.assertEqual(health.get("active_kid"), "mer-key-2026-rot")
+
+            # Revoking active_kid (removing it from keys) causes svc-identity to exit 2.
+            doc["active_kid"] = "mer-key-2026-revoked"
+            keys_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
             stderr = process.communicate(timeout=15)[1]
-            self.assertEqual(process.returncode, 1)
-            self.assertTrue(marker.is_file())
+            self.assertEqual(process.returncode, 2)
             self.assertIn("E_KEY_POLICY_DRIFT", stderr)
 
     def test_svc_catalog_serves_items_then_reads_its_cache(self):

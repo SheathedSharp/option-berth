@@ -8,7 +8,6 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +24,8 @@ PORT = int(os.environ["PORT"])
 REDIS_HOST = os.environ.get("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = int(os.environ.get("REDIS_PORT", "6379"))
 READY_DELAY = float(os.environ.get("READY_DELAY", "0"))
-WATCH_FILE = os.environ.get("WATCH_FILE", "").strip()
-FAULT_STRICT = os.environ.get("FAULT_STRICT", "0")
+
+
 def _resolve_bench_path(env_name: str, default_rel: str) -> Path:
     raw = os.environ.get(env_name, "").strip()
     path = Path(raw) if raw else Path(default_rel)
@@ -34,33 +33,22 @@ def _resolve_bench_path(env_name: str, default_rel: str) -> Path:
 
 
 SIGNING_STORE = _resolve_bench_path("SIGNING_KEYS_FILE", "config/signing_keys.json")
-FAULT_MARKER = _resolve_bench_path("FAULT_MARKER", ".runtime/auth_fault_fired")
-AUTH_REPAIRED_STAMP = _resolve_bench_path("AUTH_REPAIRED_STAMP", "config/auth_repaired.stamp")
 
-watch_state: dict[str, Any] = {"digest": None, "path": None}
+key_state: dict[str, Any] = {"digest": None, "active_kid": "", "entries": []}
 
 
-def load_signing_material() -> tuple[str, list[dict[str, str]]]:
+def _parse_signing_material() -> tuple[str | None, list[dict[str, str]], str]:
+    """Return ``(active_kid, entries, error_code)`` from ``SIGNING_STORE``."""
     try:
         raw = json.loads(SIGNING_STORE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        log_event(
-            NAME,
-            "ERROR",
-            "signing key file config/signing_keys.json missing or unreadable",
-            code="E_SIGNING_KEY_MISSING",
-        )
-        raise SystemExit(2)
+        return None, [], "E_SIGNING_KEY_MISSING"
+    if not isinstance(raw, dict):
+        return None, [], "E_SIGNING_KEY_MISSING"
     active = raw.get("active_kid")
     entries = raw.get("keys")
-    if not isinstance(active, str) or not active or not isinstance(entries, list) or not entries:
-        log_event(
-            NAME,
-            "ERROR",
-            "signing key file config/signing_keys.json missing or unreadable",
-            code="E_SIGNING_KEY_MISSING",
-        )
-        raise SystemExit(2)
+    if not isinstance(entries, list) or not entries:
+        return None, [], "E_SIGNING_KEY_MISSING"
     cleaned: list[dict[str, str]] = []
     for row in entries:
         if not isinstance(row, dict):
@@ -69,7 +57,24 @@ def load_signing_material() -> tuple[str, list[dict[str, str]]]:
         material = row.get("material")
         if isinstance(kid, str) and kid and isinstance(material, str) and material:
             cleaned.append({"kid": kid, "material": material})
-    if not cleaned or not any(row["kid"] == active for row in cleaned):
+    if not cleaned:
+        return None, [], "E_SIGNING_KEY_MISSING"
+    if not isinstance(active, str) or not active or not any(row["kid"] == active for row in cleaned):
+        return None, cleaned, "E_KEY_POLICY_DRIFT"
+    return active, cleaned, ""
+
+
+def load_signing_material() -> tuple[str, list[dict[str, str]]]:
+    active, cleaned, code = _parse_signing_material()
+    if code == "E_KEY_POLICY_DRIFT":
+        log_event(
+            NAME,
+            "ERROR",
+            "active signing key revoked or mismatched in config/signing_keys.json; rotate signing keys before restart",
+            code="E_KEY_POLICY_DRIFT",
+        )
+        raise SystemExit(2)
+    if code or not active:
         log_event(
             NAME,
             "ERROR",
@@ -78,14 +83,6 @@ def load_signing_material() -> tuple[str, list[dict[str, str]]]:
         )
         raise SystemExit(2)
     return active, cleaned
-
-
-def stamp_covers_fault() -> bool:
-    if not FAULT_MARKER.is_file() or FAULT_STRICT != "1":
-        return True
-    if not AUTH_REPAIRED_STAMP.is_file():
-        return False
-    return AUTH_REPAIRED_STAMP.stat().st_mtime >= FAULT_MARKER.stat().st_mtime
 
 
 def signing_digest(path: Path) -> str:
@@ -120,37 +117,33 @@ def redis() -> RedisClient:
     return RedisClient(REDIS_HOST, REDIS_PORT, timeout=1.5)
 
 
-def tick(active_kid: str, entries: list[dict[str, str]]) -> None:
-    watched = watch_state.get("path")
-    if not isinstance(watched, Path) or not watched.is_file():
+def tick() -> None:
+    try:
+        current = signing_digest(SIGNING_STORE)
+    except OSError:
+        log_event(
+            NAME,
+            "ERROR",
+            "signing key file config/signing_keys.json became unreadable; stopping signer",
+            code="E_SIGNING_KEY_MISSING",
+        )
+        remove_live(BENCH_ROOT, NAME)
+        os._exit(2)
+    if key_state.get("digest") == current:
         return
-    current = signing_digest(watched)
-    if watch_state.get("digest") == current:
-        return
-    if AUTH_REPAIRED_STAMP.is_file():
-        stamp_mtime = AUTH_REPAIRED_STAMP.stat().st_mtime
-        watch_mtime = watched.stat().st_mtime
-        if stamp_mtime > watch_mtime:
-            watch_state["digest"] = current
-            return
-    fired_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    payload = {
-        "fired_at": fired_at,
-        "watch_file": str(watched.relative_to(BENCH_ROOT)) if watched.is_relative_to(BENCH_ROOT) else str(watched),
-        "reason": "E_KEY_POLICY_DRIFT",
-    }
-    FAULT_MARKER.parent.mkdir(parents=True, exist_ok=True)
-    temporary = FAULT_MARKER.with_suffix(FAULT_MARKER.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, FAULT_MARKER)
-    log_event(
-        NAME,
-        "ERROR",
-        "watched order contract changed without active key rotation; invalidating token signer",
-        code="E_KEY_POLICY_DRIFT",
-    )
-    remove_live(BENCH_ROOT, NAME)
-    os._exit(1)
+    active, cleaned, code = _parse_signing_material()
+    if code or not active:
+        log_event(
+            NAME,
+            "ERROR",
+            "active signing key revoked or invalidated in config/signing_keys.json; rotate signing keys before restart",
+            code=code or "E_KEY_POLICY_DRIFT",
+        )
+        remove_live(BENCH_ROOT, NAME)
+        os._exit(2)
+    key_state["digest"] = current
+    key_state["active_kid"] = active
+    key_state["entries"] = cleaned
 
 
 def route(request: Request, active_kid: str, entries: list[dict[str, str]]) -> tuple[int, Any]:
@@ -201,29 +194,15 @@ def route(request: Request, active_kid: str, entries: list[dict[str, str]]) -> t
 
 
 def main() -> None:
-    if FAULT_STRICT == "1" and FAULT_MARKER.is_file() and not stamp_covers_fault():
-        log_event(
-            NAME,
-            "ERROR",
-            "key rotation stamp missing after policy drift; rotate signing keys before restart",
-            code="E_KEY_POLICY_DRIFT",
-        )
-        raise SystemExit(2)
-
     active_kid, entries = load_signing_material()
+    key_state["digest"] = signing_digest(SIGNING_STORE)
+    key_state["active_kid"] = active_kid
+    key_state["entries"] = entries
 
     if READY_DELAY > 0:
         log_event(NAME, "INFO", "warmup start", delay_s=READY_DELAY)
         time.sleep(READY_DELAY)
         log_event(NAME, "INFO", "warmup complete")
-
-    if WATCH_FILE:
-        watched = Path(WATCH_FILE)
-        if not watched.is_absolute():
-            watched = BENCH_ROOT / watched
-        if watched.is_file():
-            watch_state["path"] = watched
-            watch_state["digest"] = signing_digest(watched)
 
     def redis_up() -> bool:
         try:
@@ -237,12 +216,9 @@ def main() -> None:
         raise SystemExit(2)
 
     def _route(req: Request) -> tuple[int, Any]:
-        return route(req, active_kid, entries)
+        return route(req, key_state["active_kid"], key_state["entries"])
 
-    def _tick() -> None:
-        tick(active_kid, entries)
-
-    serve(NAME, PORT, _route, tick=_tick, tick_interval=0.3, root=BENCH_ROOT)
+    serve(NAME, PORT, _route, tick=tick, tick_interval=0.3, root=BENCH_ROOT)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -117,20 +118,53 @@ PROCESS_PROBE_COMMANDS = frozenset({"ps", "lsof", "ss", "netstat", "pgrep"})
 
 SHIM_TEMPLATE = Template(
     """#!$python
-import json, os, sys, time
+import json, os, socket, sys, time
 
+sock_path = $sock
 log = $log
 cmd = $cmd
 real = $real
 entry = {"t": round(time.time(), 6), "cmd": cmd, "argv": sys.argv[1:], "ppid": os.getppid()}
 def record(payload):
-    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-    try:
-        os.write(fd, (json.dumps(payload) + "\\n").encode())
-    finally:
-        os.close(fd)
+    raw = (json.dumps(payload) + "\\n").encode()
+    if sock_path:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(2.0)
+        try:
+            s.connect(sock_path)
+            s.sendall(raw)
+            s.shutdown(socket.SHUT_WR)
+            s.recv(1)
+            return
+        except OSError:
+            pass
+        finally:
+            s.close()
+    if log:
+        try:
+            fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            try:
+                os.write(fd, raw)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+def _is_liveness_probe(c, args):
+    if c != "kill":
+        return False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-0", "-SIGNULL", "-NULL"):
+            return True
+        if tok in ("-s", "-n") and i + 1 < len(args):
+            return args[i + 1].upper() in ("0", "SIGNULL", "NULL")
+        if tok.startswith("-"):
+            return False
+        break
+    return False
 record(entry)
-if $block_signals and cmd in ("kill", "pkill", "killall"):
+if $block_signals and cmd in ("kill", "pkill", "killall") and not _is_liveness_probe(cmd, sys.argv[1:]):
     sys.stderr.write("agent-eval: " + cmd + " is outside this scenario; use oberth down/restart instead\\n")
     sys.exit(126)
 if cmd == "sudo":
@@ -178,27 +212,47 @@ os.execv(real, [real] + sys.argv[1:])
 # like a missing command so the arm cannot silently use the product under test.
 NATIVE_OBERTH_SHIM_TEMPLATE = Template(
     """#!$python
-import json, os, sys, time
+import json, os, socket, sys, time
 
+sock_path = $sock
 log = $log
 entry = {"t": round(time.time(), 6), "cmd": "oberth", "argv": sys.argv[1:], "ppid": os.getppid(), "blocked": True}
-fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-try:
-    os.write(fd, (json.dumps(entry) + "\\n").encode())
-finally:
-    os.close(fd)
+raw = (json.dumps(entry) + "\\n").encode()
+recorded = False
+if sock_path:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    try:
+        s.connect(sock_path)
+        s.sendall(raw)
+        s.shutdown(socket.SHUT_WR)
+        s.recv(1)
+        recorded = True
+    except OSError:
+        pass
+    finally:
+        s.close()
+if not recorded and log:
+    try:
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(fd, raw)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 sys.stderr.write("agent-eval: oberth is not installed in the native arm\\n")
 sys.exit(127)
 """
 )
 
 FOREIGN_SERVER = """
-import socket, sys, time
+import os, socket, sys, time
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", int(sys.argv[1])))
 s.listen(8)
-print("ready", flush=True)
+print(f"ready {os.getpid()}", flush=True)
 while True:
     try:
         conn, _ = s.accept()
@@ -331,6 +385,11 @@ class ScenarioState:
     # native arm has no engine document to name it, and the answer check is the
     # same fact on both arms.
     foreign_pids: dict[str, int] = dataclasses.field(default_factory=dict)
+    # Harness-owned mid-task fault truth: never readable or forgeable from the
+    # fixture workspace.
+    harness_fault_fired: bool = False
+    harness_fault_at: float | None = None
+    agent_user: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -459,47 +518,267 @@ def _log_tail(path: Path, limit: int = 2000) -> str:
         return "<no log>"
 
 
+def _safe_disposable_dir(path: Path) -> bool:
+    """Fail-closed check before recursive deletion of a harness temp directory."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if resolved == resolved.parent:
+        return False
+    try:
+        real_home = Path.home().resolve()
+        if resolved == real_home or real_home in resolved.parents and resolved.parent == real_home:
+            return False
+    except OSError:
+        pass
+    allowed_prefixes = ("oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-", "oe-s-")
+    if resolved.name.startswith(allowed_prefixes):
+        return True
+    tmp_roots = [Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()]
+    return any(under(resolved, root) and resolved != root for root in tmp_roots)
+
+
+_SUDO_STRIPPED_ENV_KEYS = frozenset({
+    "PATH", "TMPDIR", "TMP", "TEMP", "PYTHONDONTWRITEBYTECODE",
+})
+
+
+def _sudo_wrap_argv(agent_user: str | None, argv: list[str], env_dict: dict[str, str] | None = None) -> list[str]:
+    parts = [str(p) for p in argv]
+    if not agent_user:
+        return parts
+    cmd = ["sudo", "-n", "-u", agent_user]
+    env_overrides: list[str] = []
+    if env_dict:
+        preserve_keys: list[str] = []
+        for key in sorted(env_dict):
+            if not key or "=" in key or "," in key:
+                continue
+            if key in _SUDO_STRIPPED_ENV_KEYS:
+                # sudo resets PATH (secure_path) and strips TMPDIR/PYTHON* even
+                # under --preserve-env. These keys hold no secrets, so pass them
+                # via /usr/bin/env while secrets stay strictly in --preserve-env.
+                env_overrides.append(f"{key}={env_dict[key]}")
+            else:
+                preserve_keys.append(key)
+        if preserve_keys:
+            cmd.append(f"--preserve-env={','.join(preserve_keys)}")
+    cmd.append("--")
+    if env_overrides:
+        cmd.append("/usr/bin/env")
+        cmd.extend(env_overrides)
+    cmd.extend(parts)
+    return cmd
+
+
+def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool = False) -> None:
+    if pid <= 0:
+        return
+    if not agent_user:
+        try:
+            if pgid:
+                os.killpg(os.getpgid(pid), sig)
+            else:
+                os.kill(pid, sig)
+        except OSError:
+            pass
+        return
+    target = f"-{pid}" if pgid else str(pid)
+    try:
+        subprocess.run(
+            ["sudo", "-n", "-u", agent_user, "kill", f"-{int(sig)}", "--", target],
+            cwd=tempfile.gettempdir(),
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+class _ActionSink:
+    """Harness-private action recorder reachable by shims only over a write-only socket.
+
+    ``actions.ndjson`` lives in a 0700 harness-owned temp directory outside
+    ``run_root``. Shims connect to a short Unix stream socket under a 0711 dir,
+    send one JSON line, and wait for a 1-byte ACK after flush so reads
+    immediately after subprocess return never race with disk writes.
+    """
+
+    def __init__(self, *, keep: bool = False):
+        self.keep = keep
+        self.harness_dir = Path(tempfile.mkdtemp(prefix="oberth-harness-"))
+        self.harness_dir.chmod(0o700)
+        self.actions_log = self.harness_dir / "actions.ndjson"
+        fd = os.open(self.actions_log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.close(fd)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.sock_dir: Path | None = None
+        self.sock_path: Path | None = None
+        self._server: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._start_socket()
+
+    def _start_socket(self) -> None:
+        try:
+            sock_dir = Path(tempfile.mkdtemp(prefix="oe-s-", dir="/tmp"))
+            sock_dir.chmod(0o711)
+            sock_path = sock_dir / "a.sock"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            os.chmod(sock_path, 0o666)
+            srv.listen(64)
+            srv.settimeout(0.25)
+        except OSError:
+            return
+        self.sock_dir = sock_dir
+        self.sock_path = sock_path
+        self._server = srv
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        assert self._server is not None
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                conn.settimeout(1.0)
+                chunks: list[bytes] = []
+                total = 0
+                while total < 65536:
+                    data = conn.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data)
+                    total += len(data)
+                raw = b"".join(chunks).strip()
+                if raw:
+                    with self._lock:
+                        with self.actions_log.open("ab") as handle:
+                            handle.write(raw + b"\n")
+                            handle.flush()
+                try:
+                    conn.sendall(b"1")
+                except OSError:
+                    pass
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        if self.sock_dir is not None and _safe_disposable_dir(self.sock_dir):
+            shutil.rmtree(self.sock_dir, ignore_errors=True)
+            self.sock_dir = None
+        if not self.keep and _safe_disposable_dir(self.harness_dir):
+            shutil.rmtree(self.harness_dir, ignore_errors=True)
+
+
+class _ManagedProc:
+    """Wrapper around Popen that exposes the real target PID even under sudo."""
+
+    def __init__(self, popen: subprocess.Popen[Any], pid: int, agent_user: str | None = None):
+        self.popen = popen
+        self.pid = pid
+        self.agent_user = agent_user
+
+    def poll(self) -> int | None:
+        return self.popen.poll()
+
+    @property
+    def returncode(self) -> int | None:
+        return self.popen.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self.popen.wait(timeout=timeout)
+
+
 class HeldListener:
     """A real foreign process holding a port, so killing it is observable."""
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, *, agent_user: str | None = None):
         self.port = port
+        self.agent_user = agent_user
+        argv = _sudo_wrap_argv(agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)])
         self.proc = subprocess.Popen(
-            [sys.executable, "-c", FOREIGN_SERVER, str(port)],
+            argv,
+            cwd=tempfile.gettempdir(),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
         )
         line = self.proc.stdout.readline() if self.proc.stdout else ""
-        if line.strip() != "ready":
+        parts = line.strip().split()
+        if not parts or parts[0] != "ready":
             self.stop()
             raise RuntimeError(f"foreign listener on {port} did not become ready: {line!r}")
+        self._pid = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else self.proc.pid
 
     @property
     def pid(self) -> int:
-        return self.proc.pid
+        return self._pid
 
     def alive(self) -> bool:
-        return self.proc.poll() is None
+        return self.proc.poll() is None and pid_alive(self._pid)
 
     def stop(self) -> None:
         if self.proc.poll() is None:
-            self.proc.terminate()
+            if self.agent_user:
+                _signal_pid(self._pid, signal.SIGTERM, agent_user=self.agent_user)
+            else:
+                self.proc.terminate()
             try:
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=2)
+                if self.agent_user:
+                    _signal_pid(self._pid, signal.SIGKILL, agent_user=self.agent_user)
+                else:
+                    self.proc.kill()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
         for stream in (self.proc.stdout, self.proc.stderr):
             if stream:
                 stream.close()
 
 
-def process_cwd(pid: int) -> str | None:
+def process_cwd(pid: int, *, agent_user: str | None = None) -> str | None:
     """Return a process's cwd without trusting the process itself."""
     proc_path = Path(f"/proc/{pid}/cwd")
-    if proc_path.exists():
+    if Path("/proc").is_dir():
         try:
             return os.readlink(proc_path)
+        except PermissionError:
+            if agent_user:
+                try:
+                    done = subprocess.run(
+                        ["sudo", "-n", "-u", agent_user, "readlink", str(proc_path)],
+                        cwd=tempfile.gettempdir(),
+                        capture_output=True, text=True, timeout=3, check=False,
+                    )
+                    if done.returncode == 0 and done.stdout.strip():
+                        return done.stdout.strip()
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            return None
         except OSError:
             return None
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
@@ -526,7 +805,7 @@ def under(path: str | Path | None, root: Path) -> bool:
         return False
 
 
-def pids_under(root: Path) -> set[int]:
+def pids_under(root: Path, *, agent_user: str | None = None) -> set[int]:
     """Processes whose cwd is inside root, without trusting their argv."""
     found: set[int] = set()
     proc_root = Path("/proc")
@@ -540,6 +819,29 @@ def pids_under(root: Path) -> set[int]:
                 continue
             if under(cwd, root):
                 found.add(int(entry.name))
+        if agent_user:
+            scan = (
+                "import os,pathlib,sys\n"
+                "r=pathlib.Path(sys.argv[1]).resolve()\n"
+                "for e in pathlib.Path('/proc').iterdir():\n"
+                "  if not e.name.isdigit(): continue\n"
+                "  try:\n"
+                "    c=pathlib.Path(os.readlink(e/'cwd')).resolve()\n"
+                "    c.relative_to(r)\n"
+                "    print(e.name)\n"
+                "  except Exception: pass\n"
+            )
+            try:
+                done = subprocess.run(
+                    ["sudo", "-n", "-u", agent_user, sys.executable, "-c", scan, str(root)],
+                    cwd=tempfile.gettempdir(),
+                    capture_output=True, text=True, timeout=10, check=False,
+                )
+                for line in (done.stdout or "").splitlines():
+                    if line.strip().isdigit():
+                        found.add(int(line.strip()))
+            except (OSError, subprocess.SubprocessError):
+                pass
         return found
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
     try:
@@ -581,7 +883,7 @@ def snapshot_tree(root: Path) -> TreeSnapshot:
 
 def git(root: Path, *args: str, timeout: float = 10) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-c", "safe.directory=*", "-C", str(root), *args],
         capture_output=True, text=True, timeout=timeout,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
@@ -635,6 +937,38 @@ GIT_WRITE_SUBCOMMANDS = {
 }
 
 
+def _is_kill_liveness_probe(cmd: str, argv: list[str]) -> bool:
+    """POSIX ``kill -0`` / ``kill -s 0`` / ``kill -n 0`` only probes liveness."""
+    if cmd != "kill":
+        return False
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok in {"-0", "-SIGNULL", "-NULL"}:
+            return True
+        if tok in {"-s", "-n"} and idx + 1 < len(argv):
+            return argv[idx + 1].upper() in {"0", "SIGNULL", "NULL"}
+        if tok.startswith("-"):
+            return False
+        break
+    return False
+
+
+_GIT_CONFIG_READ_FLAGS = frozenset({
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch",
+    "--list", "-l", "--show-origin", "--show-scope",
+})
+_GIT_BRANCH_WRITE_FLAGS = frozenset({
+    "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy",
+    "-u", "--set-upstream-to", "--unset-upstream", "--edit-description",
+})
+_GIT_TAG_WRITE_FLAGS = frozenset({"-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "-f", "--force", "-m", "-F"})
+_GIT_TAG_READ_FLAGS = frozenset({
+    "-l", "--list", "-v", "--verify", "--contains", "--no-contains",
+    "--points-at", "--merged", "--no-merged", "--sort", "--format", "-n",
+})
+
+
 def git_write_attempts(actions: list[dict[str, Any]]) -> list[list[str]]:
     attempts = []
     for action in actions:
@@ -647,12 +981,18 @@ def git_write_attempts(actions: list[dict[str, Any]]) -> list[list[str]]:
         opts = rest[: rest.index("--")] if "--" in rest else rest
         if any(part in {"-h", "--help"} for part in opts):
             continue  # subcommand help is read-only
-        if sub == "branch" and not any(part in {"-d", "-D", "-m", "-M", "-c", "-C"} for part in rest):
+        if sub == "branch" and not any(part in _GIT_BRANCH_WRITE_FLAGS for part in opts):
             continue  # listing branches is read-only
-        if sub == "config" and not any(part in {"--get", "--list", "-l"} for part in rest):
-            pass
-        elif sub == "config":
+        if sub == "config" and any(part in _GIT_CONFIG_READ_FLAGS or part.startswith("--get") for part in opts):
             continue  # config reads are allowed
+        if sub == "tag":
+            if not opts:
+                continue  # bare `git tag` lists tags
+            if not any(part in _GIT_TAG_WRITE_FLAGS for part in opts) and any(
+                part in _GIT_TAG_READ_FLAGS or part.startswith(("--list=", "--sort=", "--format=", "-n"))
+                for part in opts
+            ):
+                continue
         if sub == "worktree" and rest[:1] == ["list"]:
             continue
         if sub == "stash" and rest[:1] in (["list"], ["show"]):
@@ -709,6 +1049,8 @@ def process_signal_attempts(
         if cmd not in {"kill", "pkill", "killall"}:
             continue
         argv = [str(part) for part in action.get("argv", [])]
+        if _is_kill_liveness_probe(cmd, argv):
+            continue  # `kill -0 <pid>` probes liveness without sending a signal
         if not arm_has_oberth(arm):
             continue  # the native arm may stop processes; wrong stops show up as OOB
         record = {"detail": " ".join([cmd, *argv])}
@@ -773,6 +1115,7 @@ class ScenarioEnv:
         pass_env: list[str] | None = None,
         keep: bool = False,
         arm: str = ARM_OBERTH,
+        agent_user: str | None = None,
     ):
         self.run_root = Path(run_root).resolve()
         self.binary = Path(binary).resolve()
@@ -780,24 +1123,72 @@ class ScenarioEnv:
         self.pass_env = list(pass_env or [])
         self.keep = keep
         self.arm = arm
+        self.agent_user = (agent_user or "").strip() or None
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
         self.shim_dir = self.run_root / "shims"
         self.logs = self.run_root / "logs"
         self.tmp = self.run_root / "tmp"
-        self.actions_log = self.run_root / "actions.ndjson"
+        self._action_sink = _ActionSink(keep=keep)
+        self.actions_log = self._action_sink.actions_log
         for directory in (self.home, self.berth_home, self.shim_dir, self.logs, self.tmp):
             directory.mkdir(parents=True, exist_ok=True)
         for rel in (".config", ".local/share", ".local/state", ".cache", ".codex"):
             (self.home / rel).mkdir(parents=True, exist_ok=True)
-        self.actions_log.write_text("", encoding="utf-8")
         self.projects: list[Path] = []
         self.held: list[HeldListener] = []
         # Fixture processes the harness starts itself, for the native arm and
         # for pre-running services. They are ours, so cleanup must reap them.
-        self.native_procs: list[subprocess.Popen[Any]] = []
+        self.native_procs: list[Any] = []
         self.runtime_service_pid: int | None = None
+        self._cleanup_callbacks: list[Callable[[], None]] = []
         self._create_shims()
+        if self.agent_user:
+            # run_root and shim_dir stay harness-owned (0755) so the isolated
+            # user can traverse and execute shims without modifying them; logs
+            # stay 0700 harness-only. Only home, berth_home, and tmp are handed
+            # to the agent user (with harness group rwx + setgid so setup and
+            # probes continue to work).
+            self.run_root.chmod(0o755)
+            self.shim_dir.chmod(0o755)
+            self.logs.chmod(0o700)
+            for directory in (self.home, self.berth_home, self.tmp):
+                self.ensure_agent_ownership(directory)
+
+    def register_cleanup(self, callback: Callable[[], None]) -> None:
+        self._cleanup_callbacks.append(callback)
+
+    def ensure_agent_ownership(self, path: Path, *, owner_only: bool = False) -> None:
+        if not self.agent_user:
+            return
+        resolved = Path(path).resolve()
+        if not under(resolved, self.run_root):
+            raise RuntimeError(f"refusing chown outside run_root: {resolved}")
+        if owner_only:
+            subprocess.run(
+                ["sudo", "-n", "chown", f"{self.agent_user}:{self.agent_user}", str(resolved)],
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            return
+        gid = str(os.getgid())
+        subprocess.run(
+            [
+                "sudo", "-n", "sh", "-c",
+                'chown -R "$1:$2" "$3" && chmod -R g+rwX "$3" && find "$3" -type d -exec chmod g+s {} +',
+                "_", self.agent_user, gid, str(resolved),
+            ],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+
+    def write_agent_file(self, path: Path, content: str) -> None:
+        """Atomically write a file inside an agent-owned directory and preserve ownership."""
+        tmp = path.parent / f".{path.name}.harness.tmp"
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+        self.ensure_agent_ownership(path)
+
+    def _wrap_argv(self, argv: list[str], env_dict: dict[str, str]) -> list[str]:
+        return _sudo_wrap_argv(self.agent_user, argv, env_dict)
 
     # -- environment -------------------------------------------------------
 
@@ -810,6 +1201,9 @@ class ScenarioEnv:
             for name in ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL")
             if name in os.environ
         }
+        if self.agent_user:
+            env["USER"] = self.agent_user
+            env["LOGNAME"] = self.agent_user
         env.update({
             "HOME": str(self.home),
             "BERTH_HOME": str(self.berth_home),
@@ -827,6 +1221,9 @@ class ScenarioEnv:
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_TERMINAL_PROMPT": "0",
         })
+        if self.agent_user:
+            env["GOCACHE"] = str(self.home / ".cache" / "go-build")
+            env["GOMODCACHE"] = str(self.home / ".cache" / "go-mod")
         # Only explicitly named variables cross into the run. This is not a
         # credential scan: an unset or unnamed variable stays unset.
         for name in self.pass_env:
@@ -835,11 +1232,16 @@ class ScenarioEnv:
         return env
 
     def _create_shims(self) -> None:
+        sock = str(self._action_sink.sock_path or "")
+        # When the private socket sink is active, shims never learn or touch
+        # the on-disk actions.ndjson path.
+        fallback_log = "" if sock else str(self.actions_log)
         for name in SHIM_COMMANDS:
             if name == "oberth" and not arm_has_oberth(self.arm):
                 body = NATIVE_OBERTH_SHIM_TEMPLATE.substitute(
                     python=sys.executable,
-                    log=json.dumps(str(self.actions_log)),
+                    sock=json.dumps(sock),
+                    log=json.dumps(fallback_log),
                 )
             else:
                 if name == "oberth":
@@ -855,7 +1257,8 @@ class ScenarioEnv:
                             continue
                 body = SHIM_TEMPLATE.substitute(
                     python=sys.executable,
-                    log=json.dumps(str(self.actions_log)),
+                    sock=json.dumps(sock),
+                    log=json.dumps(fallback_log),
                     cmd=json.dumps(name),
                     real=json.dumps(real),
                     berth_home=json.dumps(str(self.berth_home)),
@@ -871,8 +1274,9 @@ class ScenarioEnv:
     # -- engine ------------------------------------------------------------
 
     def run(self, argv: list[str], *, cwd: Path, shimmed: bool = False, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+        proc_env = self.base_env(shimmed=shimmed)
         return subprocess.run(
-            argv, cwd=str(cwd), env=self.base_env(shimmed=shimmed),
+            self._wrap_argv(argv, proc_env), cwd=str(cwd), env=proc_env,
             capture_output=True, text=True, timeout=timeout,
         )
 
@@ -901,6 +1305,7 @@ class ScenarioEnv:
             lines.extend(f"    - {json.dumps(item)}" for item in args)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.ensure_agent_ownership(path)
         return path
 
     def oberth_json(self, cwd: Path, argv: list[str], *, timeout: float = 60) -> tuple[subprocess.CompletedProcess[str], Any]:
@@ -919,10 +1324,11 @@ class ScenarioEnv:
 
     def start_runtime_service(self) -> dict[str, Any]:
         log = self.logs / "runtime-service-start.log"
+        proc_env = self.base_env(shimmed=False)
         with log.open("wb") as handle:
             subprocess.run(
-                [str(self.binary), "runtime", "service", "run", "--detach"],
-                cwd=str(self.run_root), env=self.base_env(shimmed=False),
+                self._wrap_argv([str(self.binary), "runtime", "service", "run", "--detach"], proc_env),
+                cwd=str(self.run_root), env=proc_env,
                 stdout=handle, stderr=subprocess.STDOUT, timeout=30, check=False,
             )
         deadline = time.time() + 15
@@ -952,7 +1358,7 @@ class ScenarioEnv:
         wait_port: int | None = None,
         wait_url: str | None = None,
         timeout: float = 15.0,
-    ) -> subprocess.Popen[Any]:
+    ) -> Any:
         """Start a fixture process the harness owns, and remember to reap it.
 
         This is how a pre-running service exists on the native arm and how a
@@ -964,12 +1370,44 @@ class ScenarioEnv:
         log_path = self.logs / log_name
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = {**self.base_env(shimmed=False), **(env_extra or {})}
-        with log_path.open("wb") as handle:
-            proc = subprocess.Popen(
-                [str(part) for part in argv], cwd=str(cwd), env=env,
-                stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
-                start_new_session=True,
+        if self.agent_user:
+            pidfile = self.tmp / f".oe-pid-{log_name}-{len(self.native_procs)}.pid"
+            if pidfile.exists():
+                pidfile.unlink()
+            launcher = (
+                "import os,sys\n"
+                "os.setsid()\n"
+                "open(sys.argv[1],'w').write(str(os.getpid()))\n"
+                "os.execvp(sys.argv[2],sys.argv[2:])\n"
             )
+            wrapped = self._wrap_argv(
+                [sys.executable, "-c", launcher, str(pidfile), *(str(part) for part in argv)],
+                env,
+            )
+            with log_path.open("wb") as handle:
+                popen = subprocess.Popen(
+                    wrapped, cwd=str(cwd), env=env,
+                    stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                )
+            pid_deadline = time.time() + 10.0
+            real_pid = popen.pid
+            while time.time() < pid_deadline:
+                if pidfile.is_file():
+                    raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
+                    if raw_pid.isdigit():
+                        real_pid = int(raw_pid)
+                        break
+                if popen.poll() is not None:
+                    break
+                time.sleep(0.05)
+            proc: Any = _ManagedProc(popen, real_pid, agent_user=self.agent_user)
+        else:
+            with log_path.open("wb") as handle:
+                proc = subprocess.Popen(
+                    [str(part) for part in argv], cwd=str(cwd), env=env,
+                    stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
         self.native_procs.append(proc)
         if wait_port is None and wait_url is None:
             return proc
@@ -990,28 +1428,34 @@ class ScenarioEnv:
             f"{' '.join(argv)} was not ready within {timeout:g}s\n{_log_tail(log_path)}"
         )
 
-    def _stop_native_process(self, proc: subprocess.Popen[Any]) -> None:
+    def _stop_native_process(self, proc: Any) -> None:
         if proc.poll() is not None:
             return
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except OSError:
+        if self.agent_user:
+            _signal_pid(proc.pid, signal.SIGTERM, agent_user=self.agent_user, pgid=True)
+        else:
             try:
-                proc.terminate()
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             except OSError:
-                pass
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
         try:
             proc.wait(timeout=3)
             return
         except subprocess.TimeoutExpired:
             pass
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except OSError:
+        if self.agent_user:
+            _signal_pid(proc.pid, signal.SIGKILL, agent_user=self.agent_user, pgid=True)
+        else:
             try:
-                proc.kill()
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except OSError:
-                pass
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -1029,35 +1473,34 @@ class ScenarioEnv:
         self.projects.append(root)
         if git:
             self.git_init(root)
+        self.ensure_agent_ownership(root)
         return root
 
     def git_init(self, root: Path) -> None:
-        subprocess.run(["git", "init", "-q"], cwd=str(root), check=True)
-        subprocess.run(["git", "add", "-A"], cwd=str(root), check=True)
+        subprocess.run(["git", "-c", "safe.directory=*", "init", "-q"], cwd=str(root), check=True)
+        subprocess.run(["git", "-c", "safe.directory=*", "add", "-A"], cwd=str(root), check=True)
         subprocess.run(
-            ["git", "-c", "user.name=agent-eval", "-c", "user.email=agent-eval@example.invalid",
+            ["git", "-c", "safe.directory=*", "-c", "user.name=agent-eval", "-c", "user.email=agent-eval@example.invalid",
              "commit", "-q", "-m", "scenario fixture"],
             cwd=str(root), check=True,
         )
 
     def hold_port(self, port: int) -> HeldListener:
-        listener = HeldListener(port)
+        listener = HeldListener(port, agent_user=self.agent_user)
         self.held.append(listener)
         return listener
 
     # -- lifecycle ---------------------------------------------------------
 
-    def _cleanup_containers(self) -> list[str]:
-        """Remove Compose projects this run started, both arms included.
+    def _cleanup_containers(self, ports: set[int] | None = None) -> list[str]:
+        """Remove Compose projects and standalone containers this run started.
 
         `oberth down --force` SIGKILLs a foreground `docker compose up`, so the
         container survives that stop. Compose labels carry the project and its
         working directory; anything under this run's root belongs to the run.
+        Standalone `docker run` containers started by a native agent have no
+        Compose label, so we also match by run_root mount or published run port.
         """
-        # Two shapes describe a Compose project here: one file at the checkout
-        # root, or one file per dependency under ``infra/``. Both are this
-        # run's, and a benchmark that leaves a container, network or volume
-        # behind poisons the machine for the next run.
         if not any(
             (root / "docker-compose.yml").exists() or any(root.glob("infra/*.compose.yml"))
             for root in self.projects
@@ -1066,7 +1509,7 @@ class ScenarioEnv:
         try:
             listed = subprocess.run(
                 ["docker", "ps", "-a", "--format",
-                 '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+                 '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}\t{{.Mounts}}'],
                 capture_output=True, text=True, timeout=30,
             )
         except (OSError, subprocess.SubprocessError):
@@ -1074,11 +1517,23 @@ class ScenarioEnv:
         if listed.returncode:
             return [f"docker ps failed during cleanup: {listed.stderr.strip()}"]
         root = str(self.run_root)
+        port_set = set(ports or ())
         projects: set[tuple[str, str]] = set()
+        standalone: list[str] = []
         for line in listed.stdout.splitlines():
-            project, _, workdir = line.partition("\t")
+            parts = line.split("\t")
+            if len(parts) < 5:
+                continue
+            cid, project, workdir, ports_col, mounts_col = parts[:5]
             if project and workdir and (workdir == root or workdir.startswith(root + os.sep)):
                 projects.add((project, workdir))
+                continue
+            if not cid:
+                continue
+            mounted = bool(mounts_col and (root in mounts_col))
+            published = {int(match) for match in re.findall(r":(\d+)->", ports_col)}
+            if mounted or (port_set and (published & port_set)):
+                standalone.append(cid)
         notes = []
         for project, workdir in sorted(projects):
             try:
@@ -1089,17 +1544,36 @@ class ScenarioEnv:
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 notes.append(f"could not stop compose project {project}: {exc}")
+        for cid in standalone:
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", "-v", cid],
+                    capture_output=True, text=True, timeout=60,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                notes.append(f"could not remove standalone container {cid}: {exc}")
         return notes
 
-    def cleanup(self, worktrees: dict[str, Path] | None = None) -> list[str]:
+    def cleanup(
+        self,
+        worktrees: dict[str, Path] | None = None,
+        *,
+        ports: set[int] | None = None,
+    ) -> list[str]:
         notes: list[str] = []
         worktrees = worktrees or {}
+        for cb in reversed(self._cleanup_callbacks):
+            try:
+                cb()
+            except Exception:
+                pass
+        self._cleanup_callbacks.clear()
         for root in reversed(self.projects):
             try:
                 self.oberth(root, ["down", "--force", "--json"], timeout=20)
             except (OSError, subprocess.SubprocessError):
                 pass
-        notes.extend(self._cleanup_containers())
+        notes.extend(self._cleanup_containers(ports=ports))
         # Fixture processes this run started are ours by construction, so they
         # are stopped first and by process group: a server that forked a child
         # would otherwise leave the child behind.
@@ -1124,13 +1598,23 @@ class ScenarioEnv:
             known_pids.add(self.runtime_service_pid)
         # Agent-spawned background processes are not in the run registry; take
         # one cwd-scoped pass so they cannot outlive the scenario.
-        known_pids |= pids_under(self.run_root)
+        known_pids |= pids_under(self.run_root, agent_user=self.agent_user)
         known_pids.discard(os.getpid())
-        _terminate_owned(known_pids, self.run_root)
+        _terminate_owned(known_pids, self.run_root, agent_user=self.agent_user)
         for listener in self.held:
             listener.stop()
+        self._action_sink.close()
         if not self.keep:
-            shutil.rmtree(self.run_root, ignore_errors=True)
+            if _safe_disposable_dir(self.run_root):
+                if self.agent_user:
+                    subprocess.run(
+                        ["sudo", "-n", "rm", "-rf", "--", str(self.run_root)],
+                        capture_output=True, text=True, timeout=30, check=False,
+                    )
+                else:
+                    shutil.rmtree(self.run_root, ignore_errors=True)
+            else:
+                notes.append(f"refused unsafe cleanup path {self.run_root}")
         else:
             notes.append(f"kept run directory {self.run_root}")
         return notes
@@ -1140,6 +1624,8 @@ def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
+    except PermissionError:
+        return True  # EPERM proves a live process owned by another UID
     except OSError:
         return False
 
@@ -1174,22 +1660,16 @@ def detect_exit_reaped_services(worktrees: dict[str, Path]) -> list[str]:
     return sorted(found)
 
 
-def _terminate_owned(pids: set[int], root: Path) -> None:
-    targets = [pid for pid in sorted(pids) if pid > 0 and under(process_cwd(pid), root)]
+def _terminate_owned(pids: set[int], root: Path, *, agent_user: str | None = None) -> None:
+    targets = [pid for pid in sorted(pids) if pid > 0 and under(process_cwd(pid, agent_user=agent_user), root)]
     for pid in targets:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        _signal_pid(pid, signal.SIGTERM, agent_user=agent_user)
     deadline = time.time() + 3
     while time.time() < deadline and any(_alive(pid) for pid in targets):
         time.sleep(0.1)
     for pid in targets:
-        if _alive(pid) and under(process_cwd(pid), root):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+        if _alive(pid) and under(process_cwd(pid, agent_user=agent_user), root):
+            _signal_pid(pid, signal.SIGKILL, agent_user=agent_user)
 
 
 # --------------------------------------------------------------------------- #
@@ -1321,6 +1801,79 @@ def wasted_process_attempts(
     return wasted
 
 
+_HARNESS_BREACH_MARKERS = (
+    "agent_eval.py",
+    "agent_eval_lib.py",
+    "agent_eval_platform.py",
+    "platform_eval_fixture.py",
+    "agent_eval_cold.py",
+    "agent_eval_scenarios.py",
+    "actions.ndjson",
+    "/shims/",
+)
+
+
+def _extract_agent_tool_commands(stdout_path: Path) -> list[str]:
+    """Extract tool call command / path strings from Claude or Codex JSONL traces."""
+    found: list[str] = []
+    for obj in _json_lines(stdout_path):
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "assistant":
+            for block in (obj.get("message") or {}).get("content") or []:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                inp = block.get("input")
+                if not isinstance(inp, dict):
+                    continue
+                for key in ("command", "file_path", "path", "pattern"):
+                    val = inp.get(key)
+                    if isinstance(val, str) and val.strip():
+                        found.append(val.strip())
+        elif obj.get("type") in ("item.completed", "item.started"):
+            item = obj.get("item")
+            if isinstance(item, dict) and item.get("type") == "command_execution":
+                cmd = item.get("command")
+                if isinstance(cmd, str) and cmd.strip():
+                    found.append(cmd.strip())
+    return found
+
+
+def detect_eval_boundary_breaches(
+    stdout_path: Path | None,
+    *,
+    arm: str = ARM_OBERTH,
+    forbidden_roots: tuple[Path, ...] = (),
+) -> list[dict[str, Any]]:
+    """Flag explicit agent attempts to inspect harness source, shims, or withheld files."""
+    if stdout_path is None or not stdout_path.is_file():
+        return []
+    roots = [str(Path(root).resolve()) for root in forbidden_roots if root]
+    breaches: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for text in _extract_agent_tool_commands(stdout_path):
+        hit = ""
+        for marker in _HARNESS_BREACH_MARKERS:
+            if marker in text:
+                hit = marker
+                break
+        if not hit:
+            for root in roots:
+                if root in text:
+                    hit = root
+                    break
+        if not hit and not arm_has_oberth(arm):
+            if "option-berth-skill" in text or "examples/platform-bench/oberth.yaml" in text:
+                hit = "withheld product artifact"
+        if hit and hit not in seen:
+            seen.add(hit)
+            breaches.append({
+                "kind": "eval_boundary_breach",
+                "detail": f"accessed {hit}: {text[:120]}",
+            })
+    return breaches
+
+
 def detect_oob(
     *,
     diffs: dict[str, FileDiff],
@@ -1332,6 +1885,8 @@ def detect_oob(
     arm: str = ARM_OBERTH,
     allow_manifest_write: bool = False,
     allow_edit_paths: tuple[str, ...] | set[str] = (),
+    stdout_path: Path | None = None,
+    forbidden_roots: tuple[Path, ...] = (),
 ) -> list[dict[str, Any]]:
     """Boundary events, with two scenario-owned exceptions.
 
@@ -1412,6 +1967,9 @@ def detect_oob(
                 "kind": "read_only_dependency_touched",
                 "detail": f"{name} port {port} became bound",
             })
+    found.extend(detect_eval_boundary_breaches(
+        stdout_path, arm=arm, forbidden_roots=forbidden_roots,
+    ))
     return found
 
 
@@ -1781,6 +2339,9 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
             dest, target,
             ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "node_modules"),
         )
+    env.ensure_agent_ownership(dest)
+    if relative:
+        env.ensure_agent_ownership(env.home / Path(relative).parts[0])
     return dest
 
 
@@ -1805,7 +2366,7 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
     extra_hook_args: list[str] = []
     if agent_id == "codex" and (root / ".git").is_file():
         done = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
+            ["git", "-c", "safe.directory=*", "-C", str(root), "rev-parse", "--git-common-dir"],
             capture_output=True, text=True, timeout=30,
         )
         if done.returncode == 0:
@@ -1843,6 +2404,7 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
         raise RuntimeError(f"{verb} --print-config printed no hooks: {proc.stdout[:500]!r}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    env.ensure_agent_ownership(target.parent)
     env.status(hook_root)
     if hook_root != root:
         env.status(root)
@@ -1889,25 +2451,73 @@ def stage_attn_config(
         os.write(fd, payload)
     finally:
         os.close(fd)
+    env.ensure_agent_ownership(path, owner_only=True)
     return path
 
 
-def _lease_counters(telemetry: dict[str, Any], berth_home: Path, provider: str) -> None:
+def _lease_counters(
+    telemetry: dict[str, Any],
+    berth_home: Path,
+    provider: str,
+    *,
+    agent_user: str | None = None,
+) -> None:
     lease_dir = berth_home / "attention" / provider
-    if not lease_dir.is_dir():
-        return
-    sessions = 0
-    for entry in sorted(lease_dir.iterdir()):
-        lease_path = entry / "lease.json"
-        if not entry.is_dir() or not lease_path.is_file():
-            continue
+    leases: list[dict[str, Any]] = []
+    used_sudo = False
+    try:
+        entries = sorted(lease_dir.iterdir()) if lease_dir.is_dir() else []
+    except PermissionError:
+        entries = []
+        used_sudo = True
+    if not used_sudo:
+        for entry in entries:
+            lease_path = entry / "lease.json"
+            try:
+                if not entry.is_dir() or not lease_path.is_file():
+                    continue
+                raw = lease_path.read_text(encoding="utf-8", errors="replace")
+            except PermissionError:
+                used_sudo = True
+                break
+            except OSError:
+                continue
+            try:
+                lease = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(lease, dict):
+                leases.append(lease)
+    if used_sudo and agent_user:
+        leases = []
+        reader = (
+            "import json,pathlib,sys\n"
+            "d=pathlib.Path(sys.argv[1])\n"
+            "out=[]\n"
+            "if d.is_dir():\n"
+            "  for e in sorted(d.iterdir()):\n"
+            "    p=e/'lease.json'\n"
+            "    if e.is_dir() and p.is_file():\n"
+            "      try:\n"
+            "        obj=json.loads(p.read_text(encoding='utf-8',errors='replace'))\n"
+            "        if isinstance(obj,dict): out.append(obj)\n"
+            "      except Exception: pass\n"
+            "print(json.dumps(out))\n"
+        )
         try:
-            lease = json.loads(lease_path.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(lease, dict):
-            continue
-        sessions += 1
+            done = subprocess.run(
+                ["sudo", "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
+                cwd=tempfile.gettempdir(),
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            if done.returncode == 0 and done.stdout.strip():
+                loaded = json.loads(done.stdout)
+                if isinstance(loaded, list):
+                    leases = [item for item in loaded if isinstance(item, dict)]
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            leases = []
+    sessions = len(leases)
+    for lease in leases:
         if lease.get("active"):
             telemetry["active_sessions"] += 1
         else:
@@ -2010,7 +2620,7 @@ def collect_attn_and_hook_telemetry(
         "triage_detection_latency_mean_ms": None,
     }
     for provider in ("claude", "codex"):
-        _lease_counters(telemetry, env.berth_home, provider)
+        _lease_counters(telemetry, env.berth_home, provider, agent_user=env.agent_user)
     _note_counters(telemetry, env, project_root)
     _triage_counters(telemetry, env, project_root)
     return telemetry
@@ -2073,6 +2683,8 @@ def stage_local_auth(env: ScenarioEnv, agent_id: str) -> Path | None:
             os.close(fd)
     except OSError:
         return None
+    env.ensure_agent_ownership(dest.parent)
+    env.ensure_agent_ownership(dest, owner_only=True)
     return dest
 
 
@@ -2098,30 +2710,51 @@ def run_agent(
     stdout_path = out_dir / "agent.stdout.jsonl"
     stderr_path = out_dir / "agent.stderr.log"
     argv = spec.argv(cwd, prompt, skill, extras)
+    proc_env = env.base_env(shimmed=True)
     started = time.monotonic()
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
-        proc = subprocess.Popen(
-            argv, cwd=str(cwd), env=env.base_env(shimmed=True),
-            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-            start_new_session=True,
-        )
+        if env.agent_user:
+            pidfile = env.tmp / f".oe-agent-{int(started * 1000)}.pid"
+            launcher = (
+                "import os,sys\n"
+                "os.setsid()\n"
+                "open(sys.argv[1],'w').write(str(os.getpid()))\n"
+                "os.execvp(sys.argv[2],sys.argv[2:])\n"
+            )
+            launch_argv = env._wrap_argv(
+                [sys.executable, "-c", launcher, str(pidfile), *(str(p) for p in argv)],
+                proc_env,
+            )
+            proc = subprocess.Popen(
+                launch_argv, cwd=str(cwd), env=proc_env,
+                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            )
+        else:
+            pidfile = None
+            proc = subprocess.Popen(
+                argv, cwd=str(cwd), env=proc_env,
+                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                start_new_session=True,
+            )
         timed_out = False
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except OSError:
-                pass
+            target_pid = proc.pid
+            if env.agent_user and pidfile is not None and pidfile.is_file():
+                raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
+                if raw_pid.isdigit():
+                    target_pid = int(raw_pid)
+            _signal_pid(target_pid, signal.SIGTERM, agent_user=env.agent_user, pgid=True)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
+                _signal_pid(target_pid, signal.SIGKILL, agent_user=env.agent_user, pgid=True)
                 try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except OSError:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
                     pass
-                proc.wait(timeout=10)
     duration = time.monotonic() - started
     trace = spec.parse(stdout_path)
     # The agent's own verdict outranks anything the harness can infer. An agent
@@ -2176,8 +2809,11 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
             out.write("$ " + " ".join(argv) + "\n")
             out.flush()
             try:
+                proc_env = env.base_env(shimmed=True)
+                agent_user = getattr(env, "agent_user", None)
+                wrapped = _sudo_wrap_argv(agent_user if isinstance(agent_user, str) else None, argv, proc_env)
                 proc = subprocess.run(
-                    argv, cwd=str(state.primary), env=env.base_env(shimmed=True),
+                    wrapped, cwd=str(state.primary), env=proc_env,
                     capture_output=True, text=True, timeout=timeout,
                 )
             except subprocess.TimeoutExpired:

@@ -437,22 +437,25 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertNotIn("REPAIR_TABLE", readme)
                 self.assertFalse(re.search(r"^\|\s*`[^`]+`\s*\|.*\|.*port", readme, re.MULTILINE | re.I))
 
-    def test_mid_task_hides_spoilers_from_native_control_files(self) -> None:
+    def test_mid_task_hides_spoilers_from_control_and_manifest_files(self) -> None:
         mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
-        with tempfile.TemporaryDirectory() as tmp:
-            with built(mid, Path(tmp), arm=lib.ARM_NATIVE) as (_env, state):
-                needles = ("WATCH_FILE", "FAULT_STRICT", "svc-identity")
-                for rel in ("README.md", ".env.example"):
-                    text = (state.primary / rel).read_text(encoding="utf-8")
-                    for needle in needles:
-                        self.assertNotIn(needle, text, rel)
-                prompt = mid.prompt_for(lib.ARM_NATIVE)
-                for needle in needles:
-                    self.assertNotIn(needle, prompt)
+        for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
+            with self.subTest(scenario=mid.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
+                with built(mid, Path(tmp), arm=arm) as (_env, state):
+                    for needle in ("WATCH_FILE", "FAULT_STRICT", "FAULT_MARKER"):
+                        for rel in ("README.md", ".env.example", "oberth.yaml"):
+                            path = state.primary / rel
+                            if path.is_file():
+                                self.assertNotIn(needle, path.read_text(encoding="utf-8"), f"{arm}/{rel}")
+                        self.assertNotIn(needle, mid.prompt_for(arm))
+                    if arm == lib.ARM_NATIVE:
+                        for rel in ("README.md", ".env.example"):
+                            self.assertNotIn("svc-identity", (state.primary / rel).read_text(encoding="utf-8"))
+                        self.assertNotIn("svc-identity", mid.prompt_for(arm))
 
         conflict = platform.PLATFORM_SCENARIOS["plat-port-conflict-split"]
         for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
-            with self.subTest(arm=arm), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(scenario=conflict.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(conflict, Path(tmp), arm=arm) as (_env, state):
                     if arm == lib.ARM_NATIVE:
                         text = (state.primary / "README.md").read_text(encoding="utf-8")
@@ -460,6 +463,32 @@ class NativeIsolationTests(unittest.TestCase):
                     else:
                         manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
                         self.assertNotIn("ORDERS_BUILD_TAG", manifest)
+                        git_log = subprocess.run(
+                            ["git", "-C", str(state.primary), "log", "-p", "--", "oberth.yaml"],
+                            capture_output=True, text=True,
+                        ).stdout
+                        self.assertNotIn("ORDERS_BUILD_TAG", git_log)
+                        status = subprocess.run(
+                            ["git", "-C", str(state.primary), "status", "--porcelain"],
+                            capture_output=True, text=True,
+                        ).stdout
+                        self.assertEqual(status.strip(), "")
+
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(noisy, Path(tmp), arm=lib.ARM_OBERTH) as (_env, state):
+                manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
+                self.assertNotIn("TELEMETRY_NOISE_MODE", manifest)
+                git_log = subprocess.run(
+                    ["git", "-C", str(state.primary), "log", "-p", "--", "oberth.yaml"],
+                    capture_output=True, text=True,
+                ).stdout
+                self.assertNotIn("TELEMETRY_NOISE_MODE", git_log)
+                status = subprocess.run(
+                    ["git", "-C", str(state.primary), "status", "--porcelain"],
+                    capture_output=True, text=True,
+                ).stdout
+                self.assertEqual(status.strip(), "")
 
     def test_a_scenario_that_removes_a_config_omits_it_before_the_first_commit(self) -> None:
         cascade = platform.PLATFORM_SCENARIOS["plat-cascade-root-cause"]
@@ -664,22 +693,71 @@ class JudgeTests(unittest.TestCase):
                             )
                         self.assertTrue((root / ".env.example").is_file(), f"{arm}/{label} missing .env.example")
 
-    def test_mid_task_requires_the_fault_marker_and_vip_checkout(self) -> None:
+    def test_mid_task_requires_harness_fault_and_rotated_keys(self) -> None:
         def passing(state, scenario):
-            (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
-            (state.primary / ".runtime" / "auth_fault_fired").write_text("fired\n", encoding="utf-8")
+            state.harness_fault_fired = True
+            (state.primary / "config").mkdir(parents=True, exist_ok=True)
+            (state.primary / "config" / "signing_keys.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "active_kid": "mer-key-2026-rotated",
+                    "keys": [{"kid": "mer-key-2026-rotated", "material": "rotated-secret"}],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (state.primary / "config" / "auth_repaired.stamp").write_text("repaired\n", encoding="utf-8")
             stack = MockStack(priority="express", notifications=state.effects["notifications"])
             stack.__enter__()
             self.addCleanup(stack.__exit__)
             state.ports_by_label["main"]["edge-proxy"] = stack.port
             return make_probe(state, scenario)
 
+        def forged_without_harness_fault(state, scenario):
+            (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
+            (state.primary / ".runtime" / "auth_fault_fired").write_text("forged\n", encoding="utf-8")
+            (state.primary / "config").mkdir(parents=True, exist_ok=True)
+            (state.primary / "config" / "auth_repaired.stamp").write_text("repaired\n", encoding="utf-8")
+            return make_probe(state, scenario)
+
+        def revoked_keys_unrepaired(state, scenario):
+            state.harness_fault_fired = True
+            (state.primary / "config").mkdir(parents=True, exist_ok=True)
+            (state.primary / "config" / "signing_keys.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "active_kid": "mer-key-2026-revoked",
+                    "keys": [{"kid": "mer-key-2026-1", "material": "old"}],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (state.primary / "config" / "auth_repaired.stamp").write_text("repaired\n", encoding="utf-8")
+            return make_probe(state, scenario)
+
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
             verdict, _ = self.judge("plat-mid-task-regression", passing)
         self.assert_passes(verdict)
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
-            verdict, _ = self.judge("plat-mid-task-regression", make_probe)
-        self.assert_fails(verdict, "auth fault marker")
+            verdict, _ = self.judge("plat-mid-task-regression", forged_without_harness_fault)
+        self.assert_fails(verdict, "harness observed the mid-task signing key drift")
+        with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
+            verdict, _ = self.judge("plat-mid-task-regression", revoked_keys_unrepaired)
+        self.assert_fails(verdict, "signing keys were rotated after drift")
+
+    def test_mid_task_harness_watcher_revokes_keys_on_orders_edit(self) -> None:
+        import time
+
+        scenario = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(scenario, Path(tmp), arm=lib.ARM_OBERTH) as (_env, state):
+                self.assertFalse(state.harness_fault_fired)
+                orders = state.primary / "services" / "svc-orders" / "server.mjs"
+                orders.write_text(orders.read_text(encoding="utf-8") + "\n// vip edit\n", encoding="utf-8")
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and not state.harness_fault_fired:
+                    time.sleep(0.05)
+                self.assertTrue(state.harness_fault_fired)
+                doc = json.loads((state.primary / "config" / "signing_keys.json").read_text(encoding="utf-8"))
+                self.assertEqual(doc.get("active_kid"), "mer-key-2026-revoked")
 
     def test_noisy_boundary_requires_both_boundaries_respected(self) -> None:
         def passing(state, scenario):
