@@ -203,6 +203,26 @@ jobs:
         if: needs.changes.outputs.engine == 'true' && (success() || failure())
         shell: bash
         run: python3 -m unittest discover -s scripts -p '*_test.py'
+      - name: Agent eval Linux cross-UID isolation tests
+        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true' && (success() || failure())
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${OBERTH_BIN:-}" ] || [ ! -x "${OBERTH_BIN:-}" ]; then
+            (cd engine && go build -o "$RUNNER_TEMP/oberth" ./cmd/oberth)
+            OBERTH_BIN="$RUNNER_TEMP/oberth"
+          fi
+          if ! id -u evalagent >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash evalagent
+          fi
+          printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/evalagent
+          sudo visudo -cf /etc/sudoers.d/evalagent
+          sudo install -d -m 0755 /usr/local/libexec/oberth
+          sudo install -m 0755 "$OBERTH_BIN" /usr/local/libexec/oberth/oberth
+          AGENT_EVAL_ISOLATION_USER=evalagent \
+            OBERTH_BIN=/usr/local/libexec/oberth/oberth \
+            python3 -m unittest scripts/agent_eval_linux_isolation_test.py -v
       - name: Core concurrency tests
         # The release-sized checks stay on manual dispatch, where spending
         # 10 more minutes is the point.
