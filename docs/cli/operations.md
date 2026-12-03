@@ -168,11 +168,15 @@ For example, a partial success is still one JSON value:
 ],"started":["api"],"skipped":[],"errors":["worker"]}
 ~~~
 
-## oberth restart [project] [--only name,...] [--run id|name] [--force] [--allow-outside-home] [--json]
+## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--json]
 
-Stops the project's services first and then starts them again from the manifest. Human-readable output
-reports the stop result first, then an empty line, then the start result. `--only` restarts only the
-named services while dependencies and other services keep running; this kind of restart preserves the
+Stops the project's services first and then starts them again from the manifest. When the manifest
+declares more than one service, bare `oberth restart` is refused: name `--only <name,...>` to restart
+specific services, or `--all` to stop and start every declared service — including stateful databases
+and containers. A single-service manifest can still be restarted without a selector. `--all` cannot be
+combined with `--only` or `--run`. Human-readable output reports the stop result first, then an empty
+line, then the start result. `--only` restarts only the named services while dependencies and other
+services keep running; this kind of restart preserves the
 worktree's `port: auto` reservation so the service gets its original address back. `--force` skips the
 graceful stop. --json returns one value in which `stopped` is the stop result and `services` plus the
 summary fields are the restart result. `restart` does not wait for readiness, so `started` services

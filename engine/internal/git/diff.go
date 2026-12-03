@@ -90,6 +90,9 @@ func Diff(ctx context.Context, dir, file string) (Patch, error) {
 
 	if file != "" {
 		f, unborn, err := changedFile(ctx, dir, root, file)
+		if errors.Is(err, ErrNoChanges) {
+			return Patch{Root: root, Files: []FileDiff{}}, nil
+		}
 		if err != nil {
 			return Patch{}, err
 		}
@@ -171,7 +174,11 @@ func DiffCommit(ctx context.Context, dir, objectID, file string) (Patch, error) 
 			}
 		}
 		if len(filtered) == 0 {
-			return Patch{}, ErrNoChanges
+			if _, catErr := gitOut(ctx, root, "cat-file", "-e", commit+":"+rel); catErr != nil {
+				return Patch{}, ErrNoSuchFile
+			}
+			return Patch{Root: root, Commit: commit, Base: base, Truncated: false,
+				TotalFiles: 0, Files: []FileDiff{}}, nil
 		}
 		list = filtered
 	}

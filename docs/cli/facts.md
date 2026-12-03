@@ -6,6 +6,9 @@ What is true right now: declarations, runs, listeners, health and exit history. 
 
 ## oberth status [path] [--json] [--no-mark] [--only services] [--brief]
 
+`oberth status --json --brief` is the usual machine read: `--json` with `--brief` drops manifest
+copies, git, drafts and the change ledger while keeping runtime facts agents branch on.
+
 Reads a worktree's complete current state: the services the manifest declares, run records, listener
 facts, the most recent exit reason and the git summary. When path is omitted the current directory is
 used. The command only leaves a "last look" marker in its own state file, and a second run lists the
@@ -199,6 +202,10 @@ The JSON top level always contains:
 The full document's `git.files` holds at most 100 entries; `files_total` is the total before
 truncation, and `files_truncated` being true means the list is only a prefix. Use
 `oberth git files --json` for the complete file list; it does not truncate.
+
+`oberth git diff --file <path>` relative to the repository root exits `0` with an empty `files`
+array when the path exists but differs from HEAD in no way; exit `1` with `not_found` when the path
+is not in the repository. Without `--file`, a clean checkout is also exit `0` with `"files":[]`.
 
 `--brief --json` is a separate, brief document:
 

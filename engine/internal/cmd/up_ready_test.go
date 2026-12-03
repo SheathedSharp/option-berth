@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
@@ -177,5 +179,134 @@ func TestWaitForStartReadyKeepsLegacyChunksUsable(t *testing.T) {
 	}
 	if chunks[0].Ready == nil || !*chunks[0].Ready {
 		t.Fatalf("chunk = %+v, want an unnamed run read from the service row", chunks[0])
+	}
+}
+
+func transientRuntimeRegistryObs() *rpc.ObservationStatus {
+	return &rpc.ObservationStatus{
+		State:  string(ports.ObservationPartial),
+		Code:   ports.CodeObservationIncomplete,
+		Source: "runtime_registry",
+		Detail: "run facts are current; listener observation requires refresh",
+	}
+}
+
+func TestWaitForStartReadyWaitsOutTransientRuntimeRegistryObservation(t *testing.T) {
+	prevPoll, prevGrace := startWaitPollInterval, observationRefreshGrace
+	startWaitPollInterval = 5 * time.Millisecond
+	observationRefreshGrace = time.Second
+	t.Cleanup(func() {
+		startWaitPollInterval = prevPoll
+		observationRefreshGrace = prevGrace
+	})
+
+	port, healthz := 19001, "/healthz"
+	path := startManifest(t, "  - name: api\n    cmd: echo api\n    port: 19001\n    health: "+healthz+"\n")
+	started := "run-r1"
+	var calls atomic.Int32
+	prev := startRows
+	startRows = func(context.Context) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
+		n := calls.Add(1)
+		if n <= 2 {
+			return nil, nil, transientRuntimeRegistryObs(), nil
+		}
+		return nil, []state.Group{{Name: "demo", ConfigPath: &path, Services: []state.Service{{
+			Name: "api", Running: true, RunID: &started, PortActual: &port, Health: &healthz,
+			HealthStatus: &state.Health{Status: state.HealthOK},
+		}}}}, &rpc.ObservationStatus{State: string(ports.ObservationObservable)}, nil
+	}
+	t.Cleanup(func() { startRows = prev })
+
+	chunks := []rpc.GroupsStartChunk{{Service: "api", State: "started", RunID: started, ReadyTimeout: "2s"}}
+	summary := rpc.GroupsStartEnd{Started: []string{"api"}, Errors: []string{}}
+	timedOut, err := waitForStartReady(context.Background(), rpc.GroupsStartParams{ConfigPath: &path},
+		nil, chunks, &summary, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chunks[0].Ready == nil || !*chunks[0].Ready {
+		t.Fatalf("chunk = %+v, want ready after transient observation cleared", chunks[0])
+	}
+	if len(summary.Errors) != 0 {
+		t.Fatalf("summary errors = %v", summary.Errors)
+	}
+	if len(timedOut) != 0 {
+		t.Fatalf("timedOut = %v, want none", timedOut)
+	}
+}
+
+func TestWaitForStartReadyFailsAfterTransientObservationGraceExpires(t *testing.T) {
+	prevPoll, prevGrace := startWaitPollInterval, observationRefreshGrace
+	startWaitPollInterval = 5 * time.Millisecond
+	observationRefreshGrace = 40 * time.Millisecond
+	t.Cleanup(func() {
+		startWaitPollInterval = prevPoll
+		observationRefreshGrace = prevGrace
+	})
+
+	path := startManifest(t, "  - name: api\n    cmd: echo api\n    port: 19001\n    health: /healthz\n")
+	prev := startRows
+	startRows = func(context.Context) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
+		return nil, nil, transientRuntimeRegistryObs(), nil
+	}
+	t.Cleanup(func() { startRows = prev })
+
+	chunks := []rpc.GroupsStartChunk{{Service: "api", State: "started", RunID: "run-r1", ReadyTimeout: "2s"}}
+	summary := rpc.GroupsStartEnd{Started: []string{"api"}, Errors: []string{}}
+	timedOut, err := waitForStartReady(context.Background(), rpc.GroupsStartParams{ConfigPath: &path},
+		nil, chunks, &summary, 0, false)
+	if err == nil {
+		t.Fatal("expected failure after grace expired")
+	}
+	if len(timedOut) != 0 {
+		t.Fatalf("timedOut = %v, want none: blindness must not authorize cleanup", timedOut)
+	}
+	code, _, _ := describe(err)
+	if code != ports.CodeObservationIncomplete {
+		t.Fatalf("error code = %q, want %q", code, ports.CodeObservationIncomplete)
+	}
+}
+
+func TestWaitForStartReadyAbortsImmediatelyOnOSObservationFailure(t *testing.T) {
+	path := startManifest(t, "  - name: api\n    cmd: echo api\n    port: 19001\n    health: /healthz\n")
+	for _, tc := range []struct {
+		name string
+		obs  *rpc.ObservationStatus
+	}{
+		{
+			name: "blind lsof",
+			obs: &rpc.ObservationStatus{
+				State: string(ports.ObservationBlind), Code: ports.CodeObservationBlind,
+				Source: "lsof", Detail: "cannot see", Hint: "retry",
+			},
+		},
+		{
+			name: "partial lsof",
+			obs: &rpc.ObservationStatus{
+				State: string(ports.ObservationPartial), Code: ports.CodeObservationIncomplete,
+				Source: "lsof", Detail: "partial table", Hint: "retry",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			prev := startRows
+			startRows = func(context.Context) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
+				calls.Add(1)
+				return nil, nil, tc.obs, nil
+			}
+			t.Cleanup(func() { startRows = prev })
+
+			chunks := []rpc.GroupsStartChunk{{Service: "api", State: "started", RunID: "run-r1"}}
+			summary := rpc.GroupsStartEnd{Started: []string{"api"}}
+			_, err := waitForStartReady(context.Background(), rpc.GroupsStartParams{ConfigPath: &path},
+				nil, chunks, &summary, 5*time.Second, true)
+			if err == nil {
+				t.Fatal("expected immediate failure")
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("startRows calls = %d, want exactly one immediate abort", calls.Load())
+			}
+		})
 	}
 }

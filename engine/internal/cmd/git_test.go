@@ -333,39 +333,54 @@ func TestGitDiffCommitRejectsRefLikeIDAsUsage(t *testing.T) {
 	}
 }
 
-// A file the repository has, with nothing moved: not an empty answer, an answer
-// with a reason. It exits 1 either way — a caller that asked for a patch and
-// got nothing would otherwise wait for output that is never coming.
-func TestGitDiffSaysWhyWhenThereIsNothingToShow(t *testing.T) {
+func TestGitDiffUnchangedFileJSONExitsZero(t *testing.T) {
+	dir := gitTestRepo(t)
+	chdir(t, dir)
+
+	prevJSON, prevFile := gitDiffJSONFlag, gitDiffFileFlag
+	gitDiffJSONFlag, gitDiffFileFlag = true, "clean.txt"
+	t.Cleanup(func() { gitDiffJSONFlag, gitDiffFileFlag = prevJSON, prevFile })
+
+	out, err := runGit(t, gitDiffCmd, gitDiffRun)
+	if err != nil {
+		t.Fatalf("git diff --json --file unchanged: %v", err)
+	}
+	var doc struct {
+		Root  string          `json:"root"`
+		Files []git.FileDiff  `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout is not diff JSON: %v\n%s", err, out)
+	}
+	if doc.Root != dir {
+		t.Errorf("root = %q, want %q", doc.Root, dir)
+	}
+	if doc.Files == nil {
+		t.Fatal("files is null, want []")
+	}
+	if len(doc.Files) != 0 {
+		t.Fatalf("files = %+v, want empty", doc.Files)
+	}
+}
+
+func TestGitDiffMissingFileStillNotFound(t *testing.T) {
 	dir := gitTestRepo(t)
 	chdir(t, dir)
 
 	prevFile := gitDiffFileFlag
+	gitDiffFileFlag = "nope.txt"
 	t.Cleanup(func() { gitDiffFileFlag = prevFile })
 
-	cases := []struct {
-		name string
-		file string
-		want string
-	}{
-		{"unchanged file", "clean.txt", "has no changes to show"},
-		{"no such path", "nope.txt", "is not in that repository"},
+	_, err := runGit(t, gitDiffCmd, gitDiffRun)
+	var ce *cliErr
+	if !errors.As(err, &ce) || ce.Code != "not_found" {
+		t.Fatalf("err = %v, want a not_found cliErr", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gitDiffFileFlag = tc.file
-			_, err := runGit(t, gitDiffCmd, gitDiffRun)
-			var ce *cliErr
-			if !errors.As(err, &ce) || ce.Code != "not_found" {
-				t.Fatalf("err = %v, want a not_found cliErr", err)
-			}
-			if !strings.Contains(ce.Msg, tc.want) {
-				t.Errorf("message = %q, want it to say %q", ce.Msg, tc.want)
-			}
-			if ce.Hint == "" {
-				t.Error("no hint: this is the case where a caller needs one")
-			}
-		})
+	if !strings.Contains(ce.Msg, "is not in that repository") {
+		t.Errorf("message = %q, want path not in repository", ce.Msg)
+	}
+	if ce.Hint == "" {
+		t.Error("no hint: this is the case where a caller needs one")
 	}
 }
 

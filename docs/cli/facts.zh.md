@@ -6,6 +6,9 @@
 
 ## oberth status [path] [--json] [--no-mark] [--only services] [--brief]
 
+`oberth status --json --brief` 是常用的机器读取：`--json` 配合 `--brief` 去掉清单副本、git、
+草稿与变更账本，只保留代理要分支的运行时事实。
+
 读取一个 worktree 的完整现状：清单声明的服务、运行记录、监听实况、最近退出原因和 git
 摘要。path 省略时使用当前目录。命令只在自己的状态文件里留下「上次看」标记，
 第二次运行会在 changed 中列出事实变化；--no-mark 只读不移动标记。
@@ -154,6 +157,10 @@ JSON 顶层固定包含：
 
 完整文档的 `git.files` 最多 100 条；`files_total` 是截断前的总数，`files_truncated` 为 true
 时表示列表只是一个前缀。完整文件列表用 `oberth git files --json`，它不截断。
+
+`oberth git diff --file <path>`（相对仓库根）在路径存在且与 HEAD 无任何差异时以 exit `0` 返回空
+`files` 数组；路径不在仓库中则 exit `1`、`not_found`。省略 `--file` 时，干净 checkout 同样 exit
+`0` 且 `"files":[]`。
 
 `--brief --json` 是独立的精简文档：
 

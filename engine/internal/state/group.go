@@ -5,7 +5,7 @@ package state
 // group resolver (spec 3 needs this join).
 type Service struct {
 	Name    string `json:"name"`
-	Prepare string `json:"prepare"`
+	Prepare string `json:"prepare,omitempty"`
 	// PrepareInputs are the files the prepare step reads, relative to Cwd. When
 	// their contents are unchanged, `up` skips the step. Always an array.
 	PrepareInputs []string `json:"prepare_inputs"`
@@ -34,14 +34,14 @@ type Service struct {
 	// RuntimeCmd and RuntimeCwd are captured from the live run registry. A
 	// mismatch flag makes a manifest edit visible without asking a reader to
 	// infer it from process metadata.
-	RuntimeCmd              *string `json:"runtime_cmd" jsonschema:"nullable"`
-	RuntimeCwd              *string `json:"runtime_cwd" jsonschema:"nullable"`
-	ManifestHash            *string `json:"manifest_hash" jsonschema:"nullable"`
-	RuntimeSpecHash         *string `json:"runtime_spec_hash" jsonschema:"nullable"`
+	RuntimeCmd              *string `json:"runtime_cmd,omitempty" jsonschema:"nullable"`
+	RuntimeCwd              *string `json:"runtime_cwd,omitempty" jsonschema:"nullable"`
+	ManifestHash            *string `json:"manifest_hash,omitempty" jsonschema:"nullable"`
+	RuntimeSpecHash         *string `json:"runtime_spec_hash,omitempty" jsonschema:"nullable"`
 	ManifestRuntimeMismatch bool    `json:"manifest_runtime_mismatch"`
 	// CodeHead is the commit checked out when this run started, when the
 	// checkout had one. It is start-time evidence, not the current HEAD.
-	CodeHead *string `json:"code_head" jsonschema:"nullable"`
+	CodeHead *string `json:"code_head,omitempty" jsonschema:"nullable"`
 	// CodeChangedSinceStart is filled by `status` for a running service whose
 	// start snapshot is available. Null means unknown: the run predates code
 	// tracking, the snapshot is gone, or the sources could not be read. Null is
@@ -50,8 +50,8 @@ type Service struct {
 	// CodeChangedFiles is the exact number of files that differ from the start
 	// snapshot, when both snapshots kept per-file evidence. Null means unknown,
 	// including when a very large source set was fingerprinted by digest only.
-	CodeChangedFiles *int    `json:"code_changed_files" jsonschema:"nullable"`
-	CodeHint         *string `json:"code_hint" jsonschema:"nullable"`
+	CodeChangedFiles *int    `json:"code_changed_files,omitempty" jsonschema:"nullable"`
+	CodeHint         *string `json:"code_hint,omitempty" jsonschema:"nullable"`
 	// ExecutablePath is the resolved program this run started, when the
 	// spawner recorded one. ExecutableModifiedAt is that file's modification
 	// time read now, and ExecutableChangedSinceStart is true when the file is
@@ -59,15 +59,15 @@ type Service struct {
 	// that `sources:` cannot: a rebuilt binary run directly. Absent means
 	// unknown (the run predates this fact, the path could not be resolved, or
 	// the file is gone), never "unchanged".
-	ExecutablePath              *string `json:"executable_path" jsonschema:"nullable"`
-	ExecutableModifiedAt        *string `json:"executable_modified_at" jsonschema:"nullable"`
-	ExecutableChangedSinceStart *bool   `json:"executable_changed_since_start" jsonschema:"nullable"`
+	ExecutablePath              *string `json:"executable_path,omitempty" jsonschema:"nullable"`
+	ExecutableModifiedAt        *string `json:"executable_modified_at,omitempty" jsonschema:"nullable"`
+	ExecutableChangedSinceStart *bool   `json:"executable_changed_since_start,omitempty" jsonschema:"nullable"`
 	// Presentation metadata the person authored in `oberth.yaml`. The runtime service
 	// stores and serves it; what an icon or colour means is the client's
 	// business.
-	Description *string `json:"description" jsonschema:"nullable"`
-	Icon        *string `json:"icon" jsonschema:"nullable"`
-	Color       *string `json:"color" jsonschema:"nullable"`
+	Description *string `json:"description,omitempty" jsonschema:"nullable"`
+	Icon        *string `json:"icon,omitempty" jsonschema:"nullable"`
+	Color       *string `json:"color,omitempty" jsonschema:"nullable"`
 
 	// What the declaration says and what the runtime answered.
 	DependsOn  []string `json:"depends_on"`
@@ -90,10 +90,10 @@ type Service struct {
 	// when it has one, or from its run's root process when it is a worker with
 	// no port. Null until a sample exists, and never kept for a stopped
 	// service.
-	Stats *Stats `json:"stats" jsonschema:"nullable"`
+	Stats *Stats `json:"stats,omitempty" jsonschema:"nullable"`
 	// LastExit is how this service's last run ended, for a service option-berth
 	// started that is not running now: "api crashed with exit code 1".
-	LastExit *ServiceExit `json:"last_exit" jsonschema:"nullable"`
+	LastExit *ServiceExit `json:"last_exit,omitempty" jsonschema:"nullable"`
 	// PortHolder is the local listener currently occupying this service's
 	// port when that listener is not this service's own live run.
 	PortHolder *PortHolder `json:"port_holder,omitempty" jsonschema:"nullable"`
@@ -102,7 +102,7 @@ type Service struct {
 	// transient diagnostic fact owned by the start call: it is never persisted,
 	// never a run, and absent before the attempt and after it ends. elapsed_ms
 	// is computed when this snapshot is read, not when the attempt changed.
-	Starting *ServiceStarting `json:"starting" jsonschema:"nullable"`
+	Starting *ServiceStarting `json:"starting,omitempty" jsonschema:"nullable"`
 }
 
 // ServiceStarting is one in-flight start attempt as a reader sees it. The

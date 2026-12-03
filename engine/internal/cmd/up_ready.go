@@ -20,6 +20,19 @@ import (
 // checked without a runtime service or the host's listener table.
 var startRows = groupRowsObserved
 
+// startWaitPollInterval and observationRefreshGrace are tunable in unit tests.
+var (
+	startWaitPollInterval   = 250 * time.Millisecond
+	observationRefreshGrace = 10 * time.Second
+)
+
+func isTransientRuntimeRegistryObservation(obs *rpc.ObservationStatus) bool {
+	return obs != nil &&
+		obs.State == string(ports.ObservationPartial) &&
+		obs.Code == ports.CodeObservationIncomplete &&
+		obs.Source == "runtime_registry"
+}
+
 // startTimeout is one service this wait gave up on: the name it was started
 // under and the run this invocation started. The run id is what authorizes the
 // cleanup — a service name alone would also match a run another controller
@@ -67,6 +80,7 @@ func waitForStartReady(ctx context.Context, params rpc.GroupsStartParams, cfg *g
 	// Align the timestamp fallback to the second; the run id stays primary.
 	fallbackSince := waitStart.UTC().Truncate(time.Second)
 	var timedOut []startTimeout
+	var transientObsSince time.Time
 	for {
 		pp, gg, obs, err := startRows(ctx)
 		needsObservation := false
@@ -78,6 +92,39 @@ func waitForStartReady(ctx context.Context, params rpc.GroupsStartParams, cfg *g
 			}
 		}
 		if needsObservation && obs != nil && obs.State != string(ports.ObservationObservable) {
+			if isTransientRuntimeRegistryObservation(obs) {
+				now := time.Now()
+				if transientObsSince.IsZero() {
+					transientObsSince = now
+				}
+				for name, selection := range selected {
+					if selection.deadline.IsZero() {
+						var svc *state.Service
+						if targetGroup != nil {
+							svc = serviceIn(*targetGroup, name)
+						}
+						selected[name] = anchorStart(selection, svc, waitStart, hardDeadline)
+					}
+				}
+				graceDeadline := transientObsSince.Add(observationRefreshGrace)
+				if !hardDeadline.IsZero() && hardDeadline.Before(graceDeadline) {
+					graceDeadline = hardDeadline
+				}
+				if now.Before(graceDeadline) {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(startWaitPollInterval):
+					}
+					continue
+				}
+				code := obs.Code
+				if code == "" {
+					code = ports.CodeObservationIncomplete
+				}
+				return nil, failHint(code,
+					fmt.Sprintf("cannot confirm readiness: %s", obs.Detail), obs.Hint)
+			}
 			// Waiting the full timeout would end by stopping the run it just
 			// started. "Cannot see" is a different outcome from "not ready".
 			code := obs.Code
@@ -86,6 +133,9 @@ func waitForStartReady(ctx context.Context, params rpc.GroupsStartParams, cfg *g
 			}
 			return nil, failHint(code,
 				fmt.Sprintf("cannot confirm readiness: %s", obs.Detail), obs.Hint)
+		}
+		if obs == nil || obs.State == string(ports.ObservationObservable) {
+			transientObsSince = time.Time{}
 		}
 		if err == nil {
 			portsNow := make([]state.Port, 0, len(pp))
@@ -177,7 +227,7 @@ func waitForStartReady(ctx context.Context, params rpc.GroupsStartParams, cfg *g
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(startWaitPollInterval):
 		}
 	}
 }

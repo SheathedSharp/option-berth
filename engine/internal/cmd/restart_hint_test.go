@@ -72,13 +72,17 @@ func restartTestCommand() *cobra.Command {
 // that runs it leaves them set for whatever runs next.
 func withRestartFlags(t *testing.T, only []string) {
 	t.Helper()
-	oldOnly, oldForce := restartOnly, restartForce
+	oldOnly, oldAll := restartOnly, restartAll
+	oldForce := restartForce
+	oldRun := restartRunFlag
 	oldJSON, oldOutside := restartJSON, restartAllowOutsideHome
 	t.Cleanup(func() {
-		restartOnly, restartForce = oldOnly, oldForce
+		restartOnly, restartAll = oldOnly, oldAll
+		restartForce = oldForce
+		restartRunFlag = oldRun
 		restartJSON, restartAllowOutsideHome = oldJSON, oldOutside
 	})
-	restartOnly, restartForce, restartJSON, restartAllowOutsideHome = only, false, false, false
+	restartOnly, restartAll, restartRunFlag, restartForce, restartJSON, restartAllowOutsideHome = only, false, "", false, false, false
 }
 
 // withoutManifest moves into a fresh directory with no oberth.yaml and an empty

@@ -22,6 +22,9 @@ const (
 	// ObservationBindDenied means the process could not bind a local port, so
 	// services started from it cannot listen either.
 	ObservationBindDenied ObservationState = "bind_denied"
+	// ObservationPartial means some listener rows were readable but the pass is
+	// not publishable as complete; the status names why.
+	ObservationPartial ObservationState = "partial"
 )
 
 // ProbeResult is the self-probe's verdict plus the detail and next step a

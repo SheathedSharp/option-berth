@@ -6,7 +6,7 @@
 
 ## oberth git [path]
 
-在 status 之外按需读取代码摘要、文件列表或 diff；`oberth git files --json` 不截断，`files_total` 是完整数量。`oberth git graph [path] --json` 返回完整提交拓扑、parent IDs、refs 与 worktree。`--limit N`（N > 0）仍可截断，并在 JSON 里把 `truncated` 标为 true、`limit` 标为 N；`--limit 0` 与省略该参数一样表示完整历史，此时 `limit` 为 0、`truncated` 为 false。Graph 明确标出 `observed_head`，仍保持只读，不 fetch、不刷新 index。`oberth git diff [path] --commit <hex> [--file <repo-relative-path>] --json` 审查指定 commit 相对第一个 parent 的 patch；root commit 相对空树，merge 不使用 combined diff。commit 只接受 7–64 位十六进制 object ID，响应带 `commit` 与 `base` 字段。
+在 status 之外按需读取代码摘要、文件列表或 diff；`oberth git files --json` 不截断，`files_total` 是完整数量。`oberth git graph [path] --json` 返回完整提交拓扑、parent IDs、refs 与 worktree。`--limit N`（N > 0）仍可截断，并在 JSON 里把 `truncated` 标为 true、`limit` 标为 N；`--limit 0` 与省略该参数一样表示完整历史，此时 `limit` 为 0、`truncated` 为 false。Graph 明确标出 `observed_head`，仍保持只读，不 fetch、不刷新 index。`oberth git diff [path] --commit <hex> [--file <repo-relative-path>] --json` 审查指定 commit 相对第一个 parent 的 patch；root commit 相对空树，merge 不使用 combined diff。commit 只接受 7–64 位十六进制 object ID，响应带 `commit` 与 `base` 字段。配合 `--file` 时，路径存在但无 patch 可读则 exit `0` 且 `"files":[]`；路径不在仓库中则 exit `1`、`not_found`。
 
 ## oberth init
 
