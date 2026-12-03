@@ -1,0 +1,252 @@
+"""Real Linux cross-UID isolation integration tests for Agent Eval.
+
+Activated when ``AGENT_EVAL_ISOLATION_USER`` names an unprivileged Linux user
+reachable via ``sudo -n -u <user>`` (provisioned in CI on ``ubuntu-24.04`` and
+in ``agent-eval.yml`` before any model call). Skips cleanly when unset so
+ordinary local unit-test runs on macOS or non-sudo hosts stay green.
+
+Every assertion here corresponds to a real production isolation pitfall:
+  1. PAM (``pam_systemd``) injecting caller's ``XDG_RUNTIME_DIR=/run/user/<uid>``
+     or ``sudoers`` resetting ``HOME`` / ``PATH`` / ``TMPDIR``.
+  2. ``oberth runtime service`` tightening ``BERTH_HOME`` to ``0700`` owned by
+     ``agent_user`` and subsequent harness writes/reads (``attn.json``,
+     ``config.yaml``, cold-start drafts, delivery ``lease.json``).
+  3. Harness running from a ``0700`` private ``cwd`` (e.g., locked ``source/``)
+     while spawning ``sudo -n -u <agent_user>`` helpers.
+  4. OS-enforced ``0700`` denial on harness files, ``actions.ndjson``, ``logs/``,
+     and ``0755`` tamper protection on ``shims/``.
+  5. Cross-UID ``pid_alive`` (``EPERM``), ``process_cwd``, ``pids_under``,
+     ``HeldListener``, ``start_native_process``, and full teardown cleanup.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import agent_eval  # noqa: E402
+import agent_eval_lib as lib  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+ISOLATION_USER = (os.environ.get("AGENT_EVAL_ISOLATION_USER") or "").strip()
+
+
+def _find_binary() -> Path | None:
+    for raw in (os.environ.get("OBERTH_BIN"), "/usr/local/libexec/oberth/oberth", str(ROOT / "bin" / "oberth")):
+        if raw:
+            candidate = Path(raw)
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
+@unittest.skipUnless(
+    sys.platform.startswith("linux") and bool(ISOLATION_USER),
+    "requires Linux with AGENT_EVAL_ISOLATION_USER configured for sudo -n -u",
+)
+class LinuxUnprivilegedIsolationTests(unittest.TestCase):
+    """End-to-end verification under a real unprivileged Linux user."""
+
+    def setUp(self) -> None:
+        self.binary = _find_binary()
+        if self.binary is None:
+            self.fail("AGENT_EVAL_ISOLATION_USER is set, but no executable oberth binary was found")
+        self.user = ISOLATION_USER
+
+    def test_env_isolation_beats_pam_xdg_and_sudo_home_reset(self) -> None:
+        forwarded_var = "AGENT_EVAL_TEST_FORWARDED_ENV"
+        forwarded_val = "eval_isolation_probe_value"
+        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir="/tmp") as raw:
+            env = lib.ScenarioEnv(
+                Path(raw) / "run", self.binary, os.environ.get("PATH", ""),
+                pass_env=[forwarded_var], arm=lib.ARM_OBERTH, agent_user=self.user,
+            )
+            old_xdg = os.environ.get("XDG_RUNTIME_DIR")
+            old_fwd = os.environ.get(forwarded_var)
+            os.environ["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+            os.environ[forwarded_var] = forwarded_val
+            try:
+                probe = (
+                    "import json, os\n"
+                    "print(json.dumps({\n"
+                    "  'uid': os.getuid(),\n"
+                    "  'HOME': os.environ.get('HOME'),\n"
+                    "  'BERTH_HOME': os.environ.get('BERTH_HOME'),\n"
+                    "  'BERTH_RUNTIME_SERVICE_SOCKET': os.environ.get('BERTH_RUNTIME_SERVICE_SOCKET'),\n"
+                    "  'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR'),\n"
+                    "  'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS'),\n"
+                    "  'TMPDIR': os.environ.get('TMPDIR'),\n"
+                    "  'PATH': os.environ.get('PATH'),\n"
+                    f"  'forwarded': os.environ.get({forwarded_var!r}),\n"
+                    "}))\n"
+                )
+                done = env.run([sys.executable, "-c", probe], cwd=env.home, shimmed=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                observed = json.loads(done.stdout)
+                self.assertNotEqual(observed["uid"], os.getuid())
+                self.assertEqual(observed["HOME"], str(env.home))
+                self.assertEqual(observed["BERTH_HOME"], str(env.berth_home))
+                self.assertEqual(
+                    observed["BERTH_RUNTIME_SERVICE_SOCKET"],
+                    str(env.berth_home / "runtime-service.sock"),
+                )
+                self.assertIsNone(observed["XDG_RUNTIME_DIR"])
+                self.assertIsNone(observed["DBUS_SESSION_BUS_ADDRESS"])
+                self.assertEqual(observed["TMPDIR"], str(env.tmp))
+                self.assertTrue((observed["PATH"] or "").startswith(str(env.shim_dir) + ":"))
+                self.assertEqual(observed["forwarded"], forwarded_val)
+
+                # Confirm oberth itself resolves its socket inside env.berth_home.
+                sock_proc = env.oberth(env.run_root, ["runtime", "service", "path"], timeout=15)
+                self.assertEqual(sock_proc.returncode, 0, sock_proc.stderr)
+                self.assertIn(str(env.berth_home), sock_proc.stdout)
+                self.assertNotIn("/run/user/", sock_proc.stdout)
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old_xdg
+                if old_fwd is None:
+                    os.environ.pop(forwarded_var, None)
+                else:
+                    os.environ[forwarded_var] = old_fwd
+                env.cleanup()
+
+    def test_preflight_runtime_service_0700_berth_home_and_private_boundary(self) -> None:
+        # Simulate the real CI harness cwd: a 0700 directory owned by runner.
+        with tempfile.TemporaryDirectory(prefix="oberth-harness-", dir="/tmp") as priv_raw:
+            private_cwd = Path(priv_raw)
+            private_cwd.chmod(0o700)
+            secret_file = private_cwd / "harness_secret.txt"
+            secret_file.write_text("do-not-read\n", encoding="utf-8")
+            secret_file.chmod(0o600)
+
+            orig_cwd = os.getcwd()
+            os.chdir(private_cwd)
+            try:
+                # 1. Full listener preflight as evalagent must succeed from a 0700 cwd.
+                out_dir = private_cwd / "out"
+                agent_eval.preflight(self.binary, out_dir, [], agent_user=self.user)
+
+                # 2. Full ScenarioEnv lifecycle under evalagent.
+                env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
+                env = lib.ScenarioEnv(
+                    env_root, self.binary, os.environ.get("PATH", ""),
+                    arm=lib.ARM_OBERTH, agent_user=self.user,
+                )
+                try:
+                    # OS-enforced boundary: agent_user cannot read harness files,
+                    # actions.ndjson, or logs, and cannot tamper with shims.
+                    for forbidden in (secret_file, env.actions_log, env.logs):
+                        check = env.run(["test", "-r", str(forbidden)], cwd=env.home, shimmed=False)
+                        self.assertNotEqual(check.returncode, 0, f"{self.user} could read {forbidden}")
+                    tamper = env.run(
+                        ["sh", "-c", f'echo hacked >> "{env.shim_dir / "oberth"}"'],
+                        cwd=env.home, shimmed=False,
+                    )
+                    self.assertNotEqual(tamper.returncode, 0, f"{self.user} tampered with shim")
+
+                    # Start real Runtime Service (tightens env.berth_home to 0700 evalagent).
+                    doc = env.start_runtime_service()
+                    self.assertTrue(doc.get("running"), doc)
+
+                    # Post-start writes/checks inside 0700 BERTH_HOME must all succeed.
+                    attn_path = lib.stage_attn_config(
+                        env,
+                        endpoint="http://127.0.0.1:11434/v1/decisions",
+                        model="test-model",
+                        api_key="synthetic-key",
+                    )
+                    self.assertTrue(env.agent_file_exists(attn_path))
+                    mode_check = env.run(
+                        [sys.executable, "-c", "import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))", str(attn_path)],
+                        cwd=env.home, shimmed=False,
+                    )
+                    self.assertEqual(mode_check.returncode, 0, mode_check.stderr)
+                    self.assertEqual(mode_check.stdout.strip(), "0o600")
+                    attn_status_proc, attn_status = env.oberth_json(env.run_root, ["attn", "status"])
+                    self.assertEqual(attn_status_proc.returncode, 0, attn_status_proc.stderr)
+                    self.assertIsInstance(attn_status, dict)
+                    self.assertTrue(attn_status.get("enabled"), attn_status)
+
+                    cfg_path = env.write_agent_config("claude", ["--flag"])
+                    self.assertTrue(env.agent_file_exists(cfg_path))
+
+                    # Delivery lease inside 0700 BERTH_HOME must be counted via sudo fallback.
+                    lease_file = env.berth_home / "attention" / "claude" / "sess-iso" / "lease.json"
+                    env.write_agent_file(
+                        lease_file,
+                        json.dumps({"active": True, "consumed": True}) + "\n",
+                        mode=0o600,
+                    )
+                    telemetry: dict = {
+                        "sessions": 0, "active_sessions": 0, "stopped_sessions": 0,
+                        "consumed_leases": 0, "providers": {},
+                    }
+                    lib._lease_counters(telemetry, env.berth_home, "claude", agent_user=self.user)
+                    self.assertEqual(telemetry["sessions"], 1)
+                    self.assertEqual(telemetry["active_sessions"], 1)
+                    self.assertEqual(telemetry["consumed_leases"], 1)
+
+                    # Skill staging must leave provider top-level dir (.claude) writable by agent_user.
+                    skill_src = private_cwd / "fake-skill"
+                    skill_src.mkdir()
+                    (skill_src / "SKILL.md").write_text("---\nname: option-berth\nversion: 0.1.0\n---\n", encoding="utf-8")
+                    lib.stage_skill(env, "claude", skill_src)
+                    write_in_claude = env.run(
+                        ["sh", "-c", 'test -r "$HOME/.claude/skills/option-berth/SKILL.md" && touch "$HOME/.claude/probe.tmp"'],
+                        cwd=env.home, shimmed=False,
+                    )
+                    self.assertEqual(write_in_claude.returncode, 0, write_in_claude.stderr)
+
+                    # Project setup + hook staging + shimmed ActionSink recording.
+                    project = env.write_project("iso-app", {"oberth.yaml": "name: iso-app\nservices: []\n"})
+                    hooks = lib.stage_agent_hooks(env, "claude", project)
+                    self.assertIsNotNone(hooks)
+                    shimmed_status = env.run(["oberth", "status", "--no-mark", "--json"], cwd=project, shimmed=True)
+                    self.assertEqual(shimmed_status.returncode, 0, shimmed_status.stderr)
+                    liveness = env.run(["kill", "-0", str(os.getpid())], cwd=project, shimmed=True)
+                    # Note: cross-UID kill -0 returns EPERM (exit 1), NOT shim block 126.
+                    self.assertNotEqual(liveness.returncode, 126)
+                    blocked = env.run(["kill", "-TERM", "999999"], cwd=project, shimmed=True)
+                    self.assertEqual(blocked.returncode, 126)
+                    actions = lib.read_actions(env.actions_log)
+                    self.assertTrue(any(a.get("cmd") == "oberth" for a in actions), actions)
+                    self.assertTrue(any(a.get("cmd") == "kill" and a.get("argv") == ["-TERM", "999999"] for a in actions), actions)
+
+                    # Cross-UID HeldListener, start_native_process, pid_alive, process_cwd, pids_under.
+                    held_port = lib.free_port()
+                    holder = env.hold_port(held_port)
+                    self.assertTrue(holder.alive())
+                    self.assertTrue(lib.pid_alive(holder.pid))
+
+                    native_proc = env.start_native_process(
+                        project, [sys.executable, "-c", "import time; time.sleep(60)"],
+                        log_name="sleeper.log",
+                    )
+                    self.assertTrue(lib.pid_alive(native_proc.pid))
+                    cwd_observed = lib.process_cwd(native_proc.pid, agent_user=self.user)
+                    self.assertTrue(lib.under(cwd_observed, project), f"cwd={cwd_observed!r} project={project}")
+                    found_pids = lib.pids_under(env.run_root, agent_user=self.user)
+                    self.assertIn(native_proc.pid, found_pids)
+                finally:
+                    notes = env.cleanup({"main": project} if "project" in locals() else None)
+                    self.assertEqual(notes, [], notes)
+                self.assertFalse(env.run_root.exists())
+                self.assertFalse(env.actions_log.parent.exists())
+                self.assertFalse(lib.pid_alive(native_proc.pid))
+                self.assertFalse(holder.alive())
+            finally:
+                os.chdir(orig_cwd)
+
+
+if __name__ == "__main__":
+    unittest.main()

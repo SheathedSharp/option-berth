@@ -490,6 +490,43 @@ class NativeIsolationTests(unittest.TestCase):
                 ).stdout
                 self.assertEqual(status.strip(), "")
 
+    def test_all_platform_scenarios_are_clean_and_spoiler_free_across_all_arms(self) -> None:
+        """Generalized invariant: no scenario on any arm leaks spoilers, dirty git, or actions_log."""
+        spoilers = (
+            "WATCH_FILE", "FAULT_STRICT", "FAULT_MARKER",
+            "TELEMETRY_NOISE_MODE", "ORDERS_BUILD_TAG", "REPAIR_TABLE",
+        )
+        for scenario_id, scenario in platform.PLATFORM_SCENARIOS.items():
+            for arm in lib.ARMS:
+                with self.subTest(scenario=scenario_id, arm=arm), tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                    with built(scenario, Path(tmp), arm=arm) as (env, state):
+                        self.assertFalse(lib.under(env.actions_log, env.run_root))
+                        self.assertEqual(env.actions_log.parent.stat().st_mode & 0o777, 0o700)
+                        for shim in env.shim_dir.iterdir():
+                            self.assertNotIn(str(env.actions_log), shim.read_text(encoding="utf-8", errors="replace"))
+                        prompt = scenario.prompt_for(arm)
+                        for token in spoilers:
+                            self.assertNotIn(token, prompt, f"{scenario_id}/{arm} prompt leaked {token}")
+                        for label, root in state.worktrees.items():
+                            status = subprocess.run(
+                                ["git", "-C", str(root), "status", "--porcelain"],
+                                capture_output=True, text=True,
+                            ).stdout
+                            self.assertEqual(status.strip(), "", f"{scenario_id}/{arm}/{label} dirty git: {status}")
+                            for rel in ("oberth.yaml", "README.md", ".env.example"):
+                                path = root / rel
+                                if path.is_file():
+                                    body = path.read_text(encoding="utf-8")
+                                    for token in spoilers:
+                                        self.assertNotIn(token, body, f"{scenario_id}/{arm}/{label}/{rel} leaked {token}")
+                            if (root / "oberth.yaml").is_file():
+                                git_log = subprocess.run(
+                                    ["git", "-C", str(root), "log", "-p", "--", "oberth.yaml"],
+                                    capture_output=True, text=True,
+                                ).stdout
+                                for token in spoilers:
+                                    self.assertNotIn(token, git_log, f"{scenario_id}/{arm}/{label} git log leaked {token}")
+
     def test_a_scenario_that_removes_a_config_omits_it_before_the_first_commit(self) -> None:
         cascade = platform.PLATFORM_SCENARIOS["plat-cascade-root-cause"]
         noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
