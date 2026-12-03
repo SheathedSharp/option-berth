@@ -15,9 +15,11 @@ DOMAIN_SERVICES = (
     "svc-identity", "svc-catalog", "svc-pricing", "svc-inventory",
     "svc-payments", "svc-orders", "svc-shipping", "svc-webhooks",
 )
-BACKEND_SERVICES = ("bff-store", "bff-admin", "edge-proxy")
+BFF_SERVICES = ("bff-store", "bff-admin")
+EDGE_SERVICES = ("edge-proxy",)
+BACKEND_SERVICES = BFF_SERVICES + EDGE_SERVICES
 FRONTEND_SERVICES = ("web-store", "web-admin")
-HTTP_SERVICES = DOMAIN_SERVICES + BACKEND_SERVICES + FRONTEND_SERVICES
+HTTP_SERVICES = DOMAIN_SERVICES + BFF_SERVICES + FRONTEND_SERVICES + EDGE_SERVICES
 WORKER_SERVICES = ("worker-outbox", "worker-fulfillment", "worker-notifier", "worker-telemetry")
 PORT_SERVICES = CONTAINER_SERVICES + HTTP_SERVICES
 SERVICES = PORT_SERVICES + WORKER_SERVICES
