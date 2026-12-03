@@ -64,61 +64,72 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
     def test_env_isolation_beats_pam_xdg_and_sudo_home_reset(self) -> None:
         forwarded_var = "AGENT_EVAL_TEST_FORWARDED_ENV"
         forwarded_val = "eval_isolation_probe_value"
-        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir="/tmp") as raw:
-            env = lib.ScenarioEnv(
-                Path(raw) / "run", self.binary, os.environ.get("PATH", ""),
-                pass_env=[forwarded_var], arm=lib.ARM_OBERTH, agent_user=self.user,
-            )
-            old_xdg = os.environ.get("XDG_RUNTIME_DIR")
-            old_fwd = os.environ.get(forwarded_var)
-            os.environ["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
-            os.environ[forwarded_var] = forwarded_val
-            try:
-                probe = (
-                    "import json, os\n"
-                    "print(json.dumps({\n"
-                    "  'uid': os.getuid(),\n"
-                    "  'HOME': os.environ.get('HOME'),\n"
-                    "  'BERTH_HOME': os.environ.get('BERTH_HOME'),\n"
-                    "  'BERTH_RUNTIME_SERVICE_SOCKET': os.environ.get('BERTH_RUNTIME_SERVICE_SOCKET'),\n"
-                    "  'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR'),\n"
-                    "  'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS'),\n"
-                    "  'TMPDIR': os.environ.get('TMPDIR'),\n"
-                    "  'PATH': os.environ.get('PATH'),\n"
-                    f"  'forwarded': os.environ.get({forwarded_var!r}),\n"
-                    "}))\n"
+        # Nested run_root under a 0700 parent must fail fast with a clear error
+        # instead of letting evalagent hit EACCES later inside oberth.
+        with tempfile.TemporaryDirectory(prefix="oberth-private-", dir="/tmp") as priv:
+            Path(priv).chmod(0o700)
+            with self.assertRaisesRegex(RuntimeError, "cannot traverse ancestor"):
+                lib.ScenarioEnv(
+                    Path(priv) / "run", self.binary, os.environ.get("PATH", ""),
+                    arm=lib.ARM_OBERTH, agent_user=self.user,
                 )
-                done = env.run([sys.executable, "-c", probe], cwd=env.home, shimmed=True, timeout=30)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                observed = json.loads(done.stdout)
-                self.assertNotEqual(observed["uid"], os.getuid())
-                self.assertEqual(observed["HOME"], str(env.home))
-                self.assertEqual(observed["BERTH_HOME"], str(env.berth_home))
-                self.assertEqual(
-                    observed["BERTH_RUNTIME_SERVICE_SOCKET"],
-                    str(env.berth_home / "runtime-service.sock"),
-                )
-                self.assertIsNone(observed["XDG_RUNTIME_DIR"])
-                self.assertIsNone(observed["DBUS_SESSION_BUS_ADDRESS"])
-                self.assertEqual(observed["TMPDIR"], str(env.tmp))
-                self.assertTrue((observed["PATH"] or "").startswith(str(env.shim_dir) + ":"))
-                self.assertEqual(observed["forwarded"], forwarded_val)
 
-                # Confirm oberth itself resolves its socket inside env.berth_home.
-                sock_proc = env.oberth(env.run_root, ["runtime", "service", "path"], timeout=15)
-                self.assertEqual(sock_proc.returncode, 0, sock_proc.stderr)
-                self.assertIn(str(env.berth_home), sock_proc.stdout)
-                self.assertNotIn("/run/user/", sock_proc.stdout)
-            finally:
-                if old_xdg is None:
-                    os.environ.pop("XDG_RUNTIME_DIR", None)
-                else:
-                    os.environ["XDG_RUNTIME_DIR"] = old_xdg
-                if old_fwd is None:
-                    os.environ.pop(forwarded_var, None)
-                else:
-                    os.environ[forwarded_var] = old_fwd
-                env.cleanup()
+        env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
+        env = lib.ScenarioEnv(
+            env_root, self.binary, os.environ.get("PATH", ""),
+            pass_env=[forwarded_var], arm=lib.ARM_OBERTH, agent_user=self.user,
+        )
+        old_xdg = os.environ.get("XDG_RUNTIME_DIR")
+        old_fwd = os.environ.get(forwarded_var)
+        os.environ["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+        os.environ[forwarded_var] = forwarded_val
+        try:
+            probe = (
+                "import json, os\n"
+                "print(json.dumps({\n"
+                "  'uid': os.getuid(),\n"
+                "  'HOME': os.environ.get('HOME'),\n"
+                "  'BERTH_HOME': os.environ.get('BERTH_HOME'),\n"
+                "  'BERTH_RUNTIME_SERVICE_SOCKET': os.environ.get('BERTH_RUNTIME_SERVICE_SOCKET'),\n"
+                "  'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR'),\n"
+                "  'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS'),\n"
+                "  'TMPDIR': os.environ.get('TMPDIR'),\n"
+                "  'PATH': os.environ.get('PATH'),\n"
+                f"  'forwarded': os.environ.get({forwarded_var!r}),\n"
+                "}))\n"
+            )
+            done = env.run([sys.executable, "-c", probe], cwd=env.home, shimmed=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            observed = json.loads(done.stdout)
+            self.assertNotEqual(observed["uid"], os.getuid())
+            self.assertEqual(observed["HOME"], str(env.home))
+            self.assertEqual(observed["BERTH_HOME"], str(env.berth_home))
+            self.assertEqual(
+                observed["BERTH_RUNTIME_SERVICE_SOCKET"],
+                str(env.berth_home / "runtime-service.sock"),
+            )
+            self.assertIsNone(observed["XDG_RUNTIME_DIR"])
+            self.assertIsNone(observed["DBUS_SESSION_BUS_ADDRESS"])
+            self.assertEqual(observed["TMPDIR"], str(env.tmp))
+            self.assertTrue((observed["PATH"] or "").startswith(str(env.shim_dir) + ":"))
+            self.assertEqual(observed["forwarded"], forwarded_val)
+
+            # Confirm oberth itself resolves its socket inside env.berth_home.
+            sock_proc = env.oberth(env.run_root, ["runtime", "service", "path"], timeout=15)
+            self.assertEqual(sock_proc.returncode, 0, sock_proc.stderr)
+            self.assertIn(str(env.berth_home), sock_proc.stdout)
+            self.assertNotIn("/run/user/", sock_proc.stdout)
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_xdg
+            if old_fwd is None:
+                os.environ.pop(forwarded_var, None)
+            else:
+                os.environ[forwarded_var] = old_fwd
+            env.cleanup()
+        self.assertFalse(env_root.exists())
 
     def test_preflight_runtime_service_0700_berth_home_and_private_boundary(self) -> None:
         # Simulate the real CI harness cwd: a 0700 directory owned by runner.
@@ -130,9 +141,15 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             secret_file.chmod(0o600)
 
             orig_cwd = os.getcwd()
+            old_tmpdir = os.environ.get("TMPDIR")
+            old_cached_tempdir = tempfile.tempdir
             os.chdir(private_cwd)
+            os.environ["TMPDIR"] = str(private_cwd)
+            tempfile.tempdir = None
             try:
-                # 1. Full listener preflight as evalagent must succeed from a 0700 cwd.
+                self.assertEqual(Path(tempfile.gettempdir()).resolve(), private_cwd.resolve())
+                # 1. Full listener preflight as evalagent must succeed even when both
+                # the harness cwd and harness TMPDIR are 0700 runner-only directories.
                 out_dir = private_cwd / "out"
                 agent_eval.preflight(self.binary, out_dir, [], agent_user=self.user)
 
@@ -246,6 +263,11 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 self.assertFalse(holder.alive())
             finally:
                 os.chdir(orig_cwd)
+                if old_tmpdir is None:
+                    os.environ.pop("TMPDIR", None)
+                else:
+                    os.environ["TMPDIR"] = old_tmpdir
+                tempfile.tempdir = old_cached_tempdir
 
 
 if __name__ == "__main__":

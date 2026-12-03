@@ -63,6 +63,7 @@ from agent_eval_lib import (
     port_open,
     protected_processes,
     read_actions,
+    shared_temp_dir,
     run_agent,
     run_reference,
     score_run,
@@ -356,7 +357,7 @@ def preflight(
     agent_user: str | None = None,
 ) -> None:
     """Prove the engine can observe listeners before scoring any agent."""
-    env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=tempfile.gettempdir()))
+    env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user)))
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
         pass_env=pass_env, agent_user=agent_user,
@@ -499,11 +500,12 @@ def execute_run(
 ) -> dict[str, Any]:
     run_dir = out_root / "artifacts" / f"{scenario.id}__{agent_id}__{arm}__r{repeat}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=tempfile.gettempdir()))
+    agent_user = getattr(args, "agent_user", None)
+    env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user)))
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
         pass_env=args.pass_env, keep=args.keep, arm=arm,
-        agent_user=getattr(args, "agent_user", None),
+        agent_user=agent_user,
     )
     state: ScenarioState | None = None
     started = time.monotonic()
@@ -744,11 +746,12 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
         targets.append(("plat-selective-rebuild", ARM_NATIVE))
     for scenario_id, arm in targets:
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
-        env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=tempfile.gettempdir()))
+        agent_user = getattr(args, "agent_user", None)
+        env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user)))
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
             pass_env=args.pass_env, keep=args.keep, arm=arm,
-            agent_user=getattr(args, "agent_user", None),
+            agent_user=agent_user,
         )
         state = None
         try:
@@ -805,10 +808,11 @@ def smoke(
             failures += 1
             continue
         run_dir = out_root / "smoke" / agent_id
-        env_root = Path(tempfile.mkdtemp(prefix="oberth-smoke-", dir=tempfile.gettempdir()))
+        agent_user = getattr(args, "agent_user", None)
+        env_root = Path(tempfile.mkdtemp(prefix="oberth-smoke-", dir=shared_temp_dir(agent_user)))
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
-            pass_env=args.pass_env, agent_user=getattr(args, "agent_user", None),
+            pass_env=args.pass_env, agent_user=agent_user,
         )
         state = None
         started = time.monotonic()

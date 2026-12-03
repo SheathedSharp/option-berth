@@ -2064,7 +2064,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                         self.assertTrue(os.path.isabs(argv[0]), argv[0])
                         self.assertEqual(Path(argv[0]).name, "sudo")
                         self.assertEqual(argv[1:4], ["-n", "-u", "evalagent"])
-                        self.assertEqual(cwd, tempfile.gettempdir())
+                        self.assertEqual(cwd, lib.shared_temp_dir("evalagent"))
                 finally:
                     env.berth_home.chmod(0o700)
             finally:
@@ -2316,6 +2316,37 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 "--resume", str(bad_journal), "--out", str(root / "out-bad"),
             ])
             self.assertEqual(rc_bad, 1)
+
+    def test_agent_user_rejects_untraversable_ancestor_and_prefers_shared_tmp(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            priv = Path(tmp)
+            priv.chmod(0o700)
+            fake_bin = priv / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+
+            with unittest.mock.patch.object(lib.subprocess, "run") as mock_run:
+                with self.assertRaisesRegex(RuntimeError, "cannot traverse ancestor"):
+                    lib.ScenarioEnv(
+                        priv / "nested-run", fake_bin, os.environ.get("PATH", ""),
+                        arm=lib.ARM_OBERTH, agent_user="evalagent",
+                    )
+                mock_run.assert_not_called()
+
+            old_tmpdir = os.environ.get("TMPDIR")
+            old_cached_tempdir = tempfile.tempdir
+            os.environ["TMPDIR"] = str(priv)
+            tempfile.tempdir = None
+            try:
+                self.assertEqual(Path(tempfile.gettempdir()).resolve(), priv.resolve())
+                self.assertEqual(lib.shared_temp_dir("evalagent"), "/tmp")
+                self.assertEqual(Path(lib.shared_temp_dir(None)).resolve(), priv.resolve())
+            finally:
+                if old_tmpdir is None:
+                    os.environ.pop("TMPDIR", None)
+                else:
+                    os.environ["TMPDIR"] = old_tmpdir
+                tempfile.tempdir = old_cached_tempdir
 
 
 if __name__ == "__main__":

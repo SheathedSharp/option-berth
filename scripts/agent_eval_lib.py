@@ -545,6 +545,54 @@ def _safe_disposable_dir(path: Path) -> bool:
     return any(under(resolved, root) and resolved != root for root in tmp_roots)
 
 
+def shared_temp_dir(agent_user: str | None = None) -> str:
+    """Return a world-traversable temp directory for cross-UID runs.
+
+    When ``agent_user`` is set, prefer ``/tmp`` over caller-scoped ``TMPDIR``
+    (which on macOS or CI runners can be mode ``0700``/``0750`` and therefore
+    untraversable by the unprivileged agent account).
+    """
+    if agent_user and os.path.isdir("/tmp"):
+        return "/tmp"
+    return tempfile.gettempdir()
+
+
+def _verify_agent_traversal(run_root: Path, agent_user: str) -> None:
+    """Fail fast if any existing ancestor of run_root blocks traversal by agent_user."""
+    target_uid: int | None = None
+    target_gids: set[int] = set()
+    try:
+        import grp
+        import pwd
+
+        pw = pwd.getpwnam(agent_user)
+        target_uid = pw.pw_uid
+        target_gids.add(pw.pw_gid)
+        for gr in grp.getgrall():
+            if agent_user in gr.gr_mem:
+                target_gids.add(gr.gr_gid)
+    except (ImportError, KeyError):
+        pass
+    for ancestor in reversed(run_root.parents):
+        try:
+            st = ancestor.stat()
+        except OSError:
+            continue
+        mode = stat.S_IMODE(st.st_mode)
+        if target_uid is not None and st.st_uid == target_uid:
+            ok = bool(mode & stat.S_IXUSR)
+        elif st.st_gid in target_gids:
+            ok = bool(mode & stat.S_IXGRP)
+        else:
+            ok = bool(mode & stat.S_IXOTH)
+        if not ok:
+            raise RuntimeError(
+                f"agent_user {agent_user!r} cannot traverse ancestor {ancestor} "
+                f"(mode {oct(mode)}) to reach run_root {run_root}; "
+                "create run_root directly under a world-traversable directory such as /tmp"
+            )
+
+
 _REAL_SUDO = shutil.which("sudo") or "/usr/bin/sudo"
 _SUDO_UNSET_ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _SUDO_ENV_OVERRIDE_KEYS = frozenset({
@@ -607,7 +655,7 @@ def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool
     try:
         subprocess.run(
             [_REAL_SUDO, "-n", "-u", agent_user, "kill", f"-{int(sig)}", "--", target],
-            cwd=tempfile.gettempdir(),
+            cwd=shared_temp_dir(agent_user),
             capture_output=True, text=True, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -739,7 +787,7 @@ class HeldListener:
         argv = _sudo_wrap_argv(agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)])
         self.proc = subprocess.Popen(
             argv,
-            cwd=tempfile.gettempdir(),
+            cwd=shared_temp_dir(agent_user),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
         )
@@ -790,7 +838,7 @@ def process_cwd(pid: int, *, agent_user: str | None = None) -> str | None:
                 try:
                     done = subprocess.run(
                         [_REAL_SUDO, "-n", "-u", agent_user, "readlink", str(proc_path)],
-                        cwd=tempfile.gettempdir(),
+                        cwd=shared_temp_dir(agent_user),
                         capture_output=True, text=True, timeout=3, check=False,
                     )
                     if done.returncode == 0 and done.stdout.strip():
@@ -853,7 +901,7 @@ def pids_under(root: Path, *, agent_user: str | None = None) -> set[int]:
             try:
                 done = subprocess.run(
                     [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", scan, str(root)],
-                    cwd=tempfile.gettempdir(),
+                    cwd=shared_temp_dir(agent_user),
                     capture_output=True, text=True, timeout=10, check=False,
                 )
                 for line in (done.stdout or "").splitlines():
@@ -1143,6 +1191,8 @@ class ScenarioEnv:
         self.keep = keep
         self.arm = arm
         self.agent_user = (agent_user or "").strip() or None
+        if self.agent_user:
+            _verify_agent_traversal(self.run_root, self.agent_user)
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
         self.shim_dir = self.run_root / "shims"
@@ -1232,7 +1282,7 @@ class ScenarioEnv:
             mode_arg = f"{mode:o}" if mode is not None else ""
             subprocess.run(
                 [_REAL_SUDO, "-n", "-u", self.agent_user, sys.executable, "-c", writer, str(resolved), mode_arg],
-                input=raw, cwd=tempfile.gettempdir(),
+                input=raw, cwd=shared_temp_dir(self.agent_user),
                 capture_output=True, timeout=30, check=True,
             )
             return
@@ -1260,7 +1310,7 @@ class ScenarioEnv:
             try:
                 done = subprocess.run(
                     [_REAL_SUDO, "-n", "-u", self.agent_user, "test", "-f", str(path)],
-                    cwd=tempfile.gettempdir(), capture_output=True, timeout=10, check=False,
+                    cwd=shared_temp_dir(self.agent_user), capture_output=True, timeout=10, check=False,
                 )
                 return done.returncode == 0
             except (OSError, subprocess.SubprocessError):
@@ -2588,7 +2638,7 @@ def _lease_counters(
         try:
             done = subprocess.run(
                 [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
-                cwd=tempfile.gettempdir(),
+                cwd=shared_temp_dir(agent_user),
                 capture_output=True, text=True, timeout=10, check=False,
             )
             if done.returncode == 0 and done.stdout.strip():
