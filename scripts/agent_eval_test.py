@@ -1948,6 +1948,10 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 "ANTHROPIC_AUTH_TOKEN": "super-secret-value",
             },
         )
+        # Harness privilege drop must invoke sudo by absolute path so shim_dir/sudo
+        # cannot intercept shimmed subprocess launches.
+        self.assertTrue(os.path.isabs(wrapped[0]), wrapped[0])
+        self.assertEqual(Path(wrapped[0]).name, "sudo")
         self.assertIn("--preserve-env=ANTHROPIC_AUTH_TOKEN", wrapped)
         env_idx = wrapped.index("/usr/bin/env")
         after_env = wrapped[env_idx + 1:]
@@ -2057,7 +2061,9 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     self.assertEqual(telemetry["consumed_leases"], 1)
                     self.assertEqual(len(calls), 2)
                     for argv, cwd in calls:
-                        self.assertEqual(argv[:4], ["sudo", "-n", "-u", "evalagent"])
+                        self.assertTrue(os.path.isabs(argv[0]), argv[0])
+                        self.assertEqual(Path(argv[0]).name, "sudo")
+                        self.assertEqual(argv[1:4], ["-n", "-u", "evalagent"])
                         self.assertEqual(cwd, tempfile.gettempdir())
                 finally:
                     env.berth_home.chmod(0o700)

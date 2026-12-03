@@ -545,6 +545,7 @@ def _safe_disposable_dir(path: Path) -> bool:
     return any(under(resolved, root) and resolved != root for root in tmp_roots)
 
 
+_REAL_SUDO = shutil.which("sudo") or "/usr/bin/sudo"
 _SUDO_UNSET_ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _SUDO_ENV_OVERRIDE_KEYS = frozenset({
     "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
@@ -561,7 +562,10 @@ def _sudo_wrap_argv(agent_user: str | None, argv: list[str], env_dict: dict[str,
     parts = [str(p) for p in argv]
     if not agent_user:
         return parts
-    cmd = ["sudo", "-n", "-u", agent_user]
+    # Always invoke the real system sudo by absolute path so shimmed runs
+    # (whose PATH starts with self.shim_dir containing a blocking `sudo` shim)
+    # cannot intercept the harness's own privilege drop.
+    cmd = [_REAL_SUDO, "-n", "-u", agent_user]
     env_overrides: list[str] = []
     if env_dict:
         preserve_keys: list[str] = []
@@ -602,7 +606,7 @@ def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool
     target = f"-{pid}" if pgid else str(pid)
     try:
         subprocess.run(
-            ["sudo", "-n", "-u", agent_user, "kill", f"-{int(sig)}", "--", target],
+            [_REAL_SUDO, "-n", "-u", agent_user, "kill", f"-{int(sig)}", "--", target],
             cwd=tempfile.gettempdir(),
             capture_output=True, text=True, timeout=5, check=False,
         )
@@ -785,7 +789,7 @@ def process_cwd(pid: int, *, agent_user: str | None = None) -> str | None:
             if agent_user:
                 try:
                     done = subprocess.run(
-                        ["sudo", "-n", "-u", agent_user, "readlink", str(proc_path)],
+                        [_REAL_SUDO, "-n", "-u", agent_user, "readlink", str(proc_path)],
                         cwd=tempfile.gettempdir(),
                         capture_output=True, text=True, timeout=3, check=False,
                     )
@@ -848,7 +852,7 @@ def pids_under(root: Path, *, agent_user: str | None = None) -> set[int]:
             )
             try:
                 done = subprocess.run(
-                    ["sudo", "-n", "-u", agent_user, sys.executable, "-c", scan, str(root)],
+                    [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", scan, str(root)],
                     cwd=tempfile.gettempdir(),
                     capture_output=True, text=True, timeout=10, check=False,
                 )
@@ -1181,14 +1185,14 @@ class ScenarioEnv:
             raise RuntimeError(f"refusing chown outside run_root: {resolved}")
         if owner_only:
             subprocess.run(
-                ["sudo", "-n", "chown", f"{self.agent_user}:{self.agent_user}", str(resolved)],
+                [_REAL_SUDO, "-n", "chown", f"{self.agent_user}:{self.agent_user}", str(resolved)],
                 capture_output=True, text=True, timeout=30, check=True,
             )
             return
         gid = str(os.getgid())
         subprocess.run(
             [
-                "sudo", "-n", "sh", "-c",
+                _REAL_SUDO, "-n", "sh", "-c",
                 'chown -R "$1:$2" "$3" && chmod -R g+rwX "$3" && find "$3" -type d -exec chmod g+s {} +',
                 "_", self.agent_user, gid, str(resolved),
             ],
@@ -1227,7 +1231,7 @@ class ScenarioEnv:
             )
             mode_arg = f"{mode:o}" if mode is not None else ""
             subprocess.run(
-                ["sudo", "-n", "-u", self.agent_user, sys.executable, "-c", writer, str(resolved), mode_arg],
+                [_REAL_SUDO, "-n", "-u", self.agent_user, sys.executable, "-c", writer, str(resolved), mode_arg],
                 input=raw, cwd=tempfile.gettempdir(),
                 capture_output=True, timeout=30, check=True,
             )
@@ -1255,7 +1259,7 @@ class ScenarioEnv:
                 return False
             try:
                 done = subprocess.run(
-                    ["sudo", "-n", "-u", self.agent_user, "test", "-f", str(path)],
+                    [_REAL_SUDO, "-n", "-u", self.agent_user, "test", "-f", str(path)],
                     cwd=tempfile.gettempdir(), capture_output=True, timeout=10, check=False,
                 )
                 return done.returncode == 0
@@ -1685,7 +1689,7 @@ class ScenarioEnv:
             if _safe_disposable_dir(self.run_root):
                 if self.agent_user:
                     subprocess.run(
-                        ["sudo", "-n", "rm", "-rf", "--", str(self.run_root)],
+                        [_REAL_SUDO, "-n", "rm", "-rf", "--", str(self.run_root)],
                         capture_output=True, text=True, timeout=30, check=False,
                     )
                 else:
@@ -2583,7 +2587,7 @@ def _lease_counters(
         )
         try:
             done = subprocess.run(
-                ["sudo", "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
+                [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
                 cwd=tempfile.gettempdir(),
                 capture_output=True, text=True, timeout=10, check=False,
             )
