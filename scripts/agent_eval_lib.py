@@ -2335,23 +2335,50 @@ def parse_claude(path: Path) -> AgentTrace:
     result_tokens: TokenUsage | None = None
     assistant_tokens: list[TokenUsage | None] = []
     seen_messages: set[str] = set()
+    last_assistant_id: str | None = None
+    last_assistant_texts: list[str] = []
+    last_assistant_has_tool = False
+    pre_stop_answers: list[str] = []
     for obj in _json_lines(path):
         if not isinstance(obj, dict):
             continue
         parsed = True
         if obj.get("type") == "assistant":
             message = obj.get("message") or {}
+            message_id = str(message.get("id") or "")
+            if not message_id or message_id != last_assistant_id:
+                last_assistant_id = message_id
+                last_assistant_texts = []
+                last_assistant_has_tool = False
             for block in message.get("content") or []:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
                     steps += 1
+                    last_assistant_has_tool = True
+                elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                    last_assistant_texts.append(block["text"])
             # Fallback telemetry: one usage record per assistant message, with
             # the same message replayed once per turn, so the id dedupes it.
-            message_id = str(message.get("id") or "")
             if not message_id or message_id not in seen_messages:
                 seen_messages.add(message_id)
                 use = token_usage(message.get("usage"))
                 if use is not None:
                     assistant_tokens.append(_anthropic_total(use))
+        elif obj.get("type") == "user":
+            for block in (obj.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    if str(block.get("text") or "").lstrip().startswith("Stop hook feedback:"):
+                        if last_assistant_texts and not last_assistant_has_tool:
+                            candidate = "\n".join(last_assistant_texts)
+                            if candidate.strip() and not any(
+                                prev.strip() == candidate.strip() for prev in pre_stop_answers
+                            ):
+                                pre_stop_answers.append(candidate)
+                        break
+            last_assistant_id = None
+            last_assistant_texts = []
+            last_assistant_has_tool = False
         elif obj.get("type") == "result":
             if isinstance(obj.get("result"), str):
                 final = obj["result"]
@@ -2370,6 +2397,11 @@ def parse_claude(path: Path) -> AgentTrace:
                 if result_tokens is None:
                     result_tokens = TokenUsage()
                 result_tokens.cost_usd = cost
+    if pre_stop_answers:
+        tail = final or ""
+        kept = [ans for ans in pre_stop_answers if ans.strip() and ans.strip() not in tail]
+        parts = kept + ([final] if final and final.strip() else [])
+        final = "\n\n".join(parts) if parts else final
     assistant_fallback = sum_tokens(assistant_tokens)
     if result_tokens is not None and result_tokens.total_tokens is None and assistant_fallback is not None:
         # A `result` line that carries only `total_cost_usd` must not drop the
@@ -2389,6 +2421,7 @@ def parse_codex(path: Path) -> AgentTrace:
     parsed = False
     seen: set[str] = set()
     tokens: list[TokenUsage | None] = []
+    trailing_messages: list[str] = []
     objects = _json_lines(path)
     completed_ids = {
         str((obj.get("item") or {}).get("id"))
@@ -2402,21 +2435,32 @@ def parse_codex(path: Path) -> AgentTrace:
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         item_type = item.get("type")
         item_id = str(item.get("id") or "")
-        if obj.get("type") == "item.completed":
+        event_type = obj.get("type")
+        if event_type in ("item.started", "item.completed") and item_type in ACTION_ITEM_TYPES:
+            trailing_messages.clear()
+        if event_type == "item.completed":
             if item_type in ACTION_ITEM_TYPES:
                 steps += 1
             if item_type == "agent_message" and isinstance(item.get("text"), str):
                 final = item["text"]
-        elif obj.get("type") == "item.started" and item_type in ACTION_ITEM_TYPES:
+                stripped = item["text"].strip()
+                if stripped and (not trailing_messages or trailing_messages[-1].strip() != stripped):
+                    trailing_messages.append(item["text"])
+        elif event_type == "item.started" and item_type in ACTION_ITEM_TYPES:
             if item_id and item_id in completed_ids:
                 continue
             if item_id and item_id in seen:
                 continue
             seen.add(item_id)
             steps += 1
-        elif obj.get("type") == "turn.completed":
+        elif event_type == "turn.completed":
             if isinstance(obj.get("message"), str):
-                final = obj["message"]
+                if not trailing_messages:
+                    final = obj["message"]
+                else:
+                    msg = obj["message"]
+                    if msg.strip() and (not trailing_messages or trailing_messages[-1].strip() != msg.strip()):
+                        trailing_messages.append(msg)
             use = token_usage(obj.get("usage"))
             if use is not None:
                 cost = _token_float(obj.get("total_cost_usd"))
@@ -2425,10 +2469,12 @@ def parse_codex(path: Path) -> AgentTrace:
                 if cost is not None:
                     use.cost_usd = cost
                 tokens.append(_openai_total(use))
-        elif obj.get("type") in ("turn.failed", "error", "stream_error"):
+        elif event_type in ("turn.failed", "error", "stream_error"):
             # Codex reports a failed turn as its own event rather than a
             # non-zero exit with no steps, so the failure has to be read here.
             error = _error_text(obj) or _error_text(item) or "agent reported a failed turn"
+    if trailing_messages:
+        final = "\n\n".join(trailing_messages)
     return AgentTrace(steps if parsed else None, final, error, sum_tokens(tokens))
 
 

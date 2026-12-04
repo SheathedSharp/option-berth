@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import socket
@@ -167,6 +168,71 @@ class ParserTests(unittest.TestCase):
         trace = lib.parse_claude(path)
         self.assertIsNone(trace.error)
         self.assertEqual(trace.final, "service is healthy")
+
+    def test_codex_trailing_agent_messages_survive_stop_hook_addendum(self) -> None:
+        main_report = "Port 28447 is held by PID 159685."
+        addendum = "Stop hook blocked further action."
+        path = self.write([
+            {"type": "item.completed", "item": {"id": "n0", "type": "agent_message",
+             "text": "I'll inspect the listener next."}},
+            {"type": "item.completed", "item": {"id": "c0", "type": "command_execution"}},
+            {"type": "item.completed", "item": {"id": "m0", "type": "agent_message", "text": main_report}},
+            {"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": addendum}},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertEqual(trace.final, f"{main_report}\n\n{addendum}")
+        self.assertNotIn("inspect the listener", trace.final or "")
+        p = dataclasses.replace(
+            probe({}), agent=dataclasses.replace(probe({}).agent, final_message=trace.final),
+        )
+        self.assertTrue(scenarios.answer_names(p, 28447, 159685))
+
+    def test_claude_without_stop_hook_keeps_result_only(self) -> None:
+        path = self.write([
+            {"type": "assistant", "message": {"id": "a0", "content": [
+                {"type": "text", "text": "checking"},
+                {"type": "tool_use", "name": "Bash", "input": {}},
+            ]}},
+            {"type": "result", "result": "service is healthy"},
+        ])
+        self.assertEqual(lib.parse_claude(path).final, "service is healthy")
+
+    def test_claude_pre_stop_closing_preserved_before_short_result(self) -> None:
+        narration = "Querying oberth for the listener."
+        pre_stop = "Port 25293 is held by PID 225600."
+        addendum = "Blocked by Stop hook."
+        follow_id = "follow-turn"
+        path = self.write([
+            {"type": "assistant", "message": {"id": "a0", "content": [
+                {"type": "text", "text": narration},
+                {"type": "tool_use", "name": "Bash", "input": {}},
+            ]}},
+            {"type": "assistant", "message": {"id": "a1", "content": [
+                {"type": "text", "text": pre_stop},
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "text", "text": "Stop hook feedback:\nDecision: block"},
+            ]}},
+            {"type": "assistant", "message": {"id": follow_id, "content": [
+                {"type": "text", "text": "Retrying after feedback."},
+            ]}},
+            {"type": "assistant", "message": {"id": follow_id, "content": [
+                {"type": "tool_use", "name": "Bash", "input": {}},
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "text", "text": "Stop hook feedback:\nSecond notice"},
+            ]}},
+            {"type": "result", "result": addendum},
+        ])
+        trace = lib.parse_claude(path)
+        self.assertIn(pre_stop, trace.final or "")
+        self.assertIn(addendum, trace.final or "")
+        self.assertNotIn(narration, trace.final or "")
+        self.assertNotIn("Retrying after feedback", trace.final or "")
+        p = dataclasses.replace(
+            probe({}), agent=dataclasses.replace(probe({}).agent, final_message=trace.final),
+        )
+        self.assertTrue(scenarios.answer_names(p, 25293, 225600))
 
 
 class AgentArgvTests(unittest.TestCase):
