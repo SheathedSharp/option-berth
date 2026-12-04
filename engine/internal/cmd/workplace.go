@@ -48,6 +48,7 @@ func newWorkplaceCommand() *cobra.Command {
 		Use:     "workplace",
 		Short:   "The record of work done in this worktree",
 		GroupID: commandGroupHandoff,
+		Args:    cobra.NoArgs,
 		Long: "A workplace is a named scope under one worktree that holds the work done in it: the\n" +
 			"shell commands the engine ran and work explicitly reported to it. Work is recorded as\n" +
 			"it happens — `oberth start` writes into the worktree's\n" +
@@ -57,9 +58,16 @@ func newWorkplaceCommand() *cobra.Command {
 			"with the run and the log each block belongs to. It never restarts anything, and a\n" +
 			"block with no observed end stays `running` rather than being assumed to have\n" +
 			"succeeded.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if workplaceJSONFlag {
+				return runWorkplaceList(cmd)
+			}
+			return cmd.Help()
+		},
 	}
 	command.PersistentFlags().StringVar(&workplaceWorktreeFlag, "worktree", "",
 		"The worktree to work in; defaults to the working directory")
+	command.PersistentFlags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	command.AddCommand(
 		newWorkplaceListCommand(),
 		newWorkplaceNewCommand(),
@@ -187,27 +195,30 @@ func newWorkplaceListCommand() *cobra.Command {
 		Short: "This worktree's workplaces, oldest first",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root, err := workplaceRoot()
-			if err != nil {
-				return err
-			}
-			res, err := withRecord(cmd.Context(), "workplace.list",
-				rpc.WorkplaceParams{Worktree: root},
-				func(st *store.Store) (rpc.WorkplaceListResult, error) {
-					return workplace.ListResult(st, root)
-				})
-			if err != nil {
-				return err
-			}
-			if workplaceJSONFlag {
-				return printJSON(res)
-			}
-			printWorkplaceList(cmd.OutOrStdout(), res)
-			return nil
+			return runWorkplaceList(cmd)
 		},
 	}
-	command.Flags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	return command
+}
+
+func runWorkplaceList(cmd *cobra.Command) error {
+	root, err := workplaceRoot()
+	if err != nil {
+		return err
+	}
+	res, err := withRecord(cmd.Context(), "workplace.list",
+		rpc.WorkplaceParams{Worktree: root},
+		func(st *store.Store) (rpc.WorkplaceListResult, error) {
+			return workplace.ListResult(st, root)
+		})
+	if err != nil {
+		return err
+	}
+	if workplaceJSONFlag {
+		return printJSON(res)
+	}
+	printWorkplaceList(cmd.OutOrStdout(), res)
+	return nil
 }
 
 func printWorkplaceList(w io.Writer, res rpc.WorkplaceListResult) {
@@ -263,7 +274,6 @@ func newWorkplaceNewCommand() *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	return command
 }
 
@@ -293,7 +303,6 @@ func newWorkplaceUseCommand() *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	return command
 }
 
@@ -332,7 +341,6 @@ func newWorkplaceShowCommand() *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	command.Flags().IntVar(&limit, "limit", 0, "Show at most this many of the newest blocks")
 	return command
 }
@@ -428,7 +436,6 @@ func newWorkplaceDeleteCommand() *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	return command
 }
 
@@ -488,7 +495,6 @@ func newWorkplaceRecordCommand() *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().BoolVar(&workplaceJSONFlag, "json", false, "Output as JSON")
 	command.Flags().StringVar(&block.Kind, "kind", "", "What was recorded: shell or agent")
 	command.Flags().StringVar(&block.ID, "id", "",
 		"Identifier for this piece of work; reuse it to report the same work again")
