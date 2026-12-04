@@ -1029,6 +1029,143 @@ services:
 	}
 }
 
+// TestGroupsStartReloadsEditedManifest: groups.start resolves the manifest from
+// disk on every call so env and cmd edits apply without groups.reload.
+func TestGroupsStartReloadsEditedManifest(t *testing.T) {
+	h := newHarness(t)
+	port := h.freePort()
+	cmdV1 := h.service()
+	path := h.manifest(fmt.Sprintf(`name: reloadtest
+services:
+  - name: api
+    cmd: %s
+    port: %d
+    env:
+      MARKER: gen1
+      %s: MARKER
+`, cmdV1, port, envEcho))
+
+	first, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path})
+	if len(end.Started) != 1 || len(end.Errors) != 0 {
+		t.Fatalf("first end = %+v", end)
+	}
+	api := chunkFor(t, first, "api")
+	h.waitForLog(api.LogPath, "MARKER=gen1")
+	hashV1 := liveRunSpecHash(t, h, api.RunID)
+	if hashV1 != manifestAPISpecHash(t, path) {
+		t.Fatalf("first run spec_hash = %q, want %q from the manifest on disk", hashV1, manifestAPISpecHash(t, path))
+	}
+
+	killStarted(t, h, path, "api")
+
+	cmdV2 := strings.TrimSuffix(cmdV1, "'") + " --v2'"
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`name: reloadtest
+services:
+  - name: api
+    cmd: %s
+    port: %d
+    env:
+      MARKER: gen2
+      %s: MARKER
+`, cmdV2, port, envEcho)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantHashV2 := manifestAPISpecHash(t, path)
+
+	second, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path})
+	if len(end.Started) != 1 {
+		t.Fatalf("second end = %+v", end)
+	}
+	api = chunkFor(t, second, "api")
+	h.waitForLog(api.LogPath, "MARKER=gen2")
+	hashV2 := liveRunSpecHash(t, h, api.RunID)
+	if hashV2 == hashV1 {
+		t.Fatalf("second spec_hash = %q, want a new hash after cmd change", hashV2)
+	}
+	if hashV2 != wantHashV2 {
+		t.Fatalf("second spec_hash = %q, want %q", hashV2, wantHashV2)
+	}
+
+	killStarted(t, h, path, "api")
+
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`name: reloadtest
+services:
+  - name: api
+    cmd: %s
+    port: %d
+    env:
+      MARKER: gen3
+      %s: MARKER
+`, cmdV2, port, envEcho)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	group := "reloadtest"
+	third, end := h.startChunks(rpc.GroupsStartParams{Name: &group})
+	if len(end.Started) != 1 {
+		t.Fatalf("third end = %+v", end)
+	}
+	api = chunkFor(t, third, "api")
+	h.waitForLog(api.LogPath, "MARKER=gen3")
+
+	killStarted(t, h, path, "api")
+
+	if err := os.WriteFile(path, []byte("name: reloadtest\nservices:\n  - name: api\n    port: not-a-number\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Resolve by name first while reloadtest is still indexed: LoadConfig reads
+	// the invalid file from disk, evicts the broken entry, and returns invalid_config.
+	if code := rpcCode(h.startError(rpc.GroupsStartParams{Name: &group})); code != "invalid_config" {
+		t.Fatalf("start by name on broken yaml answered %q, want invalid_config", code)
+	}
+	if code := rpcCode(h.startError(rpc.GroupsStartParams{ConfigPath: &path})); code != "invalid_config" {
+		t.Fatalf("start by path on broken yaml answered %q, want invalid_config", code)
+	}
+}
+
+func killStarted(t *testing.T, h *startHarness, path, service string) {
+	t.Helper()
+	var stopped rpc.KillEnvelope
+	if err := h.call("groups.kill", rpc.GroupsKillParams{
+		ConfigPath: &path, Only: []string{service}, Release: true,
+	}, &stopped); err != nil {
+		t.Fatalf("groups.kill: %v", err)
+	}
+	if !stopped.OK {
+		t.Fatalf("stop = %+v, want ok", stopped)
+	}
+}
+
+func liveRunSpecHash(t *testing.T, h *startHarness, runID string) string {
+	t.Helper()
+	var list rpc.RunsListResult
+	if err := h.call("runs.list", rpc.Empty{}, &list); err != nil {
+		t.Fatalf("runs.list: %v", err)
+	}
+	for _, run := range list.Runs {
+		if run.ID == runID {
+			return run.SpecHash
+		}
+	}
+	t.Fatalf("no live run %q among %+v", runID, list.Runs)
+	return ""
+}
+
+func manifestAPISpecHash(t *testing.T, path string) string {
+	t.Helper()
+	cfg, err := groups.Load(path)
+	if err != nil {
+		t.Fatalf("loading manifest: %v", err)
+	}
+	for _, svc := range cfg.Services {
+		if svc.Name == "api" {
+			return groups.ServiceSpecHash(svc)
+		}
+	}
+	t.Fatal("api service missing from manifest")
+	return ""
+}
+
 // shortenDependencyWait gives a scenario a dependency budget it can actually
 // wait out. The seam is package-wide, so these scenarios do not run in parallel.
 func shortenDependencyWait(t *testing.T) {
