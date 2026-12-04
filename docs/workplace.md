@@ -19,6 +19,7 @@ rest of the CLI contract is in [the CLI guide](cli.md).
 ## Commands
 
 ~~~text
+oberth workplace [--worktree PATH] [--json]
 oberth workplace list [--worktree PATH] [--json]
 oberth workplace new [name] [--worktree PATH] [--json]
 oberth workplace use <name|id> [--worktree PATH] [--json]
@@ -31,6 +32,7 @@ oberth workplace record --kind shell|agent [flags] [--worktree PATH] [--json]
 symlinks, so different spellings of one checkout are the same record. When the path is neither a
 checkout nor has a manifest, it returns not_found.
 
+- `oberth workplace --json` (with no subcommand) outputs the same JSON workplace list as `list --json`. Without `--json`, bare `oberth workplace` prints help.
 - `list` lists in creation order and marks the current workplace with `●`; having no workplace is not
   an error, it is an empty list.
 - `new` creates one and makes it current; a duplicate name returns conflict.
