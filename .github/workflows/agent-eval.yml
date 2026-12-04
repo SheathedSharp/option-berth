@@ -689,7 +689,7 @@ jobs:
 
           mkdir -p "$GITHUB_WORKSPACE/agent-eval-report"
           chmod 700 "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/option-berth-skill" \
-            "$RUNNER_TEMP/agent-eval" "$GITHUB_WORKSPACE/agent-eval-report"
+            "$RUNNER_TEMP" "$RUNNER_TEMP/agent-eval" "$GITHUB_WORKSPACE/agent-eval-report"
 
           # Fail fast before spending model tokens: prove evalagent cannot read
           # harness/skill files, yet can execute the agent CLI, toolchain,
@@ -706,6 +706,12 @@ jobs:
             echo "isolation check failed: evalagent can read RUNNER_TEMP/agent-eval" >&2
             exit 1
           fi
+          if (cd /tmp && sudo -n -u evalagent test -r "$RUNNER_TEMP"); then
+            echo "isolation check failed: evalagent can read RUNNER_TEMP" >&2
+            exit 1
+          fi
+          sudo -n -u evalagent -- /usr/bin/env python3 -c \
+            "import sys; sys.path.insert(0, '$GITHUB_WORKSPACE/source/scripts'); import agent_eval_lib as lib; assert lib.shared_temp_dir('evalagent') == '/tmp', lib.shared_temp_dir('evalagent')"
           (
             cd /tmp
             EVAL_ENV_PROBE=ok sudo -n -u evalagent --preserve-env=EVAL_ENV_PROBE -- /usr/bin/env PATH="$PATH" \
@@ -885,9 +891,35 @@ jobs:
           # A smoke is one cheap real scenario through this exact configuration.
           # Every shard runs it: a shard is a fresh runner, and a provider that
           # rejects turn two must fail in a minute, not after the shard's runs.
-          python3 scripts/agent_eval.py --smoke --config - < "$RUNNER_TEMP/agent-eval/smoke-config.json"
+          OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/scripts/agent_eval.py" \
+            OBERTH_HARNESS_CONFIG="$RUNNER_TEMP/agent-eval/smoke-config.json" \
+            OBERTH_HARNESS_MODE=smoke \
+            python3 - <<'PY'
+          import os
+          import runpy
+          import sys
 
-          python3 scripts/agent_eval.py --execute --config - < "$RUNNER_TEMP/agent-eval/shard-config.json"
+          entry = os.environ.pop("OBERTH_HARNESS_ENTRY")
+          cfg = os.environ.pop("OBERTH_HARNESS_CONFIG")
+          mode = os.environ.pop("OBERTH_HARNESS_MODE")
+          sys.argv = [entry, f"--{mode}", "--config", cfg]
+          runpy.run_path(entry, run_name="__main__")
+          PY
+
+          OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/scripts/agent_eval.py" \
+            OBERTH_HARNESS_CONFIG="$RUNNER_TEMP/agent-eval/shard-config.json" \
+            OBERTH_HARNESS_MODE=execute \
+            python3 - <<'PY'
+          import os
+          import runpy
+          import sys
+
+          entry = os.environ.pop("OBERTH_HARNESS_ENTRY")
+          cfg = os.environ.pop("OBERTH_HARNESS_CONFIG")
+          mode = os.environ.pop("OBERTH_HARNESS_MODE")
+          sys.argv = [entry, f"--{mode}", "--config", cfg]
+          runpy.run_path(entry, run_name="__main__")
+          PY
       - name: Rebuild a partial report and summarize this shard
         if: always()
         working-directory: source

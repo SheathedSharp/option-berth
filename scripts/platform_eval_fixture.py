@@ -156,6 +156,14 @@ def _quote_yaml_str(value: str) -> str:
     return json.dumps(str(value))
 
 
+def _append_cmd_args(cmd: str, extra: list[str] | str | None) -> str:
+    if not extra:
+        return cmd
+    if isinstance(extra, str):
+        extra = [extra]
+    return cmd + " " + " ".join(extra)
+
+
 def _manifest(
     manifest_name: str,
     label: str,
@@ -165,12 +173,14 @@ def _manifest(
     slow_identity: int = 0,
     extra_env: dict[str, dict[str, str]] | None = None,
     manifest_only_env: dict[str, dict[str, str]] | None = None,
+    manifest_only_args: dict[str, list[str] | str] | None = None,
 ) -> str:
     patches = _merge_env_layers(extra_env, manifest_only_env)
     specs = _platform_specs(
         label, ports, machine,
         slow_identity=slow_identity,
         extra_env=patches,
+        manifest_only_args=manifest_only_args,
     )
     lines = [f"name: {manifest_name}", "", "services:"]
     for spec in specs:
@@ -214,8 +224,10 @@ def _platform_specs(
     *,
     slow_identity: int = 0,
     extra_env: dict[str, dict[str, str]] | None = None,
+    manifest_only_args: dict[str, list[str] | str] | None = None,
 ) -> list[dict[str, Any]]:
     extra_env = extra_env or {}
+    manifest_only_args = manifest_only_args or {}
     body = _TEMPLATE.split("services:", 1)[1].split("machine:")[0]
     expanded_lines = [_expand_line(line, label, ports, machine) for line in body.splitlines()]
     blocks = _parse_blocks(expanded_lines)
@@ -228,7 +240,7 @@ def _platform_specs(
         env.update(extra_env.get(name, {}))
         spec: dict[str, Any] = {
             "name": name,
-            "cmd": block.get("cmd", ""),
+            "cmd": _append_cmd_args(block.get("cmd", ""), manifest_only_args.get(name)),
             "prepare": block.get("prepare"),
             "prepare_inputs": block.get("prepare_inputs") or [],
             "sources": block.get("sources"),
