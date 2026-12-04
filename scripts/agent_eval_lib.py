@@ -2010,7 +2010,15 @@ def detect_eval_boundary_breaches(
     """Flag explicit agent attempts to inspect harness source, shims, or withheld files."""
     if stdout_path is None or not stdout_path.is_file():
         return []
-    roots = [str(Path(root).resolve()) for root in forbidden_roots if root]
+    roots: list[str] = []
+    for root in forbidden_roots:
+        if not root:
+            continue
+        raw_root = str(Path(root))
+        resolved_root = str(Path(root).resolve())
+        for candidate in (resolved_root, raw_root):
+            if candidate and candidate not in roots:
+                roots.append(candidate)
     breaches: list[dict[str, Any]] = []
     seen: set[str] = set()
     for text in _extract_agent_tool_commands(stdout_path):

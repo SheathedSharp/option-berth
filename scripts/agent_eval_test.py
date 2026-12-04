@@ -1974,6 +1974,23 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 )),
                 1,
             )
+            # Symlinked alias (e.g. /tmp -> /private/tmp on macOS) must still be caught.
+            alias_link = root / "alias-ws-bin"
+            alias_link.symlink_to(neutral_shim)
+            alias_trace = root / "alias_read.jsonl"
+            alias_trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": f"cat {alias_link}/oberth"},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                len(lib.detect_eval_boundary_breaches(
+                    alias_trace, arm=lib.ARM_OBERTH, forbidden_roots=(alias_link,),
+                )),
+                1,
+            )
 
     def test_sudo_wrap_argv_preserves_secrets_without_putting_values_in_argv(self) -> None:
         wrapped = lib._sudo_wrap_argv(
