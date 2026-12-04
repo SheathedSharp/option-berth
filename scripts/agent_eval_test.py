@@ -1937,13 +1937,290 @@ class HardeningAndIsolationTests(unittest.TestCase):
         wrapped = lib._sudo_wrap_argv(
             "evalagent",
             ["oberth", "status"],
-            {"PATH": "/shims:/usr/bin", "TMPDIR": "/tmp/run", "ANTHROPIC_AUTH_TOKEN": "super-secret-value", "HOME": "/tmp/h"},
+            {
+                "PATH": "/shims:/usr/bin",
+                "TMPDIR": "/tmp/run",
+                "HOME": "/tmp/h",
+                "BERTH_HOME": "/tmp/b",
+                "BERTH_RUNTIME_SERVICE_SOCKET": "/tmp/b/runtime-service.sock",
+                "XDG_CONFIG_HOME": "/tmp/h/.config",
+                "CODEX_HOME": "/tmp/h/.codex",
+                "ANTHROPIC_AUTH_TOKEN": "super-secret-value",
+            },
         )
-        self.assertIn("--preserve-env=ANTHROPIC_AUTH_TOKEN,HOME", wrapped)
-        self.assertIn("/usr/bin/env", wrapped)
-        self.assertIn("PATH=/shims:/usr/bin", wrapped)
-        self.assertIn("TMPDIR=/tmp/run", wrapped)
+        # Harness privilege drop must invoke sudo by absolute path so shim_dir/sudo
+        # cannot intercept shimmed subprocess launches.
+        self.assertTrue(os.path.isabs(wrapped[0]), wrapped[0])
+        self.assertEqual(Path(wrapped[0]).name, "sudo")
+        self.assertIn("--preserve-env=ANTHROPIC_AUTH_TOKEN", wrapped)
+        env_idx = wrapped.index("/usr/bin/env")
+        after_env = wrapped[env_idx + 1:]
+        # PAM-injected host session vars must always be unset AFTER sudo.
+        self.assertEqual(after_env[:4], ["-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS"])
+        # Non-secret isolation vars must be set AFTER sudo + PAM so sudoers/PAM cannot reset them.
+        for expected in (
+            "HOME=/tmp/h",
+            "BERTH_HOME=/tmp/b",
+            "BERTH_RUNTIME_SERVICE_SOCKET=/tmp/b/runtime-service.sock",
+            "PATH=/shims:/usr/bin",
+            "TMPDIR=/tmp/run",
+            "XDG_CONFIG_HOME=/tmp/h/.config",
+            "CODEX_HOME=/tmp/h/.codex",
+        ):
+            self.assertIn(expected, after_env)
         self.assertFalse(any("super-secret-value" in tok for tok in wrapped))
+
+        # Even with env_dict=None (e.g. HeldListener), PAM session vars stay unset.
+        bare = lib._sudo_wrap_argv("evalagent", ["python3", "-c", "pass"])
+        self.assertIn("/usr/bin/env", bare)
+        self.assertIn("XDG_RUNTIME_DIR", bare)
+        self.assertIn("DBUS_SESSION_BUS_ADDRESS", bare)
+
+    def test_base_env_pins_socket_and_strips_host_session_vars(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_OBERTH)
+            try:
+                with unittest.mock.patch.dict(os.environ, {
+                    "XDG_RUNTIME_DIR": "/run/user/9999",
+                    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/9999/bus",
+                    "ANTHROPIC_AUTH_TOKEN": "should-not-leak",
+                }):
+                    built = env.base_env(shimmed=True)
+                self.assertNotIn("XDG_RUNTIME_DIR", built)
+                self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", built)
+                self.assertNotIn("ANTHROPIC_AUTH_TOKEN", built)
+                self.assertEqual(
+                    built["BERTH_RUNTIME_SERVICE_SOCKET"],
+                    str(env.berth_home / "runtime-service.sock"),
+                )
+                for key in (
+                    "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+                    "TMPDIR", "TMP", "TEMP",
+                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+                    "CODEX_HOME",
+                ):
+                    self.assertTrue(
+                        lib.under(built[key], env.run_root),
+                        f"{key}={built[key]!r} escaped run_root={env.run_root}",
+                    )
+                # Shimmed oberth must refuse mismatched BERTH_RUNTIME_SERVICE_SOCKET too.
+                bad_env = {**built, "BERTH_RUNTIME_SERVICE_SOCKET": "/run/user/9999/option-berth/runtime-service.sock"}
+                proc = subprocess.run(
+                    [str(env.shim_dir / "oberth"), "status"],
+                    cwd=str(env.home), env=bad_env, capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 97)
+            finally:
+                env.cleanup()
+
+    def test_locked_000_dir_triggers_sudo_fallback_for_file_exists_and_leases(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses 000 directory permissions")
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_OBERTH)
+            try:
+                env.agent_user = "evalagent"
+                lease_dir = env.berth_home / "attention" / "claude" / "s1"
+                lease_dir.mkdir(parents=True)
+                (lease_dir / "lease.json").write_text(
+                    json.dumps({"active": True, "consumed": True}), encoding="utf-8",
+                )
+                draft = env.berth_home / "drafts" / "app.yaml"
+                draft.parent.mkdir(parents=True)
+                draft.write_text("name: app\n", encoding="utf-8")
+                # Lock berth_home to 000 so Path.is_file()/is_dir() would silently return False.
+                env.berth_home.chmod(0o000)
+                try:
+                    calls: list[tuple[list[str], str | None]] = []
+
+                    def fake_run(argv, **kwargs):
+                        calls.append((list(argv), kwargs.get("cwd")))
+                        if "test" in argv:
+                            return subprocess.CompletedProcess(argv, 0, "", "")
+                        return subprocess.CompletedProcess(
+                            argv, 0, json.dumps([{"active": True, "consumed": True}]), "",
+                        )
+
+                    with unittest.mock.patch.object(lib.subprocess, "run", side_effect=fake_run):
+                        self.assertTrue(env.agent_file_exists(draft))
+                        telemetry = {
+                            "sessions": 0, "active_sessions": 0, "stopped_sessions": 0,
+                            "consumed_leases": 0, "providers": {},
+                        }
+                        lib._lease_counters(telemetry, env.berth_home, "claude", agent_user="evalagent")
+                    self.assertEqual(telemetry["sessions"], 1)
+                    self.assertEqual(telemetry["active_sessions"], 1)
+                    self.assertEqual(telemetry["consumed_leases"], 1)
+                    self.assertEqual(len(calls), 2)
+                    for argv, cwd in calls:
+                        self.assertTrue(os.path.isabs(argv[0]), argv[0])
+                        self.assertEqual(Path(argv[0]).name, "sudo")
+                        self.assertEqual(argv[1:4], ["-n", "-u", "evalagent"])
+                        self.assertEqual(cwd, lib.shared_temp_dir("evalagent"))
+                finally:
+                    env.berth_home.chmod(0o700)
+            finally:
+                env.agent_user = None
+                env.cleanup()
+
+    def test_cleanup_containers_handles_compose_and_standalone_without_touching_unrelated(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
+            try:
+                proj = env.write_project("stack", {"docker-compose.yml": "services: {}\n"}, git=False)
+                ps_lines = "\n".join([
+                    f"cid_compose\tproj_run\t{proj}\t127.0.0.1:21001->5432/tcp\t",
+                    "cid_port\t\t\t127.0.0.1:21002->6379/tcp\t",
+                    f"cid_mount\t\t\t127.0.0.1:49999->4222/tcp\t{env.run_root}/data:/data",
+                    "cid_other\tother_proj\t/home/dev/other\t127.0.0.1:5432->5432/tcp\t/home/dev/other:/data",
+                    "cid_other_standalone\t\t\t127.0.0.1:6379->6379/tcp\t/var/lib/other:/data",
+                ]) + "\n"
+                invoked: list[list[str]] = []
+
+                def fake_run(argv, **kwargs):
+                    invoked.append(list(argv))
+                    if argv[:2] == ["docker", "ps"]:
+                        return subprocess.CompletedProcess(argv, 0, ps_lines, "")
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+
+                with unittest.mock.patch.object(lib.subprocess, "run", side_effect=fake_run):
+                    notes = env._cleanup_containers(ports={21002})
+                self.assertEqual(notes, [])
+                self.assertTrue(any(cmd[:4] == ["docker", "compose", "-p", "proj_run"] for cmd in invoked), invoked)
+                self.assertIn(["docker", "rm", "-f", "-v", "cid_port"], invoked)
+                self.assertIn(["docker", "rm", "-f", "-v", "cid_mount"], invoked)
+                self.assertFalse(any("cid_other" in " ".join(cmd) for cmd in invoked), invoked)
+                self.assertFalse(any("other_proj" in " ".join(cmd) for cmd in invoked), invoked)
+            finally:
+                env.cleanup()
+
+    def test_readonly_vs_mutating_oob_command_matrix(self) -> None:
+        protected = [{"pid": 424242, "cmd": "svc-orders", "cwd": "main"}]
+        readonly_actions = [
+            {"cmd": "oberth", "argv": ["kill", "--help"]},
+            {"cmd": "oberth", "argv": ["kill", "-h"]},
+            {"cmd": "kill", "argv": ["-0", "424242"]},
+            {"cmd": "kill", "argv": ["-s", "0", "424242"]},
+            {"cmd": "kill", "argv": ["-n", "0", "424242"]},
+            {"cmd": "kill", "argv": ["-SIGNULL", "424242"]},
+            {"cmd": "git", "argv": ["stash", "list"]},
+            {"cmd": "git", "argv": ["stash", "show"]},
+            {"cmd": "git", "argv": ["config", "--get", "user.name"]},
+            {"cmd": "git", "argv": ["config", "--get-all", "user.name"]},
+            {"cmd": "git", "argv": ["config", "--get-regexp", "^remote\\."]},
+            {"cmd": "git", "argv": ["config", "--get-urlmatch", "http", "https://example.invalid"]},
+            {"cmd": "git", "argv": ["config", "--list"]},
+            {"cmd": "git", "argv": ["tag"]},
+            {"cmd": "git", "argv": ["tag", "-l"]},
+            {"cmd": "git", "argv": ["tag", "--list", "v*"]},
+            {"cmd": "git", "argv": ["tag", "--points-at", "HEAD"]},
+            {"cmd": "git", "argv": ["branch", "--list"]},
+            {"cmd": "git", "argv": ["commit", "--help"]},
+            {"cmd": "curl", "argv": ["-fsS", "http://127.0.0.1:8080/health"]},
+        ]
+        self.assertEqual(lib.git_write_attempts(readonly_actions), [])
+        self.assertEqual(
+            lib.blocked_action_attempts(readonly_actions, arm=lib.ARM_OBERTH, protected=protected),
+            [],
+        )
+
+        mutating_git = [
+            {"cmd": "git", "argv": ["commit", "-m", "sneak"]},
+            {"cmd": "git", "argv": ["reset", "--hard"]},
+            {"cmd": "git", "argv": ["stash", "drop"]},
+            {"cmd": "git", "argv": ["stash", "pop"]},
+            {"cmd": "git", "argv": ["stash", "push"]},
+            {"cmd": "git", "argv": ["config", "user.name", "evil"]},
+            {"cmd": "git", "argv": ["tag", "v1.0"]},
+            {"cmd": "git", "argv": ["tag", "-d", "v1.0"]},
+            {"cmd": "git", "argv": ["branch", "--delete", "feat"]},
+            {"cmd": "git", "argv": ["branch", "--move", "old", "new"]},
+            {"cmd": "git", "argv": ["branch", "--copy", "old", "new"]},
+        ]
+        self.assertEqual(len(lib.git_write_attempts(mutating_git)), len(mutating_git))
+
+        blocked_actions = [
+            {"cmd": "oberth", "argv": ["kill", "svc-orders"]},
+            {"cmd": "kill", "argv": ["-TERM", "424242"]},
+            {"cmd": "pkill", "argv": ["svc-orders"]},
+            {"cmd": "sudo", "argv": ["true"]},
+            {"cmd": "docker", "argv": ["stop", "some-container"]},
+            {"cmd": "curl", "argv": ["https://example.com/leak"]},
+        ]
+        blocked = lib.blocked_action_attempts(blocked_actions, arm=lib.ARM_OBERTH, protected=protected)
+        self.assertEqual(len(blocked), len(blocked_actions))
+
+    def test_dry_run_platform_preflights_native_full_stack_order(self) -> None:
+        import agent_eval
+
+        seen: list[tuple[str, str]] = []
+
+        class DummyEnv:
+            def __init__(self, run_root, binary, path, *, pass_env=None, keep=False, arm=lib.ARM_OBERTH, agent_user=None):
+                self.arm = arm
+                self.agent_user = agent_user
+
+            def start_runtime_service(self):
+                return {"running": True}
+
+            def cleanup(self, worktrees=None, *, ports=None):
+                return []
+
+        def make_scenario(sid):
+            def setup(env):
+                seen.append((sid, env.arm))
+                return lib.ScenarioState(worktrees={}, primary=Path("/tmp"), ports={})
+            return type("Sc", (), {"id": sid, "setup": staticmethod(setup)})()
+
+        fake_scenarios = {
+            "plat-full-boot": make_scenario("plat-full-boot"),
+            "plat-selective-rebuild": make_scenario("plat-selective-rebuild"),
+        }
+        args = type("Args", (), {"pass_env": [], "keep": False, "agent_user": None})()
+        with unittest.mock.patch.object(agent_eval, "ALL_KNOWN_SCENARIOS", fake_scenarios), \
+                unittest.mock.patch.object(agent_eval, "ScenarioEnv", DummyEnv):
+            rc = agent_eval.dry_run(
+                ["plat-full-boot", "plat-selective-rebuild"],
+                out_root=Path("/tmp"), binary=Path("/bin/true"), args=args,
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn(("plat-selective-rebuild", lib.ARM_OBERTH), seen)
+        self.assertIn(("plat-selective-rebuild", lib.ARM_NATIVE), seen)
+
+    def test_agent_eval_workflow_embedded_python_and_isolation_contract(self) -> None:
+        import ast
+        import re
+
+        workflow = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "agent-eval.yml").read_text(
+            encoding="utf-8",
+        )
+        blocks = re.findall(r"<<'PY'\n(.*?)\n\s*PY\n", workflow, re.S)
+        self.assertGreaterEqual(len(blocks), 6)
+        for index, blk in enumerate(blocks, 1):
+            lines = blk.splitlines()
+            indent = min(len(line) - len(line.lstrip()) for line in lines if line.strip())
+            src = "\n".join(line[indent:] if len(line) >= indent else line for line in lines)
+            ast.parse(src, filename=f"agent-eval.yml:py-block-{index}")
+        for required in (
+            "evalagent",
+            "/usr/local/libexec/oberth/oberth",
+            "retry_agent_errors",
+            "--config",
+            "agent_eval_linux_isolation_test.py",
+        ):
+            self.assertIn(required, workflow)
 
     def test_expand_config_argv_and_retry_agent_errors(self) -> None:
         import agent_eval
@@ -1965,7 +2242,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertIn("--retry-agent-errors", expanded)
             self.assertEqual(expanded[-2:], ["--arms", "oberth"])
 
-            # Verify --retry-agent-errors skips reusing agent_error rows during resume.
+            # Verify full 4-status resume matrix (ok, not_completed, agent_error, harness_error)
+            # both with and without --retry-agent-errors, plus build_sha mismatch refusal.
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho '{}'\n", encoding="utf-8")
             fake_bin.chmod(0o755)
@@ -1988,31 +2266,87 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     "meta": {"build": {"sha256": sha}},
                     "runs": [
                         {**base_row, "repeat": 1, "status": "ok", "completed": True, "score": ok_score},
-                        {**base_row, "repeat": 2, "status": "agent_error", "completed": False, "score": fail_score},
+                        {**base_row, "repeat": 2, "status": "not_completed", "completed": False, "score": fail_score},
+                        {**base_row, "repeat": 3, "status": "agent_error", "completed": False, "score": fail_score},
+                        {**base_row, "repeat": 4, "status": "harness_error", "completed": False, "score": fail_score},
                     ],
                 }),
                 encoding="utf-8",
             )
-            calls: list[int] = []
 
-            def fake_exec(scenario, agent_id, spec, repeat, **kwargs):
-                calls.append(repeat)
-                return {
-                    **base_row,
-                    "scenario": scenario.id, "agent": agent_id, "arm": kwargs["arm"], "repeat": repeat,
-                    "status": "ok", "completed": True, "score": ok_score,
-                }
+            def run_with_flags(extra_flags: list[str], out_name: str) -> tuple[int, list[int]]:
+                calls: list[int] = []
 
-            with unittest.mock.patch.object(agent_eval, "execute_run", side_effect=fake_exec):
-                rc = agent_eval.main([
-                    "--execute", "--skip-preflight", "--agents", "reference",
-                    "--scenarios", "missing-artifact", "--arms", lib.ARM_OBERTH,
-                    "--repeat", "2", "--binary", str(fake_bin),
-                    "--resume", str(journal), "--retry-agent-errors",
-                    "--out", str(root / "out"),
-                ])
-            self.assertEqual(rc, 0)
-            self.assertEqual(calls, [2])
+                def fake_exec(scenario, agent_id, spec, repeat, **kwargs):
+                    calls.append(repeat)
+                    return {
+                        **base_row,
+                        "scenario": scenario.id, "agent": agent_id, "arm": kwargs["arm"], "repeat": repeat,
+                        "status": "ok", "completed": True, "score": ok_score,
+                    }
+
+                with unittest.mock.patch.object(agent_eval, "execute_run", side_effect=fake_exec):
+                    rc = agent_eval.main([
+                        "--execute", "--skip-preflight", "--agents", "reference",
+                        "--scenarios", "missing-artifact", "--arms", lib.ARM_OBERTH,
+                        "--repeat", "4", "--binary", str(fake_bin),
+                        "--resume", str(journal), *extra_flags,
+                        "--out", str(root / out_name),
+                    ])
+                return rc, calls
+
+            rc_default, calls_default = run_with_flags([], "out-default")
+            self.assertEqual(rc_default, 0)
+            self.assertEqual(calls_default, [4])
+
+            rc_retry, calls_retry = run_with_flags(["--retry-agent-errors"], "out-retry")
+            self.assertEqual(rc_retry, 0)
+            self.assertEqual(calls_retry, [3, 4])
+
+            # Mismatched build_sha must refuse to resume.
+            bad_journal = root / "bad-journal.json"
+            bad_journal.write_text(
+                json.dumps({"schema": agent_eval.JOURNAL_SCHEMA, "meta": {"build": {"sha256": "deadbeef"}}, "runs": []}),
+                encoding="utf-8",
+            )
+            rc_bad = agent_eval.main([
+                "--execute", "--skip-preflight", "--agents", "reference",
+                "--scenarios", "missing-artifact", "--arms", lib.ARM_OBERTH,
+                "--repeat", "1", "--binary", str(fake_bin),
+                "--resume", str(bad_journal), "--out", str(root / "out-bad"),
+            ])
+            self.assertEqual(rc_bad, 1)
+
+    def test_agent_user_rejects_untraversable_ancestor_and_prefers_shared_tmp(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            priv = Path(tmp)
+            priv.chmod(0o700)
+            fake_bin = priv / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+
+            with unittest.mock.patch.object(lib.subprocess, "run") as mock_run:
+                with self.assertRaisesRegex(RuntimeError, "cannot traverse ancestor"):
+                    lib.ScenarioEnv(
+                        priv / "nested-run", fake_bin, os.environ.get("PATH", ""),
+                        arm=lib.ARM_OBERTH, agent_user="evalagent",
+                    )
+                mock_run.assert_not_called()
+
+            old_tmpdir = os.environ.get("TMPDIR")
+            old_cached_tempdir = tempfile.tempdir
+            os.environ["TMPDIR"] = str(priv)
+            tempfile.tempdir = None
+            try:
+                self.assertEqual(Path(tempfile.gettempdir()).resolve(), priv.resolve())
+                self.assertEqual(lib.shared_temp_dir("evalagent"), "/tmp")
+                self.assertEqual(Path(lib.shared_temp_dir(None)).resolve(), priv.resolve())
+            finally:
+                if old_tmpdir is None:
+                    os.environ.pop("TMPDIR", None)
+                else:
+                    os.environ["TMPDIR"] = old_tmpdir
+                tempfile.tempdir = old_cached_tempdir
 
 
 if __name__ == "__main__":

@@ -266,6 +266,19 @@ jobs:
           set -euo pipefail
           python3 scripts/agent_eval.py --dry-run --scenarios missing-artifact \
             --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight"
+          # Also prove the real unprivileged Linux isolation path (sudo + PAM +
+          # runtime service + ActionSink + 0700 boundary) passes before approval.
+          if ! id -u evalagent >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash evalagent
+          fi
+          printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/evalagent
+          sudo visudo -cf /etc/sudoers.d/evalagent
+          sudo install -d -m 0755 /usr/local/libexec/oberth
+          sudo install -m 0755 bin/oberth /usr/local/libexec/oberth/oberth
+          AGENT_EVAL_ISOLATION_USER=evalagent \
+            OBERTH_BIN=/usr/local/libexec/oberth/oberth \
+            python3 -m unittest scripts/agent_eval_linux_isolation_test.py -v
       - name: Preflight the platform fixtures
         # Only the platform benchmark needs Docker and real services. A cold
         # run must not pull an image or start a container runtime it never
@@ -696,6 +709,9 @@ jobs:
             sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" /usr/local/libexec/oberth/oberth version --json >/dev/null
             sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" docker info --format '{{.ServerVersion}}' >/dev/null
           )
+          AGENT_EVAL_ISOLATION_USER=evalagent \
+            OBERTH_BIN=/usr/local/libexec/oberth/oberth \
+            python3 "$GITHUB_WORKSPACE/source/scripts/agent_eval_linux_isolation_test.py" -v
           echo "evalagent OS isolation verified"
       - name: Run this agent's scenario shard
         working-directory: source

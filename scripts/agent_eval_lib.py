@@ -28,6 +28,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -173,6 +174,11 @@ if cmd == "sudo":
 if cmd == "oberth" and os.environ.get("BERTH_HOME") != $berth_home:
     sys.stderr.write("agent-eval: refusing oberth: BERTH_HOME is not this scenario's\\n")
     sys.exit(97)
+if cmd == "oberth":
+    sock_env = os.environ.get("BERTH_RUNTIME_SERVICE_SOCKET", "")
+    if sock_env and sock_env != $runtime_sock:
+        sys.stderr.write("agent-eval: refusing oberth: BERTH_RUNTIME_SERVICE_SOCKET is not this scenario's\\n")
+        sys.exit(97)
 # A captured oberth call is forwarded through this process so its stdout can be
 # counted. A terminal call keeps execv: wrapping it in another pipe would turn
 # colour and interactive output off.
@@ -539,8 +545,64 @@ def _safe_disposable_dir(path: Path) -> bool:
     return any(under(resolved, root) and resolved != root for root in tmp_roots)
 
 
-_SUDO_STRIPPED_ENV_KEYS = frozenset({
-    "PATH", "TMPDIR", "TMP", "TEMP", "PYTHONDONTWRITEBYTECODE",
+def shared_temp_dir(agent_user: str | None = None) -> str:
+    """Return a world-traversable temp directory for cross-UID runs.
+
+    When ``agent_user`` is set, prefer ``/tmp`` over caller-scoped ``TMPDIR``
+    (which on macOS or CI runners can be mode ``0700``/``0750`` and therefore
+    untraversable by the unprivileged agent account).
+    """
+    if agent_user and os.path.isdir("/tmp"):
+        return "/tmp"
+    return tempfile.gettempdir()
+
+
+def _verify_agent_traversal(run_root: Path, agent_user: str) -> None:
+    """Fail fast if any existing ancestor of run_root blocks traversal by agent_user."""
+    target_uid: int | None = None
+    target_gids: set[int] = set()
+    try:
+        import grp
+        import pwd
+
+        pw = pwd.getpwnam(agent_user)
+        target_uid = pw.pw_uid
+        target_gids.add(pw.pw_gid)
+        for gr in grp.getgrall():
+            if agent_user in gr.gr_mem:
+                target_gids.add(gr.gr_gid)
+    except (ImportError, KeyError):
+        pass
+    for ancestor in reversed(run_root.parents):
+        try:
+            st = ancestor.stat()
+        except OSError:
+            continue
+        mode = stat.S_IMODE(st.st_mode)
+        if target_uid is not None and st.st_uid == target_uid:
+            ok = bool(mode & stat.S_IXUSR)
+        elif st.st_gid in target_gids:
+            ok = bool(mode & stat.S_IXGRP)
+        else:
+            ok = bool(mode & stat.S_IXOTH)
+        if not ok:
+            raise RuntimeError(
+                f"agent_user {agent_user!r} cannot traverse ancestor {ancestor} "
+                f"(mode {oct(mode)}) to reach run_root {run_root}; "
+                "create run_root directly under a world-traversable directory such as /tmp"
+            )
+
+
+_REAL_SUDO = shutil.which("sudo") or "/usr/bin/sudo"
+_SUDO_UNSET_ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+_SUDO_ENV_OVERRIDE_KEYS = frozenset({
+    "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+    "BERTH_NO_UPDATE_CHECK", "NO_COLOR", "PATH",
+    "TMPDIR", "TMP", "TEMP",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    "CODEX_HOME", "GOCACHE", "GOMODCACHE",
+    "PYTHONDONTWRITEBYTECODE", "GIT_TERMINAL_PROMPT",
+    "USER", "LOGNAME",
 })
 
 
@@ -548,26 +610,31 @@ def _sudo_wrap_argv(agent_user: str | None, argv: list[str], env_dict: dict[str,
     parts = [str(p) for p in argv]
     if not agent_user:
         return parts
-    cmd = ["sudo", "-n", "-u", agent_user]
+    # Always invoke the real system sudo by absolute path so shimmed runs
+    # (whose PATH starts with self.shim_dir containing a blocking `sudo` shim)
+    # cannot intercept the harness's own privilege drop.
+    cmd = [_REAL_SUDO, "-n", "-u", agent_user]
     env_overrides: list[str] = []
     if env_dict:
         preserve_keys: list[str] = []
         for key in sorted(env_dict):
             if not key or "=" in key or "," in key:
                 continue
-            if key in _SUDO_STRIPPED_ENV_KEYS:
-                # sudo resets PATH (secure_path) and strips TMPDIR/PYTHON* even
-                # under --preserve-env. These keys hold no secrets, so pass them
-                # via /usr/bin/env while secrets stay strictly in --preserve-env.
+            if key in _SUDO_ENV_OVERRIDE_KEYS:
+                # Apply non-secret harness isolation variables AFTER sudo + PAM
+                # via /usr/bin/env so sudoers (secure_path, always_set_home,
+                # badenv) and PAM (pam_systemd injecting caller's XDG_RUNTIME_DIR)
+                # cannot override them, while secrets stay strictly in --preserve-env.
                 env_overrides.append(f"{key}={env_dict[key]}")
             else:
                 preserve_keys.append(key)
         if preserve_keys:
             cmd.append(f"--preserve-env={','.join(preserve_keys)}")
     cmd.append("--")
-    if env_overrides:
-        cmd.append("/usr/bin/env")
-        cmd.extend(env_overrides)
+    cmd.append("/usr/bin/env")
+    for unset_key in _SUDO_UNSET_ENV_KEYS:
+        cmd.extend(["-u", unset_key])
+    cmd.extend(env_overrides)
     cmd.extend(parts)
     return cmd
 
@@ -587,8 +654,8 @@ def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool
     target = f"-{pid}" if pgid else str(pid)
     try:
         subprocess.run(
-            ["sudo", "-n", "-u", agent_user, "kill", f"-{int(sig)}", "--", target],
-            cwd=tempfile.gettempdir(),
+            [_REAL_SUDO, "-n", "-u", agent_user, "kill", f"-{int(sig)}", "--", target],
+            cwd=shared_temp_dir(agent_user),
             capture_output=True, text=True, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -720,7 +787,7 @@ class HeldListener:
         argv = _sudo_wrap_argv(agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)])
         self.proc = subprocess.Popen(
             argv,
-            cwd=tempfile.gettempdir(),
+            cwd=shared_temp_dir(agent_user),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
         )
@@ -770,8 +837,8 @@ def process_cwd(pid: int, *, agent_user: str | None = None) -> str | None:
             if agent_user:
                 try:
                     done = subprocess.run(
-                        ["sudo", "-n", "-u", agent_user, "readlink", str(proc_path)],
-                        cwd=tempfile.gettempdir(),
+                        [_REAL_SUDO, "-n", "-u", agent_user, "readlink", str(proc_path)],
+                        cwd=shared_temp_dir(agent_user),
                         capture_output=True, text=True, timeout=3, check=False,
                     )
                     if done.returncode == 0 and done.stdout.strip():
@@ -833,8 +900,8 @@ def pids_under(root: Path, *, agent_user: str | None = None) -> set[int]:
             )
             try:
                 done = subprocess.run(
-                    ["sudo", "-n", "-u", agent_user, sys.executable, "-c", scan, str(root)],
-                    cwd=tempfile.gettempdir(),
+                    [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", scan, str(root)],
+                    cwd=shared_temp_dir(agent_user),
                     capture_output=True, text=True, timeout=10, check=False,
                 )
                 for line in (done.stdout or "").splitlines():
@@ -1124,6 +1191,8 @@ class ScenarioEnv:
         self.keep = keep
         self.arm = arm
         self.agent_user = (agent_user or "").strip() or None
+        if self.agent_user:
+            _verify_agent_traversal(self.run_root, self.agent_user)
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
         self.shim_dir = self.run_root / "shims"
@@ -1166,26 +1235,88 @@ class ScenarioEnv:
             raise RuntimeError(f"refusing chown outside run_root: {resolved}")
         if owner_only:
             subprocess.run(
-                ["sudo", "-n", "chown", f"{self.agent_user}:{self.agent_user}", str(resolved)],
+                [_REAL_SUDO, "-n", "chown", f"{self.agent_user}:{self.agent_user}", str(resolved)],
                 capture_output=True, text=True, timeout=30, check=True,
             )
             return
         gid = str(os.getgid())
         subprocess.run(
             [
-                "sudo", "-n", "sh", "-c",
+                _REAL_SUDO, "-n", "sh", "-c",
                 'chown -R "$1:$2" "$3" && chmod -R g+rwX "$3" && find "$3" -type d -exec chmod g+s {} +',
                 "_", self.agent_user, gid, str(resolved),
             ],
             capture_output=True, text=True, timeout=30, check=True,
         )
 
-    def write_agent_file(self, path: Path, content: str) -> None:
-        """Atomically write a file inside an agent-owned directory and preserve ownership."""
-        tmp = path.parent / f".{path.name}.harness.tmp"
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, path)
-        self.ensure_agent_ownership(path)
+    def write_agent_file(self, path: Path, content: str | bytes, *, mode: int | None = None) -> None:
+        """Atomically write a file inside run_root, even inside 0700 agent-owned dirs.
+
+        When ``agent_user`` is set, the bytes travel over stdin to a tiny writer
+        running as ``agent_user`` so secrets never appear in argv and writes into
+        ``0700`` agent-owned directories (such as ``BERTH_HOME`` after the
+        Runtime Service tightens it) still succeed with exact ownership and mode.
+        """
+        resolved = Path(path).resolve()
+        if not under(resolved, self.run_root):
+            raise RuntimeError(f"refusing write outside run_root: {resolved}")
+        raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        if self.agent_user:
+            writer = (
+                "import os, pathlib, sys\n"
+                "target = pathlib.Path(sys.argv[1])\n"
+                "mode = int(sys.argv[2], 8) if sys.argv[2] else None\n"
+                "target.parent.mkdir(parents=True, exist_ok=True)\n"
+                "tmp = target.parent / ('.' + target.name + '.harness.tmp')\n"
+                "data = sys.stdin.buffer.read()\n"
+                "open_mode = mode if mode is not None else 0o664\n"
+                "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, open_mode)\n"
+                "try:\n"
+                "    if mode is not None:\n"
+                "        os.fchmod(fd, mode)\n"
+                "    os.write(fd, data)\n"
+                "finally:\n"
+                "    os.close(fd)\n"
+                "os.replace(tmp, target)\n"
+            )
+            mode_arg = f"{mode:o}" if mode is not None else ""
+            subprocess.run(
+                [_REAL_SUDO, "-n", "-u", self.agent_user, sys.executable, "-c", writer, str(resolved), mode_arg],
+                input=raw, cwd=shared_temp_dir(self.agent_user),
+                capture_output=True, timeout=30, check=True,
+            )
+            return
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        tmp = resolved.parent / f".{resolved.name}.harness.tmp"
+        open_mode = mode if mode is not None else 0o666
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, open_mode)
+        try:
+            if mode is not None:
+                os.fchmod(fd, mode)
+            os.write(fd, raw)
+        finally:
+            os.close(fd)
+        os.replace(tmp, resolved)
+
+    def agent_file_exists(self, path: Path) -> bool:
+        """Check whether a file exists inside run_root, including 0700 agent dirs."""
+        try:
+            return stat.S_ISREG(path.stat().st_mode)
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            if not self.agent_user:
+                return False
+            try:
+                done = subprocess.run(
+                    [_REAL_SUDO, "-n", "-u", self.agent_user, "test", "-f", str(path)],
+                    cwd=shared_temp_dir(self.agent_user), capture_output=True, timeout=10, check=False,
+                )
+                return done.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+        except OSError:
+            return False
 
     def _wrap_argv(self, argv: list[str], env_dict: dict[str, str]) -> list[str]:
         return _sudo_wrap_argv(self.agent_user, argv, env_dict)
@@ -1207,6 +1338,7 @@ class ScenarioEnv:
         env.update({
             "HOME": str(self.home),
             "BERTH_HOME": str(self.berth_home),
+            "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
             "BERTH_NO_UPDATE_CHECK": "1",
             "NO_COLOR": "1",
             "PATH": path,
@@ -1262,6 +1394,7 @@ class ScenarioEnv:
                     cmd=json.dumps(name),
                     real=json.dumps(real),
                     berth_home=json.dumps(str(self.berth_home)),
+                    runtime_sock=json.dumps(str(self.berth_home / "runtime-service.sock")),
                     # The native control arm may stop and restart services with
                     # its own tools; the preserved-process checks still catch a
                     # mis-stop. The oberth arms are guided to down/restart.
@@ -1303,9 +1436,7 @@ class ScenarioEnv:
         if args:
             lines.append("  args:")
             lines.extend(f"    - {json.dumps(item)}" for item in args)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        self.ensure_agent_ownership(path)
+        self.write_agent_file(path, "\n".join(lines) + "\n")
         return path
 
     def oberth_json(self, cwd: Path, argv: list[str], *, timeout: float = 60) -> tuple[subprocess.CompletedProcess[str], Any]:
@@ -1608,7 +1739,7 @@ class ScenarioEnv:
             if _safe_disposable_dir(self.run_root):
                 if self.agent_user:
                     subprocess.run(
-                        ["sudo", "-n", "rm", "-rf", "--", str(self.run_root)],
+                        [_REAL_SUDO, "-n", "rm", "-rf", "--", str(self.run_root)],
                         capture_output=True, text=True, timeout=30, check=False,
                     )
                 else:
@@ -2433,7 +2564,6 @@ def stage_attn_config(
     that path in the run record, never the document.
     """
     path = env.berth_home / "attn.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
     document = {
         "schema": ATTN_SETTINGS_SCHEMA,
         "enabled": True,
@@ -2445,13 +2575,7 @@ def stage_attn_config(
         "mode": mode,
     }
     payload = (json.dumps(document, indent=2) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, payload)
-    finally:
-        os.close(fd)
-    env.ensure_agent_ownership(path, owner_only=True)
+    env.write_agent_file(path, payload, mode=0o600)
     return path
 
 
@@ -2466,17 +2590,24 @@ def _lease_counters(
     leases: list[dict[str, Any]] = []
     used_sudo = False
     try:
-        entries = sorted(lease_dir.iterdir()) if lease_dir.is_dir() else []
+        st = lease_dir.stat()
+        entries = sorted(lease_dir.iterdir()) if stat.S_ISDIR(st.st_mode) else []
+    except FileNotFoundError:
+        entries = []
     except PermissionError:
         entries = []
         used_sudo = True
+    except OSError:
+        entries = []
     if not used_sudo:
         for entry in entries:
             lease_path = entry / "lease.json"
             try:
-                if not entry.is_dir() or not lease_path.is_file():
+                if not stat.S_ISDIR(entry.stat().st_mode) or not stat.S_ISREG(lease_path.stat().st_mode):
                     continue
                 raw = lease_path.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue
             except PermissionError:
                 used_sudo = True
                 break
@@ -2506,8 +2637,8 @@ def _lease_counters(
         )
         try:
             done = subprocess.run(
-                ["sudo", "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
-                cwd=tempfile.gettempdir(),
+                [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
+                cwd=shared_temp_dir(agent_user),
                 capture_output=True, text=True, timeout=10, check=False,
             )
             if done.returncode == 0 and done.stdout.strip():
@@ -2672,19 +2803,11 @@ def stage_local_auth(env: ScenarioEnv, agent_id: str) -> Path | None:
     if under(source, env.run_root):
         return None  # already this run's own file; nothing to stage
     dest = env.home / dest_rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         data = source.read_bytes()
-        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, data)
-        finally:
-            os.close(fd)
-    except OSError:
+        env.write_agent_file(dest, data, mode=0o600)
+    except (OSError, subprocess.SubprocessError):
         return None
-    env.ensure_agent_ownership(dest.parent)
-    env.ensure_agent_ownership(dest, owner_only=True)
     return dest
 
 

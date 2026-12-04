@@ -146,6 +146,7 @@ func EnsureDir() (string, error) {
 //
 //	$BERTH_RUNTIME_SERVICE_SOCKET                       if set and non-empty (all platforms)
 //	\\.\pipe\option-berth                     on Windows
+//	$BERTH_HOME/runtime-service.sock          if $BERTH_HOME is set and non-empty
 //	$XDG_RUNTIME_DIR/option-berth/runtime-service.sock if that variable is set
 //	~/.option-berth/runtime-service.sock               otherwise
 //
@@ -162,6 +163,9 @@ func SocketFrom(getenv func(string) string, home func() (string, error), goos st
 	}
 	if goos == "windows" {
 		return WindowsPipe
+	}
+	if override := strings.TrimSpace(getenv(HomeEnv)); override != "" {
+		return filepath.Join(override, SocketFile)
 	}
 	if dir := getenv("XDG_RUNTIME_DIR"); dir != "" {
 		return filepath.Join(dir, "option-berth", SocketFile)
