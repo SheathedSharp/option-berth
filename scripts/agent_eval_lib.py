@@ -2792,6 +2792,11 @@ def _triage_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: 
     telemetry["triage_status_counts"] = dict(counts)
     telemetry["triage_unavailable"] = int(counts.get("unavailable") or 0)
     telemetry["triage_human_required"] = int(counts.get("human_required") or 0)
+    reasons = quality.get("unavailable_reasons")
+    if isinstance(reasons, dict) and reasons:
+        telemetry["triage_unavailable_reasons"] = {
+            str(key): int(value) for key, value in reasons.items()
+        }
     latency = quality.get("detection_latency") or {}
     if isinstance(latency, dict) and int(latency.get("samples") or 0) > 0:
         telemetry["triage_detection_latency_mean_ms"] = round(float(latency.get("mean_ms") or 0.0), 1)

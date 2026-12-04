@@ -65,6 +65,7 @@ elif args[:2] == ["attn", "status"]:
             "model_calls": 4, "cache_hits": 1, "assessment_records": 3, "unique_cases": 2,
             "assessment_availability": {"assessed": 2},
             "status_counts": {"human_required": 1, "unavailable": 1},
+            "unavailable_reasons": {"timeout": 1},
             "detection_latency": {"samples": 2, "mean_ms": 12.345},
         },
     }))
@@ -1077,6 +1078,7 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(telemetry["triage_assessed"], 2)
             self.assertEqual(telemetry["triage_human_required"], 1)
             self.assertEqual(telemetry["triage_unavailable"], 1)
+            self.assertEqual(telemetry["triage_unavailable_reasons"], {"timeout": 1})
             self.assertEqual(telemetry["triage_detection_latency_mean_ms"], 12.3)
         finally:
             env.cleanup({})
