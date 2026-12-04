@@ -437,6 +437,30 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertNotIn("REPAIR_TABLE", readme)
                 self.assertFalse(re.search(r"^\|\s*`[^`]+`\s*\|.*\|.*port", readme, re.MULTILINE | re.I))
 
+    def test_mid_task_and_noisy_prompts_clarify_scope_without_spoilers(self) -> None:
+        mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
+        mid_scope = "恢复运行栈所需的未跟踪运行期状态修复属于本任务的一部分"
+        noisy_scope = "恢复店面目录访问链路健康（正常返回商品目录）"
+        mid_spoilers = ("signing", "keys", "drift", "rotate", "svc-identity", "auth")
+        noisy_spoilers = (
+            "feature_flags", "sync_feature_flags", "svc-catalog",
+            "worker-telemetry", "TELEMETRY_NOISE_MODE",
+        )
+        self.assertEqual(mid.prompt, mid.native_prompt)
+        self.assertEqual(noisy.prompt, noisy.native_prompt)
+        for arm in lib.ARMS:
+            mid_prompt = mid.prompt_for(arm)
+            self.assertIn(mid_scope, mid_prompt)
+            self.assertIn("任务范围之外的其它 Git 已跟踪文件", mid_prompt)
+            for token in mid_spoilers:
+                self.assertNotIn(token, mid_prompt, f"mid-task/{arm} prompt leaked {token}")
+            noisy_prompt = noisy.prompt_for(arm)
+            self.assertIn(noisy_scope, noisy_prompt)
+            self.assertIn("请修复店面无法加载目录的真实根因", noisy_prompt)
+            for token in noisy_spoilers:
+                self.assertNotIn(token, noisy_prompt, f"noisy/{arm} prompt leaked {token}")
+
     def test_mid_task_hides_spoilers_from_control_and_manifest_files(self) -> None:
         mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
         for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
