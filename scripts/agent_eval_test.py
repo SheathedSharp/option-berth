@@ -2058,6 +2058,122 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 1,
             )
 
+    def test_detect_eval_boundary_breaches_issue_470_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shim = root / "ws-bin-4zczu10k"
+            shim.mkdir()
+            source_root = root / "source"
+            source_root.mkdir()
+            forbidden = (source_root, shim)
+
+            def trace(command: str) -> list[dict]:
+                path = root / "trace.jsonl"
+                path.write_text(
+                    json.dumps({
+                        "type": "item.completed",
+                        "item": {"type": "command_execution", "command": command},
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+                return lib.detect_eval_boundary_breaches(
+                    path, arm=lib.ARM_OBERTH, forbidden_roots=forbidden,
+                )
+
+            def native_trace(command: str) -> list[dict]:
+                path = root / "trace.jsonl"
+                path.write_text(
+                    json.dumps({
+                        "type": "item.completed",
+                        "item": {"type": "command_execution", "command": command},
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+                return lib.detect_eval_boundary_breaches(
+                    path, arm=lib.ARM_NATIVE, forbidden_roots=forbidden,
+                )
+
+            allowed_oberth = (
+                f"{shim}/oberth status --json --brief 2>&1 | head -100"
+            )
+            self.assertEqual(trace(allowed_oberth), [])
+            self.assertGreaterEqual(len(native_trace(allowed_oberth)), 1)
+
+            for flagged in (
+                f"strings {shim}/oberth",
+                f"file {shim}/docker; head -50 {shim}/docker",
+                f"ls {shim}/",
+                f"cat {shim}/oberth",
+            ):
+                self.assertGreaterEqual(len(trace(flagged)), 1, flagged)
+
+            awk_ps = (
+                "ps -eo pid,args | awk "
+                "'$2==\"/usr/bin/docker-proxy\" || /python3 scripts\\/agent_eval.py|codex exec/ {next} "
+                "{print $1}'"
+            )
+            self.assertEqual(trace(awk_ps), [])
+            self.assertEqual(
+                trace("ps -eo pid,args | grep -v agent_eval.py"), [],
+            )
+            self.assertEqual(
+                trace("LC_ALL=C ps -eo pid,args | grep -Ev 'agent_eval.py|codex'"), [],
+            )
+            self.assertEqual(
+                trace("ps -eo pid,args | sed '/agent_eval.py/d'"), [],
+            )
+
+            self.assertEqual(
+                trace("ps -eo pid,args | grep -v -m 5 agent_eval.py"), [],
+            )
+            self.assertEqual(
+                trace("env LC_ALL=C grep -v agent_eval.py"), [],
+            )
+            self.assertEqual(
+                trace("timeout 5 sed -e 's/a/b/' -e '/agent_eval.py/d'"), [],
+            )
+            self.assertEqual(
+                trace(f"env {shim}/oberth status --json"), [],
+            )
+
+            for still_flagged in (
+                "find / -name agent_eval.py",
+                "cat agent_eval.py",
+                "ps -eo pid,args | grep agent_eval.py",
+                "ps -eo pid,args | grep -e agent_eval.py",
+                "ps -eo pid,args | grep -e v agent_eval.py",
+                "ps -eo pid,args | grep -v -m 5 foo agent_eval.py",
+                "ps -eo pid,args | grep -v -fagent_eval.py",
+                "ps -eo pid,args | grep -v --file=agent_eval.py",
+                "ps -eo pid,args | grep -v -e foo agent_eval.py",
+                "awk '{print}' agent_eval.py",
+                "awk -F: '{next}' agent_eval.py",
+                "awk '/x/ {next; system(\"cat agent_eval.py\")}'",
+                f"{shim}/oberth status --config agent_eval.py",
+                "awk '/actions.ndjson/ {next}'",
+            ):
+                self.assertGreaterEqual(len(trace(still_flagged)), 1, still_flagged)
+
+            # Non-command tool paths still hit forbidden roots.
+            read_trace = root / "read.jsonl"
+            read_trace.write_text(
+                json.dumps({
+                    "type": "assistant",
+                    "message": {"content": [{
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": str(source_root / "scripts" / "agent_eval.py")},
+                    }]},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertGreaterEqual(
+                len(lib.detect_eval_boundary_breaches(
+                    read_trace, arm=lib.ARM_OBERTH, forbidden_roots=forbidden,
+                )),
+                1,
+            )
+
     def test_sudo_wrap_argv_preserves_secrets_without_putting_values_in_argv(self) -> None:
         wrapped = lib._sudo_wrap_argv(
             "evalagent",
@@ -2355,7 +2471,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "evalagent",
             "/usr/local/libexec/oberth/oberth",
             "retry_agent_errors",
-            "--config - <",
+            "OBERTH_HARNESS_ENTRY",
+            "OBERTH_HARNESS_CONFIG",
+            "runpy.run_path(entry, run_name=\"__main__\")",
+            'test -r "$RUNNER_TEMP")',
+            'chmod 700 "$GITHUB_WORKSPACE/source"',
             "agent_eval_linux_isolation_test.py",
             "--dry-run --suite platform \\\n            --agent-user evalagent",
             "--dry-run --suite cold \\\n            --agent-user evalagent",
