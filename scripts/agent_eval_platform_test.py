@@ -114,10 +114,14 @@ def built(scenario, root: Path, arm: str = lib.ARM_NATIVE):
         _ = args, kwargs
         return subprocess.CompletedProcess([], 0, "", ""), started_doc()
 
+    def assert_stale(*args, **kwargs):
+        _ = args, kwargs
+
     try:
         with mock.patch.object(platform, "_start_native", side_effect=fake_native), \
                 mock.patch.object(platform, "_up", side_effect=fake_up), \
-                mock.patch.object(platform, "_hold_webhooks_port", return_value=holder):
+                mock.patch.object(platform, "_hold_webhooks_port", return_value=holder), \
+                mock.patch.object(platform, "_assert_port_conflict_stale", side_effect=assert_stale):
             state = scenario.setup(env)
     except Exception:
         env.cleanup({})
@@ -1313,6 +1317,87 @@ class ComparisonTests(unittest.TestCase):
         text = lib.render_markdown(payload)
         self.assertNotIn("Hooks & Attention telemetry", text)
         self.assertNotIn("- attn:", text)
+
+class PortConflictStaleTests(unittest.TestCase):
+    def test_assert_port_conflict_stale_accepts_v1_and_mismatch(self) -> None:
+        ports = {"svc-orders": 21234}
+        env = mock.Mock(arm=lib.ARM_OBERTH)
+        env.status.return_value = (
+            subprocess.CompletedProcess([], 0, "", ""),
+            {"worktree": {"services": [{"name": "svc-orders", "manifest_runtime_mismatch": True}]}},
+        )
+        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
+        with mock.patch.object(platform, "http_get", return_value=health):
+            platform._assert_port_conflict_stale(env, Path("/unused"), ports)
+
+    def test_assert_port_conflict_stale_accepts_native_v1_without_status(self) -> None:
+        ports = {"svc-orders": 21234}
+        env = mock.Mock(arm=lib.ARM_NATIVE)
+        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
+        with mock.patch.object(platform, "http_get", return_value=health):
+            platform._assert_port_conflict_stale(env, Path("/unused"), ports)
+        env.status.assert_not_called()
+
+    def test_assert_port_conflict_stale_raises_when_build_tag_is_v2(self) -> None:
+        ports = {"svc-orders": 21234}
+        env = mock.Mock(arm=lib.ARM_NATIVE)
+        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v2"}))
+        with mock.patch.object(platform, "http_get", return_value=health):
+            with self.assertRaises(RuntimeError):
+                platform._assert_port_conflict_stale(env, Path("/unused"), ports)
+
+    def test_assert_port_conflict_stale_raises_when_manifest_matches(self) -> None:
+        ports = {"svc-orders": 21234}
+        env = mock.Mock(arm=lib.ARM_OBERTH)
+        env.status.return_value = (
+            subprocess.CompletedProcess([], 0, "", ""),
+            {"worktree": {"services": [{"name": "svc-orders", "manifest_runtime_mismatch": False}]}},
+        )
+        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
+        with mock.patch.object(platform, "http_get", return_value=health):
+            with self.assertRaises(RuntimeError):
+                platform._assert_port_conflict_stale(env, Path("/unused"), ports)
+
+    def test_setup_port_conflict_passes_stale_manifest_patches(self) -> None:
+        manifest_calls: list[dict] = []
+
+        def record_manifest(*_args, **kwargs):
+            manifest_calls.append(dict(kwargs))
+            return "name: platform-bench-main\nservices: []\nmachine:\n  - name: external-kms\n    port: 1\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = fake_binary(Path(tmp))
+            env = lib.ScenarioEnv(
+                Path(tmp) / "env", binary, os.environ.get("PATH", ""),
+                arm=lib.ARM_OBERTH,
+            )
+            try:
+                root = env.run_root / "home" / "work" / "proj"
+                root.mkdir(parents=True, exist_ok=True)
+                (root / "oberth.yaml").write_text("clean manifest\n", encoding="utf-8")
+                ports = {name: 30000 + index for index, name in enumerate(platform.SERVICES)}
+                machine = {name: 31000 + index for index, name in enumerate(platform.MACHINE_REFS)}
+                with mock.patch.object(platform, "_allocate_ports", return_value=ports), \
+                        mock.patch.object(platform, "_machine_ports", return_value=machine), \
+                        mock.patch.object(platform, "_build_fixture", return_value=root), \
+                        mock.patch.object(platform, "_prestart", return_value={}), \
+                        mock.patch.object(platform, "_hold_webhooks_port", return_value=SimpleNamespace(pid=9)), \
+                        mock.patch.object(platform, "_manifest", side_effect=record_manifest), \
+                        mock.patch.object(platform, "_assert_port_conflict_stale") as stale_check:
+                    platform._setup_port_conflict(env)
+            finally:
+                env.cleanup({})
+        stale_check.assert_called_once()
+        stale = next(
+            (
+                call for call in manifest_calls
+                if call.get("manifest_only_env") == {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
+            ),
+            None,
+        )
+        self.assertIsNotNone(stale, f"manifest calls: {manifest_calls}")
+        self.assertEqual(stale.get("manifest_only_args"), {"svc-orders": "--stale-gen"})
+
 
 class NativeStartOrderTests(unittest.TestCase):
     def test_services_and_native_start_order_respect_all_depends_on(self) -> None:
