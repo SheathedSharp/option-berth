@@ -2,13 +2,13 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
@@ -26,6 +26,10 @@ var (
 	restartForce            bool
 	restartJSON             bool
 	restartAllowOutsideHome bool
+	restartWait             bool
+	// restartWaitTimeout stays zero unless the caller sets --wait-timeout. Without
+	// that flag each service is judged against its own ready_timeout.
+	restartWaitTimeout time.Duration
 )
 
 var restartCmd = &cobra.Command{
@@ -41,7 +45,10 @@ var restartCmd = &cobra.Command{
 		"is restarted by id or unique live name, including a run `oberth start`\n" +
 		"created that the manifest does not declare: its recorded argv, cwd, group,\n" +
 		"name and port hint are replayed exactly. A run that predates recorded argv\n" +
-		"is not guessed at; the refusal prints its recorded start line instead.",
+		"is not guessed at; the refusal prints its recorded start line instead.\n\n" +
+		"Use --wait (or --ready) when the caller needs listeners and configured health\n" +
+		"checks to be ready before the command returns. Without it a started service is\n" +
+		"reported as started, not as ready — the same contract as `oberth up`.",
 	Args: cobra.MaximumNArgs(1),
 	RunE: restartRun,
 }
@@ -56,10 +63,20 @@ func init() {
 	restartCmd.Flags().BoolVar(&restartJSON, "json", false, "Output as JSON")
 	restartCmd.Flags().BoolVar(&restartAllowOutsideHome, "allow-outside-home", false,
 		"Allow services whose worktree is outside the user's home directory")
+	restartCmd.Flags().BoolVar(&restartWait, "wait", false,
+		"Wait until selected services are ready after the restart")
+	restartCmd.Flags().BoolVar(&restartWait, "ready", false,
+		"Alias for --wait")
+	restartCmd.Flags().DurationVar(&restartWaitTimeout, "wait-timeout", restartWaitTimeout,
+		"Maximum total time to wait for services to become ready; shortens but never extends each service's ready_timeout")
 	rootCmd.AddCommand(restartCmd)
 }
 
 func restartRun(cmd *cobra.Command, args []string) error {
+	waitMode, err := upWaitModeFromFlags(cmd.Flags().Changed("wait-timeout"), restartWait, restartWaitTimeout)
+	if err != nil {
+		return err
+	}
 	if restartAll {
 		if len(restartOnly) > 0 {
 			return usageError{fmt.Errorf("--all and --only cannot be combined")}
@@ -69,6 +86,9 @@ func restartRun(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if restartRunFlag != "" {
+		if waitMode.wait || cmd.Flags().Changed("wait-timeout") {
+			return usageError{fmt.Errorf("--wait applies to declared manifest service restarts, not ad-hoc --run restarts")}
+		}
 		return restartAdHocRun(cmd, args)
 	}
 	startParams, cfg, err := projectStartParams(args, restartOnly, restartAllowOutsideHome)
@@ -125,6 +145,8 @@ func restartRun(cmd *cobra.Command, args []string) error {
 		stop.ConfigPath = startParams.ConfigPath
 	}
 
+	startParams.Progress = !restartJSON && hasCapability(c.Hello(), rpc.CapabilityStartPhases)
+
 	return restartout.Execute(cmd.Context(),
 		func(ctx context.Context) (rpc.KillEnvelope, error) {
 			var stopped rpc.KillEnvelope
@@ -139,13 +161,40 @@ func restartRun(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return result, cliError(err)
 			}
-			result.Chunks, result.End, err = collectStart(stream)
-			return result, err
+			defer stream.Close()
+			return finishRestartStart(ctx, c, stream, startParams, cfg, waitMode)
 		},
 		func(doc restartout.Document, complete bool) error {
 			doc.Warnings = warnings
+			if complete {
+				doc.Next = restartReadinessNext(doc.Services, waitMode.wait)
+			}
 			return reportRestart(doc, complete, snapshot)
 		})
+}
+
+// finishRestartStart drains the start stream, optionally waits for readiness,
+// and returns the start result for restartout.Execute.
+func finishRestartStart(ctx context.Context, c killCaller, stream startChunkStream,
+	params rpc.GroupsStartParams, cfg *groups.Config, waitMode upWaitMode) (restartout.Start, error) {
+	chunks, end, err := collectStartChunks(stream, os.Stderr, waitMode.wait, restartJSON, false)
+	if err != nil {
+		return restartout.Start{}, err
+	}
+	var cleanupErr error
+	if waitMode.wait {
+		if !restartJSON {
+			fmt.Println(display.Dim("waiting for services to be ready…"))
+		}
+		timedOut, waitErr := waitForStartReady(ctx, params, cfg, chunks, &end, waitMode.timeout, waitMode.timeoutSet)
+		if waitErr != nil {
+			return restartout.Start{Chunks: chunks, End: end}, waitErr
+		}
+		if len(timedOut) > 0 && c != nil {
+			cleanupErr = stopTimedOutServices(ctx, c, params, timedOut)
+		}
+	}
+	return restartout.Start{Chunks: chunks, End: end}, cleanupErr
 }
 
 // reportRestart uses the normal CLI encoders and preserves the operation error
@@ -176,34 +225,13 @@ func reportRestart(doc restartout.Document, complete bool, snapshot []ports.List
 	if complete {
 		printStartSummary(doc.GroupsStartEnd)
 	}
+	if doc.Next != "" {
+		fmt.Println(display.Dim("next: " + doc.Next))
+	}
 	if complete && len(doc.Errors) > 0 {
 		return errSilent
 	}
 	return nil
-}
-
-func collectStart(stream *client.Stream) ([]rpc.GroupsStartChunk, rpc.GroupsStartEnd, error) {
-	defer stream.Close()
-	var chunks []rpc.GroupsStartChunk
-	for chunk := range stream.Chunks() {
-		var item rpc.GroupsStartChunk
-		if err := json.Unmarshal(chunk, &item); err != nil {
-			continue
-		}
-		normalizeStartChunk(&item)
-		// restart never waits, so a started service is never confirmed ready.
-		markStartChunkUnconfirmed(&item)
-		chunks = append(chunks, item)
-	}
-	end := <-stream.End()
-	if end.Err != nil {
-		return chunks, rpc.GroupsStartEnd{}, cliError(end.Err)
-	}
-	var summary rpc.GroupsStartEnd
-	if err := end.Decode(&summary); err != nil {
-		return chunks, rpc.GroupsStartEnd{}, err
-	}
-	return chunks, summary, nil
 }
 
 // restartRefusal replaces the runtime service's generic "not declared" hint with the
