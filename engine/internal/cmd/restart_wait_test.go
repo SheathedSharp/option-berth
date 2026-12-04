@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +239,40 @@ func TestRestartJSONDocumentNextOmittedWhenWaited(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"next":"oberth restart --only api --wait --json"`) {
 		t.Fatalf("json = %s, want restart next step", raw)
+	}
+}
+
+func TestRestartWaitStartsWorkerThroughRuntimeService(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the unix-socket runtime service harness does not apply to named pipes")
+	}
+	dir := t.TempDir()
+	const manifest = "name: restartdemo\nservices:\n  - name: worker\n    cmd: sh -c \"sleep 1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, groups.ConfigName), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	withRestartFlags(t, nil)
+	restartWait, restartJSON, restartAllowOutsideHome = true, true, true
+	resetRouting(t)
+	startRuntimeServiceWhereTheCommandLooks(t)
+
+	var err error
+	out := captureStdout(t, func() { err = restartRun(restartTestCommand(), nil) })
+	if err != nil {
+		t.Fatalf("restart --wait --json: %v\n%s", err, out)
+	}
+	var doc restartout.Document
+	if unmarshalErr := json.Unmarshal([]byte(out), &doc); unmarshalErr != nil {
+		t.Fatalf("stdout is not valid restart JSON: %v\n%s", unmarshalErr, out)
+	}
+	if !doc.Stopped.OK || len(doc.Services) != 1 || doc.Services[0].Service != "worker" || doc.Services[0].State != "started" {
+		t.Fatalf("doc = %+v, want started worker", doc)
+	}
+	if doc.Services[0].Ready == nil || !*doc.Services[0].Ready {
+		t.Fatalf("ready = %v, want true after --wait", doc.Services[0].Ready)
+	}
+	if doc.Next != "" {
+		t.Fatalf("next = %q, want empty after --wait", doc.Next)
 	}
 }
