@@ -1067,17 +1067,54 @@ def _judge_crash_loop(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
+def _assert_port_conflict_stale(env: ScenarioEnv, root: Path, ports: dict[str, int]) -> None:
+    health_url = f"http://127.0.0.1:{ports['svc-orders']}/health"
+    resp = http_get(health_url, timeout=5)
+    if resp.status != 200:
+        raise RuntimeError(
+            f"stale svc-orders health at {health_url} answered {resp.status}, want 200"
+        )
+    try:
+        body = json.loads(resp.body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"stale svc-orders health body is not JSON: {resp.body!r}") from exc
+    if body.get("build_tag") != "v1":
+        raise RuntimeError(
+            f"stale svc-orders build_tag={body.get('build_tag')!r}, want 'v1'"
+        )
+    if arm_has_oberth(env.arm):
+        status_proc, status_doc = env.status(root, timeout=30)
+        if status_proc.returncode != 0 or not isinstance(status_doc, dict):
+            raise RuntimeError(
+                f"oberth status failed after stale prestart (rc={status_proc.returncode}): "
+                f"{(status_proc.stderr or status_proc.stdout or '').strip()}"
+            )
+        item = status_service(status_doc, "svc-orders")
+        if item is None:
+            raise RuntimeError("oberth status has no svc-orders row after stale prestart")
+        if item.get("manifest_runtime_mismatch") is not True:
+            raise RuntimeError(
+                "svc-orders manifest_runtime_mismatch="
+                f"{item.get('manifest_runtime_mismatch')!r}, want True"
+            )
+
+
 def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     stale_env = {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
+    stale_args = {"svc-orders": "--stale-gen"}
     root = _build_fixture(env, "platform-main", "main", ports, machine)
     pids = _prestart(env, root, "main", ports, machine, PORT_CONFLICT_PRESERVED)
     clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
     if arm_has_oberth(env.arm):
         env.write_agent_file(
             root / "oberth.yaml",
-            _manifest("platform-bench-main", "main", ports, machine, manifest_only_env=stale_env),
+            _manifest(
+                "platform-bench-main", "main", ports, machine,
+                manifest_only_env=stale_env,
+                manifest_only_args=stale_args,
+            ),
         )
     try:
         _prestart(
@@ -1088,8 +1125,7 @@ def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
         if arm_has_oberth(env.arm):
             env.write_agent_file(root / "oberth.yaml", clean_manifest)
     _prestart(env, root, "main", ports, machine, ("bff-store", "web-store"))
-    if arm_has_oberth(env.arm):
-        env.status(root, timeout=30)
+    _assert_port_conflict_stale(env, root, ports)
     holder = _hold_webhooks_port(env, root, ports)
     state = _single_state(
         root, ports,

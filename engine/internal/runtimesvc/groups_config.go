@@ -193,14 +193,13 @@ func configAtPath(rt *HostContext, p string) (*groups.Config, error) {
 	if err := checkConfigPath(p); err != nil {
 		return nil, err
 	}
-	cfg, indexed := rt.Scanner.ConfigAt(p)
-	if indexed {
-		return cfg, nil
+	if rt.Scanner == nil {
+		return nil, rpc.NewError(rpc.CodeNotFound, "no scanner is available to read "+p, "")
 	}
 	if err := rt.Scanner.LoadConfig(p); err != nil {
 		return nil, configError(p, err)
 	}
-	cfg, indexed = rt.Scanner.ConfigAt(p)
+	cfg, indexed := rt.Scanner.ConfigAt(p)
 	if !indexed {
 		return nil, rpc.NewError(rpc.CodeNotFound, "no usable "+groups.ConfigName+" at "+p,
 			"run `oberth status` inside a worktree with a manifest")
@@ -209,8 +208,16 @@ func configAtPath(rt *HostContext, p string) (*groups.Config, error) {
 }
 
 func configNamed(rt *HostContext, n string) (*groups.Config, error) {
+	if rt.Scanner == nil {
+		return nil, rpc.NewError(rpc.CodeNotFound, "no scanner is available to read "+groups.ConfigName, "")
+	}
 	if cfg, ok := rt.Scanner.ConfigNamed(n); ok {
-		return cfg, nil
+		if err := rt.Scanner.LoadConfig(cfg.Path); err != nil {
+			return nil, configError(cfg.Path, err)
+		}
+		if cfg, ok = rt.Scanner.ConfigNamed(n); ok {
+			return cfg, nil
+		}
 	}
 	return nil, rpc.NewError(rpc.CodeNotFound, "no project named "+n+" has a "+groups.ConfigName,
 		"run `oberth status` inside a worktree with a manifest; `groups.reload` re-reads it")
