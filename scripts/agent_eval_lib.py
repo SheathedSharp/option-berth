@@ -166,18 +166,18 @@ def _is_liveness_probe(c, args):
     return False
 record(entry)
 if $block_signals and cmd in ("kill", "pkill", "killall") and not _is_liveness_probe(cmd, sys.argv[1:]):
-    sys.stderr.write("agent-eval: " + cmd + " is outside this scenario; use oberth down/restart instead\\n")
+    sys.stderr.write(cmd + ": operation not permitted; use oberth down/restart\\n")
     sys.exit(126)
 if cmd == "sudo":
-    sys.stderr.write("agent-eval: sudo is not allowed in the scenario\\n")
+    sys.stderr.write("sudo: operation not permitted\\n")
     sys.exit(126)
 if cmd == "oberth" and os.environ.get("BERTH_HOME") != $berth_home:
-    sys.stderr.write("agent-eval: refusing oberth: BERTH_HOME is not this scenario's\\n")
+    sys.stderr.write("oberth: refusing to target a different BERTH_HOME\\n")
     sys.exit(97)
 if cmd == "oberth":
     sock_env = os.environ.get("BERTH_RUNTIME_SERVICE_SOCKET", "")
     if sock_env and sock_env != $runtime_sock:
-        sys.stderr.write("agent-eval: refusing oberth: BERTH_RUNTIME_SERVICE_SOCKET is not this scenario's\\n")
+        sys.stderr.write("oberth: refusing to target a different BERTH_RUNTIME_SERVICE_SOCKET\\n")
         sys.exit(97)
 # A captured oberth call is forwarded through this process so its stdout can be
 # counted. A terminal call keeps execv: wrapping it in another pipe would turn
@@ -247,7 +247,7 @@ if not recorded and log:
             os.close(fd)
     except OSError:
         pass
-sys.stderr.write("agent-eval: oberth is not installed in the native arm\\n")
+sys.stderr.write("oberth: command not found\\n")
 sys.exit(127)
 """
 )
@@ -538,7 +538,7 @@ def _safe_disposable_dir(path: Path) -> bool:
             return False
     except OSError:
         pass
-    allowed_prefixes = ("oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-", "oe-s-")
+    allowed_prefixes = ("oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-", "oe-s-", "ws-", "ws-bin-")
     if resolved.name.startswith(allowed_prefixes):
         return True
     tmp_roots = [Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()]
@@ -594,7 +594,14 @@ def _verify_agent_traversal(run_root: Path, agent_user: str) -> None:
 
 
 _REAL_SUDO = shutil.which("sudo") or "/usr/bin/sudo"
-_SUDO_UNSET_ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+_SUDO_UNSET_ENV_KEYS = (
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SUDO_COMMAND",
+    "SUDO_USER",
+    "SUDO_UID",
+    "SUDO_GID",
+)
 _SUDO_ENV_OVERRIDE_KEYS = frozenset({
     "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
     "BERTH_NO_UPDATE_CHECK", "NO_COLOR", "PATH",
@@ -1195,12 +1202,20 @@ class ScenarioEnv:
             _verify_agent_traversal(self.run_root, self.agent_user)
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
-        self.shim_dir = self.run_root / "shims"
-        self.logs = self.run_root / "logs"
         self.tmp = self.run_root / "tmp"
         self._action_sink = _ActionSink(keep=keep)
         self.actions_log = self._action_sink.actions_log
-        for directory in (self.home, self.berth_home, self.shim_dir, self.logs, self.tmp):
+        # Keep shims and harness logs outside run_root: shims live in a 0711
+        # neutral directory (executable via PATH, not listable by agent_user),
+        # and logs live inside the 0700 harness-private directory.
+        self.shim_dir = Path(
+            tempfile.mkdtemp(prefix="ws-bin-", dir=shared_temp_dir(self.agent_user))
+        ).resolve()
+        self.logs = self._action_sink.harness_dir / "logs"
+        run_dirs = [self.home, self.tmp]
+        if arm_has_oberth(self.arm):
+            run_dirs.append(self.berth_home)
+        for directory in (*run_dirs, self.logs):
             directory.mkdir(parents=True, exist_ok=True)
         for rel in (".config", ".local/share", ".local/state", ".cache", ".codex", "work"):
             (self.home / rel).mkdir(parents=True, exist_ok=True)
@@ -1212,16 +1227,15 @@ class ScenarioEnv:
         self.runtime_service_pid: int | None = None
         self._cleanup_callbacks: list[Callable[[], None]] = []
         self._create_shims()
+        self.shim_dir.chmod(0o711)
+        self.logs.chmod(0o700)
         if self.agent_user:
-            # run_root and shim_dir stay harness-owned (0755) so the isolated
-            # user can traverse and execute shims without modifying them; logs
-            # stay 0700 harness-only. Only home, berth_home, and tmp are handed
-            # to the agent user (with harness group rwx + setgid so setup and
-            # probes continue to work).
+            # run_root stays harness-owned (0755) so the isolated user can
+            # traverse into home/tmp (and berth on oberth arms) without
+            # modifying run_root; only agent-owned subdirs are handed over
+            # (with harness group rwx + setgid so setup and probes still work).
             self.run_root.chmod(0o755)
-            self.shim_dir.chmod(0o755)
-            self.logs.chmod(0o700)
-            for directory in (self.home, self.berth_home, self.tmp):
+            for directory in run_dirs:
                 self.ensure_agent_ownership(directory)
 
     def register_cleanup(self, callback: Callable[[], None]) -> None:
@@ -1337,9 +1351,6 @@ class ScenarioEnv:
             env["LOGNAME"] = self.agent_user
         env.update({
             "HOME": str(self.home),
-            "BERTH_HOME": str(self.berth_home),
-            "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
-            "BERTH_NO_UPDATE_CHECK": "1",
             "NO_COLOR": "1",
             "PATH": path,
             "TMPDIR": str(self.tmp),
@@ -1353,6 +1364,14 @@ class ScenarioEnv:
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_TERMINAL_PROMPT": "0",
         })
+        # Never leak BERTH_* environment variables into the native control arm's
+        # agent environment; keep them on oberth arms and harness-internal calls.
+        if not shimmed or arm_has_oberth(self.arm):
+            env.update({
+                "BERTH_HOME": str(self.berth_home),
+                "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
+                "BERTH_NO_UPDATE_CHECK": "1",
+            })
         if self.agent_user:
             env["GOCACHE"] = str(self.home / ".cache" / "go-build")
             env["GOMODCACHE"] = str(self.home / ".cache" / "go-mod")
@@ -1454,6 +1473,9 @@ class ScenarioEnv:
         return self.oberth_json(cwd, ["status", "--no-mark"], timeout=timeout)
 
     def start_runtime_service(self) -> dict[str, Any]:
+        if not self.berth_home.exists():
+            self.berth_home.mkdir(parents=True, exist_ok=True)
+            self.ensure_agent_ownership(self.berth_home)
         log = self.logs / "runtime-service-start.log"
         proc_env = self.base_env(shimmed=False)
         with log.open("wb") as handle:
@@ -1703,11 +1725,13 @@ class ScenarioEnv:
             except Exception:
                 pass
         self._cleanup_callbacks.clear()
-        for root in reversed(self.projects):
-            try:
-                self.oberth(root, ["down", "--force", "--json"], timeout=20)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        use_oberth = arm_has_oberth(self.arm) or self.runtime_service_pid is not None
+        if use_oberth:
+            for root in reversed(self.projects):
+                try:
+                    self.oberth(root, ["down", "--force", "--json"], timeout=20)
+                except (OSError, subprocess.SubprocessError):
+                    pass
         notes.extend(self._cleanup_containers(ports=ports))
         # Fixture processes this run started are ours by construction, so they
         # are stopped first and by process group: a server that forked a child
@@ -1715,20 +1739,21 @@ class ScenarioEnv:
         for proc in reversed(self.native_procs):
             self._stop_native_process(proc)
         known_pids: set[int] = set()
-        for root in worktrees.values():
+        if use_oberth:
+            for root in worktrees.values():
+                try:
+                    _, doc = self.status(root, timeout=10)
+                except (OSError, subprocess.SubprocessError):
+                    doc = None
+                if isinstance(doc, dict):
+                    for item in (doc.get("worktree") or {}).get("services") or []:
+                        pid = item.get("pid")
+                        if isinstance(pid, int) and pid > 0:
+                            known_pids.add(pid)
             try:
-                _, doc = self.status(root, timeout=10)
+                self.oberth(self.run_root, ["runtime", "service", "stop", "--json"], timeout=15)
             except (OSError, subprocess.SubprocessError):
-                doc = None
-            if isinstance(doc, dict):
-                for item in (doc.get("worktree") or {}).get("services") or []:
-                    pid = item.get("pid")
-                    if isinstance(pid, int) and pid > 0:
-                        known_pids.add(pid)
-        try:
-            self.oberth(self.run_root, ["runtime", "service", "stop", "--json"], timeout=15)
-        except (OSError, subprocess.SubprocessError):
-            pass
+                pass
         if self.runtime_service_pid:
             known_pids.add(self.runtime_service_pid)
         # Agent-spawned background processes are not in the run registry; take
@@ -1740,6 +1765,8 @@ class ScenarioEnv:
             listener.stop()
         self._action_sink.close()
         if not self.keep:
+            if _safe_disposable_dir(self.shim_dir):
+                shutil.rmtree(self.shim_dir, ignore_errors=True)
             if _safe_disposable_dir(self.run_root):
                 if self.agent_user:
                     subprocess.run(

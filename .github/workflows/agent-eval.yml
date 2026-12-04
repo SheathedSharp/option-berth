@@ -885,9 +885,9 @@ jobs:
           # A smoke is one cheap real scenario through this exact configuration.
           # Every shard runs it: a shard is a fresh runner, and a provider that
           # rejects turn two must fail in a minute, not after the shard's runs.
-          python3 scripts/agent_eval.py --smoke --config "$RUNNER_TEMP/agent-eval/smoke-config.json"
+          python3 scripts/agent_eval.py --smoke --config - < "$RUNNER_TEMP/agent-eval/smoke-config.json"
 
-          python3 scripts/agent_eval.py --execute --config "$RUNNER_TEMP/agent-eval/shard-config.json"
+          python3 scripts/agent_eval.py --execute --config - < "$RUNNER_TEMP/agent-eval/shard-config.json"
       - name: Rebuild a partial report and summarize this shard
         if: always()
         working-directory: source
