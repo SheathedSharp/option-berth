@@ -69,9 +69,7 @@ type Engine struct {
 	wg      sync.WaitGroup
 	started bool
 
-	brMu      sync.Mutex
-	failures  int
-	openUntil time.Time
+	breaker *model.CircuitBreaker
 }
 
 type triageJob struct {
@@ -102,6 +100,7 @@ func New(opts Options) *Engine {
 		logger:  logger,
 		queue:   make(chan triageJob, triageQueueBound),
 		pending: map[string]bool{},
+		breaker: model.NewCircuitBreaker(opts.Cooldown, breakerThreshold),
 	}
 }
 
@@ -268,6 +267,13 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 	if client.HTTPClient == nil {
 		client.HTTPClient = e.opts.HTTPClient
 	}
+	slot, ok := e.breaker.Acquire(e.now())
+	if !ok {
+		return
+	}
+	if slot.Probe {
+		defer e.breaker.Release(slot)
+	}
 	timeout := job.resolved.Timeout
 	if timeout <= 0 {
 		timeout = model.DefaultTimeout
@@ -287,14 +293,15 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 		// recorded reason — is what throttles the next attempt. A wrong answer
 		// is recorded with its fixed reason: retrying a model that keeps
 		// answering badly is the caller's decision, not a loop.
-		if transportFailure(err) {
-			e.recordFailure(err)
+		if model.IsTransportFailure(err) {
+			e.recordFailure(slot, err)
 			return
 		}
+		e.breaker.RecordOutcome(e.now(), slot, err)
 		e.attachUnavailable(job, err)
 		return
 	}
-	e.resetBreaker()
+	e.breaker.RecordOutcome(e.now(), slot, nil)
 	e.recordTriageTelemetry(job, &result, nil, time.Since(started))
 	e.attachTriage(job, result)
 }
@@ -509,44 +516,16 @@ func reconcileEligible(note Note, job triageJob, result model.WorldTriageResult)
 }
 
 func (e *Engine) breakerOpen(now time.Time) bool {
-	e.brMu.Lock()
-	defer e.brMu.Unlock()
-	return now.Before(e.openUntil)
+	return e.breaker.Open(now)
 }
 
-func (e *Engine) recordFailure(err error) {
-	if !transportFailure(err) {
+func (e *Engine) recordFailure(slot model.BreakerSlot, err error) {
+	tripped, streak, delay := e.breaker.RecordOutcome(e.now(), slot, err)
+	if !tripped {
 		return
 	}
-	e.brMu.Lock()
-	defer e.brMu.Unlock()
-	e.failures++
-	if e.failures >= breakerThreshold {
-		e.openUntil = e.now().Add(e.opts.Cooldown)
-		e.failures = 0
-		e.logger.Warn("attention triage paused after repeated transport failures",
-			"reason", model.ReasonFor(err), "cooldown", e.opts.Cooldown)
-	}
-}
-
-func (e *Engine) resetBreaker() {
-	e.brMu.Lock()
-	defer e.brMu.Unlock()
-	e.failures = 0
-	e.openUntil = time.Time{}
-}
-
-// transportFailure says which failures mean the endpoint is unreachable rather
-// than the answer being wrong. Only those open the breaker: a provider that
-// keeps answering badly is a configuration problem, not a network outage, and
-// silencing it would hide the fixed reason from the person.
-func transportFailure(err error) bool {
-	switch model.ReasonFor(err) {
-	case model.ReasonTimeout, model.ReasonNetwork, model.ReasonProvider,
-		model.ReasonRateLimited, model.ReasonUnauthorized:
-		return true
-	}
-	return false
+	e.logger.Warn("attention triage paused after transport failure",
+		"reason", model.ReasonFor(err), "cooldown", delay, "open_streak", streak)
 }
 
 // ------------------------------------------------------------- derivation ---

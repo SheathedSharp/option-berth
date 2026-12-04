@@ -18,6 +18,13 @@ import (
 )
 
 const testRoot = "/tmp/oberth-attn-engine-test-worktree"
+const testRootB = "/tmp/oberth-attn-engine-test-worktree-b"
+
+func worldAt(root, revision string) runtimecore.World {
+	world := brokenWorld(revision)
+	world.Worktree.Root = root
+	return world
+}
 
 type fakeClock struct {
 	mu sync.Mutex
@@ -406,6 +413,155 @@ func TestCircuitBreakerOpensAfterThreeTransportFailures(t *testing.T) {
 	clock.advance(2 * time.Minute)
 	engine.Observe(world)
 	waitFor(t, "retry after cooldown", func() bool { return calls.Load() == 4 })
+}
+
+func transportErrorServer(t *testing.T, calls *atomic.Int32, status int) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(w, "upstream unavailable", status)
+	}))
+}
+
+func openBreakerWithTransportFailures(t *testing.T, engine *Engine, clock *fakeClock, world runtimecore.World, calls *atomic.Int32) {
+	t.Helper()
+	for i := 0; i < 3; i++ {
+		engine.Observe(world)
+		waitFor(t, "triage attempt finished", func() bool {
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			return len(engine.pending) == 0
+		})
+		clock.advance(time.Second)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("provider calls = %d, want 3", got)
+	}
+	if !engine.breakerOpen(clock.now()) {
+		t.Fatal("breaker did not open after three transport failures")
+	}
+}
+
+// After cooldown only one half-open probe may run even with concurrent workers.
+func TestCircuitBreakerHalfOpenAllowsSingleConcurrentProbe(t *testing.T) {
+	var calls atomic.Int32
+	server := transportErrorServer(t, &calls, http.StatusServiceUnavailable)
+	defer server.Close()
+
+	clock := newFakeClock()
+	cooldown := time.Minute
+	engine, _ := newTestEngine(t, Options{
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    2,
+		Now:        clock.now,
+		Cooldown:   cooldown,
+	})
+	engine.Start(context.Background())
+	openBreakerWithTransportFailures(t, engine, clock, worldAt(testRoot, "rev-1"), &calls)
+
+	clock.advance(cooldown + time.Second)
+	engine.Observe(worldAt(testRoot, "rev-2"))
+	engine.Observe(worldAt(testRootB, "rev-2"))
+	waitFor(t, "half-open probe finished", func() bool {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return len(engine.pending) == 0
+	})
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("provider calls = %d, want exactly one half-open probe (4 total)", got)
+	}
+}
+
+// Failed probes lengthen cooldown exponentially instead of repeating three-call bursts.
+func TestCircuitBreakerProbeFailureUsesExponentialBackoff(t *testing.T) {
+	var calls atomic.Int32
+	server := transportErrorServer(t, &calls, 524)
+	defer server.Close()
+
+	clock := newFakeClock()
+	cooldown := time.Minute
+	engine, _ := newTestEngine(t, Options{
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    1,
+		Now:        clock.now,
+		Cooldown:   cooldown,
+	})
+	engine.Start(context.Background())
+	world := worldAt(testRoot, "rev-1")
+	openBreakerWithTransportFailures(t, engine, clock, world, &calls)
+
+	clock.advance(cooldown + time.Second)
+	engine.Observe(world)
+	waitFor(t, "first probe failed", func() bool { return calls.Load() == 4 })
+	if !engine.breakerOpen(clock.now()) {
+		t.Fatal("breaker should re-open immediately after a failed probe")
+	}
+
+	clock.advance(cooldown - time.Second)
+	engine.Observe(world)
+	time.Sleep(50 * time.Millisecond)
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("provider calls = %d during 2m backoff after first probe failure", got)
+	}
+
+	clock.advance(2*cooldown + time.Second)
+	engine.Observe(world)
+	waitFor(t, "second probe failed", func() bool { return calls.Load() == 5 })
+}
+
+// A successful half-open probe closes the breaker and triage resumes immediately.
+func TestCircuitBreakerSuccessfulProbeClosesBreaker(t *testing.T) {
+	var calls atomic.Int32
+	var failing atomic.Bool
+	failing.Store(true)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		if failing.Load() {
+			http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		body, _ := json.Marshal(`{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the api log before restarting."}`)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(body) + `}}]}`))
+	}))
+	defer server.Close()
+
+	clock := newFakeClock()
+	cooldown := time.Minute
+	engine, store := newTestEngine(t, Options{
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    1,
+		Now:        clock.now,
+		Cooldown:   cooldown,
+	})
+	engine.Start(context.Background())
+	world := worldAt(testRoot, "rev-1")
+	openBreakerWithTransportFailures(t, engine, clock, world, &calls)
+
+	failing.Store(false)
+	clock.advance(cooldown + time.Second)
+	engine.Observe(world)
+	waitFor(t, "successful probe triage", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil || len(doc.Notes) == 0 {
+			return false
+		}
+		for _, note := range doc.Notes {
+			if note.Triage == nil || note.Triage.UnavailableReason != "" {
+				return false
+			}
+		}
+		return true
+	})
+	if engine.breakerOpen(clock.now()) {
+		t.Fatal("breaker stayed open after a successful probe")
+	}
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("provider calls = %d, want closed breaker after one successful probe", got)
+	}
 }
 
 // telemetryRecords reads the local quality ledger and fails when the engine
