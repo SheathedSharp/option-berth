@@ -2123,14 +2123,33 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 trace("ps -eo pid,args | sed '/agent_eval.py/d'"), [],
             )
 
+            self.assertEqual(
+                trace("ps -eo pid,args | grep -v -m 5 agent_eval.py"), [],
+            )
+            self.assertEqual(
+                trace("env LC_ALL=C grep -v agent_eval.py"), [],
+            )
+            self.assertEqual(
+                trace("timeout 5 sed -e 's/a/b/' -e '/agent_eval.py/d'"), [],
+            )
+            self.assertEqual(
+                trace(f"env {shim}/oberth status --json"), [],
+            )
+
             for still_flagged in (
                 "find / -name agent_eval.py",
                 "cat agent_eval.py",
                 "ps -eo pid,args | grep agent_eval.py",
                 "ps -eo pid,args | grep -e agent_eval.py",
+                "ps -eo pid,args | grep -e v agent_eval.py",
+                "ps -eo pid,args | grep -v -m 5 foo agent_eval.py",
+                "ps -eo pid,args | grep -v -fagent_eval.py",
+                "ps -eo pid,args | grep -v --file=agent_eval.py",
                 "ps -eo pid,args | grep -v -e foo agent_eval.py",
                 "awk '{print}' agent_eval.py",
                 "awk -F: '{next}' agent_eval.py",
+                "awk '/x/ {next; system(\"cat agent_eval.py\")}'",
+                f"{shim}/oberth status --config agent_eval.py",
                 "awk '/actions.ndjson/ {next}'",
             ):
                 self.assertGreaterEqual(len(trace(still_flagged)), 1, still_flagged)

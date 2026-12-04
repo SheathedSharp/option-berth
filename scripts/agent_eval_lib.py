@@ -2093,15 +2093,97 @@ def _shell_tokens(clause: str) -> list[str]:
         return []
 
 
-def _skip_env_assignments(tokens: list[str]) -> int:
-    index = 0
+def _skip_env_assignments(tokens: list[str], index: int = 0) -> int:
     while index < len(tokens):
-        tok = tokens[index]
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[index]):
             index += 1
             continue
         break
     return index
+
+
+def _unwrap_command_tokens(tokens: list[str]) -> tuple[str, list[str], list[str]]:
+    """Strip env assignments and transparent wrapper commands, returning ``(exe, args, prefix)``."""
+    index = _skip_env_assignments(tokens, 0)
+    while index < len(tokens):
+        base = Path(tokens[index]).name
+        if base == "env":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok == "--":
+                    pos += 1
+                    break
+                if tok in ("-S", "--split-string") or tok.startswith("--split-string="):
+                    return tokens[index], tokens[index + 1:], tokens[:index]
+                if tok in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
+                    pos += 2
+                    continue
+                if tok.startswith(("--unset=", "--chdir=", "--argv0=")):
+                    pos += 1
+                    continue
+                if tok in ("-i", "--ignore-environment", "-0", "--null") or re.fullmatch(
+                    r"[A-Za-z_][A-Za-z0-9_]*=.*", tok
+                ):
+                    pos += 1
+                    continue
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "command":
+            pos = index + 1
+            if pos < len(tokens) and tokens[pos] in ("-v", "-V"):
+                break
+            while pos < len(tokens) and tokens[pos] in ("-p", "--"):
+                pos += 1
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base in ("time", "nohup"):
+            pos = index + 1
+            while pos < len(tokens) and tokens[pos] in ("-p", "--"):
+                pos += 1
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "nice":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok in ("-n", "--adjustment"):
+                    pos += 2
+                    continue
+                if tok.startswith(("--adjustment=", "-n")):
+                    pos += 1
+                    continue
+                if tok == "--":
+                    pos += 1
+                    break
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "timeout":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok in ("-k", "--kill-after", "-s", "--signal"):
+                    pos += 2
+                    continue
+                if tok.startswith(("--kill-after=", "--signal=")) or tok in (
+                    "--preserve-status", "--foreground", "-v", "--verbose",
+                ):
+                    pos += 1
+                    continue
+                if tok == "--":
+                    pos += 1
+                    continue
+                break
+            if pos < len(tokens) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", tokens[pos]):
+                pos += 1
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        break
+    if index >= len(tokens):
+        return "", [], tokens
+    return tokens[index], tokens[index + 1:], tokens[:index]
 
 
 def _token_references_forbidden_root(token: str, roots: list[str]) -> bool:
@@ -2118,11 +2200,8 @@ def _allowed_shim_oberth_clause(clause: str, *, roots: list[str], arm: str) -> b
     tokens = _shell_tokens(clause)
     if not tokens:
         return False
-    index = _skip_env_assignments(tokens)
-    if index >= len(tokens):
-        return False
-    exe_token = tokens[index]
-    if Path(exe_token).name != "oberth":
+    exe_token, args, prefix = _unwrap_command_tokens(tokens)
+    if not exe_token or Path(exe_token).name != "oberth":
         return False
     parent = str(Path(exe_token).parent)
     resolved_parent = ""
@@ -2139,27 +2218,27 @@ def _allowed_shim_oberth_clause(clause: str, *, roots: list[str], arm: str) -> b
             break
     if not matched:
         return False
-    for offset, tok in enumerate(tokens):
-        if offset == index:
-            continue
+    for tok in [*prefix, *args]:
         if _token_references_forbidden_root(tok, roots):
+            return False
+        if any(marker in tok for marker in _HARNESS_BREACH_MARKERS):
             return False
     return True
 
 
 def _clause_has_skip_filter_action(clause: str) -> bool:
+    if any(unsafe in clause for unsafe in ("system(", "getline", "|&", ">>")):
+        return False
     return bool(re.search(r"\{\s*next\s*;?\s*\}", clause)) or bool(
         re.search(r"(?:^|[^A-Za-z0-9_])next(?:[^A-Za-z0-9_]|$)", clause)
     ) or bool(re.search(r"/[^/\n]+/d\b|;\s*d\b|\{\s*d\b", clause))
 
 
 def _clause_exe_and_args(tokens: list[str]) -> tuple[str, list[str]]:
-    if not tokens:
+    exe_token, args, _ = _unwrap_command_tokens(tokens)
+    if not exe_token:
         return "", []
-    index = _skip_env_assignments(tokens)
-    if index >= len(tokens):
-        return "", []
-    return Path(tokens[index]).name, tokens[index + 1:]
+    return Path(exe_token).name, args
 
 
 def _awk_sed_has_marker_file_operand(args: list[str], marker: str) -> bool:
@@ -2170,10 +2249,37 @@ def _awk_sed_has_marker_file_operand(args: list[str], marker: str) -> bool:
         if tok == "--":
             index += 1
             break
-        if tok in ("-f", "--file", "-F", "-v"):
-            if tok in ("-f", "--file") and index + 1 < len(args) and marker in args[index + 1]:
+        if tok in ("-f", "--file"):
+            saw_program = True
+            if index + 1 < len(args) and marker in args[index + 1]:
                 return True
             index += 2
+            continue
+        if tok.startswith("--file="):
+            saw_program = True
+            if marker in tok.split("=", 1)[1]:
+                return True
+            index += 1
+            continue
+        if tok.startswith("-f") and len(tok) > 2:
+            saw_program = True
+            if marker in tok[2:]:
+                return True
+            index += 1
+            continue
+        if tok in ("-e", "--expression"):
+            saw_program = True
+            index += 2
+            continue
+        if tok.startswith("--expression=") or (tok.startswith("-e") and len(tok) > 2):
+            saw_program = True
+            index += 1
+            continue
+        if tok in ("-F", "-v", "--field-separator", "--assign"):
+            index += 2
+            continue
+        if tok.startswith(("--field-separator=", "--assign=", "-F", "-v")):
+            index += 1
             continue
         if tok.startswith("-"):
             index += 1
@@ -2192,53 +2298,69 @@ def _awk_sed_has_marker_file_operand(args: list[str], marker: str) -> bool:
     return False
 
 
-def _grep_has_invert(args: list[str]) -> bool:
-    for tok in args:
-        if tok == "--":
-            return False
-        if tok == "--invert-match":
-            return True
-        if tok.startswith("-") and not tok.startswith("--") and "v" in tok[1:]:
-            return True
-    return False
+_GREP_LONG_VALUE_FLAGS = frozenset({
+    "--regexp", "--file", "--max-count", "--after-context", "--before-context",
+    "--context", "--directories", "--devices", "--exclude", "--exclude-from",
+    "--exclude-dir", "--include", "--binary-files", "--color", "--colour", "--label",
+})
 
 
-def _grep_positionals(args: list[str]) -> tuple[list[str], bool]:
-    positionals: list[str] = []
+def _grep_filter_hits_marker_file(args: list[str], marker: str) -> bool:
+    """Return True if a grep/rg invocation reads ``marker`` rather than invert-filtering stdin."""
+    inverted = False
     has_explicit_pattern = False
+    positionals: list[str] = []
     index = 0
     while index < len(args):
         tok = args[index]
         if tok == "--":
             positionals.extend(args[index + 1:])
             break
-        if tok in ("-e", "--regexp"):
-            has_explicit_pattern = True
-            index += 2
-            continue
-        if tok.startswith("--regexp=") or (tok.startswith("-e") and len(tok) > 2):
-            has_explicit_pattern = True
+        if tok == "--invert-match":
+            inverted = True
             index += 1
             continue
-        if tok in ("-f", "--file"):
-            has_explicit_pattern = True
-            index += 2
-            continue
-        if tok.startswith("--file="):
-            has_explicit_pattern = True
+        if tok.startswith("--"):
+            flag, sep, value = tok.partition("=")
+            if flag in _GREP_LONG_VALUE_FLAGS:
+                if not sep:
+                    index += 1
+                    value = args[index] if index < len(args) else ""
+                if flag == "--regexp":
+                    has_explicit_pattern = True
+                elif flag == "--file":
+                    has_explicit_pattern = True
+                    if marker in value:
+                        return True
             index += 1
             continue
-        if tok.startswith("-"):
+        if tok.startswith("-") and len(tok) > 1:
+            pos = 1
+            while pos < len(tok):
+                ch = tok[pos]
+                if ch == "v":
+                    inverted = True
+                    pos += 1
+                    continue
+                if ch in ("e", "f", "m", "A", "B", "C", "d", "D", "g", "t"):
+                    val = tok[pos + 1:]
+                    if not val:
+                        index += 1
+                        val = args[index] if index < len(args) else ""
+                    if ch == "e":
+                        has_explicit_pattern = True
+                    elif ch == "f":
+                        has_explicit_pattern = True
+                        if marker in val:
+                            return True
+                    break
+                pos += 1
             index += 1
             continue
         positionals.append(tok)
         index += 1
-    return positionals, has_explicit_pattern
-
-
-def _grep_has_marker_file_operand(args: list[str], marker: str) -> bool:
-    """Return True if any non-pattern file operand references ``marker``."""
-    positionals, has_explicit_pattern = _grep_positionals(args)
+    if not inverted:
+        return True
     file_args = positionals if has_explicit_pattern else positionals[1:]
     return any(marker in tok for tok in file_args)
 
@@ -2254,8 +2376,8 @@ def _harness_marker_hit_in_clause(clause: str, marker: str) -> bool:
         if _clause_has_skip_filter_action(clause):
             return _awk_sed_has_marker_file_operand(args, marker)
         return True
-    if exe in _GREP_FILTER_CMDS and _grep_has_invert(args):
-        return _grep_has_marker_file_operand(args, marker)
+    if exe in _GREP_FILTER_CMDS:
+        return _grep_filter_hits_marker_file(args, marker)
     return True
 
 
