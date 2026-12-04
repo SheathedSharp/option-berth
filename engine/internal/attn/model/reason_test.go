@@ -65,6 +65,11 @@ func TestProviderFailuresMapToFixedReasons(t *testing.T) {
 			want:    ReasonTimeout,
 		},
 		{
+			name:    "524 is a timeout",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(524) },
+			want:    ReasonTimeout,
+		},
+		{
 			name:    "a 400 is a response this client cannot use",
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) },
 			want:    ReasonBadResponse,

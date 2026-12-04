@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -485,5 +486,75 @@ func TestRunnerExecutesOnlyStatusAndRejectsExtraJSON(t *testing.T) {
 		if string(data) != dir+"\nstatus\n--json\n--no-mark\n" {
 			t.Fatalf("executed %q", data)
 		}
+	}
+}
+
+func TestSubscribeWithBreakerPausesDuringHTTP524AndResumesAfterRecovery(t *testing.T) {
+	s, artifact := runnerFixture(t)
+	var providerCalls atomic.Int32
+	var failing atomic.Bool
+	failing.Store(true)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		providerCalls.Add(1)
+		if failing.Load() {
+			w.WriteHeader(524)
+			return
+		}
+		p := map[string]float64{}
+		for _, id := range authorizedFor(artifact) {
+			p[id] = 0
+		}
+		p["inspect_logs"] = 1
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-test", "answers": map[string]any{
+			"task_relevant": map[string]any{"type": "noul", "noul": .9},
+			"needs_human":   map[string]any{"type": "noul", "noul": .1},
+			"next_option":   map[string]any{"type": "choice", "choice": "inspect_logs", "probabilities": p, "confidence": .9},
+		}})
+	}))
+	defer srv.Close()
+
+	clock := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	breaker := model.NewCircuitBreaker(time.Minute, 3)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reads := 0
+	var statuses []Output
+	stats, err := subscribeWithBreaker(ctx, "unused", ".", time.Millisecond, model.Client{
+		Endpoint: srv.URL, Model: "test/model", APIKey: "test", HTTPClient: srv.Client(),
+	}, model.TaskContext{
+		Task: "inspect api", AuthorizedOptions: authorizedFor(artifact),
+	}, func(context.Context, string, string) (Status, error) {
+		reads++
+		// Auto calls readStatus twice per poll (before evaluation and before publishing).
+		// Reads 1-6 = polls 1-3 (3 consecutive 524s open breaker).
+		// Reads 7-10 = polls 4-5 (inside 1m cooldown, skipped cleanly).
+		// Reads 11-12 = poll 6 (cooldown elapsed -> half-open probe succeeds, then cancel before poll 7).
+		switch reads {
+		case 7:
+			clock = clock.Add(10 * time.Second)
+		case 11:
+			failing.Store(false)
+			clock = clock.Add(time.Minute)
+		case 12:
+			cancel()
+		}
+		return s, nil
+	}, "session-breaker", func(out Output, _ time.Duration) {
+		statuses = append(statuses, out)
+	}, func(any) error { return nil }, breaker, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Polls 1-3 fail with 524 -> trips breaker; polls 4-5 skipped cleanly; poll 6 probes and recovers.
+	if got := providerCalls.Load(); got != 4 {
+		t.Fatalf("providerCalls = %d, want 4 (3 failures + 1 half-open recovery probe), reads=%d", got, reads)
+	}
+	if stats.Polls != 6 || stats.ModelCalls != 4 || stats.Unavailable != 5 {
+		t.Fatalf("stats = %+v, want Polls=6 ModelCalls=4 Unavailable=5", stats)
+	}
+	if len(statuses) < 6 || statuses[3].Reason != model.ReasonTimeout || statuses[5].Status != "continue" {
+		t.Fatalf("statuses = %+v, want timeout reason carried during open cooldown and recovery on poll 6", statuses)
 	}
 }

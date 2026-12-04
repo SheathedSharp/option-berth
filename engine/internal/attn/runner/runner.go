@@ -171,6 +171,11 @@ func ArtifactFor(s Status) (attn.Artifact, error) {
 
 func Auto(ctx context.Context, binary, project string, client model.Client, task model.TaskContext,
 	readStatus func(context.Context, string, string) (Status, error)) (Output, error) {
+	return autoWithBreaker(ctx, binary, project, client, task, readStatus, nil, time.Now)
+}
+
+func autoWithBreaker(ctx context.Context, binary, project string, client model.Client, task model.TaskContext,
+	readStatus func(context.Context, string, string) (Status, error), breaker *model.CircuitBreaker, now func() time.Time) (Output, error) {
 	s, err := readStatus(ctx, binary, project)
 	if err != nil {
 		return Output{}, err
@@ -203,7 +208,26 @@ func Auto(ctx context.Context, binary, project string, client model.Client, task
 	var callErr error
 	modelCalled := false
 	if !cached {
-		result, callErr = client.EvaluateObserved(ctx, a, task, func() { modelCalled = true })
+		if breaker != nil {
+			stamp := time.Now()
+			if now != nil {
+				stamp = now()
+			}
+			slot, ok := breaker.Acquire(stamp)
+			if !ok {
+				callErr = model.WithReason(breaker.LastReason(), model.ErrUnavailable)
+			} else {
+				defer breaker.Release(slot)
+				result, callErr = client.EvaluateObserved(ctx, a, task, func() { modelCalled = true })
+				doneAt := time.Now()
+				if now != nil {
+					doneAt = now()
+				}
+				breaker.RecordOutcome(doneAt, slot, callErr)
+			}
+		} else {
+			result, callErr = client.EvaluateObserved(ctx, a, task, func() { modelCalled = true })
+		}
 	}
 	if callErr != nil && !errors.Is(callErr, model.ErrUnavailable) && !errors.Is(callErr, model.ErrStale) {
 		return attemptOutput(s, modelCalled, cached), callErr
@@ -296,6 +320,14 @@ func SubscribeWithObserver(ctx context.Context, binary, project string, interval
 func SubscribeWithStats(ctx context.Context, binary, project string, interval time.Duration, client model.Client,
 	task model.TaskContext, readStatus func(context.Context, string, string) (Status, error),
 	sessionID string, observe func(Output, time.Duration), emit func(any) error, triggers ...Trigger) (SubscriptionStats, error) {
+	breaker := model.NewCircuitBreaker(model.DefaultBreakerCooldown, model.DefaultBreakerThreshold)
+	return subscribeWithBreaker(ctx, binary, project, interval, client, task, readStatus, sessionID, observe, emit, breaker, time.Now, triggers...)
+}
+
+func subscribeWithBreaker(ctx context.Context, binary, project string, interval time.Duration, client model.Client,
+	task model.TaskContext, readStatus func(context.Context, string, string) (Status, error),
+	sessionID string, observe func(Output, time.Duration), emit func(any) error,
+	breaker *model.CircuitBreaker, now func() time.Time, triggers ...Trigger) (SubscriptionStats, error) {
 	stats := SubscriptionStats{seen: make(map[string]bool)}
 	if interval <= 0 {
 		return stats, errors.New("runner: subscription interval must be positive")
@@ -323,7 +355,7 @@ func SubscribeWithStats(ctx context.Context, binary, project string, interval ti
 		var result Output
 		err := pending
 		if err == nil {
-			result, err = Auto(ctx, binary, project, client, task, readStatus)
+			result, err = autoWithBreaker(ctx, binary, project, client, task, readStatus, breaker, now)
 		}
 		latency := time.Since(started)
 		if err != nil {

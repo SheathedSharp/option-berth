@@ -187,6 +187,20 @@ func writeQualityLedgerText(b *strings.Builder, report model.QualityReport) {
 	if len(parts) > 0 {
 		fmt.Fprintf(b, "  results   %s\n", strings.Join(parts, " · "))
 	}
+	if len(report.UnavailableReasons) > 0 {
+		keys := make([]string, 0, len(report.UnavailableReasons))
+		for reason := range report.UnavailableReasons {
+			if report.UnavailableReasons[reason] > 0 {
+				keys = append(keys, reason)
+			}
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, reason := range keys {
+			parts = append(parts, fmt.Sprintf("%s %d", reason, report.UnavailableReasons[reason]))
+		}
+		fmt.Fprintf(b, "  unavailable reasons   %s\n", strings.Join(parts, " · "))
+	}
 }
 
 func publicQualityStatus(status string) bool {

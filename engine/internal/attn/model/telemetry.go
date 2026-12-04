@@ -135,6 +135,7 @@ type QualityReport struct {
 	ProjectCounts           map[string]int       `json:"project_counts"`
 	DecisionReasons         map[string]int       `json:"decision_reason_counts"`
 	RecommendedOptions      map[string]int       `json:"recommended_option_counts"`
+	UnavailableReasons      map[string]int       `json:"unavailable_reasons"`
 	ModelCounts             map[string]int       `json:"model_counts"`
 	UserDecisions           map[string]int       `json:"user_decision_counts"`
 	Availability            AvailabilityMetric   `json:"assessment_availability"`
@@ -572,7 +573,8 @@ func BuildQualityReport(records []TelemetryRecord, since time.Time, projectFilte
 	report := QualityReport{
 		Schema: TelemetrySchema, GeneratedAt: now.UTC().Format(time.RFC3339Nano), Source: "local-quality-ledger",
 		StatusCounts: map[string]int{}, EventCounts: map[string]int{}, ProjectCounts: map[string]int{},
-		DecisionReasons: map[string]int{}, RecommendedOptions: map[string]int{}, ModelCounts: map[string]int{},
+		DecisionReasons: map[string]int{}, RecommendedOptions: map[string]int{},
+		UnavailableReasons: map[string]int{}, ModelCounts: map[string]int{},
 		UserDecisions: map[string]int{},
 		ProjectFilter: strings.TrimSpace(projectFilter),
 	}
@@ -600,6 +602,10 @@ func BuildQualityReport(records []TelemetryRecord, since time.Time, projectFilte
 			report.AssessmentRecords++
 			if record.Status != "" {
 				report.StatusCounts[record.Status]++
+			}
+			if record.Status == "unavailable" {
+				code := assessmentUnavailableReason(record.Reason)
+				report.UnavailableReasons[code]++
 			}
 			if record.EventKind != "" {
 				report.EventCounts[record.EventKind]++
@@ -853,6 +859,23 @@ func ratio(numerator, denominator int) *float64 {
 	}
 	value := float64(numerator) / float64(denominator)
 	return &value
+}
+
+// assessmentUnavailableReason maps a stored assessment reason onto the closed
+// vocabulary so free-form provider text never enters quality aggregates.
+func assessmentUnavailableReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return ReasonProvider
+	}
+	switch reason {
+	case ReasonNoKey, ReasonDisabled, ReasonInvalidConfig, ReasonUnauthorized,
+		ReasonRateLimited, ReasonTimeout, ReasonNetwork, ReasonProvider,
+		ReasonBadResponse, ReasonStale:
+		return reason
+	default:
+		return ReasonProvider
+	}
 }
 
 // ReadJSONValueStrict is shared by the CLI's feedback/report input paths.
