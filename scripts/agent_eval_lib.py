@@ -3025,6 +3025,9 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
     env.ensure_agent_ownership(target.parent)
     env.status(hook_root)
     if hook_root != root:
+        linked_dot_codex = root / ".codex"
+        linked_dot_codex.mkdir(parents=True, exist_ok=True)
+        env.ensure_agent_ownership(linked_dot_codex)
         env.status(root)
     return target
 
