@@ -299,6 +299,9 @@ func TestCodexHooksOKWhenPrimaryEnablesAllowLinked(t *testing.T) {
 		t.Fatalf("worktree add: %s %v", out, err)
 	}
 	write(t, filepath.Join(linked, "oberth.yaml"), "name: demo\nservices: []\n")
+	if err := os.Mkdir(filepath.Join(linked, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	write(t, filepath.Join(main, ".codex", "hooks.json"), `{
   "hooks": {
     "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/main --allow-linked-worktrees --lease 10m","timeout":20,"onFailure":"block"}]}]
@@ -310,6 +313,37 @@ func TestCodexHooksOKWhenPrimaryEnablesAllowLinked(t *testing.T) {
 	wantStatus(t, row, StatusOK)
 	if !strings.Contains(row.Summary, "primary checkout") {
 		t.Fatalf("summary = %q", row.Summary)
+	}
+}
+
+func TestCodexHooksWarnWhenLinkedWorktreeMissingDotCodexDir(t *testing.T) {
+	main := t.TempDir()
+	initGitRepo(t, main)
+	linked := filepath.Join(t.TempDir(), "linked")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-b", "feat", linked).CombinedOutput(); err != nil {
+		t.Fatalf("worktree add: %s %v", out, err)
+	}
+	write(t, filepath.Join(linked, "oberth.yaml"), "name: demo\nservices: []\n")
+	primaryPath := write(t, filepath.Join(main, ".codex", "hooks.json"), `{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/main --allow-linked-worktrees --lease 10m","timeout":20,"onFailure":"block"}]}]
+  }
+}`)
+	env := fakeEnv(t)
+	env.Project = linked
+	row := run(t, env, checkCodexHooks)
+	wantStatus(t, row, StatusWarn)
+	if !strings.Contains(row.Summary, ".codex directory in this linked worktree") {
+		t.Fatalf("summary = %q", row.Summary)
+	}
+	if !strings.Contains(row.Detail, filepath.Join(linked, ".codex")) || !strings.Contains(row.Detail, primaryPath) {
+		t.Fatalf("detail = %q", row.Detail)
+	}
+	if !strings.Contains(row.Fix, "mkdir -p") {
+		t.Fatalf("fix = %q", row.Fix)
+	}
+	if _, err := os.Stat(filepath.Join(linked, ".codex")); !os.IsNotExist(err) {
+		t.Fatal("the check created .codex in the linked worktree")
 	}
 }
 
