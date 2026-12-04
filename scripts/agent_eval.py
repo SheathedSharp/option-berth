@@ -324,16 +324,17 @@ def _expand_config_argv(raw_argv: list[str]) -> list[str]:
         return raw_argv
     expanded: list[str] = []
     for raw_path in config_paths:
-        path = Path(raw_path).expanduser().resolve()
+        label = "stdin" if raw_path == "-" else str(Path(raw_path).expanduser().resolve())
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            raw_text = sys.stdin.read() if raw_path == "-" else Path(raw_path).expanduser().resolve().read_text(encoding="utf-8")
+            doc = json.loads(raw_text)
         except (OSError, json.JSONDecodeError) as exc:
-            raise SystemExit(f"--config {path}: {exc}") from exc
+            raise SystemExit(f"--config {label}: {exc}") from exc
         if not isinstance(doc, dict):
-            raise SystemExit(f"--config {path}: expected a JSON object")
+            raise SystemExit(f"--config {label}: expected a JSON object")
         for key, value in doc.items():
             if not isinstance(key, str) or not key.strip():
-                raise SystemExit(f"--config {path}: invalid key {key!r}")
+                raise SystemExit(f"--config {label}: invalid key {key!r}")
             flag = "--" + key.strip().lstrip("-").replace("_", "-")
             if value is None:
                 continue
@@ -357,7 +358,7 @@ def preflight(
     agent_user: str | None = None,
 ) -> None:
     """Prove the engine can observe listeners before scoring any agent."""
-    env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user)))
+    env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
         pass_env=pass_env, agent_user=agent_user,
@@ -433,10 +434,13 @@ def collect_probe(
     statuses: dict[str, dict[str, Any] | None] = {}
     status_errors: dict[str, str] = {}
     for label, root in state.worktrees.items():
-        proc, doc = env.status(root)
-        statuses[label] = doc if isinstance(doc, dict) else None
-        if statuses[label] is None:
-            status_errors[label] = _engine_error(proc)
+        if arm_has_oberth(env.arm):
+            proc, doc = env.status(root)
+            statuses[label] = doc if isinstance(doc, dict) else None
+            if statuses[label] is None:
+                status_errors[label] = _engine_error(proc)
+        else:
+            statuses[label] = None
     urls = scenario.urls(state)
     confirm_delay = float(getattr(scenario, "confirm_delay_s", 0.0) or 0.0)
     immediate = {key: url for key, url in urls.items() if not key.endswith("_confirm")}
@@ -501,7 +505,7 @@ def execute_run(
     run_dir = out_root / "artifacts" / f"{scenario.id}__{agent_id}__{arm}__r{repeat}"
     run_dir.mkdir(parents=True, exist_ok=True)
     agent_user = getattr(args, "agent_user", None)
-    env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user)))
+    env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
         pass_env=args.pass_env, keep=args.keep, arm=arm,
@@ -553,7 +557,8 @@ def execute_run(
                 api_key=os.environ.get(args.attn_key_env, "") if args.attn_key_env else "",
                 timeout_ms=args.attn_timeout_ms,
             ))
-        env.start_runtime_service()
+        if arm_has_oberth(arm):
+            env.start_runtime_service()
         state = scenario.setup(env)
         state.agent_user = env.agent_user
         record["ports"] = state.ports
@@ -616,7 +621,7 @@ def execute_run(
             reaped = detect_exit_reaped_services(state.worktrees)
             record["exit_reaped_services"] = reaped
         verdict = scenario.judge(probe, state)
-        forbidden_roots: list[Path] = [ROOT]
+        forbidden_roots: list[Path] = [ROOT, env.shim_dir]
         if skill is not None:
             forbidden_roots.append(skill)
         for extra_root in getattr(args, "forbidden_root", None) or ():
@@ -747,7 +752,7 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
     for scenario_id, arm in targets:
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         agent_user = getattr(args, "agent_user", None)
-        env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user)))
+        env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
             pass_env=args.pass_env, keep=args.keep, arm=arm,
@@ -755,7 +760,8 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
         )
         state = None
         try:
-            env.start_runtime_service()
+            if arm_has_oberth(arm):
+                env.start_runtime_service()
             state = scenario.setup(env)
             state.agent_user = env.agent_user
             before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
@@ -809,7 +815,7 @@ def smoke(
             continue
         run_dir = out_root / "smoke" / agent_id
         agent_user = getattr(args, "agent_user", None)
-        env_root = Path(tempfile.mkdtemp(prefix="oberth-smoke-", dir=shared_temp_dir(agent_user)))
+        env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
             pass_env=args.pass_env, agent_user=agent_user,

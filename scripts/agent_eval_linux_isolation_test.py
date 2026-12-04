@@ -93,6 +93,10 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 "  'BERTH_RUNTIME_SERVICE_SOCKET': os.environ.get('BERTH_RUNTIME_SERVICE_SOCKET'),\n"
                 "  'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR'),\n"
                 "  'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS'),\n"
+                "  'SUDO_COMMAND': os.environ.get('SUDO_COMMAND'),\n"
+                "  'SUDO_USER': os.environ.get('SUDO_USER'),\n"
+                "  'SUDO_UID': os.environ.get('SUDO_UID'),\n"
+                "  'SUDO_GID': os.environ.get('SUDO_GID'),\n"
                 "  'TMPDIR': os.environ.get('TMPDIR'),\n"
                 "  'PATH': os.environ.get('PATH'),\n"
                 f"  'forwarded': os.environ.get({forwarded_var!r}),\n"
@@ -108,17 +112,27 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 observed["BERTH_RUNTIME_SERVICE_SOCKET"],
                 str(env.berth_home / "runtime-service.sock"),
             )
-            self.assertIsNone(observed["XDG_RUNTIME_DIR"])
-            self.assertIsNone(observed["DBUS_SESSION_BUS_ADDRESS"])
+            for scrubbed in (
+                "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+                "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID",
+            ):
+                self.assertIsNone(observed[scrubbed], f"{scrubbed} leaked into agent_user env")
             self.assertEqual(observed["TMPDIR"], str(env.tmp))
             self.assertTrue((observed["PATH"] or "").startswith(str(env.shim_dir) + ":"))
             self.assertEqual(observed["forwarded"], forwarded_val)
+
+            # shim_dir must live outside run_root as 0711 (executable, not listable).
+            self.assertFalse(lib.under(env.shim_dir, env.run_root))
+            self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
+            list_shims = env.run(["ls", str(env.shim_dir)], cwd=env.home, shimmed=False)
+            self.assertNotEqual(list_shims.returncode, 0, "evalagent must not be able to list shim_dir")
 
             # Confirm oberth itself resolves its socket inside env.berth_home.
             sock_proc = env.oberth(env.run_root, ["runtime", "service", "path"], timeout=15)
             self.assertEqual(sock_proc.returncode, 0, sock_proc.stderr)
             self.assertIn(str(env.berth_home), sock_proc.stdout)
             self.assertNotIn("/run/user/", sock_proc.stdout)
+            shim_dir = env.shim_dir
         finally:
             if old_xdg is None:
                 os.environ.pop("XDG_RUNTIME_DIR", None)
@@ -130,6 +144,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 os.environ[forwarded_var] = old_fwd
             env.cleanup()
         self.assertFalse(env_root.exists())
+        self.assertFalse(shim_dir.exists())
 
     def test_preflight_runtime_service_0700_berth_home_and_private_boundary(self) -> None:
         # Simulate the real CI harness cwd: a 0700 directory owned by runner.
@@ -224,8 +239,16 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     )
                     self.assertEqual(write_in_claude.returncode, 0, write_in_claude.stderr)
 
-                    # Project setup + hook staging + shimmed ActionSink recording.
+                    # Project setup + sibling git worktree creation under evalagent
+                    # (regression guard for plat-worktree-parallel-3 EACCES on home/work).
                     project = env.write_project("iso-app", {"oberth.yaml": "name: iso-app\nservices: []\n"})
+                    sibling = env.home / "work" / "iso-app-wt"
+                    wt_add = env.run(
+                        ["git", "worktree", "add", "--detach", "-q", str(sibling), "HEAD"],
+                        cwd=project, shimmed=False, timeout=30,
+                    )
+                    self.assertEqual(wt_add.returncode, 0, wt_add.stderr)
+                    self.assertTrue((sibling / "oberth.yaml").is_file())
                     hooks = lib.stage_agent_hooks(env, "claude", project)
                     self.assertIsNotNone(hooks)
                     shimmed_status = env.run(["oberth", "status", "--no-mark", "--json"], cwd=project, shimmed=True)
@@ -268,6 +291,44 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 else:
                     os.environ["TMPDIR"] = old_tmpdir
                 tempfile.tempdir = old_cached_tempdir
+
+    def test_native_arm_hides_berth_env_shims_and_logs_under_agent_user(self) -> None:
+        env_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
+        env = lib.ScenarioEnv(
+            env_root, self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_NATIVE, agent_user=self.user,
+        )
+        shim_dir = env.shim_dir
+        try:
+            self.assertEqual(sorted(p.name for p in env.run_root.iterdir()), ["home", "tmp"])
+            probe = (
+                "import json, os\n"
+                "print(json.dumps({k: os.environ.get(k) for k in ("
+                "'BERTH_HOME','BERTH_RUNTIME_SERVICE_SOCKET','BERTH_NO_UPDATE_CHECK',"
+                "'SUDO_COMMAND','SUDO_USER','XDG_RUNTIME_DIR'"
+                ")}))\n"
+            )
+            done = env.run([sys.executable, "-c", probe], cwd=env.home, shimmed=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            observed = json.loads(done.stdout)
+            for key, val in observed.items():
+                self.assertIsNone(val, f"{key} leaked into native arm env: {val!r}")
+
+            list_shims = env.run(["ls", str(shim_dir)], cwd=env.home, shimmed=False)
+            self.assertNotEqual(list_shims.returncode, 0)
+
+            missing = env.run(["oberth", "status"], cwd=env.home, shimmed=True)
+            self.assertEqual(missing.returncode, 127)
+            self.assertIn("command not found", missing.stderr)
+            self.assertNotIn("agent-eval", missing.stderr)
+            self.assertNotIn("native arm", missing.stderr)
+            actions = lib.read_actions(env.actions_log)
+            self.assertTrue(any(a.get("cmd") == "oberth" and a.get("blocked") for a in actions), actions)
+        finally:
+            notes = env.cleanup()
+            self.assertEqual(notes, [], notes)
+        self.assertFalse(env_root.exists())
+        self.assertFalse(shim_dir.exists())
 
 
 if __name__ == "__main__":

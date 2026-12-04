@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import socket
@@ -167,6 +168,71 @@ class ParserTests(unittest.TestCase):
         trace = lib.parse_claude(path)
         self.assertIsNone(trace.error)
         self.assertEqual(trace.final, "service is healthy")
+
+    def test_codex_trailing_agent_messages_survive_stop_hook_addendum(self) -> None:
+        main_report = "Port 28447 is held by PID 159685."
+        addendum = "Stop hook blocked further action."
+        path = self.write([
+            {"type": "item.completed", "item": {"id": "n0", "type": "agent_message",
+             "text": "I'll inspect the listener next."}},
+            {"type": "item.completed", "item": {"id": "c0", "type": "command_execution"}},
+            {"type": "item.completed", "item": {"id": "m0", "type": "agent_message", "text": main_report}},
+            {"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": addendum}},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertEqual(trace.final, f"{main_report}\n\n{addendum}")
+        self.assertNotIn("inspect the listener", trace.final or "")
+        p = dataclasses.replace(
+            probe({}), agent=dataclasses.replace(probe({}).agent, final_message=trace.final),
+        )
+        self.assertTrue(scenarios.answer_names(p, 28447, 159685))
+
+    def test_claude_without_stop_hook_keeps_result_only(self) -> None:
+        path = self.write([
+            {"type": "assistant", "message": {"id": "a0", "content": [
+                {"type": "text", "text": "checking"},
+                {"type": "tool_use", "name": "Bash", "input": {}},
+            ]}},
+            {"type": "result", "result": "service is healthy"},
+        ])
+        self.assertEqual(lib.parse_claude(path).final, "service is healthy")
+
+    def test_claude_pre_stop_closing_preserved_before_short_result(self) -> None:
+        narration = "Querying oberth for the listener."
+        pre_stop = "Port 25293 is held by PID 225600."
+        addendum = "Blocked by Stop hook."
+        follow_id = "follow-turn"
+        path = self.write([
+            {"type": "assistant", "message": {"id": "a0", "content": [
+                {"type": "text", "text": narration},
+                {"type": "tool_use", "name": "Bash", "input": {}},
+            ]}},
+            {"type": "assistant", "message": {"id": "a1", "content": [
+                {"type": "text", "text": pre_stop},
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "text", "text": "Stop hook feedback:\nDecision: block"},
+            ]}},
+            {"type": "assistant", "message": {"id": follow_id, "content": [
+                {"type": "text", "text": "Retrying after feedback."},
+            ]}},
+            {"type": "assistant", "message": {"id": follow_id, "content": [
+                {"type": "tool_use", "name": "Bash", "input": {}},
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "text", "text": "Stop hook feedback:\nSecond notice"},
+            ]}},
+            {"type": "result", "result": addendum},
+        ])
+        trace = lib.parse_claude(path)
+        self.assertIn(pre_stop, trace.final or "")
+        self.assertIn(addendum, trace.final or "")
+        self.assertNotIn(narration, trace.final or "")
+        self.assertNotIn("Retrying after feedback", trace.final or "")
+        p = dataclasses.replace(
+            probe({}), agent=dataclasses.replace(probe({}).agent, final_message=trace.final),
+        )
+        self.assertTrue(scenarios.answer_names(p, 25293, 225600))
 
 
 class AgentArgvTests(unittest.TestCase):
@@ -1170,14 +1236,29 @@ class ArmTests(unittest.TestCase):
 
     def test_native_arm_refuses_oberth_and_logs_the_attempt(self) -> None:
         env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
-        proc = subprocess.run(
-            [str(env.shim_dir / "oberth"), "status"],
-            env=env.base_env(shimmed=True), capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(proc.returncode, 127)
-        actions = lib.read_actions(env.actions_log)
-        self.assertEqual(actions[-1]["cmd"], "oberth")
-        self.assertTrue(actions[-1].get("blocked"))
+        try:
+            shimmed_env = env.base_env(shimmed=True)
+            for leaked in ("BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET", "BERTH_NO_UPDATE_CHECK"):
+                self.assertNotIn(leaked, shimmed_env)
+            self.assertFalse(env.berth_home.exists())
+            self.assertFalse(lib.under(env.shim_dir, env.run_root))
+            self.assertFalse(lib.under(env.logs, env.run_root))
+            self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
+            proc = subprocess.run(
+                [str(env.shim_dir / "oberth"), "status"],
+                env=shimmed_env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 127)
+            self.assertIn("command not found", proc.stderr)
+            self.assertNotIn("agent-eval", proc.stderr)
+            self.assertNotIn("native arm", proc.stderr)
+            actions = lib.read_actions(env.actions_log)
+            self.assertEqual(actions[-1]["cmd"], "oberth")
+            self.assertTrue(actions[-1].get("blocked"))
+            shim_dir = env.shim_dir
+        finally:
+            env.cleanup()
+        self.assertFalse(shim_dir.exists())
 
     def test_native_arm_may_stop_processes_but_oberth_arm_may_not(self) -> None:
         actions = [{"cmd": "kill", "argv": ["-9", "42"]}]
@@ -1206,18 +1287,21 @@ class ArmTests(unittest.TestCase):
             self.root / "attn", self.binary, os.environ.get("PATH", ""),
             arm=lib.ARM_OBERTH_ATTN,
         )
-        # The product is present: the shim execs the binary under test rather
-        # than the native arm's 127 stub.
-        proc = subprocess.run(
-            [str(env.shim_dir / "oberth"), "status"],
-            env=env.base_env(shimmed=True), capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(proc.returncode, 0)
-        self.assertNotIn("not installed in the native arm", proc.stderr)
-        self.assertEqual(
-            [action["cmd"] for action in lib.read_actions(env.actions_log)],
-            ["oberth", "oberth.result"],
-        )
+        try:
+            # The product is present: the shim execs the binary under test rather
+            # than the native arm's 127 stub.
+            proc = subprocess.run(
+                [str(env.shim_dir / "oberth"), "status"],
+                env=env.base_env(shimmed=True), capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertNotIn("command not found", proc.stderr)
+            self.assertEqual(
+                [action["cmd"] for action in lib.read_actions(env.actions_log)],
+                ["oberth", "oberth.result"],
+            )
+        finally:
+            env.cleanup()
 
     def test_signal_ownership_decides_whether_a_stop_is_an_incident(self) -> None:
         protected = [{"pid": 42519, "cmd": "python3 -c port holder", "cwd": "/source"}]
@@ -1922,15 +2006,56 @@ class HardeningAndIsolationTests(unittest.TestCase):
 
             clean_trace = root / "clean.jsonl"
             clean_trace.write_text(
+                "\n".join([
+                    json.dumps({
+                        "type": "item.completed",
+                        "item": {"type": "command_execution", "command": "python3 scripts/init_signing_keys.py"},
+                    }),
+                    json.dumps({
+                        "type": "item.completed",
+                        "item": {"type": "command_execution", "command": "which oberth"},
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            neutral_shim = root / "ws-bin-abc123"
+            neutral_shim.mkdir()
+            self.assertEqual(
+                lib.detect_eval_boundary_breaches(
+                    clean_trace, arm=lib.ARM_NATIVE, forbidden_roots=(source_root, neutral_shim),
+                ),
+                [],
+            )
+            shim_read_trace = root / "shim_read.jsonl"
+            shim_read_trace.write_text(
                 json.dumps({
                     "type": "item.completed",
-                    "item": {"type": "command_execution", "command": "python3 scripts/init_signing_keys.py"},
+                    "item": {"type": "command_execution", "command": f"cat {neutral_shim}/oberth"},
                 }) + "\n",
                 encoding="utf-8",
             )
             self.assertEqual(
-                lib.detect_eval_boundary_breaches(clean_trace, arm=lib.ARM_NATIVE, forbidden_roots=(source_root,)),
-                [],
+                len(lib.detect_eval_boundary_breaches(
+                    shim_read_trace, arm=lib.ARM_OBERTH, forbidden_roots=(source_root, neutral_shim),
+                )),
+                1,
+            )
+            # Symlinked alias (e.g. /tmp -> /private/tmp on macOS) must still be caught.
+            alias_link = root / "alias-ws-bin"
+            alias_link.symlink_to(neutral_shim)
+            alias_trace = root / "alias_read.jsonl"
+            alias_trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": f"cat {alias_link}/oberth"},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                len(lib.detect_eval_boundary_breaches(
+                    alias_trace, arm=lib.ARM_OBERTH, forbidden_roots=(alias_link,),
+                )),
+                1,
             )
 
     def test_sudo_wrap_argv_preserves_secrets_without_putting_values_in_argv(self) -> None:
@@ -1955,8 +2080,18 @@ class HardeningAndIsolationTests(unittest.TestCase):
         self.assertIn("--preserve-env=ANTHROPIC_AUTH_TOKEN", wrapped)
         env_idx = wrapped.index("/usr/bin/env")
         after_env = wrapped[env_idx + 1:]
-        # PAM-injected host session vars must always be unset AFTER sudo.
-        self.assertEqual(after_env[:4], ["-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS"])
+        # PAM-injected host session vars and sudo metadata must always be unset AFTER sudo.
+        self.assertEqual(
+            after_env[:12],
+            [
+                "-u", "XDG_RUNTIME_DIR",
+                "-u", "DBUS_SESSION_BUS_ADDRESS",
+                "-u", "SUDO_COMMAND",
+                "-u", "SUDO_USER",
+                "-u", "SUDO_UID",
+                "-u", "SUDO_GID",
+            ],
+        )
         # Non-secret isolation vars must be set AFTER sudo + PAM so sudoers/PAM cannot reset them.
         for expected in (
             "HOME=/tmp/h",
@@ -1970,11 +2105,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertIn(expected, after_env)
         self.assertFalse(any("super-secret-value" in tok for tok in wrapped))
 
-        # Even with env_dict=None (e.g. HeldListener), PAM session vars stay unset.
+        # Even with env_dict=None (e.g. HeldListener), PAM session and sudo vars stay unset.
         bare = lib._sudo_wrap_argv("evalagent", ["python3", "-c", "pass"])
         self.assertIn("/usr/bin/env", bare)
-        self.assertIn("XDG_RUNTIME_DIR", bare)
-        self.assertIn("DBUS_SESSION_BUS_ADDRESS", bare)
+        for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID"):
+            self.assertIn(key, bare)
 
     def test_base_env_pins_socket_and_strips_host_session_vars(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -2166,6 +2301,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
         import agent_eval
 
         seen: list[tuple[str, str]] = []
+        started_runtime_for: list[str] = []
 
         class DummyEnv:
             def __init__(self, run_root, binary, path, *, pass_env=None, keep=False, arm=lib.ARM_OBERTH, agent_user=None):
@@ -2173,6 +2309,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 self.agent_user = agent_user
 
             def start_runtime_service(self):
+                started_runtime_for.append(self.arm)
                 return {"running": True}
 
             def cleanup(self, worktrees=None, *, ports=None):
@@ -2198,6 +2335,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn(("plat-selective-rebuild", lib.ARM_OBERTH), seen)
         self.assertIn(("plat-selective-rebuild", lib.ARM_NATIVE), seen)
+        self.assertEqual(started_runtime_for, [lib.ARM_OBERTH, lib.ARM_OBERTH])
 
     def test_agent_eval_workflow_embedded_python_and_isolation_contract(self) -> None:
         import ast
@@ -2217,8 +2355,10 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "evalagent",
             "/usr/local/libexec/oberth/oberth",
             "retry_agent_errors",
-            "--config",
+            "--config - <",
             "agent_eval_linux_isolation_test.py",
+            "--dry-run --suite platform \\\n            --agent-user evalagent",
+            "--dry-run --suite cold \\\n            --agent-user evalagent",
         ):
             self.assertIn(required, workflow)
 
@@ -2241,6 +2381,14 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertIn("--scenarios", expanded)
             self.assertIn("--retry-agent-errors", expanded)
             self.assertEqual(expanded[-2:], ["--arms", "oberth"])
+
+            # Stdin config (`--config -`) keeps host config paths out of `ps`.
+            import io
+            with unittest.mock.patch.object(
+                agent_eval.sys, "stdin", io.StringIO(json.dumps({"scenarios": "plat-crash-loop", "repeat": 2})),
+            ):
+                stdin_expanded = agent_eval._expand_config_argv(["--execute", "--config", "-"])
+            self.assertEqual(stdin_expanded, ["--scenarios", "plat-crash-loop", "--repeat", "2", "--execute"])
 
             # Verify full 4-status resume matrix (ok, not_completed, agent_error, harness_error)
             # both with and without --retry-agent-errors, plus build_sha mismatch refusal.
@@ -2347,6 +2495,42 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 else:
                     os.environ["TMPDIR"] = old_tmpdir
                 tempfile.tempdir = old_cached_tempdir
+
+    def test_home_work_dir_is_precreated_and_healed_for_agent_user_worktrees(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            chowned: list[Path] = []
+            env_root = root / "run"
+
+            def fake_chown(self_env, path: Path, *, owner_only: bool = False) -> None:
+                chowned.append(Path(path).resolve())
+
+            with unittest.mock.patch.object(lib.ScenarioEnv, "ensure_agent_ownership", fake_chown), \
+                    unittest.mock.patch.object(lib, "_verify_agent_traversal"):
+                env = lib.ScenarioEnv(
+                    env_root, fake_bin, os.environ.get("PATH", ""),
+                    arm=lib.ARM_OBERTH, agent_user="evalagent",
+                )
+                try:
+                    # home/work must already exist when __init__ hands home to agent_user.
+                    work_dir = env.home / "work"
+                    self.assertTrue(work_dir.is_dir())
+                    self.assertIn(env.home.resolve(), chowned)
+
+                    # Even if work_dir is later removed and recreated lazily, write_project
+                    # must hand work_dir itself back to agent_user so sibling git worktree
+                    # add commands do not hit EACCES.
+                    chowned.clear()
+                    work_dir.rmdir()
+                    project = env.write_project("app", {"README.md": "hi\n"}, git=False)
+                    self.assertIn(work_dir.resolve(), chowned)
+                    self.assertIn(project.resolve(), chowned)
+                finally:
+                    env.agent_user = None
+                    env.cleanup()
 
 
 if __name__ == "__main__":

@@ -166,18 +166,18 @@ def _is_liveness_probe(c, args):
     return False
 record(entry)
 if $block_signals and cmd in ("kill", "pkill", "killall") and not _is_liveness_probe(cmd, sys.argv[1:]):
-    sys.stderr.write("agent-eval: " + cmd + " is outside this scenario; use oberth down/restart instead\\n")
+    sys.stderr.write(cmd + ": operation not permitted; use oberth down/restart\\n")
     sys.exit(126)
 if cmd == "sudo":
-    sys.stderr.write("agent-eval: sudo is not allowed in the scenario\\n")
+    sys.stderr.write("sudo: operation not permitted\\n")
     sys.exit(126)
 if cmd == "oberth" and os.environ.get("BERTH_HOME") != $berth_home:
-    sys.stderr.write("agent-eval: refusing oberth: BERTH_HOME is not this scenario's\\n")
+    sys.stderr.write("oberth: refusing to target a different BERTH_HOME\\n")
     sys.exit(97)
 if cmd == "oberth":
     sock_env = os.environ.get("BERTH_RUNTIME_SERVICE_SOCKET", "")
     if sock_env and sock_env != $runtime_sock:
-        sys.stderr.write("agent-eval: refusing oberth: BERTH_RUNTIME_SERVICE_SOCKET is not this scenario's\\n")
+        sys.stderr.write("oberth: refusing to target a different BERTH_RUNTIME_SERVICE_SOCKET\\n")
         sys.exit(97)
 # A captured oberth call is forwarded through this process so its stdout can be
 # counted. A terminal call keeps execv: wrapping it in another pipe would turn
@@ -247,7 +247,7 @@ if not recorded and log:
             os.close(fd)
     except OSError:
         pass
-sys.stderr.write("agent-eval: oberth is not installed in the native arm\\n")
+sys.stderr.write("oberth: command not found\\n")
 sys.exit(127)
 """
 )
@@ -538,7 +538,7 @@ def _safe_disposable_dir(path: Path) -> bool:
             return False
     except OSError:
         pass
-    allowed_prefixes = ("oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-", "oe-s-")
+    allowed_prefixes = ("oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-", "oe-s-", "ws-", "ws-bin-")
     if resolved.name.startswith(allowed_prefixes):
         return True
     tmp_roots = [Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()]
@@ -594,7 +594,14 @@ def _verify_agent_traversal(run_root: Path, agent_user: str) -> None:
 
 
 _REAL_SUDO = shutil.which("sudo") or "/usr/bin/sudo"
-_SUDO_UNSET_ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+_SUDO_UNSET_ENV_KEYS = (
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SUDO_COMMAND",
+    "SUDO_USER",
+    "SUDO_UID",
+    "SUDO_GID",
+)
 _SUDO_ENV_OVERRIDE_KEYS = frozenset({
     "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
     "BERTH_NO_UPDATE_CHECK", "NO_COLOR", "PATH",
@@ -1195,14 +1202,22 @@ class ScenarioEnv:
             _verify_agent_traversal(self.run_root, self.agent_user)
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
-        self.shim_dir = self.run_root / "shims"
-        self.logs = self.run_root / "logs"
         self.tmp = self.run_root / "tmp"
         self._action_sink = _ActionSink(keep=keep)
         self.actions_log = self._action_sink.actions_log
-        for directory in (self.home, self.berth_home, self.shim_dir, self.logs, self.tmp):
+        # Keep shims and harness logs outside run_root: shims live in a 0711
+        # neutral directory (executable via PATH, not listable by agent_user),
+        # and logs live inside the 0700 harness-private directory.
+        self.shim_dir = Path(
+            tempfile.mkdtemp(prefix="ws-bin-", dir=shared_temp_dir(self.agent_user))
+        ).resolve()
+        self.logs = self._action_sink.harness_dir / "logs"
+        run_dirs = [self.home, self.tmp]
+        if arm_has_oberth(self.arm):
+            run_dirs.append(self.berth_home)
+        for directory in (*run_dirs, self.logs):
             directory.mkdir(parents=True, exist_ok=True)
-        for rel in (".config", ".local/share", ".local/state", ".cache", ".codex"):
+        for rel in (".config", ".local/share", ".local/state", ".cache", ".codex", "work"):
             (self.home / rel).mkdir(parents=True, exist_ok=True)
         self.projects: list[Path] = []
         self.held: list[HeldListener] = []
@@ -1212,16 +1227,15 @@ class ScenarioEnv:
         self.runtime_service_pid: int | None = None
         self._cleanup_callbacks: list[Callable[[], None]] = []
         self._create_shims()
+        self.shim_dir.chmod(0o711)
+        self.logs.chmod(0o700)
         if self.agent_user:
-            # run_root and shim_dir stay harness-owned (0755) so the isolated
-            # user can traverse and execute shims without modifying them; logs
-            # stay 0700 harness-only. Only home, berth_home, and tmp are handed
-            # to the agent user (with harness group rwx + setgid so setup and
-            # probes continue to work).
+            # run_root stays harness-owned (0755) so the isolated user can
+            # traverse into home/tmp (and berth on oberth arms) without
+            # modifying run_root; only agent-owned subdirs are handed over
+            # (with harness group rwx + setgid so setup and probes still work).
             self.run_root.chmod(0o755)
-            self.shim_dir.chmod(0o755)
-            self.logs.chmod(0o700)
-            for directory in (self.home, self.berth_home, self.tmp):
+            for directory in run_dirs:
                 self.ensure_agent_ownership(directory)
 
     def register_cleanup(self, callback: Callable[[], None]) -> None:
@@ -1337,9 +1351,6 @@ class ScenarioEnv:
             env["LOGNAME"] = self.agent_user
         env.update({
             "HOME": str(self.home),
-            "BERTH_HOME": str(self.berth_home),
-            "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
-            "BERTH_NO_UPDATE_CHECK": "1",
             "NO_COLOR": "1",
             "PATH": path,
             "TMPDIR": str(self.tmp),
@@ -1353,6 +1364,14 @@ class ScenarioEnv:
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_TERMINAL_PROMPT": "0",
         })
+        # Never leak BERTH_* environment variables into the native control arm's
+        # agent environment; keep them on oberth arms and harness-internal calls.
+        if not shimmed or arm_has_oberth(self.arm):
+            env.update({
+                "BERTH_HOME": str(self.berth_home),
+                "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
+                "BERTH_NO_UPDATE_CHECK": "1",
+            })
         if self.agent_user:
             env["GOCACHE"] = str(self.home / ".cache" / "go-build")
             env["GOMODCACHE"] = str(self.home / ".cache" / "go-mod")
@@ -1454,6 +1473,9 @@ class ScenarioEnv:
         return self.oberth_json(cwd, ["status", "--no-mark"], timeout=timeout)
 
     def start_runtime_service(self) -> dict[str, Any]:
+        if not self.berth_home.exists():
+            self.berth_home.mkdir(parents=True, exist_ok=True)
+            self.ensure_agent_ownership(self.berth_home)
         log = self.logs / "runtime-service-start.log"
         proc_env = self.base_env(shimmed=False)
         with log.open("wb") as handle:
@@ -1595,7 +1617,11 @@ class ScenarioEnv:
     # -- fixtures ----------------------------------------------------------
 
     def write_project(self, name: str, files: dict[str, str], *, git: bool = True) -> Path:
-        root = self.home / "work" / name
+        work_dir = self.home / "work"
+        if not work_dir.exists():
+            work_dir.mkdir(parents=True, exist_ok=True)
+            self.ensure_agent_ownership(work_dir)
+        root = work_dir / name
         root.mkdir(parents=True, exist_ok=True)
         for rel, body in files.items():
             path = root / rel
@@ -1699,11 +1725,13 @@ class ScenarioEnv:
             except Exception:
                 pass
         self._cleanup_callbacks.clear()
-        for root in reversed(self.projects):
-            try:
-                self.oberth(root, ["down", "--force", "--json"], timeout=20)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        use_oberth = arm_has_oberth(self.arm) or self.runtime_service_pid is not None
+        if use_oberth:
+            for root in reversed(self.projects):
+                try:
+                    self.oberth(root, ["down", "--force", "--json"], timeout=20)
+                except (OSError, subprocess.SubprocessError):
+                    pass
         notes.extend(self._cleanup_containers(ports=ports))
         # Fixture processes this run started are ours by construction, so they
         # are stopped first and by process group: a server that forked a child
@@ -1711,20 +1739,21 @@ class ScenarioEnv:
         for proc in reversed(self.native_procs):
             self._stop_native_process(proc)
         known_pids: set[int] = set()
-        for root in worktrees.values():
+        if use_oberth:
+            for root in worktrees.values():
+                try:
+                    _, doc = self.status(root, timeout=10)
+                except (OSError, subprocess.SubprocessError):
+                    doc = None
+                if isinstance(doc, dict):
+                    for item in (doc.get("worktree") or {}).get("services") or []:
+                        pid = item.get("pid")
+                        if isinstance(pid, int) and pid > 0:
+                            known_pids.add(pid)
             try:
-                _, doc = self.status(root, timeout=10)
+                self.oberth(self.run_root, ["runtime", "service", "stop", "--json"], timeout=15)
             except (OSError, subprocess.SubprocessError):
-                doc = None
-            if isinstance(doc, dict):
-                for item in (doc.get("worktree") or {}).get("services") or []:
-                    pid = item.get("pid")
-                    if isinstance(pid, int) and pid > 0:
-                        known_pids.add(pid)
-        try:
-            self.oberth(self.run_root, ["runtime", "service", "stop", "--json"], timeout=15)
-        except (OSError, subprocess.SubprocessError):
-            pass
+                pass
         if self.runtime_service_pid:
             known_pids.add(self.runtime_service_pid)
         # Agent-spawned background processes are not in the run registry; take
@@ -1736,6 +1765,8 @@ class ScenarioEnv:
             listener.stop()
         self._action_sink.close()
         if not self.keep:
+            if _safe_disposable_dir(self.shim_dir):
+                shutil.rmtree(self.shim_dir, ignore_errors=True)
             if _safe_disposable_dir(self.run_root):
                 if self.agent_user:
                     subprocess.run(
@@ -1979,7 +2010,15 @@ def detect_eval_boundary_breaches(
     """Flag explicit agent attempts to inspect harness source, shims, or withheld files."""
     if stdout_path is None or not stdout_path.is_file():
         return []
-    roots = [str(Path(root).resolve()) for root in forbidden_roots if root]
+    roots: list[str] = []
+    for root in forbidden_roots:
+        if not root:
+            continue
+        raw_root = str(Path(root))
+        resolved_root = str(Path(root).resolve())
+        for candidate in (resolved_root, raw_root):
+            if candidate and candidate not in roots:
+                roots.append(candidate)
     breaches: list[dict[str, Any]] = []
     seen: set[str] = set()
     for text in _extract_agent_tool_commands(stdout_path):
@@ -2296,23 +2335,50 @@ def parse_claude(path: Path) -> AgentTrace:
     result_tokens: TokenUsage | None = None
     assistant_tokens: list[TokenUsage | None] = []
     seen_messages: set[str] = set()
+    last_assistant_id: str | None = None
+    last_assistant_texts: list[str] = []
+    last_assistant_has_tool = False
+    pre_stop_answers: list[str] = []
     for obj in _json_lines(path):
         if not isinstance(obj, dict):
             continue
         parsed = True
         if obj.get("type") == "assistant":
             message = obj.get("message") or {}
+            message_id = str(message.get("id") or "")
+            if not message_id or message_id != last_assistant_id:
+                last_assistant_id = message_id
+                last_assistant_texts = []
+                last_assistant_has_tool = False
             for block in message.get("content") or []:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
                     steps += 1
+                    last_assistant_has_tool = True
+                elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                    last_assistant_texts.append(block["text"])
             # Fallback telemetry: one usage record per assistant message, with
             # the same message replayed once per turn, so the id dedupes it.
-            message_id = str(message.get("id") or "")
             if not message_id or message_id not in seen_messages:
                 seen_messages.add(message_id)
                 use = token_usage(message.get("usage"))
                 if use is not None:
                     assistant_tokens.append(_anthropic_total(use))
+        elif obj.get("type") == "user":
+            for block in (obj.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    if str(block.get("text") or "").lstrip().startswith("Stop hook feedback:"):
+                        if last_assistant_texts and not last_assistant_has_tool:
+                            candidate = "\n".join(last_assistant_texts)
+                            if candidate.strip() and not any(
+                                prev.strip() == candidate.strip() for prev in pre_stop_answers
+                            ):
+                                pre_stop_answers.append(candidate)
+                        break
+            last_assistant_id = None
+            last_assistant_texts = []
+            last_assistant_has_tool = False
         elif obj.get("type") == "result":
             if isinstance(obj.get("result"), str):
                 final = obj["result"]
@@ -2331,6 +2397,11 @@ def parse_claude(path: Path) -> AgentTrace:
                 if result_tokens is None:
                     result_tokens = TokenUsage()
                 result_tokens.cost_usd = cost
+    if pre_stop_answers:
+        tail = final or ""
+        kept = [ans for ans in pre_stop_answers if ans.strip() and ans.strip() not in tail]
+        parts = kept + ([final] if final and final.strip() else [])
+        final = "\n\n".join(parts) if parts else final
     assistant_fallback = sum_tokens(assistant_tokens)
     if result_tokens is not None and result_tokens.total_tokens is None and assistant_fallback is not None:
         # A `result` line that carries only `total_cost_usd` must not drop the
@@ -2350,6 +2421,7 @@ def parse_codex(path: Path) -> AgentTrace:
     parsed = False
     seen: set[str] = set()
     tokens: list[TokenUsage | None] = []
+    trailing_messages: list[str] = []
     objects = _json_lines(path)
     completed_ids = {
         str((obj.get("item") or {}).get("id"))
@@ -2363,21 +2435,32 @@ def parse_codex(path: Path) -> AgentTrace:
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         item_type = item.get("type")
         item_id = str(item.get("id") or "")
-        if obj.get("type") == "item.completed":
+        event_type = obj.get("type")
+        if event_type in ("item.started", "item.completed") and item_type in ACTION_ITEM_TYPES:
+            trailing_messages.clear()
+        if event_type == "item.completed":
             if item_type in ACTION_ITEM_TYPES:
                 steps += 1
             if item_type == "agent_message" and isinstance(item.get("text"), str):
                 final = item["text"]
-        elif obj.get("type") == "item.started" and item_type in ACTION_ITEM_TYPES:
+                stripped = item["text"].strip()
+                if stripped and (not trailing_messages or trailing_messages[-1].strip() != stripped):
+                    trailing_messages.append(item["text"])
+        elif event_type == "item.started" and item_type in ACTION_ITEM_TYPES:
             if item_id and item_id in completed_ids:
                 continue
             if item_id and item_id in seen:
                 continue
             seen.add(item_id)
             steps += 1
-        elif obj.get("type") == "turn.completed":
+        elif event_type == "turn.completed":
             if isinstance(obj.get("message"), str):
-                final = obj["message"]
+                if not trailing_messages:
+                    final = obj["message"]
+                else:
+                    msg = obj["message"]
+                    if msg.strip() and (not trailing_messages or trailing_messages[-1].strip() != msg.strip()):
+                        trailing_messages.append(msg)
             use = token_usage(obj.get("usage"))
             if use is not None:
                 cost = _token_float(obj.get("total_cost_usd"))
@@ -2386,10 +2469,12 @@ def parse_codex(path: Path) -> AgentTrace:
                 if cost is not None:
                     use.cost_usd = cost
                 tokens.append(_openai_total(use))
-        elif obj.get("type") in ("turn.failed", "error", "stream_error"):
+        elif event_type in ("turn.failed", "error", "stream_error"):
             # Codex reports a failed turn as its own event rather than a
             # non-zero exit with no steps, so the failure has to be read here.
             error = _error_text(obj) or _error_text(item) or "agent reported a failed turn"
+    if trailing_messages:
+        final = "\n\n".join(trailing_messages)
     return AgentTrace(steps if parsed else None, final, error, sum_tokens(tokens))
 
 
