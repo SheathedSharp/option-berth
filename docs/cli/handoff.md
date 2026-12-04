@@ -216,10 +216,14 @@ disabling observation and context with `pure_edit` and keeping `PostToolUse` sil
 
 Codex discovers project hooks from `.codex/hooks.json` in the checkout Codex is using. In a linked git worktree
 whose `.git` entry is a file, Codex CLI may not load a hooks file that lives only inside that worktree. Put the
-reviewed hooks on the primary checkout and pass `--allow-linked-worktrees` in the printed command so tasks running
-in linked worktrees attach to the correct scope.
+reviewed hooks in `<primary-checkout>/.codex/hooks.json` and pass `--allow-linked-worktrees` in the printed
+command so tasks running in linked worktrees attach to the correct scope.
 
-Only small owner-private delivery cursors live under `BERTH_HOME/attention/codex/`; they are not another runtime registry. `oberth attn status` inspects both `.claude/settings.json` and `.codex/hooks.json` (exposing `codex_hooks` in JSON) and aggregates delivery leases across both hosts. `oberth doctor --only codex_hooks` runs a read-only check of the project's committable `.codex/hooks.json` (never reading user-global `~/.codex/hooks.json` and never writing hooks), warning if an explicit `timeout` or `--lease` is shorter than the 20-second hook command budget; omitting `timeout` keeps Codex's official default and is not warned as a short budget. Inside a linked git worktree it also reads the primary checkout's `.codex/hooks.json`: when that file enables `codex-hook` with `--allow-linked-worktrees`, the row is ok; when hooks exist only under the linked worktree, the row warns and names the primary-checkout `print-config` command above.
+Codex CLI also requires an empty `<linked-worktree>/.codex/` directory (no `hooks.json` inside it) so project-layer
+discovery walks far enough to attach the primary checkout's hooks. Agent eval staging creates that directory
+automatically; manual setups use `mkdir -p <linked-worktree>/.codex`.
+
+Only small owner-private delivery cursors live under `BERTH_HOME/attention/codex/`; they are not another runtime registry. `oberth attn status` inspects both `.claude/settings.json` and `.codex/hooks.json` (exposing `codex_hooks` in JSON) and aggregates delivery leases across both hosts. `oberth doctor --only codex_hooks` runs a read-only check of the project's committable `.codex/hooks.json` (never reading user-global `~/.codex/hooks.json` and never writing hooks), warning if an explicit `timeout` or `--lease` is shorter than the 20-second hook command budget; omitting `timeout` keeps Codex's official default and is not warned as a short budget. Inside a linked git worktree it also reads the primary checkout's `.codex/hooks.json`: when that file enables `codex-hook` with `--allow-linked-worktrees` and `<linked-worktree>/.codex/` exists, the row is ok; when that directory is missing, the row warns with a `mkdir -p` hint and does not create it; when hooks exist only under the linked worktree, the row warns and names the primary-checkout `print-config` command above.
 
 ## Explicit native continuation
 
