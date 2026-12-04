@@ -309,9 +309,10 @@ def _prepare_env(env: ScenarioEnv, spec: dict[str, Any]) -> dict[str, str]:
     merged = {**env.base_env(shimmed=False), **spec["env"]}
     if spec["port"] is not None:
         merged.setdefault("PORT", str(spec["port"]))
-    for key in ("GOMODCACHE", "GOCACHE"):
-        if key in os.environ:
-            merged[key] = os.environ[key]
+    if not env.agent_user:
+        for key in ("GOMODCACHE", "GOCACHE"):
+            if key in os.environ:
+                merged[key] = os.environ[key]
     return merged
 
 
@@ -424,9 +425,10 @@ def _start_native(
         env_extra = dict(spec["env"])
         if spec["port"] is not None:
             env_extra.setdefault("PORT", str(spec["port"]))
-        for key in ("GOMODCACHE", "GOCACHE"):
-            if key in os.environ:
-                env_extra[key] = os.environ[key]
+        if not env.agent_user:
+            for key in ("GOMODCACHE", "GOCACHE"):
+                if key in os.environ:
+                    env_extra[key] = os.environ[key]
         argv = shlex.split(spec["cmd"])
         timeout = 240.0 if name in CONTAINER_SERVICES else max(90.0, slow_identity + 60.0)
         proc = env.start_native_process(

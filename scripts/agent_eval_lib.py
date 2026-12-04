@@ -1202,7 +1202,7 @@ class ScenarioEnv:
         self.actions_log = self._action_sink.actions_log
         for directory in (self.home, self.berth_home, self.shim_dir, self.logs, self.tmp):
             directory.mkdir(parents=True, exist_ok=True)
-        for rel in (".config", ".local/share", ".local/state", ".cache", ".codex"):
+        for rel in (".config", ".local/share", ".local/state", ".cache", ".codex", "work"):
             (self.home / rel).mkdir(parents=True, exist_ok=True)
         self.projects: list[Path] = []
         self.held: list[HeldListener] = []
@@ -1595,7 +1595,11 @@ class ScenarioEnv:
     # -- fixtures ----------------------------------------------------------
 
     def write_project(self, name: str, files: dict[str, str], *, git: bool = True) -> Path:
-        root = self.home / "work" / name
+        work_dir = self.home / "work"
+        if not work_dir.exists():
+            work_dir.mkdir(parents=True, exist_ok=True)
+            self.ensure_agent_ownership(work_dir)
+        root = work_dir / name
         root.mkdir(parents=True, exist_ok=True)
         for rel, body in files.items():
             path = root / rel

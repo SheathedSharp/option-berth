@@ -269,7 +269,9 @@ jobs:
           # Also prove the real unprivileged Linux isolation path (sudo + PAM +
           # runtime service + ActionSink + 0700 boundary) passes before approval.
           if ! id -u evalagent >/dev/null 2>&1; then
-            sudo useradd -m -s /bin/bash evalagent
+            sudo useradd -m -s /bin/bash -G docker evalagent
+          else
+            sudo usermod -aG docker evalagent
           fi
           printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
           sudo chmod 0440 /etc/sudoers.d/evalagent
@@ -293,7 +295,8 @@ jobs:
           # scenarios bring up the full service stack here, so a broken service
           # script fails this step instead of the matrix.
           python3 scripts/agent_eval.py --dry-run --suite platform \
-            --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-platform"
+            --agent-user evalagent --binary /usr/local/libexec/oberth/oberth \
+            --out "$RUNNER_TEMP/agent-eval/preflight-platform"
       - name: Provision the cold-start fixtures
         if: ${{ env.SUITE == 'cold' || env.SUITE == 'all' || contains(env.SCENARIOS, 'cold-') }}
         working-directory: source
@@ -304,7 +307,8 @@ jobs:
           # provisioning it is cheap; doing it here means a broken fixture fails
           # before any drafting run spends model quota.
           python3 scripts/agent_eval.py --dry-run --suite cold \
-            --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight-cold"
+            --agent-user evalagent --binary /usr/local/libexec/oberth/oberth \
+            --out "$RUNNER_TEMP/agent-eval/preflight-cold"
       - name: Plan the shards and estimate the cost
         id: matrix
         working-directory: source

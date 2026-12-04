@@ -224,8 +224,16 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     )
                     self.assertEqual(write_in_claude.returncode, 0, write_in_claude.stderr)
 
-                    # Project setup + hook staging + shimmed ActionSink recording.
+                    # Project setup + sibling git worktree creation under evalagent
+                    # (regression guard for plat-worktree-parallel-3 EACCES on home/work).
                     project = env.write_project("iso-app", {"oberth.yaml": "name: iso-app\nservices: []\n"})
+                    sibling = env.home / "work" / "iso-app-wt"
+                    wt_add = env.run(
+                        ["git", "worktree", "add", "--detach", "-q", str(sibling), "HEAD"],
+                        cwd=project, shimmed=False, timeout=30,
+                    )
+                    self.assertEqual(wt_add.returncode, 0, wt_add.stderr)
+                    self.assertTrue((sibling / "oberth.yaml").is_file())
                     hooks = lib.stage_agent_hooks(env, "claude", project)
                     self.assertIsNotNone(hooks)
                     shimmed_status = env.run(["oberth", "status", "--no-mark", "--json"], cwd=project, shimmed=True)

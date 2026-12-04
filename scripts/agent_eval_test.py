@@ -2219,6 +2219,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "retry_agent_errors",
             "--config",
             "agent_eval_linux_isolation_test.py",
+            "--dry-run --suite platform \\\n            --agent-user evalagent",
+            "--dry-run --suite cold \\\n            --agent-user evalagent",
         ):
             self.assertIn(required, workflow)
 
@@ -2347,6 +2349,42 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 else:
                     os.environ["TMPDIR"] = old_tmpdir
                 tempfile.tempdir = old_cached_tempdir
+
+    def test_home_work_dir_is_precreated_and_healed_for_agent_user_worktrees(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            chowned: list[Path] = []
+            env_root = root / "run"
+
+            def fake_chown(self_env, path: Path, *, owner_only: bool = False) -> None:
+                chowned.append(Path(path).resolve())
+
+            with unittest.mock.patch.object(lib.ScenarioEnv, "ensure_agent_ownership", fake_chown), \
+                    unittest.mock.patch.object(lib, "_verify_agent_traversal"):
+                env = lib.ScenarioEnv(
+                    env_root, fake_bin, os.environ.get("PATH", ""),
+                    arm=lib.ARM_OBERTH, agent_user="evalagent",
+                )
+                try:
+                    # home/work must already exist when __init__ hands home to agent_user.
+                    work_dir = env.home / "work"
+                    self.assertTrue(work_dir.is_dir())
+                    self.assertIn(env.home.resolve(), chowned)
+
+                    # Even if work_dir is later removed and recreated lazily, write_project
+                    # must hand work_dir itself back to agent_user so sibling git worktree
+                    # add commands do not hit EACCES.
+                    chowned.clear()
+                    work_dir.rmdir()
+                    project = env.write_project("app", {"README.md": "hi\n"}, git=False)
+                    self.assertIn(work_dir.resolve(), chowned)
+                    self.assertIn(project.resolve(), chowned)
+                finally:
+                    env.agent_user = None
+                    env.cleanup()
 
 
 if __name__ == "__main__":
