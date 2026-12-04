@@ -984,6 +984,13 @@ class StageAgentHooksTests(unittest.TestCase):
             self.assertEqual(Path(project_arg).resolve(), primary.resolve())
             status_calls = [argv for argv in calls if argv[:1] == ["status"]]
             self.assertGreaterEqual(len(status_calls), 2)
+            self.assertTrue((linked / ".codex").is_dir())
+            self.assertFalse((linked / ".codex" / "hooks.json").exists())
+            porcelain = subprocess.run(
+                ["git", "-C", str(linked), "status", "--porcelain"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(porcelain.stdout.strip(), "")
         finally:
             env.cleanup({})
 
