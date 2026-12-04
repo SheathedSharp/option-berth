@@ -116,7 +116,7 @@ func reasonFromStatus(status int) string {
 		return ReasonUnauthorized
 	case status == http.StatusTooManyRequests:
 		return ReasonRateLimited
-	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
+	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout || status == 524:
 		return ReasonTimeout
 	case status >= 500:
 		return ReasonProvider

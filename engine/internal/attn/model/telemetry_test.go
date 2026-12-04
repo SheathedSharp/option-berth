@@ -266,6 +266,26 @@ func TestBuildQualityReportTracksResolutionLabels(t *testing.T) {
 	}
 }
 
+func TestBuildQualityReportCountsUnavailableReasons(t *testing.T) {
+	now := time.Date(2026, 9, 27, 6, 0, 0, 0, time.UTC)
+	records := []TelemetryRecord{
+		{
+			Schema: TelemetrySchema, RecordID: "a1", RecordedAt: now.Format(time.RFC3339Nano),
+			Kind: "assessment", Source: "adapter", EventID: "e1", StateRevision: "r1",
+			Status: "unavailable", Reason: ReasonTimeout,
+		},
+		{
+			Schema: TelemetrySchema, RecordID: "a2", RecordedAt: now.Add(time.Second).Format(time.RFC3339Nano),
+			Kind: "assessment", Source: "adapter", EventID: "e2", StateRevision: "r2",
+			Status: "unavailable", Reason: "provider said no",
+		},
+	}
+	report := BuildQualityReport(records, time.Time{}, "", now.Add(time.Minute))
+	if report.UnavailableReasons[ReasonTimeout] != 1 || report.UnavailableReasons[ReasonProvider] != 1 {
+		t.Fatalf("unavailable_reasons = %+v", report.UnavailableReasons)
+	}
+}
+
 func TestBuildQualityReportExplainsSessionCoverage(t *testing.T) {
 	now := time.Date(2026, 9, 27, 5, 0, 0, 0, time.UTC)
 	records := []TelemetryRecord{

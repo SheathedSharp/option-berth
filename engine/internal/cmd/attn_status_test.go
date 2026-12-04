@@ -136,7 +136,7 @@ func TestAttnStatusQualityFlagReturnsTheFullReport(t *testing.T) {
 		"actions", "resolution", "detection_latency", "assessment_availability",
 		"status_counts", "event_counts", "project_counts", "decision_reason_counts",
 		"recommended_option_counts", "model_counts", "user_decision_counts",
-		"label_coverage", "sessions",
+		"unavailable_reasons", "label_coverage", "sessions",
 	} {
 		if _, ok := quality[field]; !ok {
 			t.Errorf("--quality is missing quality.%s: %v", field, quality)
