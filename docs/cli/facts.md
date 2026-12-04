@@ -483,9 +483,11 @@ Follow mode uses NDJSON, each line carrying `source`, `line` and the available s
 metadata; a one-shot read also gives `exit_code` and `reason` when the service has exited. A port that
 cannot be found returns not_found; several bindings without --ip return ambiguous.
 
-## oberth events
+## oberth events [--json] [--once] [--worktree PATH_OR_ID]… [--repository REPO_ID]… [--workspace NAME]
 
-For agents to subscribe to this machine's runtime service state changes. During parallel integration work an agent should actively establish and consume subscriptions according to the relationships explicitly given in the task; a human running this command is mainly troubleshooting. `--worktree PATH_OR_ID` includes the same repository's
+For agents to subscribe to this machine's runtime service state changes. `--json` is accepted for script
+compatibility with other commands; stdout is always NDJSON, one JSON object per line, and the flag does not
+change the line format. During parallel integration work an agent should actively establish and consume subscriptions according to the relationships explicitly given in the task; a human running this command is mainly troubleshooting. `--worktree PATH_OR_ID` includes the same repository's
 other worktrees along existing Repo relationships; `--repository REPO_ID` is a repeatable additive filter, and `--workspace NAME` joins an explicit temporary integration relationship;
 the first NDJSON line is directly `{"type":"state.snapshot",...}` and each following line is directly `{"type":"state.changed",...}`.
 The first time a workspace establishes a live subscription it must supply a worktree or repository as well; later subscribers may carry only the workspace;
