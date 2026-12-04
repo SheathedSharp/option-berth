@@ -404,9 +404,10 @@ panic、traceback）定位该次运行的第一条匹配行，返回行号和原
 服务已退出时给出 `exit_code` 和 `reason`。找不到端口返回 not_found；多个绑定未指定 --ip 返回
 ambiguous。
 
-## oberth events
+## oberth events [--json] [--once] [--worktree PATH_OR_ID]… [--repository REPO_ID]… [--workspace NAME]
 
-供 agent 订阅本机 runtime service 的状态变化。并行联调时 agent 应根据任务中明确给出的
+供 agent 订阅本机 runtime service 的状态变化。`--json` 为与其他命令脚本兼容而接受；stdout 始终是 NDJSON、
+每行一个 JSON 对象，该标志不改变行格式。并行联调时 agent 应根据任务中明确给出的
 关系主动建立并消费订阅；人手执行此命令主要用于排障。`--worktree PATH_OR_ID` 会沿已有 Repo 关系包含同仓库
 的其他 worktree；`--repository REPO_ID` 是可重复的加法过滤器，`--workspace NAME` 加入显式的临时联调关系；
 首条 NDJSON 直接是 `{"type":"state.snapshot",...}`，后续每行直接是 `{"type":"state.changed",...}`。

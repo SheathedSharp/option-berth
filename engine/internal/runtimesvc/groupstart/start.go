@@ -1546,8 +1546,17 @@ func resolveConfig(rt *runtimesvc.HostContext, p rpc.GroupsStartParams) (*groups
 		return configAtPath(rt, path)
 	}
 	if name := trimmed(p.Name); name != "" {
+		if rt.Scanner == nil {
+			return nil, rpc.NewError(rpc.CodeNotFound,
+				"no scanner is available to read "+groups.ConfigName, "")
+		}
 		if cfg, ok := rt.Scanner.ConfigNamed(name); ok {
-			return cfg, nil
+			if err := rt.Scanner.LoadConfig(cfg.Path); err != nil {
+				return nil, configLoadError(cfg.Path, err)
+			}
+			if cfg, ok = rt.Scanner.ConfigNamed(name); ok {
+				return cfg, nil
+			}
 		}
 		return nil, rpc.NewError(rpc.CodeNotFound,
 			"no project named "+name+" has a "+groups.ConfigName,
@@ -1561,13 +1570,13 @@ func resolveConfig(rt *runtimesvc.HostContext, p rpc.GroupsStartParams) (*groups
 // not seen it yet. A file that cannot be read is the caller's path to fix; a
 // file that reads but declares nothing usable is a different answer.
 func configAtPath(rt *runtimesvc.HostContext, path string) (*groups.Config, error) {
-	cfg, known := rt.Scanner.ConfigAt(path)
-	if !known {
-		if err := rt.Scanner.LoadConfig(path); err != nil {
-			return nil, configLoadError(path, err)
-		}
-		cfg, known = rt.Scanner.ConfigAt(path)
+	if rt.Scanner == nil {
+		return nil, rpc.NewError(rpc.CodeNotFound, "no scanner is available to read "+path, "")
 	}
+	if err := rt.Scanner.LoadConfig(path); err != nil {
+		return nil, configLoadError(path, err)
+	}
+	cfg, known := rt.Scanner.ConfigAt(path)
 	if !known {
 		return nil, rpc.NewError(rpc.CodeNotFound, "no usable "+groups.ConfigName+" at "+path, "")
 	}

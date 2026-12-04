@@ -21,6 +21,7 @@ import (
 
 var (
 	eventsOnce         bool
+	eventsJSON         bool
 	eventsWorktrees    []string
 	eventsRepositories []string
 	eventsWorkspace    string
@@ -37,6 +38,8 @@ var eventsCmd = &cobra.Command{
 	Short:   "Subscribe to selected worktree state changes",
 	GroupID: commandGroupFacts,
 	Long: "Read a filtered machine-local state stream. The first NDJSON record is a snapshot; later records are state.changed summaries.\n\n" +
+		"Output is always NDJSON on stdout, one object per line. `--json` is accepted for callers that pass it alongside other commands' flags;\n" +
+		"it does not change the line format.\n\n" +
 		"Selectors are additive. `--worktree` takes a checkout root or worktree ID, `--repository` takes a repository ID, and `--workspace` joins an explicit ephemeral integration relation.\n" +
 		"A workspace is registered by a subscription that also supplies a worktree or repository; later subscribers may use that workspace name alone.\n" +
 		"After a transport drop or queue overflow, `oberth events` reconnects with its last sequence and asks the runtime service to replay the missing changes.",
@@ -45,6 +48,8 @@ var eventsCmd = &cobra.Command{
 }
 
 func init() {
+	eventsCmd.Flags().BoolVar(&eventsJSON, "json", false,
+		"Accepted for script compatibility; stdout remains NDJSON one object per line")
 	eventsCmd.Flags().BoolVar(&eventsOnce, "once", false, "Print the selected snapshot and exit")
 	eventsCmd.Flags().StringSliceVar(&eventsWorktrees, "worktree", nil, "Include a checkout root (repeatable or comma separated)")
 	eventsCmd.Flags().StringSliceVar(&eventsRepositories, "repository", nil, "Include a repository ID (repeatable or comma separated)")
@@ -53,6 +58,8 @@ func init() {
 }
 
 func eventsRun(cmd *cobra.Command, _ []string) error {
+	// --json is accepted for compatibility; NDJSON on stdout is unchanged.
+	_ = eventsJSON
 	scope := state.Scope{
 		Worktrees:    append([]string(nil), eventsWorktrees...),
 		Repositories: append([]string(nil), eventsRepositories...),

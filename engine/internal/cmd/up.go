@@ -256,7 +256,7 @@ func consumeStart(stream *client.Stream, asJSON bool) error {
 
 func consumeStartWithWait(ctx context.Context, c *client.Client, stream *client.Stream, asJSON, wait bool,
 	waitTimeout time.Duration, waitTimeoutSet bool, params rpc.GroupsStartParams, cfg *groups.Config) error {
-	results, summary, err := collectStartChunks(stream, os.Stderr, wait, asJSON)
+	results, summary, err := collectStartChunks(stream, os.Stderr, wait, asJSON, !asJSON && !wait)
 	if err != nil {
 		return err
 	}
@@ -385,7 +385,7 @@ type startChunkStream interface {
 // outcomes and the summary. In-flight `starting` chunks are diagnostic: they
 // go to progress (stderr in production) and are dropped here, so services[],
 // the readiness wait and the summary never treat them as services.
-func collectStartChunks(stream startChunkStream, progress io.Writer, wait, asJSON bool) ([]rpc.GroupsStartChunk, rpc.GroupsStartEnd, error) {
+func collectStartChunks(stream startChunkStream, progress io.Writer, wait, asJSON, streamPrintOutcomes bool) ([]rpc.GroupsStartChunk, rpc.GroupsStartEnd, error) {
 	var outcomes []rpc.GroupsStartChunk
 	for payload := range stream.Chunks() {
 		var outcome rpc.GroupsStartChunk
@@ -407,7 +407,7 @@ func collectStartChunks(stream startChunkStream, progress io.Writer, wait, asJSO
 			markStartChunkUnconfirmed(&outcome)
 		}
 		outcomes = append(outcomes, outcome)
-		if !asJSON && !wait {
+		if streamPrintOutcomes {
 			printStartChunk(outcome)
 		}
 	}
@@ -554,6 +554,14 @@ func printStartChunk(c rpc.GroupsStartChunk) {
 // unconfirmed: `started` plus `ready:false` means "not confirmed", not failed,
 // and the next step must be published rather than left to a socket poll.
 func readinessNext(results []rpc.GroupsStartChunk, wait bool) string {
+	return readinessNextCommand(results, wait, "up")
+}
+
+func restartReadinessNext(results []rpc.GroupsStartChunk, wait bool) string {
+	return readinessNextCommand(results, wait, "restart")
+}
+
+func readinessNextCommand(results []rpc.GroupsStartChunk, wait bool, command string) string {
 	if wait {
 		return ""
 	}
@@ -571,7 +579,7 @@ func readinessNext(results []rpc.GroupsStartChunk, wait bool) string {
 		return ""
 	}
 	sort.Strings(names)
-	return "oberth up --only " + strings.Join(names, ",") + " --wait --json"
+	return "oberth " + command + " --only " + strings.Join(names, ",") + " --wait --json"
 }
 
 func printStartSummary(end rpc.GroupsStartEnd) {

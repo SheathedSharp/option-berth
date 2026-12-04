@@ -38,6 +38,7 @@ type Document struct {
 	Stopped  rpc.KillEnvelope       `json:"stopped"`
 	Services []rpc.GroupsStartChunk `json:"services"`
 	StartID  string                 `json:"start_id,omitempty"`
+	Next     string                 `json:"next,omitempty"`
 	Warnings []Warning              `json:"warnings,omitempty"`
 	rpc.GroupsStartEnd
 }

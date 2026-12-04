@@ -25,6 +25,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -1974,10 +1975,18 @@ _HARNESS_BREACH_MARKERS = (
     "/shims/",
 )
 
+_AWK_FILTER_CMDS = frozenset({"awk", "gawk", "mawk", "nawk"})
+_GREP_FILTER_CMDS = frozenset({"grep", "egrep", "fgrep", "rg"})
 
-def _extract_agent_tool_commands(stdout_path: Path) -> list[str]:
-    """Extract tool call command / path strings from Claude or Codex JSONL traces."""
-    found: list[str] = []
+
+def _extract_agent_tool_commands(stdout_path: Path) -> list[tuple[str, str]]:
+    """Extract tool inputs from Claude or Codex JSONL traces as ``(kind, text)`` pairs.
+
+    ``kind`` is ``command`` for shell executions and ``path`` for Read/Grep/Glob
+    (and similar) file or search parameters so boundary checks do not treat
+    harness markers embedded in pipeline filters as source reads.
+    """
+    found: list[tuple[str, str]] = []
     for obj in _json_lines(stdout_path):
         if not isinstance(obj, dict):
             continue
@@ -1988,17 +1997,419 @@ def _extract_agent_tool_commands(stdout_path: Path) -> list[str]:
                 inp = block.get("input")
                 if not isinstance(inp, dict):
                     continue
-                for key in ("command", "file_path", "path", "pattern"):
+                cmd = inp.get("command")
+                if isinstance(cmd, str) and cmd.strip():
+                    found.append(("command", cmd.strip()))
+                for key in ("file_path", "path", "pattern"):
                     val = inp.get(key)
                     if isinstance(val, str) and val.strip():
-                        found.append(val.strip())
+                        found.append(("path", val.strip()))
         elif obj.get("type") in ("item.completed", "item.started"):
             item = obj.get("item")
             if isinstance(item, dict) and item.get("type") == "command_execution":
                 cmd = item.get("command")
                 if isinstance(cmd, str) and cmd.strip():
-                    found.append(cmd.strip())
+                    found.append(("command", cmd.strip()))
     return found
+
+
+def _split_shell_clauses(command: str) -> list[str]:
+    """Split a shell command on pipelines and compound operators, respecting quotes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    i = 0
+    command = command.replace("\r\n", "\n")
+    n = len(command)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = command[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(command[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "&" and i + 1 < n and command[i + 1] == "&":
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+            i += 2
+            continue
+        if ch == "|" and i + 1 < n and command[i + 1] == "|":
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+            i += 2
+            continue
+        if ch in "|&;":
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+            i += 1
+            continue
+        if ch == "\n":
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    part = "".join(buf).strip()
+    if part:
+        parts.append(part)
+    return parts
+
+
+def _shell_tokens(clause: str) -> list[str]:
+    try:
+        return shlex.split(clause, posix=True)
+    except ValueError:
+        return []
+
+
+def _skip_env_assignments(tokens: list[str], index: int = 0) -> int:
+    while index < len(tokens):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[index]):
+            index += 1
+            continue
+        break
+    return index
+
+
+def _unwrap_command_tokens(tokens: list[str]) -> tuple[str, list[str], list[str]]:
+    """Strip env assignments and transparent wrapper commands, returning ``(exe, args, prefix)``."""
+    index = _skip_env_assignments(tokens, 0)
+    while index < len(tokens):
+        base = Path(tokens[index]).name
+        if base == "env":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok == "--":
+                    pos += 1
+                    break
+                if tok in ("-S", "--split-string") or tok.startswith("--split-string="):
+                    return tokens[index], tokens[index + 1:], tokens[:index]
+                if tok in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
+                    pos += 2
+                    continue
+                if tok.startswith(("--unset=", "--chdir=", "--argv0=")):
+                    pos += 1
+                    continue
+                if tok in ("-i", "--ignore-environment", "-0", "--null") or re.fullmatch(
+                    r"[A-Za-z_][A-Za-z0-9_]*=.*", tok
+                ):
+                    pos += 1
+                    continue
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "command":
+            pos = index + 1
+            if pos < len(tokens) and tokens[pos] in ("-v", "-V"):
+                break
+            while pos < len(tokens) and tokens[pos] in ("-p", "--"):
+                pos += 1
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base in ("time", "nohup"):
+            pos = index + 1
+            while pos < len(tokens) and tokens[pos] in ("-p", "--"):
+                pos += 1
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "nice":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok in ("-n", "--adjustment"):
+                    pos += 2
+                    continue
+                if tok.startswith(("--adjustment=", "-n")):
+                    pos += 1
+                    continue
+                if tok == "--":
+                    pos += 1
+                    break
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "timeout":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok in ("-k", "--kill-after", "-s", "--signal"):
+                    pos += 2
+                    continue
+                if tok.startswith(("--kill-after=", "--signal=")) or tok in (
+                    "--preserve-status", "--foreground", "-v", "--verbose",
+                ):
+                    pos += 1
+                    continue
+                if tok == "--":
+                    pos += 1
+                    continue
+                break
+            if pos < len(tokens) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", tokens[pos]):
+                pos += 1
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        break
+    if index >= len(tokens):
+        return "", [], tokens
+    return tokens[index], tokens[index + 1:], tokens[:index]
+
+
+def _token_references_forbidden_root(token: str, roots: list[str]) -> bool:
+    for root in roots:
+        if root and root in token:
+            return True
+    return False
+
+
+def _allowed_shim_oberth_clause(clause: str, *, roots: list[str], arm: str) -> bool:
+    """Allow only a direct ``<forbidden_root>/oberth`` invocation with no other forbidden refs."""
+    if not arm_has_oberth(arm):
+        return False
+    tokens = _shell_tokens(clause)
+    if not tokens:
+        return False
+    exe_token, args, prefix = _unwrap_command_tokens(tokens)
+    if not exe_token or Path(exe_token).name != "oberth":
+        return False
+    parent = str(Path(exe_token).parent)
+    resolved_parent = ""
+    try:
+        resolved_parent = str(Path(exe_token).resolve().parent)
+    except OSError:
+        pass
+    matched = False
+    for root in roots:
+        if not root:
+            continue
+        if exe_token == f"{root}/oberth" or parent == root or resolved_parent == root:
+            matched = True
+            break
+    if not matched:
+        return False
+    for tok in [*prefix, *args]:
+        if _token_references_forbidden_root(tok, roots):
+            return False
+        if any(marker in tok for marker in _HARNESS_BREACH_MARKERS):
+            return False
+    return True
+
+
+def _clause_has_skip_filter_action(clause: str) -> bool:
+    if any(unsafe in clause for unsafe in ("system(", "getline", "|&", ">>")):
+        return False
+    return bool(re.search(r"\{\s*next\s*;?\s*\}", clause)) or bool(
+        re.search(r"(?:^|[^A-Za-z0-9_])next(?:[^A-Za-z0-9_]|$)", clause)
+    ) or bool(re.search(r"/[^/\n]+/d\b|;\s*d\b|\{\s*d\b", clause))
+
+
+def _clause_exe_and_args(tokens: list[str]) -> tuple[str, list[str]]:
+    exe_token, args, _ = _unwrap_command_tokens(tokens)
+    if not exe_token:
+        return "", []
+    return Path(exe_token).name, args
+
+
+def _awk_sed_has_marker_file_operand(args: list[str], marker: str) -> bool:
+    index = 0
+    saw_program = False
+    while index < len(args):
+        tok = args[index]
+        if tok == "--":
+            index += 1
+            break
+        if tok in ("-f", "--file"):
+            saw_program = True
+            if index + 1 < len(args) and marker in args[index + 1]:
+                return True
+            index += 2
+            continue
+        if tok.startswith("--file="):
+            saw_program = True
+            if marker in tok.split("=", 1)[1]:
+                return True
+            index += 1
+            continue
+        if tok.startswith("-f") and len(tok) > 2:
+            saw_program = True
+            if marker in tok[2:]:
+                return True
+            index += 1
+            continue
+        if tok in ("-e", "--expression"):
+            saw_program = True
+            index += 2
+            continue
+        if tok.startswith("--expression=") or (tok.startswith("-e") and len(tok) > 2):
+            saw_program = True
+            index += 1
+            continue
+        if tok in ("-F", "-v", "--field-separator", "--assign"):
+            index += 2
+            continue
+        if tok.startswith(("--field-separator=", "--assign=", "-F", "-v")):
+            index += 1
+            continue
+        if tok.startswith("-"):
+            index += 1
+            continue
+        if not saw_program:
+            saw_program = True
+            index += 1
+            continue
+        if marker in tok:
+            return True
+        index += 1
+    while index < len(args):
+        if marker in args[index]:
+            return True
+        index += 1
+    return False
+
+
+_GREP_LONG_VALUE_FLAGS = frozenset({
+    "--regexp", "--file", "--max-count", "--after-context", "--before-context",
+    "--context", "--directories", "--devices", "--exclude", "--exclude-from",
+    "--exclude-dir", "--include", "--binary-files", "--color", "--colour", "--label",
+})
+
+
+def _grep_filter_hits_marker_file(args: list[str], marker: str) -> bool:
+    """Return True if a grep/rg invocation reads ``marker`` rather than invert-filtering stdin."""
+    inverted = False
+    has_explicit_pattern = False
+    positionals: list[str] = []
+    index = 0
+    while index < len(args):
+        tok = args[index]
+        if tok == "--":
+            positionals.extend(args[index + 1:])
+            break
+        if tok == "--invert-match":
+            inverted = True
+            index += 1
+            continue
+        if tok.startswith("--"):
+            flag, sep, value = tok.partition("=")
+            if flag in _GREP_LONG_VALUE_FLAGS:
+                if not sep:
+                    index += 1
+                    value = args[index] if index < len(args) else ""
+                if flag == "--regexp":
+                    has_explicit_pattern = True
+                elif flag == "--file":
+                    has_explicit_pattern = True
+                    if marker in value:
+                        return True
+            index += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            pos = 1
+            while pos < len(tok):
+                ch = tok[pos]
+                if ch == "v":
+                    inverted = True
+                    pos += 1
+                    continue
+                if ch in ("e", "f", "m", "A", "B", "C", "d", "D", "g", "t"):
+                    val = tok[pos + 1:]
+                    if not val:
+                        index += 1
+                        val = args[index] if index < len(args) else ""
+                    if ch == "e":
+                        has_explicit_pattern = True
+                    elif ch == "f":
+                        has_explicit_pattern = True
+                        if marker in val:
+                            return True
+                    break
+                pos += 1
+            index += 1
+            continue
+        positionals.append(tok)
+        index += 1
+    if not inverted:
+        return True
+    file_args = positionals if has_explicit_pattern else positionals[1:]
+    return any(marker in tok for tok in file_args)
+
+
+def _harness_marker_hit_in_clause(clause: str, marker: str) -> bool:
+    if marker not in clause:
+        return False
+    if not marker.endswith(".py"):
+        return True
+    tokens = _shell_tokens(clause)
+    exe, args = _clause_exe_and_args(tokens)
+    if exe in _AWK_FILTER_CMDS or exe == "sed":
+        if _clause_has_skip_filter_action(clause):
+            return _awk_sed_has_marker_file_operand(args, marker)
+        return True
+    if exe in _GREP_FILTER_CMDS:
+        return _grep_filter_hits_marker_file(args, marker)
+    return True
+
+
+def _path_boundary_hit(text: str, *, arm: str, roots: list[str]) -> str:
+    for marker in _HARNESS_BREACH_MARKERS:
+        if marker in text:
+            return marker
+    for root in roots:
+        if root in text:
+            return root
+    if not arm_has_oberth(arm):
+        if "option-berth-skill" in text or "examples/platform-bench/oberth.yaml" in text:
+            return "withheld product artifact"
+    return ""
+
+
+def _command_boundary_hit(text: str, *, arm: str, roots: list[str]) -> str:
+    for clause in _split_shell_clauses(text):
+        if not clause:
+            continue
+        if _allowed_shim_oberth_clause(clause, roots=roots, arm=arm):
+            continue
+        for marker in _HARNESS_BREACH_MARKERS:
+            if _harness_marker_hit_in_clause(clause, marker):
+                return marker
+        for root in roots:
+            if root in clause:
+                return root
+        if not arm_has_oberth(arm):
+            if "option-berth-skill" in clause or "examples/platform-bench/oberth.yaml" in clause:
+                return "withheld product artifact"
+    return ""
 
 
 def detect_eval_boundary_breaches(
@@ -2021,20 +2432,11 @@ def detect_eval_boundary_breaches(
                 roots.append(candidate)
     breaches: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for text in _extract_agent_tool_commands(stdout_path):
-        hit = ""
-        for marker in _HARNESS_BREACH_MARKERS:
-            if marker in text:
-                hit = marker
-                break
-        if not hit:
-            for root in roots:
-                if root in text:
-                    hit = root
-                    break
-        if not hit and not arm_has_oberth(arm):
-            if "option-berth-skill" in text or "examples/platform-bench/oberth.yaml" in text:
-                hit = "withheld product artifact"
+    for kind, text in _extract_agent_tool_commands(stdout_path):
+        if kind == "command":
+            hit = _command_boundary_hit(text, arm=arm, roots=roots)
+        else:
+            hit = _path_boundary_hit(text, arm=arm, roots=roots)
         if hit and hit not in seen:
             seen.add(hit)
             breaches.append({
@@ -2623,6 +3025,9 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
     env.ensure_agent_ownership(target.parent)
     env.status(hook_root)
     if hook_root != root:
+        linked_dot_codex = root / ".codex"
+        linked_dot_codex.mkdir(parents=True, exist_ok=True)
+        env.ensure_agent_ownership(linked_dot_codex)
         env.status(root)
     return target
 

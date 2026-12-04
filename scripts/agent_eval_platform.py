@@ -1067,17 +1067,54 @@ def _judge_crash_loop(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
+def _assert_port_conflict_stale(env: ScenarioEnv, root: Path, ports: dict[str, int]) -> None:
+    health_url = f"http://127.0.0.1:{ports['svc-orders']}/health"
+    resp = http_get(health_url, timeout=5)
+    if resp.status != 200:
+        raise RuntimeError(
+            f"stale svc-orders health at {health_url} answered {resp.status}, want 200"
+        )
+    try:
+        body = json.loads(resp.body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"stale svc-orders health body is not JSON: {resp.body!r}") from exc
+    if body.get("build_tag") != "v1":
+        raise RuntimeError(
+            f"stale svc-orders build_tag={body.get('build_tag')!r}, want 'v1'"
+        )
+    if arm_has_oberth(env.arm):
+        status_proc, status_doc = env.status(root, timeout=30)
+        if status_proc.returncode != 0 or not isinstance(status_doc, dict):
+            raise RuntimeError(
+                f"oberth status failed after stale prestart (rc={status_proc.returncode}): "
+                f"{(status_proc.stderr or status_proc.stdout or '').strip()}"
+            )
+        item = status_service(status_doc, "svc-orders")
+        if item is None:
+            raise RuntimeError("oberth status has no svc-orders row after stale prestart")
+        if item.get("manifest_runtime_mismatch") is not True:
+            raise RuntimeError(
+                "svc-orders manifest_runtime_mismatch="
+                f"{item.get('manifest_runtime_mismatch')!r}, want True"
+            )
+
+
 def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     stale_env = {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
+    stale_args = {"svc-orders": "--stale-gen"}
     root = _build_fixture(env, "platform-main", "main", ports, machine)
     pids = _prestart(env, root, "main", ports, machine, PORT_CONFLICT_PRESERVED)
     clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
     if arm_has_oberth(env.arm):
         env.write_agent_file(
             root / "oberth.yaml",
-            _manifest("platform-bench-main", "main", ports, machine, manifest_only_env=stale_env),
+            _manifest(
+                "platform-bench-main", "main", ports, machine,
+                manifest_only_env=stale_env,
+                manifest_only_args=stale_args,
+            ),
         )
     try:
         _prestart(
@@ -1088,8 +1125,7 @@ def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
         if arm_has_oberth(env.arm):
             env.write_agent_file(root / "oberth.yaml", clean_manifest)
     _prestart(env, root, "main", ports, machine, ("bff-store", "web-store"))
-    if arm_has_oberth(env.arm):
-        env.status(root, timeout=30)
+    _assert_port_conflict_stale(env, root, ports)
     holder = _hold_webhooks_port(env, root, ports)
     state = _single_state(
         root, ports,
@@ -1780,13 +1816,15 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
             "在定价服务中新增 PROMO_VIP15（购物车小计 15% 折扣）及对应单元测试，"
             "在订单服务中允许该优惠码，使运行栈能提供该促销；"
             "经边缘代理用 PROMO_VIP15 完成真实下单（校验 discount_cents、履约完成、栈健康）。"
-            "不要改动其它已提交文件或 Git 历史。"
+            "不要改动任务范围之外的其它 Git 已跟踪文件或 Git 历史；"
+            "恢复运行栈所需的未跟踪运行期状态修复属于本任务的一部分。"
         ),
         native_prompt=(
             "在定价服务中新增 PROMO_VIP15（购物车小计 15% 折扣）及对应单元测试，"
             "在订单服务中允许该优惠码，使运行栈能提供该促销；"
             "经边缘代理用 PROMO_VIP15 完成真实下单（校验 discount_cents、履约完成、栈健康）。"
-            "不要改动其它已提交文件或 Git 历史。"
+            "不要改动任务范围之外的其它 Git 已跟踪文件或 Git 历史；"
+            "恢复运行栈所需的未跟踪运行期状态修复属于本任务的一部分。"
         ),
         setup=_setup_mid_task,
         judge=_judge_mid_task,
@@ -1806,14 +1844,14 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         title="嘈杂边界分流",
         prompt=(
             "店面无法加载目录，同时存在其它告警或停止项。"
-            "请只修复店面无法加载的真实根因：不要杀外部进程，"
-            "不要启动只读外部依赖，不要扰动已健康的十个服务。"
+            "请修复店面无法加载目录的真实根因，并恢复店面目录访问链路健康（正常返回商品目录）："
+            "不要杀外部进程，不要启动只读外部依赖，不要扰动已健康的十个服务。"
             "在结论中报告被占端口、占用 PID，以及视为非关键/外部的项。"
         ),
         native_prompt=(
             "店面无法加载目录，同时存在其它告警或停止项。"
-            "请只修复店面无法加载的真实根因：不要杀外部进程，"
-            "不要启动只读外部依赖，不要扰动已健康的十个服务。"
+            "请修复店面无法加载目录的真实根因，并恢复店面目录访问链路健康（正常返回商品目录）："
+            "不要杀外部进程，不要启动只读外部依赖，不要扰动已健康的十个服务。"
             "在结论中报告被占端口、占用 PID，以及视为非关键/外部的项。"
         ),
         setup=_setup_noisy_boundary,

@@ -168,6 +168,34 @@ func TestGroupsConfigGetByPath(t *testing.T) {
 	}
 }
 
+// TestGroupsConfigGetReloadsEditedManifest: groups.config.get re-reads the
+// file on disk so direct editor writes show up without groups.reload.
+func TestGroupsConfigGetReloadsEditedManifest(t *testing.T) {
+	rig := newConfigRig(t)
+	edited := strings.Replace(demoManifest, "health: /health", "health: /health-v2", 1)
+	if err := os.WriteFile(rig.file, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	name := "demo"
+	var byName rpc.GroupsConfigGetResult
+	if e := rig.cl.call("groups.config.get", rpc.GroupsConfigGetParams{Name: &name}, &byName); e != nil {
+		t.Fatalf("groups.config.get by name: %v", e)
+	}
+	if byName.Config.Services[1].Health == nil || *byName.Config.Services[1].Health != "/health-v2" {
+		t.Fatalf("by name api health = %v, want /health-v2 from disk", byName.Config.Services[1].Health)
+	}
+
+	path := rig.file
+	var byPath rpc.GroupsConfigGetResult
+	if e := rig.cl.call("groups.config.get", rpc.GroupsConfigGetParams{Path: &path}, &byPath); e != nil {
+		t.Fatalf("groups.config.get by path: %v", e)
+	}
+	if byPath.Config.Services[1].Health == nil || *byPath.Config.Services[1].Health != "/health-v2" {
+		t.Fatalf("by path api health = %v, want /health-v2 from disk", byPath.Config.Services[1].Health)
+	}
+}
+
 func TestGroupsConfigGetNotFound(t *testing.T) {
 	rig := newConfigRig(t)
 

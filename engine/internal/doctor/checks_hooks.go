@@ -129,6 +129,14 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 						" --allow-linked-worktrees --print-config` into "+primaryPath+
 						"; keep timeout at 20 or higher, and do not pass `--lease 10s`. doctor does not rewrite this file")
 			}
+			linkedDotCodex := filepath.Join(env.Project, ".codex")
+			info, err := os.Stat(linkedDotCodex)
+			if err != nil || !info.IsDir() {
+				return warn(
+					"Codex CLI requires a .codex directory in this linked worktree to discover primary-checkout hooks",
+					linkedDotCodex+" is missing or not a directory; primary hooks at "+primaryPath,
+					"create an empty directory with `mkdir -p "+linkedDotCodex+"` (doctor does not create it); keep hooks in "+primaryPath+" with `--allow-linked-worktrees`")
+			}
 			return ok(
 				"primary checkout .codex/hooks.json enables oberth Codex hooks for this linked worktree",
 				primaryPath)

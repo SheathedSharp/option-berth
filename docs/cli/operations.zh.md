@@ -126,7 +126,7 @@ JSON 值，不混入诊断。旧 runtime service 不认识 `progress`，旧 CLI 
 ],"started":["api"],"skipped":[],"errors":["worker"]}
 ~~~
 
-## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--json]
+## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--wait|--ready] [--wait-timeout duration] [--json]
 
 先停止再按清单重新启动项目服务。清单声明多于一个服务时，裸 `oberth restart` 会被拒绝：用
 `--only <name,...>` 指定要重启的服务，或用 `--all` 停止并启动清单中的全部服务（包括有状态数据库与
@@ -134,7 +134,16 @@ JSON 值，不混入诊断。旧 runtime service 不认识 `progress`，旧 CLI 
 `--only` 只重启点名的服务，依赖和其他服务保持运行；
 这类重启保留 `port: auto` 的 worktree 占用，让服务重新拿回原地址。`--force` 跳过优雅停止。
 --json 返回一个值，其中 `stopped` 是停止结果，`services` 和汇总字段是重新启动结果。
-`restart` 不等待就绪，因此 `started` 服务带 `ready:false`，人读同样标注未确认就绪。
+不带 `--wait` 或 `--ready` 时 `restart` 不等待就绪，因此 `started` 服务带 `ready:false`，人读同样
+标注未确认就绪；`--json` 可按与 `up` 相同的约定带上 `next`，指向
+`oberth restart --only <services> --wait --json`。
+`--wait`（`--ready` 的别名）在停止并重新启动之后、返回之前等待本次选择的服务真正就绪；仅适用于清单声明的
+manifest 重启（`restart`、`--only` 或 `--all`），不适用于 `--run`。`--run` 与 `--wait`、`--ready` 或
+`--wait-timeout` 组合会在任何停止之前以 usage 错误拒绝。就绪计时、观察失败、结构化 `ready_timeout`
+结果、`--wait-timeout` 校验以及超时后停止本轮新启动的运行，与启动半段的 `oberth up --wait` 一致：
+不指定 `--wait-timeout` 时按每个服务自己的 `ready_timeout:`（缺省 30s）等待；显式 `--wait-timeout` 是整次
+等待的上限，必须为正，且必须与 `--wait` 或 `--ready` 同开。启动流进行中的 `starting` 进度写在 stderr，
+保证 `--json` 的 stdout 仍只有一个文档。
 
 取消或传输失败若发生在已获得停止回执之后，仍会报告该回执及已经收到的逐服务结果。JSON 保持既有 `stopped`/`services`/`start_id` 结构；没有启动终结回复时，`started`、`skipped` 和 `errors` 为 null（未知），而不是成功的空汇总。操作错误仍按标准错误结构写入 stderr，并保留非零退出码（中断为 130）。人读输出同样保留已知结果，不打印启动终结汇总。停止失败绝不启动服务；尚未获得任何停止回执就失败时，不会捏造回执。
 
