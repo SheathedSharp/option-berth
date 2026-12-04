@@ -49,7 +49,7 @@ func TestStartingChunksAreNotOutcomes(t *testing.T) {
 	}, client.End{Data: endData})
 
 	var progress bytes.Buffer
-	chunks, summary, err := collectStartChunks(stream, &progress, false, false)
+	chunks, summary, err := collectStartChunks(stream, &progress, false, false, true)
 	if err != nil {
 		t.Fatalf("collectStartChunks: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestJSONStartProgressStaysQuiet(t *testing.T) {
 	}, client.End{Data: endData})
 
 	var progress bytes.Buffer
-	chunks, _, err := collectStartChunks(stream, &progress, true, true)
+	chunks, _, err := collectStartChunks(stream, &progress, true, true, false)
 	if err != nil {
 		t.Fatalf("collectStartChunks: %v", err)
 	}

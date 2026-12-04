@@ -8,7 +8,23 @@ import (
 	"testing"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/spf13/cobra"
 )
+
+func TestEventsCmdAcceptsJSONFlag(t *testing.T) {
+	if eventsCmd.Flags().Lookup("json") == nil {
+		t.Fatal("events command missing --json flag")
+	}
+	cmd := &cobra.Command{}
+	for _, name := range []string{"json", "once"} {
+		if f := eventsCmd.Flags().Lookup(name); f != nil {
+			cmd.Flags().AddFlag(f)
+		}
+	}
+	if err := cmd.ParseFlags([]string{"--json", "--once"}); err != nil {
+		t.Fatalf("parse --json --once: %v", err)
+	}
+}
 
 func TestNormalizeEventsScopePreservesWorktreeIDs(t *testing.T) {
 	id := "0123456789abcdef01234567"

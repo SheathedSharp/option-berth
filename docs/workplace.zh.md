@@ -17,6 +17,7 @@
 ## 命令
 
 ~~~text
+oberth workplace [--worktree PATH] [--json]
 oberth workplace list [--worktree PATH] [--json]
 oberth workplace new [name] [--worktree PATH] [--json]
 oberth workplace use <name|id> [--worktree PATH] [--json]
@@ -28,6 +29,7 @@ oberth workplace record --kind shell|agent [flags] [--worktree PATH] [--json]
 `--worktree` 缺省是当前目录；解析成 checkout 的根路径并归一符号链接，同一个 checkout 的
 不同写法是同一份记录。既不是 checkout 也没有清单时返回 not_found。
 
+- `oberth workplace --json`（不带子命令）返回与 `list --json` 相同的 JSON 列表；不带 `--json` 的裸 `oberth workplace` 打印帮助。
 - `list` 按创建顺序列出，`●` 标出当前 workplace；没有 workplace 不是错误，是空列表。
 - `new` 建一个并设为当前；同名返回 conflict。
 - `use` 切换当前 workplace —— 之后 `oberth start` 记录到它。

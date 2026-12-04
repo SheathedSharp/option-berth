@@ -168,7 +168,7 @@ For example, a partial success is still one JSON value:
 ],"started":["api"],"skipped":[],"errors":["worker"]}
 ~~~
 
-## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--json]
+## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--wait|--ready] [--wait-timeout duration] [--json]
 
 Stops the project's services first and then starts them again from the manifest. When the manifest
 declares more than one service, bare `oberth restart` is refused: name `--only <name,...>` to restart
@@ -179,8 +179,19 @@ line, then the start result. `--only` restarts only the named services while dep
 services keep running; this kind of restart preserves the
 worktree's `port: auto` reservation so the service gets its original address back. `--force` skips the
 graceful stop. --json returns one value in which `stopped` is the stop result and `services` plus the
-summary fields are the restart result. `restart` does not wait for readiness, so `started` services
-carry `ready:false`, and the human-readable output likewise marks readiness as unconfirmed.
+summary fields are the restart result. Without `--wait` or `--ready`, `restart` does not wait for
+readiness, so `started` services carry `ready:false`, and the human-readable output likewise marks
+readiness as unconfirmed; `--json` may include `next` naming
+`oberth restart --only <services> --wait --json` for the same confirmation contract as `up`.
+`--wait` (an alias of `--ready`) waits, after stop and start, for the services selected this restart
+to be ready before returning; it applies only to declared manifest restarts (`restart`, `--only`, or
+`--all`), not to `--run`. Combining `--run` with `--wait`, `--ready`, or `--wait-timeout` is a usage
+error before any stop. Readiness timing, observation failure, structured `ready_timeout` outcomes,
+`--wait-timeout` validation, and cleanup of newly started runs on timeout match `oberth up --wait` on
+the start half: without `--wait-timeout` each service waits by its own `ready_timeout:` (default 30s);
+an explicit `--wait-timeout` is the overall ceiling, must be positive, and requires `--wait` or
+`--ready`. In-flight `starting` progress during the start stream goes to stderr so `--json` stdout stays
+one document.
 
 If cancellation or a transport failure interrupts the sequence after a stop receipt is known, that receipt and any received service outcomes are still reported. JSON keeps the same `stopped`/`services`/`start_id` shape; without a terminal start reply, `started`, `skipped` and `errors` are null (unknown), not a successful empty summary. The operation error retains the standard stderr error shape and nonzero exit status (130 for interruption). Human output likewise keeps known outcomes without printing a terminal start summary. A failed stop never starts services; failure before any stop receipt does not invent one.
 

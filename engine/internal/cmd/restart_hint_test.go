@@ -64,6 +64,8 @@ func TestAdHocRestartHintPicksTheNewestMatchingRun(t *testing.T) {
 func restartTestCommand() *cobra.Command {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
+	cmd.Flags().Bool("wait", false, "")
+	cmd.Flags().Duration("wait-timeout", 0, "")
 	return cmd
 }
 
@@ -76,13 +78,16 @@ func withRestartFlags(t *testing.T, only []string) {
 	oldForce := restartForce
 	oldRun := restartRunFlag
 	oldJSON, oldOutside := restartJSON, restartAllowOutsideHome
+	oldWait, oldTimeout := restartWait, restartWaitTimeout
 	t.Cleanup(func() {
 		restartOnly, restartAll = oldOnly, oldAll
 		restartForce = oldForce
 		restartRunFlag = oldRun
 		restartJSON, restartAllowOutsideHome = oldJSON, oldOutside
+		restartWait, restartWaitTimeout = oldWait, oldTimeout
 	})
 	restartOnly, restartAll, restartRunFlag, restartForce, restartJSON, restartAllowOutsideHome = only, false, "", false, false, false
+	restartWait, restartWaitTimeout = false, 0
 }
 
 // withoutManifest moves into a fresh directory with no oberth.yaml and an empty

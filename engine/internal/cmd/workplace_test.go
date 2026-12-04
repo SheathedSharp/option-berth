@@ -376,6 +376,30 @@ func TestStartRecordsIntoTheWorkplace(t *testing.T) {
 	}
 }
 
+func TestWorkplaceRootJSONListsWorkplacesAndRejectsUnknownSubcommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the unix-socket runtime service harness does not apply to named pipes")
+	}
+	startTestRuntimeService(t, nil)
+	repo := gitTestRepo(t)
+	chdir(t, repo)
+
+	if _, err := workplaceRun(t, true, "new", "alpha"); err != nil {
+		t.Fatalf("workplace new: %v", err)
+	}
+	out, err := workplaceRun(t, true)
+	if err != nil {
+		t.Fatalf("oberth workplace --json: %v", err)
+	}
+	res := decodeList(t, out)
+	if res.Worktree != repo || len(res.Workplaces) != 1 || res.Workplaces[0].Name != "alpha" {
+		t.Fatalf("workplace --json = %+v, want [alpha]", res)
+	}
+	if _, err := runCommandLine(t, "workplace", "not-a-subcommand"); err == nil {
+		t.Fatal("unknown workplace subcommand returned nil")
+	}
+}
+
 // runCommandLine runs one non-workplace `oberth …` line and returns its stdout.
 func runCommandLine(t *testing.T, args ...string) (string, error) {
 	t.Helper()
