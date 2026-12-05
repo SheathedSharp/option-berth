@@ -1348,7 +1348,14 @@ class ScenarioEnv:
 
     # -- environment -------------------------------------------------------
 
-    def base_env(self, *, shimmed: bool) -> dict[str, str]:
+    def base_env(
+        self,
+        *,
+        shimmed: bool,
+        include_pass_env: bool | None = None,
+    ) -> dict[str, str]:
+        if include_pass_env is None:
+            include_pass_env = shimmed
         path = f"{self.shim_dir}:{self.system_path}" if shimmed else self.system_path
         # Only benign process metadata is inherited. Provider credentials and
         # the caller's agent config do not cross unless --pass-env names them.
@@ -1386,11 +1393,15 @@ class ScenarioEnv:
         if self.agent_user:
             env["GOCACHE"] = str(self.home / ".cache" / "go-build")
             env["GOMODCACHE"] = str(self.home / ".cache" / "go-mod")
-        # Only explicitly named variables cross into the run. This is not a
-        # credential scan: an unset or unnamed variable stays unset.
-        for name in self.pass_env:
-            if name in os.environ:
-                env[name] = os.environ[name]
+        # Only explicitly named variables cross into agent processes. Service
+        # processes, fixture children and harness-internal oberth calls use
+        # shimmed=False (include_pass_env=False) so /proc/<pid>/environ never
+        # carries gateway keys; the coding agent still receives --pass-env when
+        # shimmed=True.
+        if include_pass_env:
+            for name in self.pass_env:
+                if name in os.environ:
+                    env[name] = os.environ[name]
         return env
 
     def _create_shims(self) -> None:
@@ -3582,6 +3593,108 @@ AGENTS: dict[str, AgentSpec] = {
     "reference": AgentSpec("reference", "reference script (harness self-check)", "", lambda c, p, s: [], lambda p: AgentTrace(None, None), "none"),
 }
 
+_SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL")
+_SCRUB_SUFFIXES = (".txt", ".text", ".log", ".json", ".jsonl", ".ndjson", ".md", ".out", ".err")
+_REDACTED = "[REDACTED]"
+_RE_JSON_FIELD = re.compile(
+    r'(?<!\\)"api_key"\s*:\s*"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}"',
+)
+_RE_JSON_FIELD_ESCAPED = re.compile(
+    r'\\"api_key\\"\s*:\s*\\"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}\\"',
+)
+_RE_PROVIDER_ASSIGN = re.compile(
+    r"(ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|GATEWAY_API_KEY|BERTH_ATTN_KEY)="
+    r"(?!\[REDACTED\])[^\s\"'\\]{8,}",
+)
+_RE_SK_LITERAL = re.compile(r"sk-[A-Za-z0-9_-]{16,}")
+
+
+def collect_secret_values(
+    pass_env: list[str] | tuple[str, ...],
+    extra_secrets: list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    """Gather literal secret values from the operator environment for redaction."""
+    values: set[str] = set()
+    for name in pass_env:
+        upper = name.upper()
+        if not any(marker in upper for marker in _SECRET_ENV_MARKERS):
+            continue
+        val = os.environ.get(name, "")
+        if len(val) >= 8:
+            values.add(val)
+    for val in extra_secrets:
+        if val and len(val) >= 8:
+            values.add(val)
+    return sorted(values, key=len, reverse=True)
+
+
+def redact_text(text: str, literals: list[str] | tuple[str, ...] = ()) -> str:
+    result = text
+    for literal in literals:
+        if not literal or literal == _REDACTED:
+            continue
+        if literal in result:
+            result = result.replace(literal, _REDACTED)
+        escaped = json.dumps(literal)[1:-1]
+        if escaped != literal and escaped in result:
+            result = result.replace(escaped, _REDACTED)
+    if _REDACTED in result:
+        parts = result.split(_REDACTED)
+        redacted_parts = [_apply_redaction_patterns(part) for part in parts]
+        result = _REDACTED.join(redacted_parts)
+    else:
+        result = _apply_redaction_patterns(result)
+    return result
+
+
+def _apply_redaction_patterns(text: str) -> str:
+    text = _RE_JSON_FIELD.sub('"api_key": "[REDACTED]"', text)
+    text = _RE_JSON_FIELD_ESCAPED.sub(r'\\"api_key\\": \\"[REDACTED]\\"', text)
+    text = _RE_PROVIDER_ASSIGN.sub(r"\1=[REDACTED]", text)
+    text = _RE_SK_LITERAL.sub(_REDACTED, text)
+    return text
+
+
+def redact_file(path: Path, literals: list[str] | tuple[str, ...] = ()) -> bool:
+    if not path.is_file():
+        return False
+    original = path.read_text(encoding="utf-8", errors="replace")
+    redacted = redact_text(original, literals)
+    if redacted == original:
+        return False
+    tmp = path.with_suffix(path.suffix + ".redact.tmp")
+    tmp.write_text(redacted, encoding="utf-8")
+    tmp.replace(path)
+    return True
+
+
+def scrub_artifact_tree(root: Path, literals: list[str] | tuple[str, ...] = ()) -> list[Path]:
+    """Redact text artifacts under ``root`` (or a single file) and fail closed if a literal survives."""
+    changed: list[Path] = []
+    if not root.exists():
+        return changed
+    files = [root] if root.is_file() else [p for p in sorted(root.rglob("*")) if p.is_file()]
+    for path in files:
+        if path.suffix.lower() not in _SCRUB_SUFFIXES:
+            continue
+        if redact_file(path, literals):
+            changed.append(path)
+    needles: list[bytes] = []
+    for literal in literals:
+        if not literal or literal == _REDACTED:
+            continue
+        needles.append(literal.encode("utf-8"))
+        escaped = json.dumps(literal)[1:-1]
+        if escaped != literal:
+            needles.append(escaped.encode("utf-8"))
+    if needles:
+        for path in files:
+            raw = path.read_bytes()
+            for needle in needles:
+                if needle in raw:
+                    raise RuntimeError(f"redacted literal still present in artifact: {path}")
+    return changed
+
 
 def run_agent(
     spec: AgentSpec,
@@ -3593,6 +3706,7 @@ def run_agent(
     out_dir: Path,
     timeout: float,
     extras: list[str] | None = None,
+    secrets: list[str] | tuple[str, ...] = (),
 ) -> AgentResult:
     out_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = out_dir / "agent.stdout.jsonl"
@@ -3651,6 +3765,9 @@ def run_agent(
             except OSError:
                 pass
     duration = time.monotonic() - started
+    redaction_literals = collect_secret_values(env.pass_env, secrets)
+    redact_file(stdout_path, redaction_literals)
+    redact_file(stderr_path, redaction_literals)
     trace = spec.parse(stdout_path)
     # The agent's own verdict outranks anything the harness can infer. An agent
     # that reports "API Error: 400 ..." after taking action has failed; the old
@@ -3704,7 +3821,7 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
             out.write("$ " + " ".join(argv) + "\n")
             out.flush()
             try:
-                proc_env = env.base_env(shimmed=True)
+                proc_env = env.base_env(shimmed=True, include_pass_env=False)
                 agent_user = getattr(env, "agent_user", None)
                 wrapped = _sudo_wrap_argv(agent_user if isinstance(agent_user, str) else None, argv, proc_env)
                 proc = subprocess.run(
