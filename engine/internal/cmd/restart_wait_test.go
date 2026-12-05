@@ -93,10 +93,10 @@ func TestRestartRejectsNonPositiveWaitTimeoutBeforeConnect(t *testing.T) {
 	}
 }
 
-func TestRestartReadinessNextNamesRestartConfirmation(t *testing.T) {
+func TestRestartReadinessNextNamesUpConfirmation(t *testing.T) {
 	unconfirmed := false
 	got := restartReadinessNext([]rpc.GroupsStartChunk{{Service: "api", State: "started", Ready: &unconfirmed}}, false)
-	want := "oberth restart --only api --wait --json"
+	want := "oberth up --only api --wait --json"
 	if got != want {
 		t.Fatalf("next = %q, want %q", got, want)
 	}
@@ -232,13 +232,13 @@ func TestRestartJSONDocumentNextOmittedWhenWaited(t *testing.T) {
 	unconfirmed := false
 	raw, err = json.Marshal(restartout.Document{
 		Services: []rpc.GroupsStartChunk{{Service: "api", State: "started", Ready: &unconfirmed}},
-		Next:     "oberth restart --only api --wait --json",
+		Next:     "oberth up --only api --wait --json",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"next":"oberth restart --only api --wait --json"`) {
-		t.Fatalf("json = %s, want restart next step", raw)
+	if !strings.Contains(string(raw), `"next":"oberth up --only api --wait --json"`) {
+		t.Fatalf("json = %s, want up next step", raw)
 	}
 }
 
