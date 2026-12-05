@@ -969,6 +969,7 @@ jobs:
               )
           PY
       - name: Scrub secrets from shard artifacts
+        id: scrub_secrets
         if: always()
         shell: bash
         env:
@@ -988,18 +989,20 @@ jobs:
               ("ANTHROPIC_AUTH_TOKEN", "GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
               [os.environ.get("ANTHROPIC_AUTH_TOKEN", ""), os.environ.get("GATEWAY_API_KEY", "")],
           )
-          roots = [Path("agent-eval-report")]
+          targets = [Path("agent-eval-report")]
           runner_temp = os.environ.get("RUNNER_TEMP", "")
           if runner_temp:
-              smoke = Path(runner_temp) / "agent-eval" / "smoke"
-              if smoke.is_dir():
-                  roots.append(smoke)
-          for root in roots:
-              if root.is_dir():
-                  scrub_artifact_tree(root, secrets)
+              temp_base = Path(runner_temp) / "agent-eval"
+              for rel in ("smoke", "codex-models.json", "build.json", "agent-versions.txt"):
+                  candidate = temp_base / rel
+                  if candidate.exists():
+                      targets.append(candidate)
+          for target in targets:
+              if target.exists():
+                  scrub_artifact_tree(target, secrets)
           PY
       - name: Keep this shard
-        if: always()
+        if: always() && steps.scrub_secrets.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-eval-shard-${{ matrix.name }}
