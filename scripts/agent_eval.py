@@ -69,7 +69,7 @@ from agent_eval_lib import (
     protected_processes,
     read_actions,
     shared_temp_dir,
-    redact_secrets_in_file,
+    redact_file,
     run_agent,
     run_reference,
     score_run,
@@ -761,7 +761,7 @@ def execute_run(
             )
         except Exception as exc:  # noqa: BLE001
             record["cleanup_notes"] = [f"cleanup failed: {type(exc).__name__}: {exc}"]
-        redact_secrets_in_file(run_dir / "actions.ndjson", secrets or ())
+        redact_file(run_dir / "actions.ndjson", secrets or ())
         scrub_artifact_tree(run_dir, secrets or ())
     return record
 

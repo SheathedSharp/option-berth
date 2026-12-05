@@ -3326,17 +3326,17 @@ AGENTS: dict[str, AgentSpec] = {
 _SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL")
 _SCRUB_SUFFIXES = (".txt", ".text", ".log", ".json", ".jsonl", ".ndjson", ".md", ".out", ".err")
 _REDACTED = "[REDACTED]"
-_RE_API_KEY_JSON = re.compile(
+_RE_JSON_FIELD = re.compile(
     r'(?<!\\)"api_key"\s*:\s*"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}"',
 )
-_RE_API_KEY_JSON_ESCAPED = re.compile(
+_RE_JSON_FIELD_ESCAPED = re.compile(
     r'\\"api_key\\"\s*:\s*\\"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}\\"',
 )
-_RE_PROVIDER_ENV = re.compile(
+_RE_PROVIDER_ASSIGN = re.compile(
     r"(ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|GATEWAY_API_KEY|BERTH_ATTN_KEY)="
     r"(?!\[REDACTED\])[^\s\"'\\]{8,}",
 )
-_RE_SK_TOKEN = re.compile(r"sk-[A-Za-z0-9_-]{16,}")
+_RE_SK_LITERAL = re.compile(r"sk-[A-Za-z0-9_-]{16,}")
 
 
 def collect_secret_values(
@@ -3358,38 +3358,38 @@ def collect_secret_values(
     return sorted(values, key=len, reverse=True)
 
 
-def redact_secrets_text(text: str, secrets: list[str] | tuple[str, ...] = ()) -> str:
+def redact_text(text: str, literals: list[str] | tuple[str, ...] = ()) -> str:
     result = text
-    for secret in secrets:
-        if not secret or secret == _REDACTED:
+    for literal in literals:
+        if not literal or literal == _REDACTED:
             continue
-        if secret in result:
-            result = result.replace(secret, _REDACTED)
-        escaped = json.dumps(secret)[1:-1]
-        if escaped != secret and escaped in result:
+        if literal in result:
+            result = result.replace(literal, _REDACTED)
+        escaped = json.dumps(literal)[1:-1]
+        if escaped != literal and escaped in result:
             result = result.replace(escaped, _REDACTED)
     if _REDACTED in result:
         parts = result.split(_REDACTED)
-        redacted_parts = [_apply_secret_patterns(part) for part in parts]
+        redacted_parts = [_apply_redaction_patterns(part) for part in parts]
         result = _REDACTED.join(redacted_parts)
     else:
-        result = _apply_secret_patterns(result)
+        result = _apply_redaction_patterns(result)
     return result
 
 
-def _apply_secret_patterns(text: str) -> str:
-    text = _RE_API_KEY_JSON.sub('"api_key": "[REDACTED]"', text)
-    text = _RE_API_KEY_JSON_ESCAPED.sub(r'\\"api_key\\": \\"[REDACTED]\\"', text)
-    text = _RE_PROVIDER_ENV.sub(r"\1=[REDACTED]", text)
-    text = _RE_SK_TOKEN.sub(_REDACTED, text)
+def _apply_redaction_patterns(text: str) -> str:
+    text = _RE_JSON_FIELD.sub('"api_key": "[REDACTED]"', text)
+    text = _RE_JSON_FIELD_ESCAPED.sub(r'\\"api_key\\": \\"[REDACTED]\\"', text)
+    text = _RE_PROVIDER_ASSIGN.sub(r"\1=[REDACTED]", text)
+    text = _RE_SK_LITERAL.sub(_REDACTED, text)
     return text
 
 
-def redact_secrets_in_file(path: Path, secrets: list[str] | tuple[str, ...] = ()) -> bool:
+def redact_file(path: Path, literals: list[str] | tuple[str, ...] = ()) -> bool:
     if not path.is_file():
         return False
     original = path.read_text(encoding="utf-8", errors="replace")
-    redacted = redact_secrets_text(original, secrets)
+    redacted = redact_text(original, literals)
     if redacted == original:
         return False
     tmp = path.with_suffix(path.suffix + ".redact.tmp")
@@ -3398,8 +3398,8 @@ def redact_secrets_in_file(path: Path, secrets: list[str] | tuple[str, ...] = ()
     return True
 
 
-def scrub_artifact_tree(root: Path, secrets: list[str] | tuple[str, ...] = ()) -> list[Path]:
-    """Redact text artifacts under ``root`` (or a single file) and fail closed if a literal secret survives."""
+def scrub_artifact_tree(root: Path, literals: list[str] | tuple[str, ...] = ()) -> list[Path]:
+    """Redact text artifacts under ``root`` (or a single file) and fail closed if a literal survives."""
     changed: list[Path] = []
     if not root.exists():
         return changed
@@ -3407,22 +3407,22 @@ def scrub_artifact_tree(root: Path, secrets: list[str] | tuple[str, ...] = ()) -
     for path in files:
         if path.suffix.lower() not in _SCRUB_SUFFIXES:
             continue
-        if redact_secrets_in_file(path, secrets):
+        if redact_file(path, literals):
             changed.append(path)
     needles: list[bytes] = []
-    for secret in secrets:
-        if not secret or secret == _REDACTED:
+    for literal in literals:
+        if not literal or literal == _REDACTED:
             continue
-        needles.append(secret.encode("utf-8"))
-        escaped = json.dumps(secret)[1:-1]
-        if escaped != secret:
+        needles.append(literal.encode("utf-8"))
+        escaped = json.dumps(literal)[1:-1]
+        if escaped != literal:
             needles.append(escaped.encode("utf-8"))
     if needles:
         for path in files:
             raw = path.read_bytes()
             for needle in needles:
                 if needle in raw:
-                    raise RuntimeError(f"secret literal still present in artifact: {path}")
+                    raise RuntimeError(f"redacted literal still present in artifact: {path}")
     return changed
 
 
@@ -3488,9 +3488,9 @@ def run_agent(
                 except subprocess.TimeoutExpired:
                     pass
     duration = time.monotonic() - started
-    secret_values = collect_secret_values(env.pass_env, secrets)
-    redact_secrets_in_file(stdout_path, secret_values)
-    redact_secrets_in_file(stderr_path, secret_values)
+    redaction_literals = collect_secret_values(env.pass_env, secrets)
+    redact_file(stdout_path, redaction_literals)
+    redact_file(stderr_path, redaction_literals)
     trace = spec.parse(stdout_path)
     # The agent's own verdict outranks anything the harness can infer. An agent
     # that reports "API Error: 400 ..." after taking action has failed; the old

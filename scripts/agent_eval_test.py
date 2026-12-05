@@ -2761,21 +2761,20 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
             env.cleanup()
 
     def test_redact_helpers_scrub_literals_patterns_and_jsonl(self) -> None:
-        secret = self._PLACEHOLDER
-        secrets = lib.collect_secret_values([self._TOKEN_ENV])
-        with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: secret}):
+        sample = self._PLACEHOLDER
+        with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: sample}):
             collected = lib.collect_secret_values([self._TOKEN_ENV])
-        self.assertEqual(collected, [secret])
+        self.assertEqual(collected, [sample])
 
         raw = "\n".join([
-            secret,
-            '{"api_key": "' + secret + '"}',
-            '{\\"api_key\\": \\"' + secret + '\\"}',
-            f"{self._TOKEN_ENV}={secret}",
+            sample,
+            '{"api_key": "' + sample + '"}',
+            '{\\"api_key\\": \\"' + sample + '\\"}',
+            f"{self._TOKEN_ENV}={sample}",
             "sk-abcdefghijklmnop1234",
         ])
-        redacted = lib.redact_secrets_text(raw, [secret])
-        self.assertNotIn(secret, redacted)
+        redacted = lib.redact_text(raw, [sample])
+        self.assertNotIn(sample, redacted)
         self.assertIn("[REDACTED]", redacted)
         self.assertEqual(json.loads(redacted.splitlines()[1])["api_key"], "[REDACTED]")
         self.assertIn('\\"api_key\\": \\"[REDACTED]\\"', redacted)
@@ -2783,30 +2782,30 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
 
         path = self.root / "leak.jsonl"
         path.write_text(raw + "\n", encoding="utf-8")
-        self.assertTrue(lib.redact_secrets_in_file(path, [secret]))
-        self.assertNotIn(secret, path.read_text(encoding="utf-8"))
+        self.assertTrue(lib.redact_file(path, [sample]))
+        self.assertNotIn(sample, path.read_text(encoding="utf-8"))
 
         tree = self.root / "tree"
         tree.mkdir()
-        (tree / "nested.log").write_text(f"token {secret}\n", encoding="utf-8")
-        changed = lib.scrub_artifact_tree(tree, [secret])
+        (tree / "nested.log").write_text(f"value {sample}\n", encoding="utf-8")
+        changed = lib.scrub_artifact_tree(tree, [sample])
         self.assertEqual(changed, [tree / "nested.log"])
         leak = tree / "still.json"
-        leak.write_text(secret, encoding="utf-8")
-        with unittest.mock.patch.object(lib, "redact_secrets_text", side_effect=lambda text, secrets=(): text):
+        leak.write_text(sample, encoding="utf-8")
+        with unittest.mock.patch.object(lib, "redact_text", side_effect=lambda text, literals=(): text):
             with self.assertRaises(RuntimeError):
-                lib.scrub_artifact_tree(tree, [secret])
+                lib.scrub_artifact_tree(tree, [sample])
 
     def test_run_agent_scrubs_logs_before_parse(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "agent", self.binary, os.environ.get("PATH", ""),
             pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
         )
-        secret = self._PLACEHOLDER
+        sample = self._PLACEHOLDER
 
         def parse_body(path: Path) -> lib.AgentTrace:
             body = path.read_text(encoding="utf-8", errors="replace")
-            self.assertNotIn(secret, body)
+            self.assertNotIn(sample, body)
             return lib.AgentTrace(steps=1, final=body.strip() or None)
 
         spec = lib.AgentSpec(
@@ -2814,7 +2813,7 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         )
         out_dir = self.root / "agent-out"
         try:
-            with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: secret}):
+            with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: sample}):
                 class _Proc:
                     returncode = 0
                     pid = 42
@@ -2823,8 +2822,8 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
                         return 0
 
                 def fake_popen(argv, *, cwd, env, stdin, stdout, stderr, start_new_session=False):
-                    stdout.write(f"leaked {secret}\n".encode())
-                    stderr.write(f"err {secret}\n".encode())
+                    stdout.write(f"leaked {sample}\n".encode())
+                    stderr.write(f"err {sample}\n".encode())
                     return _Proc()
 
                 with unittest.mock.patch("subprocess.Popen", side_effect=fake_popen):
@@ -2832,44 +2831,44 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
                         spec, cwd=env.home, prompt="p", skill=None,
                         env=env, out_dir=out_dir, timeout=5,
                     )
-                self.assertNotIn(secret, result.stdout_path.read_text(encoding="utf-8"))
-                self.assertNotIn(secret, result.stderr_path.read_text(encoding="utf-8"))
-                self.assertNotIn(secret, result.final_message or "")
+                self.assertNotIn(sample, result.stdout_path.read_text(encoding="utf-8"))
+                self.assertNotIn(sample, result.stderr_path.read_text(encoding="utf-8"))
+                self.assertNotIn(sample, result.final_message or "")
         finally:
             env.cleanup()
 
     def test_scrub_artifact_tree_covers_txt_single_file_and_fail_closed_unlisted(self) -> None:
-        secret = self._PLACEHOLDER
+        sample = self._PLACEHOLDER
         txt_file = self.root / "agent-versions.txt"
-        txt_file.write_text(f"token={secret}\n", encoding="utf-8")
-        self.assertEqual(lib.scrub_artifact_tree(txt_file, [secret]), [txt_file])
-        self.assertNotIn(secret, txt_file.read_text(encoding="utf-8"))
+        txt_file.write_text(f"value={sample}\n", encoding="utf-8")
+        self.assertEqual(lib.scrub_artifact_tree(txt_file, [sample]), [txt_file])
+        self.assertNotIn(sample, txt_file.read_text(encoding="utf-8"))
 
-        # Pattern-only redaction works even when no literal secret list is supplied.
+        # Pattern-only redaction works even when no literal list is supplied.
         pattern_file = self.root / "pattern.json"
         pattern_file.write_text('{"api_key": "sk-patternonly1234567890"}\n', encoding="utf-8")
         self.assertEqual(lib.scrub_artifact_tree(pattern_file, ()), [pattern_file])
         self.assertEqual(json.loads(pattern_file.read_text(encoding="utf-8"))["api_key"], "[REDACTED]")
 
-        # Unlisted file extension holding a literal secret still fails closed on verify.
+        # Unlisted file extension holding a redacted literal still fails closed on verify.
         unlisted_dir = self.root / "unlisted"
         unlisted_dir.mkdir()
-        (unlisted_dir / "raw.bin").write_bytes(b"prefix " + secret.encode("utf-8"))
+        (unlisted_dir / "raw.bin").write_bytes(b"prefix " + sample.encode("utf-8"))
         with self.assertRaises(RuntimeError):
-            lib.scrub_artifact_tree(unlisted_dir, [secret])
+            lib.scrub_artifact_tree(unlisted_dir, [sample])
 
         # eval_secrets_for_run picks up both --attn-api-key and --attn-key-env.
         import agent_eval
 
         args = type("Args", (), {
             "pass_env": [],
-            "attn_api_key": secret,
+            "attn_api_key": sample,
             "attn_key_env": self._TOKEN_ENV,
         })()
         other = "sk-env-placeholder-1111111111111111"
         with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: other}):
             gathered = agent_eval.eval_secrets_for_run(args)
-        self.assertEqual(set(gathered), {secret, other})
+        self.assertEqual(set(gathered), {sample, other})
 
 
 if __name__ == "__main__":
