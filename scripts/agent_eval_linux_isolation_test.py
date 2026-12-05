@@ -273,6 +273,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                         log_name="sleeper.log",
                     )
                     self.assertTrue(lib.pid_alive(native_proc.pid))
+                    self.assertEqual(list(env.tmp.glob(".oe-pid-*")), [])
                     cwd_observed = lib.process_cwd(native_proc.pid, agent_user=self.user)
                     self.assertTrue(lib.under(cwd_observed, project), f"cwd={cwd_observed!r} project={project}")
                     found_pids = lib.pids_under(env.run_root, agent_user=self.user)
@@ -293,9 +294,13 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 tempfile.tempdir = old_cached_tempdir
 
     def test_native_arm_hides_berth_env_shims_and_logs_under_agent_user(self) -> None:
+        clean_path = os.pathsep.join(
+            entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+            if entry and not (Path(entry) / "oberth").exists()
+        )
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
         env = lib.ScenarioEnv(
-            env_root, self.binary, os.environ.get("PATH", ""),
+            env_root, self.binary, clean_path,
             arm=lib.ARM_NATIVE, agent_user=self.user,
         )
         shim_dir = env.shim_dir
@@ -317,18 +322,48 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             list_shims = env.run(["ls", str(shim_dir)], cwd=env.home, shimmed=False)
             self.assertNotEqual(list_shims.returncode, 0)
 
-            missing = env.run(["oberth", "status"], cwd=env.home, shimmed=True)
+            # Without oberth on system PATH, native arm must not plant a fake shim decoy.
+            self.assertFalse((shim_dir / "oberth").exists())
+            which_oberth = env.run(["sh", "-c", "command -v oberth"], cwd=env.home, shimmed=True)
+            self.assertNotEqual(which_oberth.returncode, 0)
+            missing = env.run(["sh", "-c", "oberth status"], cwd=env.home, shimmed=True)
             self.assertEqual(missing.returncode, 127)
-            self.assertIn("command not found", missing.stderr)
-            self.assertNotIn("agent-eval", missing.stderr)
-            self.assertNotIn("native arm", missing.stderr)
-            actions = lib.read_actions(env.actions_log)
-            self.assertTrue(any(a.get("cmd") == "oberth" and a.get("blocked") for a in actions), actions)
         finally:
             notes = env.cleanup()
             self.assertEqual(notes, [], notes)
         self.assertFalse(env_root.exists())
         self.assertFalse(shim_dir.exists())
+
+        # When system PATH does contain oberth, native arm must mask it with a blocking stub.
+        with tempfile.TemporaryDirectory(prefix="ws-decoy-", dir="/tmp") as decoy_tmp:
+            decoy_dir = Path(decoy_tmp)
+            decoy_dir.chmod(0o755)
+            decoy = decoy_dir / "oberth"
+            decoy.write_text("#!/bin/sh\necho decoy >&2\nexit 0\n", encoding="utf-8")
+            decoy.chmod(0o755)
+            decoy_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
+            env_decoy = lib.ScenarioEnv(
+                decoy_root, self.binary, f"{decoy_dir}{os.pathsep}{clean_path}",
+                arm=lib.ARM_NATIVE, agent_user=self.user,
+            )
+            decoy_shim_dir = env_decoy.shim_dir
+            try:
+                self.assertTrue((decoy_shim_dir / "oberth").exists())
+                blocked = env_decoy.run(["oberth", "status"], cwd=env_decoy.home, shimmed=True)
+                self.assertEqual(blocked.returncode, 127)
+                self.assertIn("command not found", blocked.stderr)
+                self.assertNotIn("agent-eval", blocked.stderr)
+                self.assertNotIn("native arm", blocked.stderr)
+                actions = lib.read_actions(env_decoy.actions_log)
+                self.assertTrue(
+                    any(a.get("cmd") == "oberth" and a.get("blocked") for a in actions),
+                    actions,
+                )
+            finally:
+                notes = env_decoy.cleanup()
+                self.assertEqual(notes, [], notes)
+            self.assertFalse(decoy_root.exists())
+            self.assertFalse(decoy_shim_dir.exists())
 
 
 if __name__ == "__main__":
