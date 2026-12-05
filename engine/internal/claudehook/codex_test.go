@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
+	"github.com/sheathedsharp/option-berth/engine/internal/attn/runner"
 )
 
 func TestDecodeAcceptsInterruptAndStillRejectsUnknownEvents(t *testing.T) {
@@ -164,6 +165,27 @@ func TestSummarizeAllDeliveriesAggregatesBothProviders(t *testing.T) {
 	// The lease with the later expiry supplies the status, whichever host wrote it.
 	if all.LastStatus != "observing" {
 		t.Fatalf("last status = %q, want observing", all.LastStatus)
+	}
+}
+
+func TestCodexSharesStopFeedbackActiveAnomalyPayload(t *testing.T) {
+	relevance := .9
+	got := feedback(runner.Output{
+		Status: "continue", EventID: "event-codex", AttnRevision: "rev-codex",
+		FreshUntil: time.Now().Add(time.Minute).Format(time.RFC3339Nano),
+		Assessment: &attn.Assessment{TaskRelevant: &relevance},
+		Request: &runner.HILRequest{Events: []attn.Event{{Kind: attn.EventServiceFailed, Service: "web-store", RunID: "store-1", Reason: "start_failed", Port: 4173}}},
+	})
+	if got == nil {
+		t.Fatal("feedback returned nil")
+	}
+	if !strings.Contains(got.Body, `"state_revision":"rev-codex"`) {
+		t.Fatalf("state_revision missing: %s", got.Body)
+	}
+	for _, want := range []string{`"service":"web-store"`, `"reason":"start_failed"`, `"port":4173`} {
+		if !strings.Contains(got.Body, want) {
+			t.Fatalf("body missing %s: %s", want, got.Body)
+		}
 	}
 }
 
