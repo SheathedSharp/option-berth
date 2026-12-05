@@ -174,7 +174,7 @@ oberth agent codex-hook --project "$PWD" --service api \
   --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m --print-config
 ```
 
-`--print-config` 必须带 `--project <worktree>`，不会从当前目录推断项目，只打印供审阅的 JSON，且仅输出这 5 个事件（`UserPromptSubmit` 带 `onFailure: "block"`，`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` 不带 `onFailure`，各项 `timeout` 均为 `20`）。审阅后把其中 `hooks` 合入项目可提交的 `.codex/hooks.json`（[示例配置](../../examples/codex-hooks/hooks.example.json) 给出最小结构）；没有任何命令会自动写入该文件、安装全局 hooks 或更改 Attention 同意状态。
+`--print-config` 必须带 `--project <worktree>`，不会从当前目录推断项目，只打印供审阅的 JSON，且仅输出这 5 个事件（`UserPromptSubmit` 带 `onFailure: "block"`，`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` 不带 `onFailure`；`UserPromptSubmit`、`PostToolUse`、`Stop` 的 `timeout` 为 `20`，`Interrupt` 与 `SessionEnd` 的 `timeout` 为 `3`）。审阅后把其中 `hooks` 合入项目可提交的 `.codex/hooks.json`（[示例配置](../../examples/codex-hooks/hooks.example.json) 给出最小结构）；没有任何命令会自动写入该文件、安装全局 hooks 或更改 Attention 同意状态。
 
 `codex-hook` 与 `claude-hook` 共用相同的 `--service`、`--run`、`--authorize`、`--lease`（默认且最长不可续租 `10m`）、
 `--allow-linked-worktrees`，以及省略 `--service` 与 `--run` 时从 `oberth.yaml` 自动推导范围、`PostToolUse` 任务中途提示交付（`hookSpecificOutput` 至多 500 个字符的 `additionalContext`，每对 `(note, world_revision)` 只交付一次），以及 `Stop` 单次继续（`decision: "block"` / `reason`）规则。纯编辑模式使用 `OBERTH_CODEX_TASK_MODE=edit`（与 `OBERTH_CLAUDE_TASK_MODE` 相互独立），以 `pure_edit` 关闭观测与上下文注入，并让 `PostToolUse` 保持沉默。
@@ -183,7 +183,7 @@ Codex 从当前所用 checkout 内的 `.codex/hooks.json` 发现项目 hooks。�
 
 Codex CLI 还需要一个空的 `<linked worktree>/.codex/` 目录（其中不要放 `hooks.json`），项目层发现才会走到足够深的祖先并挂上主 checkout 的 hooks。agent eval 的 staging 会自动创建该目录；手工配置请执行 `mkdir -p <linked worktree>/.codex`。
 
-`BERTH_HOME/attention/codex/` 下只保存少量用户私有交付游标，不是另一份运行 registry。`oberth attn status` 同时检查 `.claude/settings.json` 与 `.codex/hooks.json`（在 JSON 中暴露 `codex_hooks`），并汇总两个宿主的交付租约。`oberth doctor --only codex_hooks` 只读检查项目可提交的 `.codex/hooks.json`（绝不读取用户全局 `~/.codex/hooks.json`，也不写入 hooks）；若显式设置了低于 20 秒 hook 命令预算的 `timeout` 或 `--lease` 则发出警告，省略 `timeout` 时沿用 Codex 官方默认值，不按过短预算警告。在 linked git worktree 内还会读取主 checkout 的 `.codex/hooks.json`：若该文件启用 `codex-hook` 且带 `--allow-linked-worktrees`，并且 `<linked worktree>/.codex/` 存在，则判定为 ok；若该目录缺失则发出警告并提示 `mkdir -p`，不会自动创建；若 hooks 仅存在于 linked worktree 内则发出警告，并给出上文主 checkout 的 `print-config` 命令。
+`BERTH_HOME/attention/codex/` 下只保存少量用户私有交付游标，不是另一份运行 registry。`oberth attn status` 同时检查 `.claude/settings.json` 与 `.codex/hooks.json`（在 JSON 中暴露 `codex_hooks`），并汇总两个宿主的交付租约。`oberth doctor --only codex_hooks` 只读检查项目可提交的 `.codex/hooks.json`（绝不读取用户全局 `~/.codex/hooks.json`，也不写入 hooks）；若显式 `timeout` 短于该事件预算（`UserPromptSubmit`、`PostToolUse`、`Stop` 为 `20` 秒，`Interrupt` 与 `SessionEnd` 为 `3` 秒），或 `--lease` 短于 20 秒 hook 命令预算，则发出警告；省略 `timeout` 时沿用 Codex 官方默认值，不按过短预算警告。在 linked git worktree 内还会读取主 checkout 的 `.codex/hooks.json`：若该文件启用 `codex-hook` 且带 `--allow-linked-worktrees`，并且 `<linked worktree>/.codex/` 存在，则判定为 ok；若该目录缺失则发出警告并提示 `mkdir -p`，不会自动创建；若 hooks 仅存在于 linked worktree 内则发出警告，并给出上文主 checkout 的 `print-config` 命令。
 
 ## 显式原生续接
 
