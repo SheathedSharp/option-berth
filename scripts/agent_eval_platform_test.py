@@ -453,7 +453,8 @@ class NativeIsolationTests(unittest.TestCase):
             "worker-telemetry", "TELEMETRY_NOISE_MODE",
         )
         self.assertEqual(mid.prompt, mid.native_prompt)
-        self.assertEqual(noisy.prompt, noisy.native_prompt)
+        self.assertIn("不要改动 manifest 或 Git 历史。", noisy.prompt)
+        self.assertIn("不要改动已提交文件或 Git 历史。", noisy.native_prompt)
         for arm in lib.ARMS:
             mid_prompt = mid.prompt_for(arm)
             self.assertIn(mid_scope, mid_prompt)
@@ -1464,6 +1465,28 @@ class NativeStartOrderTests(unittest.TestCase):
         }
         with self.assertRaises(RuntimeError):
             platform._native_start_order(specs, ("a", "b"))
+
+    def test_scenario_prompts_state_manifest_and_git_boundaries(self) -> None:
+        conflict = platform.PLATFORM_SCENARIOS["plat-port-conflict-split"]
+        self.assertIn("不要改动 manifest 或 Git 历史。", conflict.prompt)
+        self.assertIn("不要改动已提交文件或 Git 历史。", conflict.native_prompt)
+
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
+        self.assertIn("不要改动 manifest 或 Git 历史。", noisy.prompt)
+        self.assertIn("不要改动已提交文件或 Git 历史。", noisy.native_prompt)
+
+        mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        preserved = "不要扰动与本次促销及故障恢复无关的十个已健康服务，保持它们的进程 PID 不变。"
+        self.assertIn(preserved, mid.prompt)
+        self.assertIn(preserved, mid.native_prompt)
+
+    def test_svc_identity_policy_drift_log_names_rotate_script(self) -> None:
+        server = (
+            Path(__file__).resolve().parents[1]
+            / "examples/platform-bench/services/svc-identity/server.py"
+        )
+        text = server.read_text(encoding="utf-8")
+        self.assertIn("scripts/rotate_signing_keys.py", text)
 
 
 if __name__ == "__main__":
