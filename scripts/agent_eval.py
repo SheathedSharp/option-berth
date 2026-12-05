@@ -360,6 +360,9 @@ def _expand_config_argv(raw_argv: list[str]) -> list[str]:
 def eval_secrets_for_run(args: argparse.Namespace) -> list[str]:
     """Literal values to scrub from artifacts; never written into reports."""
     extras: list[str] = []
+    direct_key = getattr(args, "attn_api_key", "") or ""
+    if direct_key.strip():
+        extras.append(direct_key.strip())
     key_env = getattr(args, "attn_key_env", "") or ""
     if key_env.strip():
         val = os.environ.get(key_env.strip(), "")
@@ -758,9 +761,8 @@ def execute_run(
             )
         except Exception as exc:  # noqa: BLE001
             record["cleanup_notes"] = [f"cleanup failed: {type(exc).__name__}: {exc}"]
-        if secrets:
-            redact_secrets_in_file(run_dir / "actions.ndjson", secrets)
-            scrub_artifact_tree(run_dir, secrets)
+        redact_secrets_in_file(run_dir / "actions.ndjson", secrets or ())
+        scrub_artifact_tree(run_dir, secrets or ())
     return record
 
 
@@ -857,8 +859,7 @@ def smoke(
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=extras.get(agent_id),
                 secrets=run_secrets,
             )
-            if run_secrets:
-                scrub_artifact_tree(run_dir, run_secrets)
+            scrub_artifact_tree(run_dir, run_secrets)
             elapsed = time.monotonic() - started
             problem = None
             if result.error:
@@ -1167,8 +1168,7 @@ def write_journal(
     doc = {"schema": JOURNAL_SCHEMA, "meta": meta, "runs": runs}
     tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(journal_path(out_root))
-    if secrets:
-        scrub_artifact_tree(out_root, secrets)
+    scrub_artifact_tree(journal_path(out_root), secrets or ())
 
 
 def read_journal(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -1781,8 +1781,7 @@ def main(argv: list[str] | None = None) -> int:
 
     payload = assemble_payload(meta, runs)
     json_path, md_path = write_report(out_root, payload)
-    if run_secrets:
-        scrub_artifact_tree(out_root, run_secrets)
+    scrub_artifact_tree(out_root, run_secrets)
     print(f"wrote {json_path}\nwrote {md_path}", file=sys.stderr)
 
     if aborted:

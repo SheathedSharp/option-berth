@@ -2838,6 +2838,39 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         finally:
             env.cleanup()
 
+    def test_scrub_artifact_tree_covers_txt_single_file_and_fail_closed_unlisted(self) -> None:
+        secret = self._PLACEHOLDER
+        txt_file = self.root / "agent-versions.txt"
+        txt_file.write_text(f"token={secret}\n", encoding="utf-8")
+        self.assertEqual(lib.scrub_artifact_tree(txt_file, [secret]), [txt_file])
+        self.assertNotIn(secret, txt_file.read_text(encoding="utf-8"))
+
+        # Pattern-only redaction works even when no literal secret list is supplied.
+        pattern_file = self.root / "pattern.json"
+        pattern_file.write_text('{"api_key": "sk-patternonly1234567890"}\n', encoding="utf-8")
+        self.assertEqual(lib.scrub_artifact_tree(pattern_file, ()), [pattern_file])
+        self.assertEqual(json.loads(pattern_file.read_text(encoding="utf-8"))["api_key"], "[REDACTED]")
+
+        # Unlisted file extension holding a literal secret still fails closed on verify.
+        unlisted_dir = self.root / "unlisted"
+        unlisted_dir.mkdir()
+        (unlisted_dir / "raw.bin").write_bytes(b"prefix " + secret.encode("utf-8"))
+        with self.assertRaises(RuntimeError):
+            lib.scrub_artifact_tree(unlisted_dir, [secret])
+
+        # eval_secrets_for_run picks up both --attn-api-key and --attn-key-env.
+        import agent_eval
+
+        args = type("Args", (), {
+            "pass_env": [],
+            "attn_api_key": secret,
+            "attn_key_env": self._TOKEN_ENV,
+        })()
+        other = "sk-env-placeholder-1111111111111111"
+        with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: other}):
+            gathered = agent_eval.eval_secrets_for_run(args)
+        self.assertEqual(set(gathered), {secret, other})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3324,7 +3324,7 @@ AGENTS: dict[str, AgentSpec] = {
 }
 
 _SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL")
-_SCRUB_SUFFIXES = (".text", ".log", ".json", ".jsonl", ".ndjson", ".md")
+_SCRUB_SUFFIXES = (".txt", ".text", ".log", ".json", ".jsonl", ".ndjson", ".md", ".out", ".err")
 _REDACTED = "[REDACTED]"
 _RE_API_KEY_JSON = re.compile(
     r'(?<!\\)"api_key"\s*:\s*"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}"',
@@ -3399,24 +3399,29 @@ def redact_secrets_in_file(path: Path, secrets: list[str] | tuple[str, ...] = ()
 
 
 def scrub_artifact_tree(root: Path, secrets: list[str] | tuple[str, ...] = ()) -> list[Path]:
-    """Redact text artifacts under ``root`` and fail closed if a literal secret survives."""
+    """Redact text artifacts under ``root`` (or a single file) and fail closed if a literal secret survives."""
     changed: list[Path] = []
     if not root.exists():
         return changed
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+    files = [root] if root.is_file() else [p for p in sorted(root.rglob("*")) if p.is_file()]
+    for path in files:
         if path.suffix.lower() not in _SCRUB_SUFFIXES:
             continue
         if redact_secrets_in_file(path, secrets):
             changed.append(path)
-    if secrets:
-        for path in root.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in _SCRUB_SUFFIXES:
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for secret in secrets:
-                if secret and secret != _REDACTED and secret in text:
+    needles: list[bytes] = []
+    for secret in secrets:
+        if not secret or secret == _REDACTED:
+            continue
+        needles.append(secret.encode("utf-8"))
+        escaped = json.dumps(secret)[1:-1]
+        if escaped != secret:
+            needles.append(escaped.encode("utf-8"))
+    if needles:
+        for path in files:
+            raw = path.read_bytes()
+            for needle in needles:
+                if needle in raw:
                     raise RuntimeError(f"secret literal still present in artifact: {path}")
     return changed
 

@@ -145,7 +145,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             deadline = time.time() + 5.0
             log_path = env.logs / log_name
             native_observed = None
-            while time.time() < deadline:
+            while True:
                 if log_path.is_file() and log_path.stat().st_size > 0:
                     for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
                         line = line.strip()
@@ -154,7 +154,13 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                             break
                 if native_observed is not None:
                     break
-                if proc.poll() is not None and native_observed is None and log_path.is_file():
+                if proc.poll() is not None or time.time() >= deadline:
+                    if log_path.is_file() and log_path.stat().st_size > 0:
+                        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                            line = line.strip()
+                            if line.startswith("{"):
+                                native_observed = json.loads(line)
+                                break
                     break
                 time.sleep(0.05)
             self.assertIsNotNone(native_observed, "native probe never wrote JSON to its log")
