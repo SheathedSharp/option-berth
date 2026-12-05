@@ -968,8 +968,41 @@ jobs:
                   + ("" if row.get("steps_p95_reliable") else " (p95 unreliable at this n)")
               )
           PY
-      - name: Keep this shard
+      - name: Scrub secrets from shard artifacts
+        id: scrub_secrets
         if: always()
+        shell: bash
+        env:
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.LLM_GATEWAY_API_KEY }}
+          GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "source/scripts")
+          from agent_eval_lib import collect_secret_values, scrub_artifact_tree
+
+          secrets = collect_secret_values(
+              ("ANTHROPIC_AUTH_TOKEN", "GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
+              [os.environ.get("ANTHROPIC_AUTH_TOKEN", ""), os.environ.get("GATEWAY_API_KEY", "")],
+          )
+          targets = [Path("agent-eval-report")]
+          runner_temp = os.environ.get("RUNNER_TEMP", "")
+          if runner_temp:
+              temp_base = Path(runner_temp) / "agent-eval"
+              for rel in ("smoke", "codex-models.json", "build.json", "agent-versions.txt"):
+                  candidate = temp_base / rel
+                  if candidate.exists():
+                      targets.append(candidate)
+          for target in targets:
+              if target.exists():
+                  scrub_artifact_tree(target, secrets)
+          PY
+      - name: Keep this shard
+        if: always() && steps.scrub_secrets.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-eval-shard-${{ matrix.name }}

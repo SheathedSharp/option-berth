@@ -1235,7 +1235,14 @@ class ArmTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_native_arm_refuses_oberth_and_logs_the_attempt(self) -> None:
-        env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
+        system_bin = self.root / "system-bin"
+        system_bin.mkdir()
+        decoy = system_bin / "oberth"
+        decoy.write_text("#!/bin/sh\necho system oberth >&2\nexit 0\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        env = lib.ScenarioEnv(
+            self.root / "env", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+        )
         try:
             shimmed_env = env.base_env(shimmed=True)
             for leaked in ("BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET", "BERTH_NO_UPDATE_CHECK"):
@@ -1322,6 +1329,177 @@ class ArmTests(unittest.TestCase):
             [item["kind"] for item in lib.blocked_action_attempts([{"cmd": "kill", "argv": ["42"]}])],
             ["blocked_process_signal"],
         )
+
+    def test_native_arm_oberth_shim_follows_system_path_presence(self) -> None:
+        system_bin = self.root / "path-bin"
+        system_bin.mkdir()
+        env_without = lib.ScenarioEnv(
+            self.root / "env-a", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+        )
+        try:
+            self.assertFalse((env_without.shim_dir / "oberth").exists())
+        finally:
+            env_without.cleanup()
+        decoy = system_bin / "oberth"
+        decoy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        env_with = lib.ScenarioEnv(
+            self.root / "env-b", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+        )
+        try:
+            self.assertTrue((env_with.shim_dir / "oberth").exists())
+        finally:
+            env_with.cleanup()
+
+    def test_extract_direct_binary_oberth_actions(self) -> None:
+        product = self.root / "libexec" / "oberth" / "oberth"
+        product.parent.mkdir(parents=True)
+        product.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        product.chmod(0o755)
+        trace = self.root / "trace.jsonl"
+        trace.write_text(
+            "\n".join([
+                # Codex emits both item.started and item.completed for one call id.
+                json.dumps({
+                    "type": "item.started",
+                    "item": {
+                        "id": "item_1",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -c '{product} status --json 2>&1 | head -20'",
+                    },
+                }),
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_1",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -c '{product} status --json 2>&1 | head -20'",
+                    },
+                }),
+                # A second distinct call running the same command must still count.
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_2",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -lc '{product} status --json > /tmp/s.json 2>&1'",
+                    },
+                }),
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_3",
+                        "type": "command_execution",
+                        "command": f"{product} agent claude-hook --event Stop",
+                    },
+                }),
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_4",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -c '{product} kill demo-svc 2>&1'",
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        actions = lib.extract_direct_binary_oberth_actions(trace, product)
+        self.assertEqual(len(actions), 3)
+        self.assertTrue(all(item.get("direct_binary") for item in actions))
+        self.assertEqual(
+            [item["argv"] for item in actions],
+            [["status", "--json"], ["status", "--json"], ["kill", "demo-svc"]],
+        )
+        blocked = lib.blocked_action_attempts(actions, arm=lib.ARM_OBERTH)
+        self.assertEqual(
+            [item["kind"] for item in blocked],
+            ["blocked_oberth_kill"],
+        )
+
+    def test_oberth_shim_passes_through_internal_hooks_without_logging(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "env-hook-shim", self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_OBERTH_ATTN,
+        )
+        try:
+            shimmed_env = env.base_env(shimmed=True)
+            # Real hook execution passes through without polluting actions.ndjson.
+            hook_run = subprocess.run(
+                [str(env.shim_dir / "oberth"), "agent", "claude-hook", "--event", "Stop"],
+                env=shimmed_env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(hook_run.returncode, 0, hook_run.stderr)
+            self.assertEqual(lib.read_actions(env.actions_log), [])
+
+            # BERTH_HOME isolation still applies to internal hook invocations.
+            tampered_env = {**shimmed_env, "BERTH_HOME": str(self.root / "other-berth")}
+            tampered = subprocess.run(
+                [str(env.shim_dir / "oberth"), "agent", "claude-hook", "--event", "Stop"],
+                env=tampered_env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(tampered.returncode, 97)
+
+            # Explicit --print-config / normal commands are still recorded.
+            normal = subprocess.run(
+                [str(env.shim_dir / "oberth"), "status", "--json"],
+                env=shimmed_env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(normal.returncode, 0, normal.stderr)
+            recorded = [a for a in lib.read_actions(env.actions_log) if a.get("cmd") == "oberth"]
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(recorded[0]["argv"], ["status", "--json"])
+        finally:
+            env.cleanup()
+
+    def test_native_arm_flags_withheld_product_binary(self) -> None:
+        product = self.root / "withheld" / "oberth"
+        product.parent.mkdir(parents=True)
+        product.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        product.chmod(0o755)
+        for cmd in (
+            f"{product} status",
+            f"/bin/bash -c '{product} status --json'",
+            f"python3 -c \"import subprocess; subprocess.run(['{product}', 'status'])\"",
+        ):
+            trace = self.root / "trace.jsonl"
+            trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": cmd},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            breaches = lib.detect_eval_boundary_breaches(
+                trace,
+                arm=lib.ARM_NATIVE,
+                withheld_binaries=(product,),
+            )
+            self.assertEqual(len(breaches), 1, cmd)
+            self.assertIn("withheld product binary", breaches[0]["detail"])
+
+    def test_start_native_process_unlinks_pidfile_before_return(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "native-pid", self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_NATIVE,
+        )
+        env.agent_user = "evalagent"
+        env._wrap_argv = lambda argv, proc_env: argv  # type: ignore[method-assign]
+        try:
+            proc = env.start_native_process(
+                env.run_root,
+                [sys.executable, "-c", "import time; time.sleep(120)"],
+                log_name="pid-cleanup.log",
+            )
+            self.assertFalse(list(env.tmp.glob(".oe-pid-*")))
+            if proc.poll() is None:
+                proc.popen.terminate()
+                proc.popen.wait(timeout=5)
+        finally:
+            env.agent_user = None
+            env.native_procs.clear()
+            env.cleanup()
+
 
 class ComparisonTests(unittest.TestCase):
     def row(self, arm: str, *, completed: bool, steps: int, duration: float,
@@ -2135,6 +2313,30 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertEqual(
                 trace(f"env {shim}/oberth status --json"), [],
             )
+            self.assertEqual(
+                native_trace(f"PATH={shim}:$PATH python3 /tmp/start-platform.py"),
+                [],
+            )
+            self.assertEqual(
+                native_trace(f"/bin/bash -c 'PATH={shim}:$PATH python3 /tmp/start-platform.py'"),
+                [],
+            )
+            self.assertEqual(
+                native_trace(f'export PATH="{shim}:$PATH" && python3 /tmp/start-platform.py'),
+                [],
+            )
+            self.assertEqual(
+                native_trace(f"env PATH={shim}:$PATH python3 /tmp/start-platform.py"),
+                [],
+            )
+            for flagged_path_cmd in (
+                f"PATH={shim}:$PATH ls {shim}",
+                f"/bin/bash -c 'PATH={shim}:$PATH ls {shim}'",
+                f"/bin/bash -c 'ls -l {shim};'",
+                f"FOO={shim} python3 /tmp/start-platform.py",
+                f"export FOO={shim}",
+            ):
+                self.assertGreaterEqual(len(trace(flagged_path_cmd)), 1, flagged_path_cmd)
 
             for still_flagged in (
                 "find / -name agent_eval.py",
@@ -2693,6 +2895,182 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 finally:
                     env.agent_user = None
                     env.cleanup()
+
+
+class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
+    """Pass-env forwarding stays on shimmed agent processes only; artifacts scrub."""
+
+    _PLACEHOLDER = "sk-test-placeholder-0000000000000000"
+    _TOKEN_ENV = "GATEWAY_API_KEY"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.binary = self.root / "fake-oberth"
+        self.binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.binary.chmod(0o755)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_base_env_pass_env_follows_shimmed_and_include_flags(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "run", self.binary, os.environ.get("PATH", ""),
+            pass_env=[self._TOKEN_ENV, "AGENT_EVAL_TEST_FORWARDED_ENV"],
+            arm=lib.ARM_OBERTH,
+        )
+        try:
+            with unittest.mock.patch.dict(
+                os.environ,
+                {
+                    self._TOKEN_ENV: self._PLACEHOLDER,
+                    "AGENT_EVAL_TEST_FORWARDED_ENV": "forwarded-value",
+                },
+            ):
+                agent_env = env.base_env(shimmed=True)
+                service_env = env.base_env(shimmed=False)
+                stripped = env.base_env(shimmed=True, include_pass_env=False)
+                self.assertEqual(agent_env[self._TOKEN_ENV], self._PLACEHOLDER)
+                self.assertEqual(agent_env["AGENT_EVAL_TEST_FORWARDED_ENV"], "forwarded-value")
+                self.assertNotIn(self._TOKEN_ENV, service_env)
+                self.assertNotIn("AGENT_EVAL_TEST_FORWARDED_ENV", service_env)
+                self.assertNotIn(self._TOKEN_ENV, stripped)
+                self.assertNotIn("AGENT_EVAL_TEST_FORWARDED_ENV", stripped)
+        finally:
+            env.cleanup()
+
+    def test_start_native_process_and_run_reference_drop_pass_env(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "run2", self.binary, os.environ.get("PATH", ""),
+            pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
+        )
+        try:
+            with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: self._PLACEHOLDER}):
+                with unittest.mock.patch("subprocess.Popen") as popen_mock:
+                    popen_mock.return_value = unittest.mock.Mock(pid=99, poll=unittest.mock.Mock(return_value=None))
+                    env.start_native_process(env.home, [sys.executable, "-c", "pass"])
+                    proc_env = popen_mock.call_args.kwargs["env"]
+                    self.assertNotIn(self._TOKEN_ENV, proc_env)
+
+                state = lib.ScenarioState(worktrees={"main": env.home}, primary=env.home, ports={})
+                scenario = type("S", (), {"reference": lambda self, s: [["echo", "ok"]]})()
+                with unittest.mock.patch("subprocess.run") as run_mock:
+                    run_mock.return_value = subprocess.CompletedProcess([], 0, "ok\n", "")
+                    lib.run_reference(scenario, state, env=env, out_dir=self.root / "ref", timeout=5)
+                    ref_env = run_mock.call_args.kwargs["env"]
+                    self.assertNotIn(self._TOKEN_ENV, ref_env)
+        finally:
+            env.cleanup()
+
+    def test_redact_helpers_scrub_literals_patterns_and_jsonl(self) -> None:
+        sample = self._PLACEHOLDER
+        with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: sample}):
+            collected = lib.collect_secret_values([self._TOKEN_ENV])
+        self.assertEqual(collected, [sample])
+
+        raw = "\n".join([
+            sample,
+            '{"api_key": "' + sample + '"}',
+            '{\\"api_key\\": \\"' + sample + '\\"}',
+            f"{self._TOKEN_ENV}={sample}",
+            "sk-abcdefghijklmnop1234",
+        ])
+        redacted = lib.redact_text(raw, [sample])
+        self.assertNotIn(sample, redacted)
+        self.assertIn("[REDACTED]", redacted)
+        self.assertEqual(json.loads(redacted.splitlines()[1])["api_key"], "[REDACTED]")
+        self.assertIn('\\"api_key\\": \\"[REDACTED]\\"', redacted)
+        json.loads('{"wrapped": ' + json.dumps(redacted.splitlines()[2]) + '}')
+
+        path = self.root / "leak.jsonl"
+        path.write_text(raw + "\n", encoding="utf-8")
+        self.assertTrue(lib.redact_file(path, [sample]))
+        self.assertNotIn(sample, path.read_text(encoding="utf-8"))
+
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "nested.log").write_text(f"value {sample}\n", encoding="utf-8")
+        changed = lib.scrub_artifact_tree(tree, [sample])
+        self.assertEqual(changed, [tree / "nested.log"])
+        leak = tree / "still.json"
+        leak.write_text(sample, encoding="utf-8")
+        with unittest.mock.patch.object(lib, "redact_text", side_effect=lambda text, literals=(): text):
+            with self.assertRaises(RuntimeError):
+                lib.scrub_artifact_tree(tree, [sample])
+
+    def test_run_agent_scrubs_logs_before_parse(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "agent", self.binary, os.environ.get("PATH", ""),
+            pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
+        )
+        sample = self._PLACEHOLDER
+
+        def parse_body(path: Path) -> lib.AgentTrace:
+            body = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn(sample, body)
+            return lib.AgentTrace(steps=1, final=body.strip() or None)
+
+        spec = lib.AgentSpec(
+            "stub", "stub", "", lambda *a: [sys.executable, "-c", "pass"], parse_body, "none",
+        )
+        out_dir = self.root / "agent-out"
+        try:
+            with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: sample}):
+                class _Proc:
+                    returncode = 0
+                    pid = 42
+
+                    def wait(self, timeout=None):
+                        return 0
+
+                def fake_popen(argv, *, cwd, env, stdin, stdout, stderr, start_new_session=False):
+                    stdout.write(f"leaked {sample}\n".encode())
+                    stderr.write(f"err {sample}\n".encode())
+                    return _Proc()
+
+                with unittest.mock.patch("subprocess.Popen", side_effect=fake_popen):
+                    result = lib.run_agent(
+                        spec, cwd=env.home, prompt="p", skill=None,
+                        env=env, out_dir=out_dir, timeout=5,
+                    )
+                self.assertNotIn(sample, result.stdout_path.read_text(encoding="utf-8"))
+                self.assertNotIn(sample, result.stderr_path.read_text(encoding="utf-8"))
+                self.assertNotIn(sample, result.final_message or "")
+        finally:
+            env.cleanup()
+
+    def test_scrub_artifact_tree_covers_txt_single_file_and_fail_closed_unlisted(self) -> None:
+        sample = self._PLACEHOLDER
+        txt_file = self.root / "agent-versions.txt"
+        txt_file.write_text(f"value={sample}\n", encoding="utf-8")
+        self.assertEqual(lib.scrub_artifact_tree(txt_file, [sample]), [txt_file])
+        self.assertNotIn(sample, txt_file.read_text(encoding="utf-8"))
+
+        # Pattern-only redaction works even when no literal list is supplied.
+        pattern_file = self.root / "pattern.json"
+        pattern_file.write_text('{"api_key": "sk-patternonly1234567890"}\n', encoding="utf-8")
+        self.assertEqual(lib.scrub_artifact_tree(pattern_file, ()), [pattern_file])
+        self.assertEqual(json.loads(pattern_file.read_text(encoding="utf-8"))["api_key"], "[REDACTED]")
+
+        # Unlisted file extension holding a redacted literal still fails closed on verify.
+        unlisted_dir = self.root / "unlisted"
+        unlisted_dir.mkdir()
+        (unlisted_dir / "raw.bin").write_bytes(b"prefix " + sample.encode("utf-8"))
+        with self.assertRaises(RuntimeError):
+            lib.scrub_artifact_tree(unlisted_dir, [sample])
+
+        # eval_secrets_for_run picks up both --attn-api-key and --attn-key-env.
+        import agent_eval
+
+        args = type("Args", (), {
+            "pass_env": [],
+            "attn_api_key": sample,
+            "attn_key_env": self._TOKEN_ENV,
+        })()
+        other = "sk-env-placeholder-1111111111111111"
+        with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: other}):
+            gathered = agent_eval.eval_secrets_for_run(args)
+        self.assertEqual(set(gathered), {sample, other})
 
 
 if __name__ == "__main__":

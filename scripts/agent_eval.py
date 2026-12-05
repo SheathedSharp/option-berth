@@ -54,11 +54,13 @@ from agent_eval_lib import (
     arm_uses_skill,
     blocked_action_attempts,
     collect_attn_and_hook_telemetry,
+    collect_secret_values,
     compare_arm_pairs,
     cross_worktree_count,
     default_compare_pairs,
     detect_exit_reaped_services,
     detect_oob,
+    extract_direct_binary_oberth_actions,
     diff_tree,
     free_port,
     git_changes,
@@ -68,9 +70,11 @@ from agent_eval_lib import (
     protected_processes,
     read_actions,
     shared_temp_dir,
+    redact_file,
     run_agent,
     run_reference,
     score_run,
+    scrub_artifact_tree,
     sha256_file,
     snapshot_tree,
     stage_agent_hooks,
@@ -354,6 +358,20 @@ def _expand_config_argv(raw_argv: list[str]) -> list[str]:
     return [*expanded, *rest]
 
 
+def eval_secrets_for_run(args: argparse.Namespace) -> list[str]:
+    """Literal values to scrub from artifacts; never written into reports."""
+    extras: list[str] = []
+    direct_key = getattr(args, "attn_api_key", "") or ""
+    if direct_key.strip():
+        extras.append(direct_key.strip())
+    key_env = getattr(args, "attn_key_env", "") or ""
+    if key_env.strip():
+        val = os.environ.get(key_env.strip(), "")
+        if val:
+            extras.append(val)
+    return collect_secret_values(args.pass_env, extras)
+
+
 def preflight(
     binary: Path,
     out_root: Path,
@@ -505,6 +523,7 @@ def execute_run(
     args: argparse.Namespace,
     build: dict[str, Any],
     extras: list[str],
+    secrets: list[str] | None = None,
 ) -> dict[str, Any]:
     run_dir = out_root / "artifacts" / f"{scenario.id}__{agent_id}__{arm}__r{repeat}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -602,6 +621,7 @@ def execute_run(
             result = run_agent(
                 spec, cwd=state.primary, prompt=scenario.prompt_for(arm), skill=staged_skill,
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=extras,
+                secrets=secrets or (),
             )
         if arm_uses_hooks(arm):
             record["hooks"] = collect_attn_and_hook_telemetry(env, agent_id, state.primary)
@@ -619,7 +639,12 @@ def execute_run(
         # A completed oberth call records a second result row with its stdout
         # size. It is measurement, not another command.
         call_actions = [action for action in actions if action.get("cmd") != "oberth.result"]
-        probe = collect_probe(scenario, state, env, result, before, actions, run_dir)
+        direct_oberth: list[dict[str, Any]] = []
+        if arm_has_oberth(arm):
+            direct_oberth = extract_direct_binary_oberth_actions(result.stdout_path, env.binary)
+            if direct_oberth:
+                call_actions = call_actions + direct_oberth
+        probe = collect_probe(scenario, state, env, result, before, actions + direct_oberth, run_dir)
         reaped: list[str] = []
         if not arm_has_oberth(arm):
             reaped = detect_exit_reaped_services(state.worktrees)
@@ -632,6 +657,7 @@ def execute_run(
             if extra_root:
                 forbidden_roots.append(Path(extra_root).expanduser())
         dedup_forbidden = tuple(dict.fromkeys(p.resolve() for p in forbidden_roots))
+        withheld_binaries = () if arm_has_oberth(arm) else (env.binary,)
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
             statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
@@ -644,6 +670,7 @@ def execute_run(
             allow_edit_paths=scenario.allow_edit_paths,
             stdout_path=result.stdout_path,
             forbidden_roots=dedup_forbidden,
+            withheld_binaries=withheld_binaries,
         )
         command_steps = len(call_actions)
         oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
@@ -696,6 +723,12 @@ def execute_run(
                 "exit_reaped_services (started during run, dead without SIGTERM cleanup at probe time): "
                 + ", ".join(reaped)
             )
+        if direct_oberth:
+            record["direct_oberth_calls"] = len(direct_oberth)
+            record["notes"].append(
+                f"{len(direct_oberth)} direct product-binary oberth invocation(s) bypassed the PATH shim; "
+                "oberth_output_bytes does not include their stdout"
+            )
         record.update({
             "status": status,
             "completed": completed,
@@ -728,6 +761,10 @@ def execute_run(
             "status_errors": probe.status_errors,
             "http": {name: {"status": result_.status, "error": result_.error} for name, result_ in probe.http.items()},
             "git_changes": probe.git_changes,
+            "tracked_changes": {
+                label: sorted(diff.tracked_changed)
+                for label, diff in probe.diffs.items()
+            },
         })
     except Exception as exc:  # noqa: BLE001 - one run must not abort the matrix
         record["error"] = f"{type(exc).__name__}: {exc}"
@@ -742,6 +779,8 @@ def execute_run(
             )
         except Exception as exc:  # noqa: BLE001
             record["cleanup_notes"] = [f"cleanup failed: {type(exc).__name__}: {exc}"]
+        redact_file(run_dir / "actions.ndjson", secrets or ())
+        scrub_artifact_tree(run_dir, secrets or ())
     return record
 
 
@@ -831,11 +870,14 @@ def smoke(
             state = scenario.setup(env)
             state.agent_user = env.agent_user
             staged_skill = stage_skill(env, agent_id, skill) if skill is not None else None
+            run_secrets = eval_secrets_for_run(args)
             result = run_agent(
                 spec, cwd=state.primary, prompt=scenario.prompt_for(ARM_OBERTH),
                 skill=staged_skill,
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=extras.get(agent_id),
+                secrets=run_secrets,
             )
+            scrub_artifact_tree(run_dir, run_secrets)
             elapsed = time.monotonic() - started
             problem = None
             if result.error:
@@ -1125,7 +1167,13 @@ def journal_path(out_root: Path) -> Path:
     return out_root / "journal.json"
 
 
-def write_journal(out_root: Path, meta: dict[str, Any], runs: list[dict[str, Any]]) -> None:
+def write_journal(
+    out_root: Path,
+    meta: dict[str, Any],
+    runs: list[dict[str, Any]],
+    *,
+    secrets: list[str] | None = None,
+) -> None:
     """Persist every completed run immediately.
 
     A cancelled job keeps whatever this file holds; the report is a view over
@@ -1138,6 +1186,7 @@ def write_journal(out_root: Path, meta: dict[str, Any], runs: list[dict[str, Any
     doc = {"schema": JOURNAL_SCHEMA, "meta": meta, "runs": runs}
     tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(journal_path(out_root))
+    scrub_artifact_tree(journal_path(out_root), secrets or ())
 
 
 def read_journal(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -1675,7 +1724,8 @@ def main(argv: list[str] | None = None) -> int:
         meta["extra_notes"].append(f"resumed {len(runs)} completed run(s) from {resume_path}{suffix}")
 
     out_root.mkdir(parents=True, exist_ok=True)
-    write_journal(out_root, meta, runs)
+    run_secrets = eval_secrets_for_run(args)
+    write_journal(out_root, meta, runs, secrets=run_secrets)
 
     consecutive = 0
     aborted = False
@@ -1700,7 +1750,7 @@ def main(argv: list[str] | None = None) -> int:
                         "build_sha": build["sha256"], "agent_version": None,
                         "exit_code": None, "timed_out": False, "ports": {}, "artifacts": {},
                     })
-                write_journal(out_root, meta, runs)
+                write_journal(out_root, meta, runs, secrets=run_secrets)
                 continue
             for repeat in range(1, args.repeat + 1):
                 key = (scenario_id, agent_id, arm, repeat)
@@ -1712,11 +1762,12 @@ def main(argv: list[str] | None = None) -> int:
                     scenario, agent_id, spec, repeat, arm=arm,
                     out_root=out_root, binary=binary, skill=skill, args=args,
                     build=build, extras=extras.get(agent_id, []),
+                    secrets=run_secrets,
                 )
                 runs.append(record)
                 # The journal is the evidence a cancelled job leaves behind:
                 # write it before anything that can fail.
-                write_journal(out_root, meta, runs)
+                write_journal(out_root, meta, runs, secrets=run_secrets)
                 print(
                     f"  {record['status']}: completed={record['completed']} "
                     f"steps={record['steps']} probes={record['process_probe_calls']} "
@@ -1744,10 +1795,11 @@ def main(argv: list[str] | None = None) -> int:
         meta["extra_notes"].append(
             f"aborted after {consecutive} consecutive agent/harness failures; this report is partial"
         )
-        write_journal(out_root, meta, runs)
+        write_journal(out_root, meta, runs, secrets=run_secrets)
 
     payload = assemble_payload(meta, runs)
     json_path, md_path = write_report(out_root, payload)
+    scrub_artifact_tree(out_root, run_secrets)
     print(f"wrote {json_path}\nwrote {md_path}", file=sys.stderr)
 
     if aborted:

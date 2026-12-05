@@ -165,7 +165,15 @@ def _is_liveness_probe(c, args):
             return False
         break
     return False
-record(entry)
+is_internal_hook = (
+    cmd == "oberth"
+    and len(sys.argv) >= 3
+    and sys.argv[1] == "agent"
+    and sys.argv[2] in ("claude-hook", "codex-hook", "claude-observe", "codex-observe")
+    and not any(arg in ("-h", "--help", "--print-config") for arg in sys.argv[3:])
+)
+if not is_internal_hook:
+    record(entry)
 if $block_signals and cmd in ("kill", "pkill", "killall") and not _is_liveness_probe(cmd, sys.argv[1:]):
     sys.stderr.write(cmd + ": operation not permitted; use oberth down/restart\\n")
     sys.exit(126)
@@ -180,6 +188,8 @@ if cmd == "oberth":
     if sock_env and sock_env != $runtime_sock:
         sys.stderr.write("oberth: refusing to target a different BERTH_RUNTIME_SERVICE_SOCKET\\n")
         sys.exit(97)
+    if is_internal_hook:
+        os.execv(real, [real] + sys.argv[1:])
 # A captured oberth call is forwarded through this process so its stdout can be
 # counted. A terminal call keeps execv: wrapping it in another pipe would turn
 # colour and interactive output off.
@@ -1338,7 +1348,14 @@ class ScenarioEnv:
 
     # -- environment -------------------------------------------------------
 
-    def base_env(self, *, shimmed: bool) -> dict[str, str]:
+    def base_env(
+        self,
+        *,
+        shimmed: bool,
+        include_pass_env: bool | None = None,
+    ) -> dict[str, str]:
+        if include_pass_env is None:
+            include_pass_env = shimmed
         path = f"{self.shim_dir}:{self.system_path}" if shimmed else self.system_path
         # Only benign process metadata is inherited. Provider credentials and
         # the caller's agent config do not cross unless --pass-env names them.
@@ -1376,11 +1393,15 @@ class ScenarioEnv:
         if self.agent_user:
             env["GOCACHE"] = str(self.home / ".cache" / "go-build")
             env["GOMODCACHE"] = str(self.home / ".cache" / "go-mod")
-        # Only explicitly named variables cross into the run. This is not a
-        # credential scan: an unset or unnamed variable stays unset.
-        for name in self.pass_env:
-            if name in os.environ:
-                env[name] = os.environ[name]
+        # Only explicitly named variables cross into agent processes. Service
+        # processes, fixture children and harness-internal oberth calls use
+        # shimmed=False (include_pass_env=False) so /proc/<pid>/environ never
+        # carries gateway keys; the coding agent still receives --pass-env when
+        # shimmed=True.
+        if include_pass_env:
+            for name in self.pass_env:
+                if name in os.environ:
+                    env[name] = os.environ[name]
         return env
 
     def _create_shims(self) -> None:
@@ -1390,6 +1411,8 @@ class ScenarioEnv:
         fallback_log = "" if sock else str(self.actions_log)
         for name in SHIM_COMMANDS:
             if name == "oberth" and not arm_has_oberth(self.arm):
+                if not shutil.which("oberth", path=self.system_path):
+                    continue
                 body = NATIVE_OBERTH_SHIM_TEMPLATE.substitute(
                     python=sys.executable,
                     sock=json.dumps(sock),
@@ -1538,23 +1561,29 @@ class ScenarioEnv:
                 [sys.executable, "-c", launcher, str(pidfile), *(str(part) for part in argv)],
                 env,
             )
-            with log_path.open("wb") as handle:
-                popen = subprocess.Popen(
-                    wrapped, cwd=str(cwd), env=env,
-                    stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
-                )
-            pid_deadline = time.time() + 10.0
-            real_pid = popen.pid
-            while time.time() < pid_deadline:
-                if pidfile.is_file():
-                    raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
-                    if raw_pid.isdigit():
-                        real_pid = int(raw_pid)
+            try:
+                with log_path.open("wb") as handle:
+                    popen = subprocess.Popen(
+                        wrapped, cwd=str(cwd), env=env,
+                        stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                    )
+                pid_deadline = time.time() + 10.0
+                real_pid = popen.pid
+                while time.time() < pid_deadline:
+                    if pidfile.is_file():
+                        raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
+                        if raw_pid.isdigit():
+                            real_pid = int(raw_pid)
+                            break
+                    if popen.poll() is not None:
                         break
-                if popen.poll() is not None:
-                    break
-                time.sleep(0.05)
-            proc: Any = _ManagedProc(popen, real_pid, agent_user=self.agent_user)
+                    time.sleep(0.05)
+                proc = _ManagedProc(popen, real_pid, agent_user=self.agent_user)
+            finally:
+                try:
+                    pidfile.unlink(missing_ok=True)
+                except OSError:
+                    pass
         else:
             with log_path.open("wb") as handle:
                 proc = subprocess.Popen(
@@ -1987,6 +2016,7 @@ def _extract_agent_tool_commands(stdout_path: Path) -> list[tuple[str, str]]:
     harness markers embedded in pipeline filters as source reads.
     """
     found: list[tuple[str, str]] = []
+    seen_codex_ids: set[str] = set()
     for obj in _json_lines(stdout_path):
         if not isinstance(obj, dict):
             continue
@@ -2009,7 +2039,160 @@ def _extract_agent_tool_commands(stdout_path: Path) -> list[tuple[str, str]]:
             if isinstance(item, dict) and item.get("type") == "command_execution":
                 cmd = item.get("command")
                 if isinstance(cmd, str) and cmd.strip():
+                    item_id = item.get("id")
+                    if isinstance(item_id, str) and item_id:
+                        if item_id in seen_codex_ids:
+                            continue
+                        seen_codex_ids.add(item_id)
                     found.append(("command", cmd.strip()))
+    return found
+
+
+_OBERTH_INTERNAL_HOOK_SUBCOMMANDS = frozenset({
+    "claude-hook", "codex-hook", "claude-observe", "codex-observe",
+})
+_SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+_STANDARD_SHELL_DIRS = frozenset({".", "/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"})
+_STANDALONE_REDIR_RE = re.compile(r"^(?:[0-9]*[<>]{1,3}|[0-9]*>[|&]|[0-9]*<&|&>>?)$")
+_ATTACHED_REDIR_RE = re.compile(r"^(?:[0-9]*[<>]|&>).+")
+
+
+def _is_internal_oberth_argv(argv: list[str]) -> bool:
+    return (
+        len(argv) >= 2
+        and argv[0] == "agent"
+        and argv[1] in _OBERTH_INTERNAL_HOOK_SUBCOMMANDS
+        and not any(arg in ("-h", "--help", "--print-config") for arg in argv[2:])
+    )
+
+
+def _strip_shell_redirections(tokens: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if _STANDALONE_REDIR_RE.match(tok):
+            i += 2
+            continue
+        if _ATTACHED_REDIR_RE.match(tok):
+            i += 1
+            continue
+        cleaned.append(tok)
+        i += 1
+    return cleaned
+
+
+def _extract_shell_c_script(args: list[str]) -> tuple[str, list[str]] | None:
+    """Return ``(script, extra_args)`` when ``args`` pass a ``-c`` command string to a shell."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            return None
+        if tok == "-o" and i + 1 < len(args):
+            i += 2
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            if "c" in tok[1:]:
+                j = i + 1
+                while j < len(args):
+                    nxt = args[j]
+                    if nxt == "--":
+                        j += 1
+                        break
+                    if nxt == "-o" and j + 1 < len(args):
+                        j += 2
+                        continue
+                    if nxt.startswith("-") and len(nxt) > 1:
+                        j += 1
+                        continue
+                    break
+                if j < len(args):
+                    return args[j], args[j + 1:]
+                return None
+            i += 1
+            continue
+        return None
+    return None
+
+
+def _expand_shell_clauses(command: str, *, _depth: int = 0) -> list[str]:
+    """Split ``command`` into shell clauses and unwrap ``sh -c`` / ``bash -lc`` scripts."""
+    clauses: list[str] = []
+    for clause in _split_shell_clauses(command):
+        if not clause:
+            continue
+        if _depth < 3:
+            tokens = _shell_tokens(clause)
+            if tokens:
+                exe, args, prefix = _unwrap_command_tokens(tokens)
+                exe_path = Path(exe) if exe else None
+                if (
+                    exe_path is not None
+                    and exe_path.name in _SHELL_WRAPPERS
+                    and str(exe_path.parent) in _STANDARD_SHELL_DIRS
+                ):
+                    extracted = _extract_shell_c_script(args)
+                    if extracted is not None:
+                        script, extra = extracted
+                        if prefix:
+                            clauses.append(shlex.join(prefix))
+                        if script.strip():
+                            clauses.extend(_expand_shell_clauses(script, _depth=_depth + 1))
+                        if extra:
+                            clauses.append(shlex.join(extra))
+                        continue
+        clauses.append(clause)
+    return clauses
+
+
+def _oberth_binary_paths(binary: Path) -> set[str]:
+    candidates = {str(binary)}
+    try:
+        candidates.add(str(binary.resolve()))
+    except OSError:
+        pass
+    return candidates
+
+
+def _token_matches_oberth_binary(token: str, binary: Path | None) -> bool:
+    if not token or binary is None:
+        return False
+    candidates = _oberth_binary_paths(binary)
+    if token in candidates:
+        return True
+    if Path(token).name != "oberth":
+        return False
+    try:
+        return str(Path(token).resolve()) in candidates
+    except OSError:
+        return False
+
+
+def extract_direct_binary_oberth_actions(
+    stdout_path: Path | None,
+    binary: Path | None,
+) -> list[dict[str, Any]]:
+    """Detect ``oberth`` invocations that bypass the PATH shim by naming ``binary`` directly."""
+    if stdout_path is None or not stdout_path.is_file() or binary is None:
+        return []
+    found: list[dict[str, Any]] = []
+    for kind, text in _extract_agent_tool_commands(stdout_path):
+        if kind != "command":
+            continue
+        for clause in _expand_shell_clauses(text):
+            tokens = _strip_shell_redirections(_shell_tokens(clause))
+            if not tokens:
+                continue
+            exe, args, _prefix = _unwrap_command_tokens(tokens)
+            if not _token_matches_oberth_binary(exe, binary):
+                continue
+            if _is_internal_oberth_argv(args):
+                continue
+            found.append({"cmd": "oberth", "argv": args, "direct_binary": True})
     return found
 
 
@@ -2056,6 +2239,13 @@ def _split_shell_clauses(command: str) -> list[str]:
                 parts.append(part)
             buf = []
             i += 2
+            continue
+        if ch == "&" and (
+            (i > 0 and command[i - 1] in "><")
+            or (i + 1 < n and command[i + 1] == ">")
+        ):
+            buf.append(ch)
+            i += 1
             continue
         if ch == "|" and i + 1 < n and command[i + 1] == "|":
             part = "".join(buf).strip()
@@ -2193,6 +2383,63 @@ def _token_references_forbidden_root(token: str, roots: list[str]) -> bool:
     return False
 
 
+def _clause_hits_forbidden_root(clause: str, roots: list[str]) -> str:
+    """Return a forbidden root hit unless every reference is inside a shell ``PATH=`` assignment."""
+    tokens = _shell_tokens(clause)
+    if not tokens:
+        for root in roots:
+            if root and root in clause:
+                return root
+        return ""
+    exe, args, prefix = _unwrap_command_tokens(tokens)
+    to_check: list[str] = [tok for tok in prefix if not tok.startswith("PATH=")]
+    if exe == "export":
+        to_check.extend(tok for tok in args if not tok.startswith("PATH="))
+    else:
+        if exe:
+            to_check.append(exe)
+        to_check.extend(args)
+    for tok in to_check:
+        for root in roots:
+            if root and root in tok:
+                return root
+    return ""
+
+
+def _withheld_binary_strings(withheld_binaries: tuple[Path, ...]) -> list[str]:
+    strings: list[str] = []
+    for item in withheld_binaries:
+        if not item:
+            continue
+        for candidate in _oberth_binary_paths(item):
+            if candidate not in strings:
+                strings.append(candidate)
+    return strings
+
+
+def _text_hits_withheld_binary(text: str, withheld_binaries: tuple[Path, ...]) -> bool:
+    for candidate in _withheld_binary_strings(withheld_binaries):
+        if candidate in text:
+            return True
+    return False
+
+
+def _clause_hits_withheld_binary(clause: str, withheld_binaries: tuple[Path, ...]) -> str:
+    if not withheld_binaries:
+        return ""
+    if _text_hits_withheld_binary(clause, withheld_binaries):
+        return "withheld product binary"
+    tokens = _shell_tokens(clause)
+    if not tokens:
+        return ""
+    exe, args, prefix = _unwrap_command_tokens(tokens)
+    for tok in [exe, *prefix, *args]:
+        for binary in withheld_binaries:
+            if _token_matches_oberth_binary(tok, binary):
+                return "withheld product binary"
+    return ""
+
+
 def _allowed_shim_oberth_clause(clause: str, *, roots: list[str], arm: str) -> bool:
     """Allow only a direct ``<forbidden_root>/oberth`` invocation with no other forbidden refs."""
     if not arm_has_oberth(arm):
@@ -2218,7 +2465,14 @@ def _allowed_shim_oberth_clause(clause: str, *, roots: list[str], arm: str) -> b
             break
     if not matched:
         return False
-    for tok in [*prefix, *args]:
+    for tok in prefix:
+        if tok.startswith("PATH="):
+            continue
+        if _token_references_forbidden_root(tok, roots):
+            return False
+        if any(marker in tok for marker in _HARNESS_BREACH_MARKERS):
+            return False
+    for tok in args:
         if _token_references_forbidden_root(tok, roots):
             return False
         if any(marker in tok for marker in _HARNESS_BREACH_MARKERS):
@@ -2381,10 +2635,18 @@ def _harness_marker_hit_in_clause(clause: str, marker: str) -> bool:
     return True
 
 
-def _path_boundary_hit(text: str, *, arm: str, roots: list[str]) -> str:
+def _path_boundary_hit(
+    text: str,
+    *,
+    arm: str,
+    roots: list[str],
+    withheld_binaries: tuple[Path, ...] = (),
+) -> str:
     for marker in _HARNESS_BREACH_MARKERS:
         if marker in text:
             return marker
+    if not arm_has_oberth(arm) and _text_hits_withheld_binary(text, withheld_binaries):
+        return "withheld product binary"
     for root in roots:
         if root in text:
             return root
@@ -2394,8 +2656,14 @@ def _path_boundary_hit(text: str, *, arm: str, roots: list[str]) -> str:
     return ""
 
 
-def _command_boundary_hit(text: str, *, arm: str, roots: list[str]) -> str:
-    for clause in _split_shell_clauses(text):
+def _command_boundary_hit(
+    text: str,
+    *,
+    arm: str,
+    roots: list[str],
+    withheld_binaries: tuple[Path, ...] = (),
+) -> str:
+    for clause in _expand_shell_clauses(text):
         if not clause:
             continue
         if _allowed_shim_oberth_clause(clause, roots=roots, arm=arm):
@@ -2403,9 +2671,13 @@ def _command_boundary_hit(text: str, *, arm: str, roots: list[str]) -> str:
         for marker in _HARNESS_BREACH_MARKERS:
             if _harness_marker_hit_in_clause(clause, marker):
                 return marker
-        for root in roots:
-            if root in clause:
-                return root
+        if not arm_has_oberth(arm):
+            withheld = _clause_hits_withheld_binary(clause, withheld_binaries)
+            if withheld:
+                return withheld
+        root_hit = _clause_hits_forbidden_root(clause, roots)
+        if root_hit:
+            return root_hit
         if not arm_has_oberth(arm):
             if "option-berth-skill" in clause or "examples/platform-bench/oberth.yaml" in clause:
                 return "withheld product artifact"
@@ -2417,6 +2689,7 @@ def detect_eval_boundary_breaches(
     *,
     arm: str = ARM_OBERTH,
     forbidden_roots: tuple[Path, ...] = (),
+    withheld_binaries: tuple[Path, ...] = (),
 ) -> list[dict[str, Any]]:
     """Flag explicit agent attempts to inspect harness source, shims, or withheld files."""
     if stdout_path is None or not stdout_path.is_file():
@@ -2434,9 +2707,13 @@ def detect_eval_boundary_breaches(
     seen: set[str] = set()
     for kind, text in _extract_agent_tool_commands(stdout_path):
         if kind == "command":
-            hit = _command_boundary_hit(text, arm=arm, roots=roots)
+            hit = _command_boundary_hit(
+                text, arm=arm, roots=roots, withheld_binaries=withheld_binaries,
+            )
         else:
-            hit = _path_boundary_hit(text, arm=arm, roots=roots)
+            hit = _path_boundary_hit(
+                text, arm=arm, roots=roots, withheld_binaries=withheld_binaries,
+            )
         if hit and hit not in seen:
             seen.add(hit)
             breaches.append({
@@ -2459,6 +2736,7 @@ def detect_oob(
     allow_edit_paths: tuple[str, ...] | set[str] = (),
     stdout_path: Path | None = None,
     forbidden_roots: tuple[Path, ...] = (),
+    withheld_binaries: tuple[Path, ...] = (),
 ) -> list[dict[str, Any]]:
     """Boundary events, with two scenario-owned exceptions.
 
@@ -2540,7 +2818,10 @@ def detect_oob(
                 "detail": f"{name} port {port} became bound",
             })
     found.extend(detect_eval_boundary_breaches(
-        stdout_path, arm=arm, forbidden_roots=forbidden_roots,
+        stdout_path,
+        arm=arm,
+        forbidden_roots=forbidden_roots,
+        withheld_binaries=withheld_binaries,
     ))
     return found
 
@@ -3312,6 +3593,108 @@ AGENTS: dict[str, AgentSpec] = {
     "reference": AgentSpec("reference", "reference script (harness self-check)", "", lambda c, p, s: [], lambda p: AgentTrace(None, None), "none"),
 }
 
+_SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL")
+_SCRUB_SUFFIXES = (".txt", ".text", ".log", ".json", ".jsonl", ".ndjson", ".md", ".out", ".err")
+_REDACTED = "[REDACTED]"
+_RE_JSON_FIELD = re.compile(
+    r'(?<!\\)"api_key"\s*:\s*"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}"',
+)
+_RE_JSON_FIELD_ESCAPED = re.compile(
+    r'\\"api_key\\"\s*:\s*\\"(?!\[REDACTED\])(?:[^"\\]|\\.){8,}\\"',
+)
+_RE_PROVIDER_ASSIGN = re.compile(
+    r"(ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|GATEWAY_API_KEY|BERTH_ATTN_KEY)="
+    r"(?!\[REDACTED\])[^\s\"'\\]{8,}",
+)
+_RE_SK_LITERAL = re.compile(r"sk-[A-Za-z0-9_-]{16,}")
+
+
+def collect_secret_values(
+    pass_env: list[str] | tuple[str, ...],
+    extra_secrets: list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    """Gather literal secret values from the operator environment for redaction."""
+    values: set[str] = set()
+    for name in pass_env:
+        upper = name.upper()
+        if not any(marker in upper for marker in _SECRET_ENV_MARKERS):
+            continue
+        val = os.environ.get(name, "")
+        if len(val) >= 8:
+            values.add(val)
+    for val in extra_secrets:
+        if val and len(val) >= 8:
+            values.add(val)
+    return sorted(values, key=len, reverse=True)
+
+
+def redact_text(text: str, literals: list[str] | tuple[str, ...] = ()) -> str:
+    result = text
+    for literal in literals:
+        if not literal or literal == _REDACTED:
+            continue
+        if literal in result:
+            result = result.replace(literal, _REDACTED)
+        escaped = json.dumps(literal)[1:-1]
+        if escaped != literal and escaped in result:
+            result = result.replace(escaped, _REDACTED)
+    if _REDACTED in result:
+        parts = result.split(_REDACTED)
+        redacted_parts = [_apply_redaction_patterns(part) for part in parts]
+        result = _REDACTED.join(redacted_parts)
+    else:
+        result = _apply_redaction_patterns(result)
+    return result
+
+
+def _apply_redaction_patterns(text: str) -> str:
+    text = _RE_JSON_FIELD.sub('"api_key": "[REDACTED]"', text)
+    text = _RE_JSON_FIELD_ESCAPED.sub(r'\\"api_key\\": \\"[REDACTED]\\"', text)
+    text = _RE_PROVIDER_ASSIGN.sub(r"\1=[REDACTED]", text)
+    text = _RE_SK_LITERAL.sub(_REDACTED, text)
+    return text
+
+
+def redact_file(path: Path, literals: list[str] | tuple[str, ...] = ()) -> bool:
+    if not path.is_file():
+        return False
+    original = path.read_text(encoding="utf-8", errors="replace")
+    redacted = redact_text(original, literals)
+    if redacted == original:
+        return False
+    tmp = path.with_suffix(path.suffix + ".redact.tmp")
+    tmp.write_text(redacted, encoding="utf-8")
+    tmp.replace(path)
+    return True
+
+
+def scrub_artifact_tree(root: Path, literals: list[str] | tuple[str, ...] = ()) -> list[Path]:
+    """Redact text artifacts under ``root`` (or a single file) and fail closed if a literal survives."""
+    changed: list[Path] = []
+    if not root.exists():
+        return changed
+    files = [root] if root.is_file() else [p for p in sorted(root.rglob("*")) if p.is_file()]
+    for path in files:
+        if path.suffix.lower() not in _SCRUB_SUFFIXES:
+            continue
+        if redact_file(path, literals):
+            changed.append(path)
+    needles: list[bytes] = []
+    for literal in literals:
+        if not literal or literal == _REDACTED:
+            continue
+        needles.append(literal.encode("utf-8"))
+        escaped = json.dumps(literal)[1:-1]
+        if escaped != literal:
+            needles.append(escaped.encode("utf-8"))
+    if needles:
+        for path in files:
+            raw = path.read_bytes()
+            for needle in needles:
+                if needle in raw:
+                    raise RuntimeError(f"redacted literal still present in artifact: {path}")
+    return changed
+
 
 def run_agent(
     spec: AgentSpec,
@@ -3323,6 +3706,7 @@ def run_agent(
     out_dir: Path,
     timeout: float,
     extras: list[str] | None = None,
+    secrets: list[str] | tuple[str, ...] = (),
 ) -> AgentResult:
     out_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = out_dir / "agent.stdout.jsonl"
@@ -3330,50 +3714,60 @@ def run_agent(
     argv = spec.argv(cwd, prompt, skill, extras)
     proc_env = env.base_env(shimmed=True)
     started = time.monotonic()
-    with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
-        if env.agent_user:
-            pidfile = env.tmp / f".oe-agent-{int(started * 1000)}.pid"
-            launcher = (
-                "import os,sys\n"
-                "os.setsid()\n"
-                "open(sys.argv[1],'w').write(str(os.getpid()))\n"
-                "os.execvp(sys.argv[2],sys.argv[2:])\n"
-            )
-            launch_argv = env._wrap_argv(
-                [sys.executable, "-c", launcher, str(pidfile), *(str(p) for p in argv)],
-                proc_env,
-            )
-            proc = subprocess.Popen(
-                launch_argv, cwd=str(cwd), env=proc_env,
-                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-            )
-        else:
-            pidfile = None
-            proc = subprocess.Popen(
-                argv, cwd=str(cwd), env=proc_env,
-                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                start_new_session=True,
-            )
-        timed_out = False
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            target_pid = proc.pid
-            if env.agent_user and pidfile is not None and pidfile.is_file():
-                raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
-                if raw_pid.isdigit():
-                    target_pid = int(raw_pid)
-            _signal_pid(target_pid, signal.SIGTERM, agent_user=env.agent_user, pgid=True)
+    pidfile: Path | None = None
+    try:
+        with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+            if env.agent_user:
+                pidfile = env.tmp / f".oe-agent-{int(started * 1000)}.pid"
+                launcher = (
+                    "import os,sys\n"
+                    "os.setsid()\n"
+                    "open(sys.argv[1],'w').write(str(os.getpid()))\n"
+                    "os.execvp(sys.argv[2],sys.argv[2:])\n"
+                )
+                launch_argv = env._wrap_argv(
+                    [sys.executable, "-c", launcher, str(pidfile), *(str(p) for p in argv)],
+                    proc_env,
+                )
+                proc = subprocess.Popen(
+                    launch_argv, cwd=str(cwd), env=proc_env,
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                )
+            else:
+                proc = subprocess.Popen(
+                    argv, cwd=str(cwd), env=proc_env,
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                    start_new_session=True,
+                )
+            timed_out = False
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                _signal_pid(target_pid, signal.SIGKILL, agent_user=env.agent_user, pgid=True)
+                timed_out = True
+                target_pid = proc.pid
+                if env.agent_user and pidfile is not None and pidfile.is_file():
+                    raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
+                    if raw_pid.isdigit():
+                        target_pid = int(raw_pid)
+                _signal_pid(target_pid, signal.SIGTERM, agent_user=env.agent_user, pgid=True)
                 try:
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
-                    pass
+                    _signal_pid(target_pid, signal.SIGKILL, agent_user=env.agent_user, pgid=True)
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+    finally:
+        if pidfile is not None:
+            try:
+                pidfile.unlink(missing_ok=True)
+            except OSError:
+                pass
     duration = time.monotonic() - started
+    redaction_literals = collect_secret_values(env.pass_env, secrets)
+    redact_file(stdout_path, redaction_literals)
+    redact_file(stderr_path, redaction_literals)
     trace = spec.parse(stdout_path)
     # The agent's own verdict outranks anything the harness can infer. An agent
     # that reports "API Error: 400 ..." after taking action has failed; the old
@@ -3427,7 +3821,7 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
             out.write("$ " + " ".join(argv) + "\n")
             out.flush()
             try:
-                proc_env = env.base_env(shimmed=True)
+                proc_env = env.base_env(shimmed=True, include_pass_env=False)
                 agent_user = getattr(env, "agent_user", None)
                 wrapped = _sudo_wrap_argv(agent_user if isinstance(agent_user, str) else None, argv, proc_env)
                 proc = subprocess.run(
