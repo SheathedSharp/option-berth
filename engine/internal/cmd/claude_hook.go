@@ -210,7 +210,8 @@ func writeHookConfig(w io.Writer, spec nativeHookSpec, command string) error {
 		if event.FailClosed {
 			failure = "block"
 		}
-		hooks[event.Name] = []group{{Hooks: []entry{{Type: "command", Command: command, Timeout: int(claudehook.HookCommandTimeout / time.Second), OnFailure: failure}}}}
+		timeout := int(claudehook.HookEventTimeout(spec.Provider, event.Name) / time.Second)
+		hooks[event.Name] = []group{{Hooks: []entry{{Type: "command", Command: command, Timeout: timeout, OnFailure: failure}}}}
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
