@@ -710,7 +710,7 @@ jobs:
             echo "isolation check failed: evalagent can read RUNNER_TEMP" >&2
             exit 1
           fi
-          sudo -n -u evalagent -- /usr/bin/env python3 -c \
+          TMPDIR="$RUNNER_TEMP" python3 -c \
             "import sys; sys.path.insert(0, '$GITHUB_WORKSPACE/source/scripts'); import agent_eval_lib as lib; assert lib.shared_temp_dir('evalagent') == '/tmp', lib.shared_temp_dir('evalagent')"
           (
             cd /tmp

@@ -29,6 +29,10 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
 from agent_eval_lib import (
     AGENTS,
     ARM_NATIVE,

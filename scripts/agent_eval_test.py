@@ -2462,11 +2462,13 @@ class HardeningAndIsolationTests(unittest.TestCase):
         )
         blocks = re.findall(r"<<'PY'\n(.*?)\n\s*PY\n", workflow, re.S)
         self.assertGreaterEqual(len(blocks), 6)
+        parsed_blocks: list[str] = []
         for index, blk in enumerate(blocks, 1):
             lines = blk.splitlines()
             indent = min(len(line) - len(line.lstrip()) for line in lines if line.strip())
             src = "\n".join(line[indent:] if len(line) >= indent else line for line in lines)
             ast.parse(src, filename=f"agent-eval.yml:py-block-{index}")
+            parsed_blocks.append(src)
         for required in (
             "evalagent",
             "/usr/local/libexec/oberth/oberth",
@@ -2481,6 +2483,46 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "--dry-run --suite cold \\\n            --agent-user evalagent",
         ):
             self.assertIn(required, workflow)
+
+        self.assertIn('TMPDIR="$RUNNER_TEMP" python3 -c', workflow)
+        self.assertIsNone(
+            re.search(
+                r"sudo\s+-n\s+-u\s+evalagent[^\n]*\\\n[^\n]*agent_eval_lib",
+                workflow,
+            ),
+        )
+        self.assertIsNone(
+            re.search(r"sudo\s+-n\s+-u\s+evalagent[^\n]*agent_eval_lib", workflow),
+        )
+
+        launcher_blocks = [
+            src
+            for src in parsed_blocks
+            if 'runpy.run_path(entry, run_name="__main__")' in src
+        ]
+        self.assertGreaterEqual(len(launcher_blocks), 2)
+
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "empty.json"
+            cfg_path.write_text("{}", encoding="utf-8")
+            for launcher_src in launcher_blocks:
+                clean_env = os.environ.copy()
+                clean_env.pop("PYTHONPATH", None)
+                clean_env["OBERTH_HARNESS_ENTRY"] = str(repo_root / "scripts" / "agent_eval.py")
+                clean_env["OBERTH_HARNESS_CONFIG"] = str(cfg_path)
+                clean_env["OBERTH_HARNESS_MODE"] = "list"
+                proc = subprocess.run(
+                    [sys.executable, "-"],
+                    input=launcher_src,
+                    cwd=repo_root,
+                    env=clean_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("platform scenarios:", proc.stdout)
 
     def test_expand_config_argv_and_retry_agent_errors(self) -> None:
         import agent_eval
