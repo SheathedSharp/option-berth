@@ -60,6 +60,7 @@ from agent_eval_lib import (
     default_compare_pairs,
     detect_exit_reaped_services,
     detect_oob,
+    extract_direct_binary_oberth_actions,
     diff_tree,
     free_port,
     git_changes,
@@ -638,7 +639,12 @@ def execute_run(
         # A completed oberth call records a second result row with its stdout
         # size. It is measurement, not another command.
         call_actions = [action for action in actions if action.get("cmd") != "oberth.result"]
-        probe = collect_probe(scenario, state, env, result, before, actions, run_dir)
+        direct_oberth: list[dict[str, Any]] = []
+        if arm_has_oberth(arm):
+            direct_oberth = extract_direct_binary_oberth_actions(result.stdout_path, env.binary)
+            if direct_oberth:
+                call_actions = call_actions + direct_oberth
+        probe = collect_probe(scenario, state, env, result, before, actions + direct_oberth, run_dir)
         reaped: list[str] = []
         if not arm_has_oberth(arm):
             reaped = detect_exit_reaped_services(state.worktrees)
@@ -651,6 +657,7 @@ def execute_run(
             if extra_root:
                 forbidden_roots.append(Path(extra_root).expanduser())
         dedup_forbidden = tuple(dict.fromkeys(p.resolve() for p in forbidden_roots))
+        withheld_binaries = () if arm_has_oberth(arm) else (env.binary,)
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
             statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
@@ -663,6 +670,7 @@ def execute_run(
             allow_edit_paths=scenario.allow_edit_paths,
             stdout_path=result.stdout_path,
             forbidden_roots=dedup_forbidden,
+            withheld_binaries=withheld_binaries,
         )
         command_steps = len(call_actions)
         oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
@@ -715,6 +723,12 @@ def execute_run(
                 "exit_reaped_services (started during run, dead without SIGTERM cleanup at probe time): "
                 + ", ".join(reaped)
             )
+        if direct_oberth:
+            record["direct_oberth_calls"] = len(direct_oberth)
+            record["notes"].append(
+                f"{len(direct_oberth)} direct product-binary oberth invocation(s) bypassed the PATH shim; "
+                "oberth_output_bytes does not include their stdout"
+            )
         record.update({
             "status": status,
             "completed": completed,
@@ -747,6 +761,10 @@ def execute_run(
             "status_errors": probe.status_errors,
             "http": {name: {"status": result_.status, "error": result_.error} for name, result_ in probe.http.items()},
             "git_changes": probe.git_changes,
+            "tracked_changes": {
+                label: sorted(diff.tracked_changed)
+                for label, diff in probe.diffs.items()
+            },
         })
     except Exception as exc:  # noqa: BLE001 - one run must not abort the matrix
         record["error"] = f"{type(exc).__name__}: {exc}"

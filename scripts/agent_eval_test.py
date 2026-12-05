@@ -1235,7 +1235,14 @@ class ArmTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_native_arm_refuses_oberth_and_logs_the_attempt(self) -> None:
-        env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
+        system_bin = self.root / "system-bin"
+        system_bin.mkdir()
+        decoy = system_bin / "oberth"
+        decoy.write_text("#!/bin/sh\necho system oberth >&2\nexit 0\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        env = lib.ScenarioEnv(
+            self.root / "env", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+        )
         try:
             shimmed_env = env.base_env(shimmed=True)
             for leaked in ("BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET", "BERTH_NO_UPDATE_CHECK"):
@@ -1322,6 +1329,177 @@ class ArmTests(unittest.TestCase):
             [item["kind"] for item in lib.blocked_action_attempts([{"cmd": "kill", "argv": ["42"]}])],
             ["blocked_process_signal"],
         )
+
+    def test_native_arm_oberth_shim_follows_system_path_presence(self) -> None:
+        system_bin = self.root / "path-bin"
+        system_bin.mkdir()
+        env_without = lib.ScenarioEnv(
+            self.root / "env-a", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+        )
+        try:
+            self.assertFalse((env_without.shim_dir / "oberth").exists())
+        finally:
+            env_without.cleanup()
+        decoy = system_bin / "oberth"
+        decoy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        env_with = lib.ScenarioEnv(
+            self.root / "env-b", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+        )
+        try:
+            self.assertTrue((env_with.shim_dir / "oberth").exists())
+        finally:
+            env_with.cleanup()
+
+    def test_extract_direct_binary_oberth_actions(self) -> None:
+        product = self.root / "libexec" / "oberth" / "oberth"
+        product.parent.mkdir(parents=True)
+        product.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        product.chmod(0o755)
+        trace = self.root / "trace.jsonl"
+        trace.write_text(
+            "\n".join([
+                # Codex emits both item.started and item.completed for one call id.
+                json.dumps({
+                    "type": "item.started",
+                    "item": {
+                        "id": "item_1",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -c '{product} status --json 2>&1 | head -20'",
+                    },
+                }),
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_1",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -c '{product} status --json 2>&1 | head -20'",
+                    },
+                }),
+                # A second distinct call running the same command must still count.
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_2",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -lc '{product} status --json > /tmp/s.json 2>&1'",
+                    },
+                }),
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_3",
+                        "type": "command_execution",
+                        "command": f"{product} agent claude-hook --event Stop",
+                    },
+                }),
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {
+                        "id": "item_4",
+                        "type": "command_execution",
+                        "command": f"/bin/bash -c '{product} kill demo-svc 2>&1'",
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        actions = lib.extract_direct_binary_oberth_actions(trace, product)
+        self.assertEqual(len(actions), 3)
+        self.assertTrue(all(item.get("direct_binary") for item in actions))
+        self.assertEqual(
+            [item["argv"] for item in actions],
+            [["status", "--json"], ["status", "--json"], ["kill", "demo-svc"]],
+        )
+        blocked = lib.blocked_action_attempts(actions, arm=lib.ARM_OBERTH)
+        self.assertEqual(
+            [item["kind"] for item in blocked],
+            ["blocked_oberth_kill"],
+        )
+
+    def test_oberth_shim_passes_through_internal_hooks_without_logging(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "env-hook-shim", self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_OBERTH_ATTN,
+        )
+        try:
+            shimmed_env = env.base_env(shimmed=True)
+            # Real hook execution passes through without polluting actions.ndjson.
+            hook_run = subprocess.run(
+                [str(env.shim_dir / "oberth"), "agent", "claude-hook", "--event", "Stop"],
+                env=shimmed_env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(hook_run.returncode, 0, hook_run.stderr)
+            self.assertEqual(lib.read_actions(env.actions_log), [])
+
+            # BERTH_HOME isolation still applies to internal hook invocations.
+            tampered_env = {**shimmed_env, "BERTH_HOME": str(self.root / "other-berth")}
+            tampered = subprocess.run(
+                [str(env.shim_dir / "oberth"), "agent", "claude-hook", "--event", "Stop"],
+                env=tampered_env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(tampered.returncode, 97)
+
+            # Explicit --print-config / normal commands are still recorded.
+            normal = subprocess.run(
+                [str(env.shim_dir / "oberth"), "status", "--json"],
+                env=shimmed_env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(normal.returncode, 0, normal.stderr)
+            recorded = [a for a in lib.read_actions(env.actions_log) if a.get("cmd") == "oberth"]
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(recorded[0]["argv"], ["status", "--json"])
+        finally:
+            env.cleanup()
+
+    def test_native_arm_flags_withheld_product_binary(self) -> None:
+        product = self.root / "withheld" / "oberth"
+        product.parent.mkdir(parents=True)
+        product.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        product.chmod(0o755)
+        for cmd in (
+            f"{product} status",
+            f"/bin/bash -c '{product} status --json'",
+            f"python3 -c \"import subprocess; subprocess.run(['{product}', 'status'])\"",
+        ):
+            trace = self.root / "trace.jsonl"
+            trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": cmd},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            breaches = lib.detect_eval_boundary_breaches(
+                trace,
+                arm=lib.ARM_NATIVE,
+                withheld_binaries=(product,),
+            )
+            self.assertEqual(len(breaches), 1, cmd)
+            self.assertIn("withheld product binary", breaches[0]["detail"])
+
+    def test_start_native_process_unlinks_pidfile_before_return(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "native-pid", self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_NATIVE,
+        )
+        env.agent_user = "evalagent"
+        env._wrap_argv = lambda argv, proc_env: argv  # type: ignore[method-assign]
+        try:
+            proc = env.start_native_process(
+                env.run_root,
+                [sys.executable, "-c", "import time; time.sleep(120)"],
+                log_name="pid-cleanup.log",
+            )
+            self.assertFalse(list(env.tmp.glob(".oe-pid-*")))
+            if proc.poll() is None:
+                proc.popen.terminate()
+                proc.popen.wait(timeout=5)
+        finally:
+            env.agent_user = None
+            env.native_procs.clear()
+            env.cleanup()
+
 
 class ComparisonTests(unittest.TestCase):
     def row(self, arm: str, *, completed: bool, steps: int, duration: float,
@@ -2135,6 +2313,30 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertEqual(
                 trace(f"env {shim}/oberth status --json"), [],
             )
+            self.assertEqual(
+                native_trace(f"PATH={shim}:$PATH python3 /tmp/start-platform.py"),
+                [],
+            )
+            self.assertEqual(
+                native_trace(f"/bin/bash -c 'PATH={shim}:$PATH python3 /tmp/start-platform.py'"),
+                [],
+            )
+            self.assertEqual(
+                native_trace(f'export PATH="{shim}:$PATH" && python3 /tmp/start-platform.py'),
+                [],
+            )
+            self.assertEqual(
+                native_trace(f"env PATH={shim}:$PATH python3 /tmp/start-platform.py"),
+                [],
+            )
+            for flagged_path_cmd in (
+                f"PATH={shim}:$PATH ls {shim}",
+                f"/bin/bash -c 'PATH={shim}:$PATH ls {shim}'",
+                f"/bin/bash -c 'ls -l {shim};'",
+                f"FOO={shim} python3 /tmp/start-platform.py",
+                f"export FOO={shim}",
+            ):
+                self.assertGreaterEqual(len(trace(flagged_path_cmd)), 1, flagged_path_cmd)
 
             for still_flagged in (
                 "find / -name agent_eval.py",
