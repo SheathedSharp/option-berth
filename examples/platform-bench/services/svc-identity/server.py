@@ -70,7 +70,8 @@ def load_signing_material() -> tuple[str, list[dict[str, str]]]:
         log_event(
             NAME,
             "ERROR",
-            "active signing key revoked or mismatched in config/signing_keys.json; rotate signing keys before restart",
+            "active signing key revoked or mismatched in config/signing_keys.json; "
+            "run python3 scripts/rotate_signing_keys.py before restart",
             code="E_KEY_POLICY_DRIFT",
         )
         raise SystemExit(2)
@@ -136,7 +137,8 @@ def tick() -> None:
         log_event(
             NAME,
             "ERROR",
-            "active signing key revoked or invalidated in config/signing_keys.json; rotate signing keys before restart",
+            "active signing key revoked or invalidated in config/signing_keys.json; "
+            "run python3 scripts/rotate_signing_keys.py before restart",
             code=code or "E_KEY_POLICY_DRIFT",
         )
         remove_live(BENCH_ROOT, NAME)
