@@ -27,6 +27,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -120,6 +121,44 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             self.assertEqual(observed["TMPDIR"], str(env.tmp))
             self.assertTrue((observed["PATH"] or "").startswith(str(env.shim_dir) + ":"))
             self.assertEqual(observed["forwarded"], forwarded_val)
+
+            svc_probe = (
+                "import json, os\n"
+                f"print(json.dumps({{'forwarded': os.environ.get({forwarded_var!r})}}))\n"
+            )
+            done_svc = env.run([sys.executable, "-c", svc_probe], cwd=env.home, shimmed=False, timeout=30)
+            self.assertEqual(done_svc.returncode, 0, done_svc.stderr)
+            svc_observed = json.loads(done_svc.stdout)
+            self.assertIsNone(svc_observed["forwarded"])
+
+            native_probe = (
+                "import json, os\n"
+                f"print(json.dumps({{'forwarded': os.environ.get({forwarded_var!r})}}))\n"
+            )
+            log_name = "isolation-native-probe.log"
+            proc = env.start_native_process(
+                env.home,
+                [sys.executable, "-u", "-c", native_probe],
+                log_name=log_name,
+                timeout=1.0,
+            )
+            deadline = time.time() + 5.0
+            log_path = env.logs / log_name
+            native_observed = None
+            while time.time() < deadline:
+                if log_path.is_file() and log_path.stat().st_size > 0:
+                    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                        line = line.strip()
+                        if line.startswith("{"):
+                            native_observed = json.loads(line)
+                            break
+                if native_observed is not None:
+                    break
+                if proc.poll() is not None and native_observed is None and log_path.is_file():
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(native_observed, "native probe never wrote JSON to its log")
+            self.assertIsNone(native_observed["forwarded"])
 
             # shim_dir must live outside run_root as 0711 (executable, not listable).
             self.assertFalse(lib.under(env.shim_dir, env.run_root))

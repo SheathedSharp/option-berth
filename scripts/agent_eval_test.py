@@ -2695,5 +2695,149 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     env.cleanup()
 
 
+class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
+    """Pass-env forwarding stays on shimmed agent processes only; artifacts scrub."""
+
+    _PLACEHOLDER = "sk-test-placeholder-0000000000000000"
+    _TOKEN_ENV = "GATEWAY_API_KEY"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.binary = self.root / "fake-oberth"
+        self.binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.binary.chmod(0o755)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_base_env_pass_env_follows_shimmed_and_include_flags(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "run", self.binary, os.environ.get("PATH", ""),
+            pass_env=[self._TOKEN_ENV, "AGENT_EVAL_TEST_FORWARDED_ENV"],
+            arm=lib.ARM_OBERTH,
+        )
+        try:
+            with unittest.mock.patch.dict(
+                os.environ,
+                {
+                    self._TOKEN_ENV: self._PLACEHOLDER,
+                    "AGENT_EVAL_TEST_FORWARDED_ENV": "forwarded-value",
+                },
+            ):
+                agent_env = env.base_env(shimmed=True)
+                service_env = env.base_env(shimmed=False)
+                stripped = env.base_env(shimmed=True, include_pass_env=False)
+                self.assertEqual(agent_env[self._TOKEN_ENV], self._PLACEHOLDER)
+                self.assertEqual(agent_env["AGENT_EVAL_TEST_FORWARDED_ENV"], "forwarded-value")
+                self.assertNotIn(self._TOKEN_ENV, service_env)
+                self.assertNotIn("AGENT_EVAL_TEST_FORWARDED_ENV", service_env)
+                self.assertNotIn(self._TOKEN_ENV, stripped)
+                self.assertNotIn("AGENT_EVAL_TEST_FORWARDED_ENV", stripped)
+        finally:
+            env.cleanup()
+
+    def test_start_native_process_and_run_reference_drop_pass_env(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "run2", self.binary, os.environ.get("PATH", ""),
+            pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
+        )
+        try:
+            with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: self._PLACEHOLDER}):
+                with unittest.mock.patch("subprocess.Popen") as popen_mock:
+                    popen_mock.return_value = unittest.mock.Mock(pid=99, poll=unittest.mock.Mock(return_value=None))
+                    env.start_native_process(env.home, [sys.executable, "-c", "pass"])
+                    proc_env = popen_mock.call_args.kwargs["env"]
+                    self.assertNotIn(self._TOKEN_ENV, proc_env)
+
+                state = lib.ScenarioState(worktrees={"main": env.home}, primary=env.home, ports={})
+                scenario = type("S", (), {"reference": lambda self, s: [["echo", "ok"]]})()
+                with unittest.mock.patch("subprocess.run") as run_mock:
+                    run_mock.return_value = subprocess.CompletedProcess([], 0, "ok\n", "")
+                    lib.run_reference(scenario, state, env=env, out_dir=self.root / "ref", timeout=5)
+                    ref_env = run_mock.call_args.kwargs["env"]
+                    self.assertNotIn(self._TOKEN_ENV, ref_env)
+        finally:
+            env.cleanup()
+
+    def test_redact_helpers_scrub_literals_patterns_and_jsonl(self) -> None:
+        secret = self._PLACEHOLDER
+        secrets = lib.collect_secret_values([self._TOKEN_ENV])
+        with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: secret}):
+            collected = lib.collect_secret_values([self._TOKEN_ENV])
+        self.assertEqual(collected, [secret])
+
+        raw = "\n".join([
+            secret,
+            '{"api_key": "' + secret + '"}',
+            '{\\"api_key\\": \\"' + secret + '\\"}',
+            f"{self._TOKEN_ENV}={secret}",
+            "sk-abcdefghijklmnop1234",
+        ])
+        redacted = lib.redact_secrets_text(raw, [secret])
+        self.assertNotIn(secret, redacted)
+        self.assertIn("[REDACTED]", redacted)
+        self.assertEqual(json.loads(redacted.splitlines()[1])["api_key"], "[REDACTED]")
+        self.assertIn('\\"api_key\\": \\"[REDACTED]\\"', redacted)
+        json.loads('{"wrapped": ' + json.dumps(redacted.splitlines()[2]) + '}')
+
+        path = self.root / "leak.jsonl"
+        path.write_text(raw + "\n", encoding="utf-8")
+        self.assertTrue(lib.redact_secrets_in_file(path, [secret]))
+        self.assertNotIn(secret, path.read_text(encoding="utf-8"))
+
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "nested.log").write_text(f"token {secret}\n", encoding="utf-8")
+        changed = lib.scrub_artifact_tree(tree, [secret])
+        self.assertEqual(changed, [tree / "nested.log"])
+        leak = tree / "still.json"
+        leak.write_text(secret, encoding="utf-8")
+        with unittest.mock.patch.object(lib, "redact_secrets_text", side_effect=lambda text, secrets=(): text):
+            with self.assertRaises(RuntimeError):
+                lib.scrub_artifact_tree(tree, [secret])
+
+    def test_run_agent_scrubs_logs_before_parse(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "agent", self.binary, os.environ.get("PATH", ""),
+            pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
+        )
+        secret = self._PLACEHOLDER
+
+        def parse_body(path: Path) -> lib.AgentTrace:
+            body = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn(secret, body)
+            return lib.AgentTrace(steps=1, final=body.strip() or None)
+
+        spec = lib.AgentSpec(
+            "stub", "stub", "", lambda *a: [sys.executable, "-c", "pass"], parse_body, "none",
+        )
+        out_dir = self.root / "agent-out"
+        try:
+            with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: secret}):
+                class _Proc:
+                    returncode = 0
+                    pid = 42
+
+                    def wait(self, timeout=None):
+                        return 0
+
+                def fake_popen(argv, *, cwd, env, stdin, stdout, stderr, start_new_session=False):
+                    stdout.write(f"leaked {secret}\n".encode())
+                    stderr.write(f"err {secret}\n".encode())
+                    return _Proc()
+
+                with unittest.mock.patch("subprocess.Popen", side_effect=fake_popen):
+                    result = lib.run_agent(
+                        spec, cwd=env.home, prompt="p", skill=None,
+                        env=env, out_dir=out_dir, timeout=5,
+                    )
+                self.assertNotIn(secret, result.stdout_path.read_text(encoding="utf-8"))
+                self.assertNotIn(secret, result.stderr_path.read_text(encoding="utf-8"))
+                self.assertNotIn(secret, result.final_message or "")
+        finally:
+            env.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()
