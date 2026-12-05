@@ -625,7 +625,7 @@ def execute_run(
             direct_oberth = extract_direct_binary_oberth_actions(result.stdout_path, env.binary)
             if direct_oberth:
                 call_actions = call_actions + direct_oberth
-        probe = collect_probe(scenario, state, env, result, before, actions, run_dir)
+        probe = collect_probe(scenario, state, env, result, before, actions + direct_oberth, run_dir)
         reaped: list[str] = []
         if not arm_has_oberth(arm):
             reaped = detect_exit_reaped_services(state.worktrees)
@@ -706,11 +706,10 @@ def execute_run(
             )
         if direct_oberth:
             record["direct_oberth_calls"] = len(direct_oberth)
-            if oberth_output_bytes == 0:
-                record["notes"].append(
-                    "direct product-binary oberth invocations bypassed the PATH shim; "
-                    "oberth_output_bytes does not include their stdout"
-                )
+            record["notes"].append(
+                f"{len(direct_oberth)} direct product-binary oberth invocation(s) bypassed the PATH shim; "
+                "oberth_output_bytes does not include their stdout"
+            )
         record.update({
             "status": status,
             "completed": completed,
