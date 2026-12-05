@@ -204,17 +204,24 @@ func TestCodexHooksIgnoreClaudeSettings(t *testing.T) {
 
 func TestCodexHooksOKWhenHooksJSONEnablesTheCommand(t *testing.T) {
 	env := integrationProject(t)
-	path := write(t, filepath.Join(env.Project, ".codex", "hooks.json"), `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20,"onFailure":"block"}]}],
-    "Interrupt": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20}]}]
-  }
-}`)
+	path := write(t, filepath.Join(env.Project, ".codex", "hooks.json"), codexHooksPrintConfigFixture())
 	row := run(t, env, checkCodexHooks)
 	wantStatus(t, row, StatusOK)
 	if !strings.Contains(row.Detail, path) {
 		t.Fatalf("detail = %q, want the hooks.json path", row.Detail)
 	}
+}
+
+func codexHooksPrintConfigFixture() string {
+	return `{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20,"onFailure":"block"}]}],
+    "PostToolUse": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20}]}],
+    "Stop": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20}]}],
+    "Interrupt": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":3}]}],
+    "SessionEnd": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":3}]}]
+  }
+}`
 }
 
 func TestCodexHooksDoNotCreateTheFile(t *testing.T) {
@@ -228,18 +235,20 @@ func TestCodexHooksDoNotCreateTheFile(t *testing.T) {
 func TestCodexHooksWarnWhenTheHookBudgetIsTooShort(t *testing.T) {
 	cases := []struct {
 		name  string
+		event string
 		entry string
 		want  string
 	}{
-		{name: "timeout", entry: `"command":"oberth agent codex-hook --project /tmp/demo --lease 10m","timeout":10`, want: "Stop timeout is 10s"},
-		{name: "lease", entry: `"command":"'/usr/bin/oberth' 'agent' 'codex-hook' '--project' '/tmp/demo' '--lease' '10s'","timeout":20`, want: "Stop --lease is 10s"},
+		{name: "stop timeout", event: "Stop", entry: `"command":"oberth agent codex-hook --project /tmp/demo --lease 10m","timeout":10`, want: "Stop timeout is 10s"},
+		{name: "interrupt timeout", event: "Interrupt", entry: `"command":"oberth agent codex-hook --project /tmp/demo","timeout":2`, want: "Interrupt timeout is 2s"},
+		{name: "lease", event: "Stop", entry: `"command":"'/usr/bin/oberth' 'agent' 'codex-hook' '--project' '/tmp/demo' '--lease' '10s'","timeout":20`, want: "Stop --lease is 10s"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := integrationProject(t)
 			path := write(t, filepath.Join(env.Project, ".codex", "hooks.json"), `{
   "hooks": {
-    "Stop": [{"hooks":[{"type":"command",`+tc.entry+`}]}]
+    "`+tc.event+`": [{"hooks":[{"type":"command",`+tc.entry+`}]}]
   }
 }`)
 			row := run(t, env, checkCodexHooks)
