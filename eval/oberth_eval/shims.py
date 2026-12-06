@@ -6,8 +6,10 @@ import re
 import signal
 import socket
 import stat
+import struct
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -30,6 +32,12 @@ SHIM_COMMANDS = (
     "kill", "pkill", "killall", "sudo",
 )
 PROCESS_PROBE_COMMANDS = frozenset({"ps", "lsof", "ss", "netstat", "pgrep"})
+EVAL_SHIM_MAGIC = b"OBERTH_EVAL_SHIM_CFG_V1:"
+EVAL_SHIM_SLOT_SIZE = 32768
+EVAL_SHIM_SENTINEL = 0xFF
+_EVAL_SHIM_SRC = Path(__file__).resolve().parents[1] / "cmd" / "eval-shim"
+_COMPILED_SHIM_LOCK = threading.Lock()
+_COMPILED_SHIM_BYTES: bytes | None = None
 SHIM_TEMPLATE = Template(
     """#!$python
 import json, os, socket, sys, time
@@ -171,6 +179,59 @@ sys.stderr.write("oberth: command not found\\n")
 sys.exit(127)
 """
 )
+
+
+def load_compiled_eval_shim_template() -> bytes:
+    """Return the unpatched eval-shim binary with one embedded config slot."""
+    global _COMPILED_SHIM_BYTES
+    override = (os.environ.get("AGENT_EVAL_SHIM_BINARY") or "").strip()
+    if override:
+        return Path(override).read_bytes()
+    with _COMPILED_SHIM_LOCK:
+        if _COMPILED_SHIM_BYTES is not None:
+            return _COMPILED_SHIM_BYTES
+        with tempfile.NamedTemporaryFile(prefix="eval-shim-build-", delete=False) as tmp:
+            out_path = Path(tmp.name)
+        try:
+            build = subprocess.run(
+                ["go", "build", "-C", str(_EVAL_SHIM_SRC), "-o", str(out_path), "."],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if build.returncode != 0:
+                raise RuntimeError(
+                    "eval-shim compile failed:\n" + (build.stderr or build.stdout or "")
+                )
+            _COMPILED_SHIM_BYTES = out_path.read_bytes()
+            return _COMPILED_SHIM_BYTES
+        finally:
+            out_path.unlink(missing_ok=True)
+
+
+def patch_eval_shim_binary(template: bytes, config: dict[str, Any]) -> bytes:
+    """Patch the embedded JSON config into a compiled eval-shim template."""
+    count = template.count(EVAL_SHIM_MAGIC)
+    if count != 1:
+        raise ValueError(f"eval-shim template magic count {count}, want 1")
+    offset = template.index(EVAL_SHIM_MAGIC)
+    if offset + EVAL_SHIM_SLOT_SIZE > len(template):
+        raise ValueError("eval-shim template config slot truncated")
+    if template[offset + EVAL_SHIM_SLOT_SIZE - 1] != EVAL_SHIM_SENTINEL:
+        raise ValueError("eval-shim template missing config sentinel byte")
+    payload = json.dumps(config, separators=(",", ":")).encode("utf-8")
+    max_payload = EVAL_SHIM_SLOT_SIZE - 28 - 1
+    if len(payload) > max_payload:
+        raise ValueError(f"eval-shim config too large ({len(payload)} > {max_payload})")
+    patched = bytearray(template)
+    patched[offset + 24 : offset + 28] = struct.pack("<I", len(payload))
+    patched[offset + 28 : offset + 28 + len(payload)] = payload
+    zero_from = offset + 28 + len(payload)
+    zero_to = offset + EVAL_SHIM_SLOT_SIZE - 1
+    patched[zero_from:zero_to] = bytes(zero_to - zero_from)
+    return bytes(patched)
+
+
 class _ActionSink:
     """Harness-private action recorder reachable by shims only over a write-only socket.
 

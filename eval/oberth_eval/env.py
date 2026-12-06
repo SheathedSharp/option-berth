@@ -48,6 +48,8 @@ from oberth_eval.shims import (
     SHIM_COMMANDS,
     SHIM_TEMPLATE,
     _ActionSink,
+    load_compiled_eval_shim_template,
+    patch_eval_shim_binary,
 )
 
 class ScenarioEnv:
@@ -80,7 +82,7 @@ class ScenarioEnv:
         # neutral directory (executable via PATH, not listable by agent_user),
         # and logs live inside the 0700 harness-private directory.
         self.shim_dir = Path(
-            tempfile.mkdtemp(prefix="ws-bin-", dir=shared_temp_dir(self.agent_user))
+            tempfile.mkdtemp(prefix=".b-", dir=shared_temp_dir(self.agent_user))
         ).resolve()
         self.logs = self._action_sink.harness_dir / "logs"
         self.native_logs = self.tmp / "svc-logs"
@@ -275,11 +277,70 @@ class ScenarioEnv:
                     env[name] = os.environ[name]
         return env
 
+    def _shim_command_map(self) -> tuple[dict[str, str], bool]:
+        """Return command name → real binary, and whether native oberth is blocked."""
+        commands: dict[str, str] = {}
+        native_block = False
+        for name in SHIM_COMMANDS:
+            if name == "oberth" and not arm_has_oberth(self.arm):
+                if not shutil.which("oberth", path=self.system_path):
+                    continue
+                commands[name] = "/bin/false"
+                native_block = True
+                continue
+            if name == "oberth":
+                real = str(self.binary)
+            else:
+                real = shutil.which(name, path=self.system_path)
+                if not real:
+                    if name in {"kill", "pkill", "killall", "sudo"}:
+                        real = "/bin/false"
+                    else:
+                        continue
+            commands[name] = real
+        return commands, native_block
+
     def _create_shims(self) -> None:
         sock = str(self._action_sink.sock_path or "")
         # When the private socket sink is active, shims never learn or touch
         # the on-disk actions.ndjson path.
         fallback_log = "" if sock else str(self.actions_log)
+        use_compiled = (
+            self.agent_user is not None
+            or os.environ.get("AGENT_EVAL_FORCE_COMPILED_SHIM") == "1"
+        )
+        if use_compiled:
+            commands, native_block = self._shim_command_map()
+            if not commands:
+                return
+            config = {
+                "sock": sock,
+                "log": fallback_log,
+                "shim_dir": str(self.shim_dir),
+                "berth_home": str(self.berth_home),
+                "runtime_sock": str(self.berth_home / "runtime-service.sock"),
+                "block_signals": arm_has_oberth(self.arm),
+                "native_block_oberth": native_block,
+                "commands": commands,
+            }
+            template = load_compiled_eval_shim_template()
+            binary = patch_eval_shim_binary(template, config)
+            names = list(commands.keys())
+            primary = self.shim_dir / names[0]
+            primary.write_bytes(binary)
+            if sys.platform == "darwin":
+                subprocess.run(
+                    ["codesign", "-s", "-", "--force", str(primary)],
+                    check=True,
+                    capture_output=True,
+                )
+            primary.chmod(0o711)
+            for name in names[1:]:
+                link = self.shim_dir / name
+                if link.exists():
+                    link.unlink()
+                os.link(primary, link)
+            return
         for name in SHIM_COMMANDS:
             if name == "oberth" and not arm_has_oberth(self.arm):
                 if not shutil.which("oberth", path=self.system_path):
