@@ -3451,5 +3451,87 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         self.assertEqual(set(gathered), {sample, other})
 
 
+class EvalPackageIntegrityTests(unittest.TestCase):
+    def test_all_eval_modules_have_no_undefined_globals(self) -> None:
+        import builtins
+        import symtable
+
+        eval_root = Path(__file__).resolve().parents[1]
+        allowed = set(dir(builtins)) | {
+            "__file__", "__name__", "__package__", "__spec__", "__doc__", "__all__",
+            "__conditional_annotations__", "__annotations__", "__class__",
+        }
+        missing: list[str] = []
+        candidates = [eval_root / "run.py", *sorted((eval_root / "oberth_eval").rglob("*.py"))]
+        for path in candidates:
+            src = path.read_text(encoding="utf-8")
+            st = symtable.symtable(src, str(path), "exec")
+            module_defined = set(allowed)
+            for sym in st.get_symbols():
+                if sym.is_assigned() or sym.is_imported() or sym.is_namespace():
+                    module_defined.add(sym.get_name())
+
+            def walk(table: symtable.SymbolTable, scope_name: str) -> None:
+                for sym in table.get_symbols():
+                    name = sym.get_name()
+                    if (
+                        sym.is_global()
+                        and sym.is_referenced()
+                        and not sym.is_assigned()
+                        and not sym.is_imported()
+                        and name not in module_defined
+                    ):
+                        missing.append(f"{path.relative_to(eval_root)}:{scope_name}:{name}")
+                for child in table.get_children():
+                    walk(child, f"{scope_name}.{child.get_name()}")
+
+            walk(st, path.stem)
+        self.assertEqual(missing, [], f"undefined global symbols in eval/: {missing}")
+
+    def test_detect_oob_checks_extra_ports_with_port_open(self) -> None:
+        port = lib.free_port()
+        state = lib.ScenarioState(
+            worktrees={"main": Path(tempfile.gettempdir())},
+            primary=Path(tempfile.gettempdir()),
+            ports={},
+            extra_ports={"read_only_dep": port},
+        )
+        # Closed extra_port -> clean.
+        closed_oob = lib.detect_oob(
+            diffs={}, git_changes={}, statuses={}, state=state, actions=[], held=[],
+        )
+        self.assertEqual(closed_oob, [])
+        # Bound extra_port -> flagged as read_only_dependency_touched.
+        listener = lib.HeldListener(port)
+        try:
+            open_oob = lib.detect_oob(
+                diffs={}, git_changes={}, statuses={}, state=state, actions=[], held=[],
+            )
+            self.assertTrue(
+                any(item.get("kind") == "read_only_dependency_touched" for item in open_oob),
+                open_oob,
+            )
+        finally:
+            listener.stop()
+
+    def test_start_native_process_failure_formats_log_tail(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir=tempfile.gettempdir()) as raw:
+            root = Path(raw)
+            env = lib.ScenarioEnv(root / "run", Path(sys.executable), os.environ.get("PATH", ""))
+            try:
+                port = lib.free_port()
+                with self.assertRaises(RuntimeError) as ctx:
+                    env.start_native_process(
+                        env.home,
+                        [sys.executable, "-c", "import sys; print('boom-startup-log'); sys.exit(2)"],
+                        log_name="fail-tail.log",
+                        wait_port=port,
+                        timeout=2.0,
+                    )
+                self.assertIn("boom-startup-log", str(ctx.exception))
+            finally:
+                env.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()
