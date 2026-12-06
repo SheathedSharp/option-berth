@@ -557,6 +557,99 @@ def scrub_artifact_tree(root: Path, literals: list[str] | tuple[str, ...] = ()) 
                 if needle in raw:
                     raise RuntimeError(f"redacted literal still present in artifact: {path}")
     return changed
+
+CLAUDE_POST_RESULT_GRACE_S = 12.0
+
+
+def _claude_stdout_has_terminal_result(stdout_path: Path, offset: int) -> tuple[bool, int]:
+    try:
+        with stdout_path.open("rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+    except OSError:
+        return False, offset
+    consumed = 0
+    pos = 0
+    while True:
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        line = data[pos:nl]
+        pos = nl + 1
+        consumed = pos
+        try:
+            obj = json.loads(line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "result":
+            return True, offset + consumed
+    return False, offset + consumed
+
+
+def _resolve_agent_target_pid(
+    proc: subprocess.Popen[Any],
+    pidfile: Path | None,
+    agent_user: str | None,
+) -> int:
+    target_pid = proc.pid
+    if agent_user and pidfile is not None and pidfile.is_file():
+        raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
+        if raw_pid.isdigit():
+            target_pid = int(raw_pid)
+    return target_pid
+
+
+def _terminate_timed_out_agent(
+    proc: subprocess.Popen[Any],
+    pidfile: Path | None,
+    agent_user: str | None,
+) -> None:
+    target_pid = _resolve_agent_target_pid(proc, pidfile, agent_user)
+    _signal_pid(target_pid, signal.SIGTERM, agent_user=agent_user, pgid=True)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        _signal_pid(target_pid, signal.SIGKILL, agent_user=agent_user, pgid=True)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _reap_hung_agent_after_result(
+    proc: subprocess.Popen[Any],
+    target_pid: int,
+    *,
+    agent_user: str | None,
+) -> None:
+    _signal_pid(target_pid, signal.SIGTERM, agent_user=agent_user, pgid=False)
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        pass
+    if proc.poll() is not None:
+        return
+    _signal_pid(target_pid, signal.SIGKILL, agent_user=agent_user, pgid=False)
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        pass
+    if proc.poll() is not None:
+        return
+    _signal_pid(target_pid, signal.SIGTERM, agent_user=agent_user, pgid=True)
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        pass
+    if proc.poll() is not None:
+        return
+    _signal_pid(target_pid, signal.SIGKILL, agent_user=agent_user, pgid=True)
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def run_agent(
     spec: AgentSpec,
     *,
@@ -568,6 +661,7 @@ def run_agent(
     timeout: float,
     extras: list[str] | None = None,
     secrets: list[str] | tuple[str, ...] = (),
+    post_result_grace_s: float = CLAUDE_POST_RESULT_GRACE_S,
 ) -> AgentResult:
     out_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = out_dir / "agent.stdout.jsonl"
@@ -576,6 +670,7 @@ def run_agent(
     proc_env = env.base_env(shimmed=True)
     started = time.monotonic()
     pidfile: Path | None = None
+    post_result_reaped = False
     try:
         with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
             if env.agent_user:
@@ -601,24 +696,40 @@ def run_agent(
                     start_new_session=True,
                 )
             timed_out = False
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                target_pid = proc.pid
-                if env.agent_user and pidfile is not None and pidfile.is_file():
-                    raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
-                    if raw_pid.isdigit():
-                        target_pid = int(raw_pid)
-                _signal_pid(target_pid, signal.SIGTERM, agent_user=env.agent_user, pgid=True)
+            if spec.id != "claude":
                 try:
-                    proc.wait(timeout=10)
+                    proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    _signal_pid(target_pid, signal.SIGKILL, agent_user=env.agent_user, pgid=True)
+                    timed_out = True
+                    _terminate_timed_out_agent(proc, pidfile, env.agent_user)
+            else:
+                scan_offset = 0
+                result_seen_at: float | None = None
+                deadline = started + timeout
+                while proc.poll() is None:
+                    now = time.monotonic()
+                    if now >= deadline:
+                        timed_out = True
+                        _terminate_timed_out_agent(proc, pidfile, env.agent_user)
+                        break
+                    if result_seen_at is None:
+                        found, scan_offset = _claude_stdout_has_terminal_result(stdout_path, scan_offset)
+                        if found:
+                            result_seen_at = now
+                    if (
+                        result_seen_at is not None
+                        and now >= result_seen_at + max(0.0, post_result_grace_s)
+                    ):
+                        target_pid = _resolve_agent_target_pid(proc, pidfile, env.agent_user)
+                        _reap_hung_agent_after_result(proc, target_pid, agent_user=env.agent_user)
+                        post_result_reaped = True
+                        break
+                    remaining = max(0.0, deadline - now)
                     try:
-                        proc.wait(timeout=10)
+                        proc.wait(timeout=min(0.25, remaining))
                     except subprocess.TimeoutExpired:
-                        pass
+                        continue
+                    break
     finally:
         if pidfile is not None:
             try:
@@ -637,14 +748,18 @@ def run_agent(
     # the harness looked at. A table built from those rows says the product
     # scored zero when in fact the agent never got to act.
     error = None
+    exit_code = proc.returncode if proc.returncode is not None else -1
     if timed_out:
         error = f"agent timed out after {timeout:.0f}s"
     elif trace.error:
         error = trace.error
-    elif proc.returncode != 0 and not trace.steps:
-        error = f"agent exited {proc.returncode}; see {stderr_path.name}"
+    elif exit_code != 0 and not trace.steps and not post_result_reaped:
+        error = f"agent exited {exit_code}; see {stderr_path.name}"
+    result_notes: tuple[str, ...] = ()
+    if post_result_reaped:
+        result_notes = ("claude_post_result_hang_reaped",)
     return AgentResult(
-        exit_code=proc.returncode,
+        exit_code=exit_code,
         timed_out=timed_out,
         duration_s=round(duration, 3),
         stdout_path=stdout_path,
@@ -654,6 +769,7 @@ def run_agent(
         final_message=trace.final,
         error=error,
         tokens=trace.tokens,
+        notes=result_notes,
     )
 REFERENCE_ANSWER_CHARS = 131072
 def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_dir: Path, timeout: float) -> AgentResult:
