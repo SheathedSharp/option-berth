@@ -208,7 +208,7 @@ jobs:
         if: needs.changes.outputs.engine == 'true' && (success() || failure())
         timeout-minutes: 8
         shell: bash
-        run: PYTHONPATH=eval python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'eval/tests', '-p', 'test_*.py', '-v'])"
+        run: PYTHONPATH="eval" python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'eval/tests', '-p', 'test_*.py', '-v'])"
       - name: Agent eval Linux cross-UID isolation tests
         if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true' && (success() || failure())
         shell: bash
@@ -228,7 +228,7 @@ jobs:
           sudo install -m 0755 "$OBERTH_BIN" /usr/local/libexec/oberth/oberth
           AGENT_EVAL_ISOLATION_USER=evalagent \
             OBERTH_BIN=/usr/local/libexec/oberth/oberth \
-            PYTHONPATH=eval python3 -m unittest eval/tests/test_linux_isolation.py -v
+            PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
       - name: Core concurrency tests
         # The release-sized checks stay on manual dispatch, where spending
         # 10 more minutes is the point.

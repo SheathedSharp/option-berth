@@ -280,7 +280,7 @@ jobs:
           sudo install -m 0755 bin/oberth /usr/local/libexec/oberth/oberth
           AGENT_EVAL_ISOLATION_USER=evalagent \
             OBERTH_BIN=/usr/local/libexec/oberth/oberth \
-            PYTHONPATH=eval python3 -m unittest eval/tests/test_linux_isolation.py -v
+            PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
       - name: Preflight the platform fixtures
         # Only the platform benchmark needs Docker and real services. A cold
         # run must not pull an image or start a container runtime it never
@@ -455,7 +455,7 @@ jobs:
               claude|codex) ;;
               *) echo "unknown agent: $agent" >&2; exit 1 ;;
             esac
-            PYTHONPATH=eval python3 -m oberth_eval.gateway \
+            PYTHONPATH="eval" python3 -m oberth_eval.gateway \
               --agents "$agent" \
               --claude-model "$CLAUDE_MODEL" \
               --codex-model "$CODEX_MODEL" \
@@ -466,7 +466,7 @@ jobs:
           # checks the decisions shape alone: the schema the assessment sends,
           # not a chat completion that happens to answer.
           if [[ "$USE_ATTN" == "true" && "$ATTN_PROTOCOL" == "decisions" ]]; then
-            PYTHONPATH=eval python3 -m oberth_eval.gateway \
+            PYTHONPATH="eval" python3 -m oberth_eval.gateway \
               --agents '' \
               --decisions-model "$ATTN_MODEL" \
               --decisions-path "$ATTN_PATH" \
