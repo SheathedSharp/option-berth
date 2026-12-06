@@ -264,7 +264,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/agent_eval.py --dry-run --scenarios missing-artifact \
+          python3 eval/run.py --dry-run --scenarios missing-artifact \
             --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight"
           # Also prove the real unprivileged Linux isolation path (sudo + PAM +
           # runtime service + ActionSink + 0700 boundary) passes before approval.
@@ -280,7 +280,7 @@ jobs:
           sudo install -m 0755 bin/oberth /usr/local/libexec/oberth/oberth
           AGENT_EVAL_ISOLATION_USER=evalagent \
             OBERTH_BIN=/usr/local/libexec/oberth/oberth \
-            python3 -m unittest scripts/agent_eval_linux_isolation_test.py -v
+            PYTHONPATH=eval python3 -m unittest eval/tests/test_linux_isolation.py -v
       - name: Preflight the platform fixtures
         # Only the platform benchmark needs Docker and real services. A cold
         # run must not pull an image or start a container runtime it never
@@ -294,7 +294,7 @@ jobs:
           # Provision every platform fixture before any model is called. These
           # scenarios bring up the full service stack here, so a broken service
           # script fails this step instead of the matrix.
-          python3 scripts/agent_eval.py --dry-run --suite platform \
+          python3 eval/run.py --dry-run --suite platform \
             --agent-user evalagent --binary /usr/local/libexec/oberth/oberth \
             --out "$RUNNER_TEMP/agent-eval/preflight-platform"
       - name: Provision the cold-start fixtures
@@ -306,7 +306,7 @@ jobs:
           # A cold-start fixture builds a git repository and nothing else, so
           # provisioning it is cheap; doing it here means a broken fixture fails
           # before any drafting run spends model quota.
-          python3 scripts/agent_eval.py --dry-run --suite cold \
+          python3 eval/run.py --dry-run --suite cold \
             --agent-user evalagent --binary /usr/local/libexec/oberth/oberth \
             --out "$RUNNER_TEMP/agent-eval/preflight-cold"
       - name: Plan the shards and estimate the cost
@@ -329,7 +329,7 @@ jobs:
           set -euo pipefail
           # The plan is the budget gate: it refuses an experiment whose wall
           # clock exceeds the dispatch's budget before any model is called.
-          python3 scripts/agent_eval.py --plan \
+          python3 eval/run.py --plan \
             --agents "$AGENTS" --suite "$SUITE" --scenarios "$SCENARIOS" \
             --arms "$ARMS" --repeat "$REPEAT" \
             --shard-minutes "$SHARD_MINUTES" --per-run-seconds "$PER_RUN_SECONDS" \
@@ -455,7 +455,7 @@ jobs:
               claude|codex) ;;
               *) echo "unknown agent: $agent" >&2; exit 1 ;;
             esac
-            python3 scripts/check_agent_gateway.py \
+            PYTHONPATH=eval python3 -m oberth_eval.gateway \
               --agents "$agent" \
               --claude-model "$CLAUDE_MODEL" \
               --codex-model "$CODEX_MODEL" \
@@ -466,7 +466,7 @@ jobs:
           # checks the decisions shape alone: the schema the assessment sends,
           # not a chat completion that happens to answer.
           if [[ "$USE_ATTN" == "true" && "$ATTN_PROTOCOL" == "decisions" ]]; then
-            python3 scripts/check_agent_gateway.py \
+            PYTHONPATH=eval python3 -m oberth_eval.gateway \
               --agents '' \
               --decisions-model "$ATTN_MODEL" \
               --decisions-path "$ATTN_PATH" \
@@ -694,7 +694,7 @@ jobs:
           # Fail fast before spending model tokens: prove evalagent cannot read
           # harness/skill files, yet can execute the agent CLI, toolchain,
           # neutral oberth binary, and Docker with preserved environment + PATH.
-          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/scripts/agent_eval_platform.py"); then
+          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/eval/oberth_eval/suites/platform.py"); then
             echo "isolation check failed: evalagent can read harness source" >&2
             exit 1
           fi
@@ -711,7 +711,7 @@ jobs:
             exit 1
           fi
           TMPDIR="$RUNNER_TEMP" python3 -c \
-            "import sys; sys.path.insert(0, '$GITHUB_WORKSPACE/source/scripts'); import agent_eval_lib as lib; assert lib.shared_temp_dir('evalagent') == '/tmp', lib.shared_temp_dir('evalagent')"
+            "import sys; sys.path.insert(0, '$GITHUB_WORKSPACE/source/eval'); from oberth_eval.isolation import shared_temp_dir; assert shared_temp_dir('evalagent') == '/tmp', shared_temp_dir('evalagent')"
           (
             cd /tmp
             EVAL_ENV_PROBE=ok sudo -n -u evalagent --preserve-env=EVAL_ENV_PROBE -- /usr/bin/env PATH="$PATH" \
@@ -721,7 +721,8 @@ jobs:
           )
           AGENT_EVAL_ISOLATION_USER=evalagent \
             OBERTH_BIN=/usr/local/libexec/oberth/oberth \
-            python3 "$GITHUB_WORKSPACE/source/scripts/agent_eval_linux_isolation_test.py" -v
+            PYTHONPATH="$GITHUB_WORKSPACE/source/eval" \
+            python3 "$GITHUB_WORKSPACE/source/eval/tests/test_linux_isolation.py" -v
           echo "evalagent OS isolation verified"
       - name: Run this agent's scenario shard
         working-directory: source
@@ -891,7 +892,7 @@ jobs:
           # A smoke is one cheap real scenario through this exact configuration.
           # Every shard runs it: a shard is a fresh runner, and a provider that
           # rejects turn two must fail in a minute, not after the shard's runs.
-          OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/scripts/agent_eval.py" \
+          OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/eval/run.py" \
             OBERTH_HARNESS_CONFIG="$RUNNER_TEMP/agent-eval/smoke-config.json" \
             OBERTH_HARNESS_MODE=smoke \
             python3 - <<'PY'
@@ -906,7 +907,7 @@ jobs:
           runpy.run_path(entry, run_name="__main__")
           PY
 
-          OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/scripts/agent_eval.py" \
+          OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/eval/run.py" \
             OBERTH_HARNESS_CONFIG="$RUNNER_TEMP/agent-eval/shard-config.json" \
             OBERTH_HARNESS_MODE=execute \
             python3 - <<'PY'
@@ -928,7 +929,7 @@ jobs:
           set -euo pipefail
           out="$GITHUB_WORKSPACE/agent-eval-report"
           if [[ ! -f "$out/report.json" && -f "$out/journal.json" ]]; then
-            python3 scripts/agent_eval.py --report-only "$out" || true
+            python3 eval/run.py --report-only "$out" || true
           fi
           python3 - "$out" "$SHARD_NAME" "$AGENT" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json
@@ -982,8 +983,8 @@ jobs:
           import sys
           from pathlib import Path
 
-          sys.path.insert(0, "source/scripts")
-          from agent_eval_lib import collect_secret_values, scrub_artifact_tree
+          sys.path.insert(0, "source/eval")
+          from oberth_eval.agents import collect_secret_values, scrub_artifact_tree
 
           secrets = collect_secret_values(
               ("ANTHROPIC_AUTH_TOKEN", "GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
@@ -1063,7 +1064,7 @@ jobs:
             --require-comparable
             --compare "$COMPARE"
           )
-          python3 scripts/agent_eval.py "${args[@]}"
+          python3 eval/run.py "${args[@]}"
       - name: Publish the merged matrix to the job summary
         if: always()
         shell: bash

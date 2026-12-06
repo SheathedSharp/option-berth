@@ -75,6 +75,20 @@ def verify(root: Path) -> None:
         run(engine, *args, capture=False)
     run(root, "go", "test", "-count=1", "magefiles/build.go", "magefiles/workflow.go", "magefiles/workflow_test.go", capture=False)
     run(root, sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "*_test.py", capture=False)
+    eval_pythonpath = os.pathsep.join(filter(None, [str(root / "eval"), os.environ.get("PYTHONPATH", "")]))
+    run(
+        root,
+        sys.executable,
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "eval/tests",
+        "-p",
+        "test_*.py",
+        capture=False,
+        environment={"PYTHONPATH": eval_pythonpath},
+    )
 
 
 def validate_tag(root: Path, tag: str) -> None:

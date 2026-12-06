@@ -28,6 +28,9 @@ class AreasTests(unittest.TestCase):
             {"engine", "windows", "examples", "readiness"},
         )
 
+    def test_eval_change_needs_engine(self):
+        self.assertEqual(needed(areas.areas_for(["eval/oberth_eval/runner.py"])), {"engine"})
+
     def test_git_change_needs_the_git_area_only_on_top_of_engine(self):
         self.assertEqual(
             needed(areas.areas_for(["engine/internal/git/worktree.go"])),
