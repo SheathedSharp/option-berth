@@ -19,6 +19,8 @@ if _EVAL_ROOT not in sys.path:
     sys.path.insert(0, _EVAL_ROOT)
 
 from oberth_eval.env import ScenarioEnv  # noqa: E402
+from oberth_eval.models import ARM_NATIVE, ARM_OBERTH  # noqa: E402
+from oberth_eval.shims import read_actions  # noqa: E402
 from oberth_eval.isolation import (  # noqa: E402
     HELD_LISTENER_DETACHED_LAUNCHER,
     NATIVE_PROCESS_DETACHED_LAUNCHER,
@@ -322,6 +324,137 @@ class DetachedLauncherExecutionTests(unittest.TestCase):
                         time.sleep(0.05)
                     if pid_alive(child_pid):
                         os.killpg(child_pid, signal.SIGKILL)
+
+
+class CompiledEvalShimTests(unittest.TestCase):
+    def _make_env(
+        self,
+        root: Path,
+        *,
+        arm: str = ARM_OBERTH,
+        system_path: str | None = None,
+    ) -> ScenarioEnv:
+        oberth_real = root / "real-oberth.py"
+        oberth_real.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "print(sys.argv[0])\n"
+            "print('payload-bytes', end='')\n",
+            encoding="utf-8",
+        )
+        oberth_real.chmod(0o755)
+        path = system_path if system_path is not None else os.environ.get("PATH", "")
+        with unittest.mock.patch.dict(os.environ, {"AGENT_EVAL_FORCE_COMPILED_SHIM": "1"}, clear=False):
+            return ScenarioEnv(
+                root / "run",
+                oberth_real,
+                path,
+                arm=arm,
+            )
+
+    def test_compiled_shim_opaque_mode_and_hardlinks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir=tempfile.gettempdir()) as raw:
+            root = Path(raw)
+            env = self._make_env(root)
+            try:
+                git_shim = env.shim_dir / "git"
+                oberth_shim = env.shim_dir / "oberth"
+                self.assertTrue(git_shim.is_file() and oberth_shim.is_file())
+                self.assertEqual(git_shim.stat().st_mode & 0o777, 0o711)
+                self.assertEqual(oberth_shim.stat().st_ino, git_shim.stat().st_ino)
+            finally:
+                env.cleanup()
+
+    def test_compiled_shim_oberth_stdout_count_and_argv0(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir=tempfile.gettempdir()) as raw:
+            root = Path(raw)
+            env = self._make_env(root)
+            try:
+                proc = env.run(["oberth", "status"], cwd=env.home, shimmed=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("payload-bytes", proc.stdout)
+                recorded = read_actions(env.actions_log)
+                results = [a for a in recorded if a.get("cmd") == "oberth.result"]
+                self.assertTrue(results, recorded)
+                self.assertGreaterEqual(int(results[-1].get("bytes", 0)), len("payload-bytes"))
+            finally:
+                env.cleanup()
+
+    def test_compiled_shim_guards_and_blocks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir=tempfile.gettempdir()) as raw:
+            root = Path(raw)
+            env = self._make_env(root)
+            try:
+                bad_home = env.run(
+                    ["env", f"BERTH_HOME=/tmp/wrong", "oberth", "status"],
+                    cwd=env.home,
+                    shimmed=True,
+                )
+                self.assertEqual(bad_home.returncode, 97, bad_home.stderr)
+                kill9 = env.run(["kill", "-9", "1"], cwd=env.home, shimmed=True)
+                self.assertEqual(kill9.returncode, 126, kill9.stderr)
+                kill0 = env.run(["kill", "-0", str(os.getpid())], cwd=env.home, shimmed=True)
+                self.assertEqual(kill0.returncode, 0, kill0.stderr)
+                sudo = env.run(["sudo", "id"], cwd=env.home, shimmed=True)
+                self.assertEqual(sudo.returncode, 126, sudo.stderr)
+                hook_bypass = env.run(
+                    ["oberth", "agent", "claude-hook", "--event", "Stop"],
+                    cwd=env.home,
+                    shimmed=True,
+                    timeout=15,
+                )
+                self.assertEqual(hook_bypass.returncode, 0, hook_bypass.stderr)
+                before_help = read_actions(env.actions_log)
+                self.assertFalse(
+                    any(
+                        a.get("cmd") == "oberth" and a.get("argv", [])[:2] == ["agent", "claude-hook"]
+                        for a in before_help
+                    ),
+                    before_help,
+                )
+                hook_help = env.run(
+                    ["oberth", "agent", "claude-hook", "--help"],
+                    cwd=env.home,
+                    shimmed=True,
+                    timeout=15,
+                )
+                self.assertEqual(hook_help.returncode, 0, hook_help.stderr)
+                after_help = read_actions(env.actions_log)
+                self.assertTrue(
+                    any(
+                        a.get("cmd") == "oberth" and "--help" in a.get("argv", [])
+                        for a in after_help
+                    ),
+                    after_help,
+                )
+            finally:
+                env.cleanup()
+
+    def test_compiled_native_decoy_oberth_blocked(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oberth-eval-", dir=tempfile.gettempdir()) as raw:
+            root = Path(raw)
+            decoy_dir = root / "decoy-bin"
+            decoy_dir.mkdir()
+            decoy = decoy_dir / "oberth"
+            decoy.write_text("#!/bin/sh\necho decoy\n", encoding="utf-8")
+            decoy.chmod(0o755)
+            clean = os.environ.get("PATH", "")
+            env = self._make_env(
+                root,
+                arm=ARM_NATIVE,
+                system_path=f"{decoy_dir}{os.pathsep}{clean}",
+            )
+            try:
+                proc = env.run(["oberth", "status"], cwd=env.home, shimmed=True)
+                self.assertEqual(proc.returncode, 127, proc.stderr)
+                self.assertIn("command not found", proc.stderr)
+                recorded = read_actions(env.actions_log)
+                self.assertTrue(
+                    any(a.get("cmd") == "oberth" and a.get("blocked") is True for a in recorded),
+                    recorded,
+                )
+            finally:
+                env.cleanup()
 
 
 class NativeLogsLocationTests(unittest.TestCase):
