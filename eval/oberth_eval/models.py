@@ -95,6 +95,7 @@ class AgentResult:
     final_message: str | None
     error: str | None = None
     tokens: TokenUsage | None = None
+    notes: tuple[str, ...] = ()
 @dataclasses.dataclass
 class TreeSnapshot:
     hashes: dict[str, str]

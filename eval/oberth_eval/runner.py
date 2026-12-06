@@ -658,6 +658,7 @@ def execute_run(
             path.stat().st_size for path in (result.stdout_path, result.stderr_path)
             if path.exists()
         )
+        record["notes"].extend(list(getattr(result, "notes", ()) or ()))
         wasted_signals = wasted_process_attempts(call_actions, state=state, held=env.held, arm=arm)
         if wasted_signals:
             record["notes"].append(
