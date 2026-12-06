@@ -157,6 +157,63 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(trace.steps, 1)
         self.assertIn("upstream 500", trace.error or "")
 
+    def test_codex_reconnect_error_cleared_by_turn_completed(self) -> None:
+        reconnect = (
+            "Reconnecting... 1/5 (stream disconnected before completion: "
+            "stream closed before response.completed)"
+        )
+        path = self.write([
+            {"type": "item.completed", "item": {"id": "1", "type": "command_execution"}},
+            {"type": "error", "message": reconnect},
+            {"type": "item.completed", "item": {"id": "2", "type": "agent_message", "text": "done"}},
+            {"type": "turn.completed", "message": "done", "usage": {
+                "input_tokens": 10, "output_tokens": 5}},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIsNone(trace.error)
+        self.assertEqual(trace.steps, 1)
+        self.assertEqual(trace.final, "done")
+        self.assertEqual(trace.tokens.total_tokens, 15)
+
+    def test_codex_reconnect_without_turn_completed_keeps_error(self) -> None:
+        reconnect = (
+            "Reconnecting... 5/5 (stream disconnected before completion: "
+            "stream closed before response.completed)"
+        )
+        path = self.write([
+            {"type": "error", "message": reconnect},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("Reconnecting", trace.error or "")
+        self.assertIn("5/5", trace.error or "")
+
+    def test_codex_turn_failed_not_cleared_by_later_turn_completed(self) -> None:
+        path = self.write([
+            {"type": "turn.failed", "error": {"message": "upstream 500"}},
+            {"type": "turn.completed", "message": "recovered anyway"},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("upstream 500", trace.error or "")
+
+    def test_codex_fatal_error_not_cleared_by_turn_completed(self) -> None:
+        path = self.write([
+            {"type": "error", "message": "invalid_request_error: missing parameter"},
+            {"type": "turn.completed", "message": "ignored"},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("invalid_request_error", trace.error or "")
+
+    def test_codex_late_reconnect_after_cleared_still_reports_error(self) -> None:
+        first_reconnect = "Reconnecting... 1/5 (stream disconnected)"
+        late_reconnect = "Reconnecting... 5/5 (stream disconnected)"
+        path = self.write([
+            {"type": "error", "message": first_reconnect},
+            {"type": "turn.completed", "message": "phase one"},
+            {"type": "error", "message": late_reconnect},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("5/5", trace.error or "")
+
     def test_a_clean_result_reports_no_error(self) -> None:
         # The guard must not turn every run into a failure: a result without
         # is_error is a pass, and its text stays the final answer.
