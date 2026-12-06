@@ -402,6 +402,7 @@ jobs:
         with:
           name: agent-eval-binary
           path: source/bin/oberth
+          overwrite: true
           retention-days: 1
           if-no-files-found: error
 
@@ -1012,6 +1013,7 @@ jobs:
             ${{ runner.temp }}/agent-eval/codex-models.json
             ${{ runner.temp }}/agent-eval/build.json
             ${{ runner.temp }}/agent-eval/agent-versions.txt
+          overwrite: true
           if-no-files-found: warn
           retention-days: 30
 
@@ -1080,5 +1082,6 @@ jobs:
         with:
           name: agent-eval-merged-${{ github.run_id }}
           path: agent-eval-merged/
+          overwrite: true
           if-no-files-found: warn
           retention-days: 30
