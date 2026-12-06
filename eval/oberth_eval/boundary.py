@@ -316,9 +316,60 @@ def _unwrap_command_tokens(tokens: list[str]) -> tuple[str, list[str], list[str]
                 if tok.startswith(("--unset=", "--chdir=", "--argv0=")):
                     pos += 1
                     continue
-                if tok in ("-i", "--ignore-environment", "-0", "--null") or re.fullmatch(
+                if tok in ("-i", "--ignore-environment", "-0", "--null", "-") or re.fullmatch(
                     r"[A-Za-z_][A-Za-z0-9_]*=.*", tok
                 ):
+                    pos += 1
+                    continue
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "setsid":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok == "--":
+                    pos += 1
+                    break
+                if tok in ("-f", "--fork", "-w", "--wait", "-c", "--ctty"):
+                    pos += 1
+                    continue
+                if re.fullmatch(r"-[fwc]+", tok):
+                    pos += 1
+                    continue
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "exec":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok == "--":
+                    pos += 1
+                    break
+                if tok in ("-c", "-l"):
+                    pos += 1
+                    continue
+                if tok == "-a" and pos + 1 < len(tokens):
+                    pos += 2
+                    continue
+                break
+            index = _skip_env_assignments(tokens, pos)
+            continue
+        if base == "stdbuf":
+            pos = index + 1
+            while pos < len(tokens):
+                tok = tokens[pos]
+                if tok == "--":
+                    pos += 1
+                    break
+                if tok in ("-i", "--input", "-o", "--output", "-e", "--error") and pos + 1 < len(tokens):
+                    pos += 2
+                    continue
+                if len(tok) > 2 and tok[0] == "-" and tok[1] in "ioe":
+                    pos += 1
+                    continue
+                if tok.startswith(("--input=", "--output=", "--error=")):
                     pos += 1
                     continue
                 break
