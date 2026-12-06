@@ -24,9 +24,9 @@ MIGRATIONS = {
 }
 GUARDS = {"engine/internal/runtimesvc/storage_lease.go", "engine/internal/runtimesvc/storage_lease_test.go",
           "engine/internal/runtimesvc/storage_lease_legacy_test.go"}
-DOCKER = {"scripts/agent_eval.py", "examples/stack-workshop/README.md", "docs/agent/validation.md", "docs/agent/validation-reference.md", "engine/internal/docker/watch_test.go",
+DOCKER = {"examples/stack-workshop/README.md", "docs/agent/validation.md", "docs/agent/validation-reference.md", "engine/internal/docker/watch_test.go",
           "engine/internal/doctor/probes.go", "engine/internal/doctor/doctor.go", "engine/internal/doctor/checks_test.go", "engine/internal/doctor/probes_test.go"}
-THREADS = {"scripts/check_storage_ownership.py", "scripts/example_api_test.py", "scripts/verify-e2e.py", "scripts/install_test.py", "scripts/verify_stats_drain_test.py", "scripts/agent_eval_lib.py", "scripts/agent_eval_platform.py"}
+THREADS = {"scripts/check_storage_ownership.py", "scripts/example_api_test.py", "scripts/verify-e2e.py", "scripts/install_test.py", "scripts/verify_stats_drain_test.py", "eval/oberth_eval/shims.py", "eval/oberth_eval/suites/platform.py"}
 HISTORICAL = {"docs/agent/history/validation-through-20261114.md", "docs/agent/history/agent-traces-20261102.md", "docs/agent/history/backlog-20261114.md", "docs/agent/history/backlog-20261114.zh.md"}
 SUFFIXES = {".go", ".py", ".md", ".sh", ".ps1", ".yml", ".yaml", ".json", ".sql", ".tmpl", ".html"}
 
@@ -37,7 +37,7 @@ def is_cli_contract(name: str) -> bool:
 
 
 def audit(root):
-    names = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--", "engine", "scripts", "docs", "site", "examples", "magefiles", ".github", ".agents", "AGENTS.md", "CLAUDE.md", "README.md", "README.zh.md", "install.sh", "uninstall.sh", "install.ps1", "uninstall.ps1"], text=True).split("\0")
+    names = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--", "engine", "eval", "scripts", "docs", "site", "examples", "magefiles", ".github", ".agents", "AGENTS.md", "CLAUDE.md", "README.md", "README.zh.md", "install.sh", "uninstall.sh", "install.ps1", "uninstall.ps1"], text=True).split("\0")
     checked, allowed, violations = 0, [], []
     for name in filter(None, names):
         path = Path(name)

@@ -17,6 +17,7 @@ import sys
 AREAS: dict[str, tuple[str, ...]] = {
     "engine": (
         "engine/",
+        "eval/",
         "magefiles/",
         "scripts/",
         "docs/cli.md",

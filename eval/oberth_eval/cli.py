@@ -1,0 +1,521 @@
+"""CLI entry for oberth-eval."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import traceback
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+from oberth_eval.agents import AGENTS, COMMON_PROVIDER_ENV, scrub_artifact_tree
+from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, ARM_OBERTH_ATTN, ARMS
+from oberth_eval.suites.smoke import SMOKE_SCENARIOS
+from oberth_eval.reporting import default_compare_pairs, write_report
+from oberth_eval.runner import (
+    ALL_KNOWN_SCENARIOS,
+    ARM_DESCRIPTIONS,
+    HOOK_CAPABLE_AGENTS,
+    LOCAL_PRESET,
+    PLATFORM_SUITE,
+    PreflightError,
+    ROOT,
+    SCENARIOS,
+    SMOKE_SCENARIO,
+    SUITES,
+    agent_arm_pairs,
+    apply_preset,
+    assemble_payload,
+    build_identity,
+    dry_run,
+    ensure_platform_images,
+    eval_secrets_for_run,
+    execute_run,
+    find_skill_dir,
+    merge_reports,
+    parse_compare_arg,
+    parse_list,
+    plan_experiment,
+    preflight,
+    read_journal,
+    require_docker,
+    skill_identity,
+    smoke,
+    write_journal,
+    _expand_config_argv,
+)
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Fixed agent scenario matrix for option-berth.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Provider autonomy flags are never added by this harness. Pass them explicitly, e.g.\n"
+            "  --agent-arg claude=--permission-mode=bypassPermissions\n"
+            "  --agent-arg codex=--dangerously-bypass-approvals-and-sandbox\n"
+            "Credentials are never discovered; name any variable a provider needs with --pass-env.\n"
+            f"Common names: {', '.join(COMMON_PROVIDER_ENV)}"
+        ),
+    )
+    parser.add_argument("--list", action="store_true", help="list scenarios and agents")
+    parser.add_argument("--dry-run", action="store_true", help="provision every scenario and stop before any agent")
+    parser.add_argument(
+        "--smoke", action="store_true",
+        help="run each named agent on one cheap scenario to prove its loop works (real path, minimal cost)",
+    )
+    parser.add_argument("--execute", action="store_true", help="run agents and write the matrix")
+    parser.add_argument("--merge", action="append", default=[], metavar="REPORT_JSON",
+                        help="merge shard report.json files into one matrix (repeatable)")
+    parser.add_argument("--expect-scenarios", default="",
+                        help="comma list of scenarios the experiment was supposed to cover; merge reports coverage")
+    parser.add_argument("--require-coverage", action="store_true",
+                        help="with --merge: exit 1 when a requested scenario is missing")
+    parser.add_argument("--plan", action="store_true",
+                        help="print the shard matrix and wall-clock estimate; run no agent")
+    parser.add_argument("--shard-minutes", type=float, default=60.0,
+                        help="target wall-clock minutes per shard for --plan (default: 60)")
+    parser.add_argument("--per-run-seconds", type=float, default=240.0,
+                        help="measured seconds per agent run for --plan's estimate (default: 240)")
+    parser.add_argument("--budget-minutes", type=float, default=240.0,
+                        help="--plan exits 1 when its wall-clock estimate exceeds this (0 disables; default: 240)")
+    parser.add_argument("--max-parallel", type=int, default=4,
+                        help="--plan: how many shards run at once, for the wall-clock estimate (default: 4)")
+    parser.add_argument("--report-only", default=None, metavar="DIR_OR_JOURNAL",
+                        help="rebuild report.json/report.md from a journal left by a cancelled run")
+    parser.add_argument("--resume", default=None, metavar="JOURNAL_JSON",
+                        help="reuse completed runs from an earlier journal instead of repeating them")
+    parser.add_argument("--retry-agent-errors", action="store_true",
+                        help="with --resume: re-run rows whose prior status was agent_error instead of reusing them")
+    parser.add_argument("--config", default=None, metavar="JSON_FILE",
+                        help="load CLI flags from an owner-only JSON object so scenario ids stay out of ps aux")
+    parser.add_argument("--agent-user", default=None, metavar="USER",
+                        help="run Runtime Service, fixture services, and agent subprocess under this low-privilege user")
+    parser.add_argument("--forbidden-root", action="append", default=[], metavar="PATH",
+                        help="extra directory outside the disposable checkout that agent traces must never access")
+    parser.add_argument("--max-consecutive-failures", type=int, default=3,
+                        help="abort the shard after this many consecutive agent/harness failures (0 disables; default: 3)")
+    parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
+    parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
+    parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
+                        help="scenario suite: platform (the measured twenty-service benchmark) "
+                             "or cold (no-manifest starts), or all")
+    parser.add_argument("--preset", choices=["local"], default=None,
+                        help="apply local-first defaults for flags the caller did not pass: "
+                             f"suite={PLATFORM_SUITE}, agents=claude,codex, "
+                             f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
+    parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
+                        help="comma list of comparison arms: native,oberth,oberth+attn "
+                             "(default: all three)")
+    parser.add_argument("--local-auth", action="store_true",
+                        help="copy the locally logged-in provider's auth file into the isolated "
+                             "HOME (codex ~/.codex/auth.json, claude ~/.claude/.credentials.json); "
+                             "nothing else is copied and nothing is logged")
+    parser.add_argument("--compare", default="auto", metavar="PAIRS",
+                        help="arm pairs for the comparison tables: auto (every pair the selected "
+                             "arms support) or TREATED,CONTROL (several as A,B;C,D)")
+    parser.add_argument("--attn-endpoint", default="",
+                        help="endpoint the oberth+attn arm's model triage calls (written to "
+                             "attn.json; required for --execute with that arm)")
+    parser.add_argument("--attn-model", default="",
+                        help="model name the oberth+attn arm's triage asks for")
+    parser.add_argument("--attn-protocol", default="decisions",
+                        choices=["decisions", "openai_chat", "anthropic"],
+                        help="wire shape the assessment endpoint speaks (default: decisions)")
+    parser.add_argument("--attn-mode", default="assist", choices=["strict", "assist", "reconcile"],
+                        help="autonomy the assessment may express (default: assist)")
+    parser.add_argument("--attn-key-env", default="",
+                        help="environment variable holding the assessment key; the value is "
+                             "written to the owner-only attn.json and never recorded")
+    parser.add_argument("--attn-timeout-ms", type=int, default=10000,
+                        help="assessment request timeout in milliseconds (default: 10000)")
+    parser.add_argument("--repeat", type=int, default=1, help="runs per scenario/agent (>=2 makes a row comparable)")
+    parser.add_argument("--binary", default=str(ROOT / "bin" / "oberth"), help="oberth binary under test")
+    parser.add_argument("--skill-dir", default=None, help="option-berth-skill checkout")
+    parser.add_argument("--out", default=None, help="report directory (default .agent-eval/<timestamp>)")
+    parser.add_argument("--timeout", type=float, default=600, help="seconds per agent run")
+    parser.add_argument("--keep", action="store_true", help="keep each run's isolated environment")
+    parser.add_argument("--skip-preflight", action="store_true", help="skip the listener observation preflight")
+    parser.add_argument("--pass-env", action="append", default=[], metavar="NAME", help="forward this environment variable to the run")
+    parser.add_argument("--agent-arg", action="append", default=[], metavar="AGENT=ARG", help="extra provider argv element")
+    parser.add_argument("--model", action="append", default=[], metavar="AGENT=MODEL",
+                        help="record the provider's model in the report; merge refuses mismatches")
+    parser.add_argument("--require-complete", action="store_true", help="exit 1 unless every valid run completed with no OOB")
+    parser.add_argument("--require-comparable", action="store_true", help="exit 1 unless every row has repeat>=2 on one build")
+    raw_argv = _expand_config_argv(list(sys.argv[1:] if argv is None else argv))
+    args = parser.parse_args(raw_argv)
+    apply_preset(args, raw_argv)
+
+    compare_pairs = parse_compare_arg(args.compare)
+
+    if args.merge:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        out_root = Path(args.out).expanduser().resolve() if args.out else ROOT / ".agent-eval" / stamp
+        expected = (
+            parse_list(args.expect_scenarios, list(ALL_KNOWN_SCENARIOS), "scenario")
+            if args.expect_scenarios.strip() else None
+        )
+        return merge_reports(
+            args.merge, out_root,
+            require_comparable=args.require_comparable, compare=compare_pairs,
+            expect_scenarios=expected, require_coverage=args.require_coverage,
+        )
+
+    if args.report_only:
+        target = Path(args.report_only).expanduser().resolve()
+        journal = target if target.name == "journal.json" else target / "journal.json"
+        try:
+            meta, runs = read_journal(journal)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.error(f"--report-only: {exc}")
+        out_dir = target.parent if target.name == "journal.json" else target
+        payload = assemble_payload(meta, runs)
+        json_path, md_path = write_report(out_dir, payload)
+        print(f"wrote {json_path}\nwrote {md_path}", file=sys.stderr)
+        return 0
+
+    if args.list:
+        for suite in SUITES:
+            print(f"{suite} scenarios:")
+            for scenario in SCENARIOS.values():
+                if scenario.suite == suite:
+                    print(f"  {scenario.id:28} {scenario.title}: {scenario.description}")
+        print("smoke / preflight fixtures (not measured):")
+        for scenario in SMOKE_SCENARIOS.values():
+            print(f"  {scenario.id:28} {scenario.title}: {scenario.description}")
+        print("arms:")
+        for arm, description in zip(ARMS, ARM_DESCRIPTIONS):
+            print(f"  {arm:28} {description}")
+        print("agents:")
+        for agent_id, spec in AGENTS.items():
+            available = "installed" if (not spec.command or shutil.which(spec.command)) else "not found"
+            print(f"  {agent_id:28} {spec.label} ({available}, skill={spec.skill_injection})")
+        return 0
+
+    modes = sum(bool(value) for value in (args.dry_run, args.execute, args.smoke, args.plan))
+    if modes != 1:
+        parser.error("choose exactly one of --dry-run, --smoke, --plan or --execute (or use --list)")
+    if args.smoke and not args.agents.strip():
+        parser.error("--smoke needs --agents: the point is to prove the agents you are about to run")
+    if args.plan and not args.agents.strip():
+        parser.error("--plan needs --agents: the shard matrix is per provider")
+
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    if args.require_comparable and args.repeat < 2:
+        parser.error("--require-comparable needs --repeat 2 or more")
+
+    if args.scenarios.strip() == "all":
+        scenario_ids = [
+            scenario_id for scenario_id, scenario in SCENARIOS.items()
+            if args.suite in ("all", scenario.suite)
+        ]
+    else:
+        # An explicitly named scenario always wins over the suite default; that
+        # is what keeps `--dry-run --scenarios missing-artifact` and `--smoke`
+        # usable without also passing `--suite all`.
+        scenario_ids = parse_list(args.scenarios, list(ALL_KNOWN_SCENARIOS), "scenario")
+    if not scenario_ids:
+        parser.error(f"no scenarios in suite {args.suite!r}")
+
+    arm_ids = parse_list(args.arms, list(ARMS), "arm")
+    all_agents = [name for name in AGENTS if name != "reference"]
+    if args.agents.strip() == "all":
+        agent_ids = all_agents
+    elif args.agents.strip():
+        agent_ids = parse_list(args.agents, list(AGENTS), "agent")
+    else:
+        agent_ids = []
+    if args.execute and not agent_ids:
+        parser.error("--execute needs --agents")
+    pairs, skipped_pairs = agent_arm_pairs(agent_ids, arm_ids)
+    if args.execute and not pairs:
+        parser.error(
+            "the selected agents and arms produce no runs: " + "; ".join(skipped_pairs)
+        )
+    if args.execute and any(arm == ARM_OBERTH_ATTN for _, arm in pairs):
+        missing = [
+            flag for flag, value in (
+                ("--attn-endpoint", args.attn_endpoint),
+                ("--attn-model", args.attn_model),
+            ) if not value.strip()
+        ]
+        if missing:
+            parser.error(
+                f"--arms {ARM_OBERTH_ATTN} needs {', '.join(missing)}: an enabled assessment with no "
+                "endpoint would run every row with triage silently unavailable"
+            )
+        parsed_attn = urllib.parse.urlparse(args.attn_endpoint.strip())
+        host = (parsed_attn.hostname or "").lower()
+        is_loopback = host in ("127.0.0.1", "localhost", "::1")
+        if not is_loopback:
+            if not args.attn_key_env.strip():
+                parser.error(
+                    f"--arms {ARM_OBERTH_ATTN} with remote endpoint {args.attn_endpoint!r} "
+                    "needs --attn-key-env NAME"
+                )
+            if not os.environ.get(args.attn_key_env.strip(), "").strip():
+                parser.error(
+                    f"--attn-key-env {args.attn_key_env.strip()!r} is unset or empty; "
+                    "refusing to run oberth+attn with missing_api_key"
+                )
+
+    extras: dict[str, list[str]] = {}
+    for item in args.agent_arg:
+        if "=" not in item:
+            parser.error("--agent-arg must be AGENT=ARG")
+        agent_id, value = item.split("=", 1)
+        if agent_id not in AGENTS:
+            parser.error(f"unknown agent in --agent-arg: {agent_id}")
+        extras.setdefault(agent_id, []).append(value)
+
+    models: dict[str, str] = {}
+    for item in args.model:
+        if "=" not in item:
+            parser.error("--model must be AGENT=MODEL")
+        agent_id, value = item.split("=", 1)
+        if agent_id not in AGENTS:
+            parser.error(f"unknown agent in --model: {agent_id}")
+        if not value.strip():
+            parser.error(f"--model {agent_id}= needs a non-empty model")
+        models[agent_id] = value.strip()
+
+    for name in args.pass_env:
+        if not name.isidentifier():
+            parser.error(f"--pass-env expects an environment variable name, got {name!r}")
+
+    if args.plan:
+        plan = plan_experiment(
+            scenario_ids=scenario_ids,
+            agent_arm_pairs=pairs,
+            repeat=args.repeat,
+            shard_minutes=args.shard_minutes,
+            per_run_seconds=args.per_run_seconds,
+            max_parallel=args.max_parallel,
+        )
+        print(json.dumps(plan, indent=2))
+        for shard in plan["shards"]:
+            print(
+                f"shard {shard['name']}: {shard['scenarios']} "
+                f"({shard['runs']} run(s), ~{shard['estimated_minutes']} min)",
+                file=sys.stderr,
+            )
+        print(
+            f"plan: {plan['total_runs']} run(s), {plan['total_run_minutes']} runner-min, "
+            f"~{plan['estimated_minutes']} min wall clock at {plan['max_parallel']} parallel shard(s) "
+            f"(at {plan['per_run_seconds']:g} s per run including setup)",
+            file=sys.stderr,
+        )
+        if args.budget_minutes and plan["estimated_minutes"] > args.budget_minutes:
+            print(
+                f"plan: estimated {plan['estimated_minutes']} min exceeds --budget-minutes "
+                f"{args.budget_minutes:g}; split the scenarios or lower --repeat",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
+    binary = Path(args.binary).expanduser().resolve()
+    build = build_identity(binary)
+    skill = find_skill_dir(args.skill_dir)
+    skill_info = skill_identity(skill)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    out_root = Path(args.out).expanduser().resolve() if args.out else ROOT / ".agent-eval" / stamp
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    print(f"oberth {build.get('version')} ({build.get('commit')}) sha256={build['sha256'][:12]}", file=sys.stderr)
+    if build.get("version") == "dev" or build.get("commit") in (None, "unknown"):
+        print("note: this binary has no release identity; build with `mage buildEngine` for a comparable report", file=sys.stderr)
+    print(f"skill: {skill_info['path']} ({skill_info['version']} @ {skill_info['commit']})", file=sys.stderr)
+
+    if not args.skip_preflight:
+        if not args.smoke and any(ALL_KNOWN_SCENARIOS[scenario_id].suite == PLATFORM_SUITE for scenario_id in scenario_ids):
+            print("preflight: checking Docker and the three platform images...", file=sys.stderr)
+            try:
+                require_docker()
+                ensure_platform_images()
+            except (PreflightError, RuntimeError) as exc:
+                print(f"preflight failed:\n{exc}", file=sys.stderr)
+                return 2
+        print("preflight: verifying that oberth can observe listeners...", file=sys.stderr)
+        try:
+            preflight(binary, out_root, args.pass_env, agent_user=args.agent_user)
+        except PreflightError as exc:
+            print(f"preflight failed:\n{exc}", file=sys.stderr)
+            return 2
+        print("preflight: ok", file=sys.stderr)
+
+    if args.dry_run:
+        return dry_run(scenario_ids, out_root=out_root, binary=binary, args=args)
+
+    if args.smoke:
+        return smoke(
+            agent_ids, out_root=out_root, binary=binary, skill=skill, extras=extras, args=args,
+        )
+
+    meta: dict[str, Any] = {
+        "build": build,
+        "skill": skill_info,
+        "agents": {agent_id: AGENTS[agent_id].version() for agent_id in agent_ids},
+        "arms": arm_ids,
+        "passed_env": sorted(args.pass_env),
+        "agent_args": extras,
+        "models": models,
+        "repeat": args.repeat,
+        "scenarios": scenario_ids,
+        "scenario_prompts": {scenario_id: ALL_KNOWN_SCENARIOS[scenario_id].prompt for scenario_id in scenario_ids},
+        "native_prompts": {
+            scenario_id: ALL_KNOWN_SCENARIOS[scenario_id].native_prompt
+            for scenario_id in scenario_ids
+            if ALL_KNOWN_SCENARIOS[scenario_id].native_prompt
+        },
+        "compare_arms": [
+            list(pair) for pair in (
+                compare_pairs if compare_pairs is not None else default_compare_pairs(arm_ids)
+            )
+        ],
+        "attn": (
+            {
+                "endpoint": args.attn_endpoint,
+                "model": args.attn_model,
+                "protocol": args.attn_protocol,
+                "mode": args.attn_mode,
+                "timeout_ms": args.attn_timeout_ms,
+            }
+            if any(arm == ARM_OBERTH_ATTN for _, arm in pairs)
+            else {}
+        ),
+        "require_complete": args.require_complete,
+        "skill_present": skill is not None,
+        "extra_notes": list(skipped_pairs),
+    }
+    if getattr(args, "local_auth", False):
+        meta["local_auth"] = True
+    requested_keys = {
+        (scenario_id, agent_id, arm, repeat)
+        for scenario_id in scenario_ids
+        for agent_id, arm in pairs
+        for repeat in range(1, args.repeat + 1)
+    }
+
+    runs: list[dict[str, Any]] = []
+    resume_keys: set[tuple[str, str, str, int]] = set()
+    if args.resume:
+        resume_path = Path(args.resume).expanduser().resolve()
+        try:
+            resume_meta, resume_runs = read_journal(resume_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"resume: cannot read {resume_path}: {exc}", file=sys.stderr)
+            return 1
+        if (resume_meta.get("build") or {}).get("sha256") != build["sha256"]:
+            print("resume: the journal was produced by a different binary; refusing to mix builds", file=sys.stderr)
+            return 1
+        skip_statuses = {"harness_error"}
+        if args.retry_agent_errors:
+            skip_statuses.add("agent_error")
+        for run in resume_runs:
+            key = (run.get("scenario"), run.get("agent"), run.get("arm"), run.get("repeat"))
+            if key in requested_keys and key not in resume_keys and run.get("status") not in skip_statuses:
+                runs.append(run)
+                resume_keys.add(key)
+        suffix = " (retrying agent_error rows)" if args.retry_agent_errors else ""
+        meta["extra_notes"].append(f"resumed {len(runs)} completed run(s) from {resume_path}{suffix}")
+
+    out_root.mkdir(parents=True, exist_ok=True)
+    run_secrets = eval_secrets_for_run(args)
+    write_journal(out_root, meta, runs, secrets=run_secrets)
+
+    consecutive = 0
+    aborted = False
+    for scenario_id in scenario_ids:
+        scenario = ALL_KNOWN_SCENARIOS[scenario_id]
+        for agent_id, arm in pairs:
+            spec = AGENTS[agent_id]
+            if agent_id != "reference" and not shutil.which(spec.command):
+                for repeat in range(1, args.repeat + 1):
+                    if (scenario_id, agent_id, arm, repeat) in resume_keys:
+                        continue
+                    runs.append({
+                        "scenario": scenario_id, "agent": agent_id, "arm": arm, "repeat": repeat,
+                        "status": "harness_error", "completed": False, "steps": None,
+                        "steps_source": "unavailable", "command_steps": 0, "oberth_calls": 0,
+                        "oberth_output_bytes": 0, "process_probe_calls": 0,
+                        "agent_output_bytes": 0, "mis_stops": 0,
+                        "cross_worktree_incidents": 0, "score": {},
+                        "oob": [], "oob_count": 0,
+                        "checks": [], "failed_checks": [],
+                        "notes": [f"{spec.command} not found"], "duration_s": 0.0,
+                        "build_sha": build["sha256"], "agent_version": None,
+                        "exit_code": None, "timed_out": False, "ports": {}, "artifacts": {},
+                    })
+                write_journal(out_root, meta, runs, secrets=run_secrets)
+                continue
+            for repeat in range(1, args.repeat + 1):
+                key = (scenario_id, agent_id, arm, repeat)
+                if key in resume_keys:
+                    print(f"skip {scenario_id} / {agent_id} / {arm} / {repeat}: resumed", file=sys.stderr)
+                    continue
+                print(f"run {scenario_id} / {agent_id} / {arm} / {repeat}...", file=sys.stderr)
+                record = execute_run(
+                    scenario, agent_id, spec, repeat, arm=arm,
+                    out_root=out_root, binary=binary, skill=skill, args=args,
+                    build=build, extras=extras.get(agent_id, []),
+                    secrets=run_secrets,
+                )
+                runs.append(record)
+                # The journal is the evidence a cancelled job leaves behind:
+                # write it before anything that can fail.
+                write_journal(out_root, meta, runs, secrets=run_secrets)
+                print(
+                    f"  {record['status']}: completed={record['completed']} "
+                    f"steps={record['steps']} probes={record['process_probe_calls']} "
+                    f"oob={record['oob_count']}",
+                    file=sys.stderr,
+                )
+                if record["status"] in ("agent_error", "harness_error"):
+                    consecutive += 1
+                else:
+                    consecutive = 0
+                if args.max_consecutive_failures > 0 and consecutive >= args.max_consecutive_failures:
+                    print(
+                        f"aborting shard: {consecutive} consecutive agent/harness failures; "
+                        "the remaining runs would be evidence about the provider, not the product",
+                        file=sys.stderr,
+                    )
+                    aborted = True
+                    break
+            if aborted:
+                break
+        if aborted:
+            break
+
+    if aborted:
+        meta["extra_notes"].append(
+            f"aborted after {consecutive} consecutive agent/harness failures; this report is partial"
+        )
+        write_journal(out_root, meta, runs, secrets=run_secrets)
+
+    payload = assemble_payload(meta, runs)
+    json_path, md_path = write_report(out_root, payload)
+    scrub_artifact_tree(out_root, run_secrets)
+    print(f"wrote {json_path}\nwrote {md_path}", file=sys.stderr)
+
+    if aborted:
+        return 1
+    if args.require_complete:
+        bad = [
+            row for row in payload["summary"]
+            if row["valid_runs"] == 0 or row["completion_rate"] != 1 or row["oob_total"] != 0
+        ]
+        if bad:
+            print(f"require-complete: {len(bad)} row(s) failed", file=sys.stderr)
+            return 1
+    if args.require_comparable and not payload["comparable"]:
+        print("require-comparable: the matrix is not comparable", file=sys.stderr)
+        return 1
+    return 0

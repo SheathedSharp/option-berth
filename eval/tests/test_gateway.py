@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import check_agent_gateway as gateway  # noqa: E402
+import oberth_eval.gateway as gateway  # noqa: E402
 
 
 def fake_post(status: int, content_type: str, body: bytes):

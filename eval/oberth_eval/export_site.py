@@ -6,7 +6,7 @@ the public page reads a small, versioned snapshot that a person promotes from a
 finished run. This script is the only adapter: when the report schema changes,
 only this file and its test change; the site contract stays put.
 
-    python3 scripts/export_site_eval.py report.json \
+    PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
       --out site/data/eval.json \
       --run-url https://github.com/SheathedSharp/option-berth/actions/runs/123 \
       --suite platform
@@ -20,11 +20,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+if _EVAL_ROOT not in sys.path:
+    sys.path.insert(0, _EVAL_ROOT)
 
-from agent_eval_lib import REPORT_SCHEMA  # noqa: E402
+from oberth_eval.reporting import REPORT_SCHEMA  # noqa: E402
 
 SCHEMA = "oberth.site-eval/v1"
 # The site contract requires the product row and its control. The attention

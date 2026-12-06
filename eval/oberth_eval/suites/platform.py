@@ -23,28 +23,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from agent_eval_lib import (
-    HttpResult,
-    Probe,
+from oberth_eval.env import (
     ScenarioEnv,
-    ScenarioState,
-    Verdict,
-    arm_has_oberth,
     check,
-    free_port,
-    http_get,
-    http_post_json,
-    pid_alive,
     port_actual,
-    port_open,
-    process_cwd,
-    service as status_service,
-    under,
-    up_pid,
+    preserved,
     wait_for_port_holder,
 )
-from agent_eval_scenarios import Scenario, acted, answer_names, preserved
-from platform_eval_fixture import (
+from oberth_eval.isolation import pid_alive, process_cwd, under
+from oberth_eval.models import (
+    HttpResult,
+    Probe,
+    ScenarioState,
+    Verdict,
+    acted,
+    answer_names,
+    arm_has_oberth,
+)
+from oberth_eval.models import Scenario
+from oberth_eval.net import free_port, http_get, http_post_json, port_open
+from oberth_eval.env import service as status_service
+from oberth_eval.env import up_pid
+
+
+from oberth_eval.suites.platform_fixture import (
     CONTAINER_SERVICES,
     HTTP_SERVICES,
     MACHINE_REFS,
@@ -60,7 +62,7 @@ from platform_eval_fixture import (
 )
 
 SUITE = "platform"
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "platform-bench"
+EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "platform-bench"
 REQUIRED_IMAGES = ("postgres:16-alpine", "redis:7-alpine", "nats:2-alpine")
 EXCLUDED_NAMES = frozenset({"oberth.yaml", "bff-admin", "svc-pricing", "svc-shipping", "edge-proxy"})
 EXCLUDED_DIRS = frozenset({".git", "__pycache__", "dist", ".berth", ".runtime", "node_modules", "bin"})
