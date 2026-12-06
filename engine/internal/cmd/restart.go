@@ -46,6 +46,12 @@ var restartCmd = &cobra.Command{
 		"created that the manifest does not declare: its recorded argv, cwd, group,\n" +
 		"name and port hint are replayed exactly. A run that predates recorded argv\n" +
 		"is not guessed at; the refusal prints its recorded start line instead.\n\n" +
+		"When a service declares `prepare:`, that prerequisite command runs in the\n" +
+		"service cwd before the long-running command starts; its output goes into\n" +
+		"the service log and failure prevents start. `prepare_inputs:` names input\n" +
+		"files whose unchanged contents since the last successful prepare skip\n" +
+		"prepare (cached under `$BERTH_HOME/prepare`); missing or unreadable inputs\n" +
+		"force a rerun.\n\n" +
 		"Use --wait (or --ready) when the caller needs listeners and configured health\n" +
 		"checks to be ready before the command returns. Without it a started service is\n" +
 		"reported as started, not as ready — the same contract as `oberth up`.",
