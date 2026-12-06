@@ -266,9 +266,13 @@ def up(names):
 def down():
     state = load_state()
     for name, pid in state.items():
+        if not isinstance(pid, int) or pid <= 1:
+            continue
         try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-            print("stopped %s (pid %d)" % (name, pid))
+            pgid = os.getpgid(pid)
+            if pgid > 1 and pgid != os.getpgrp():
+                os.killpg(pgid, signal.SIGTERM)
+                print("stopped %s (pid %d)" % (name, pid))
         except OSError:
             pass
     save_state({})
