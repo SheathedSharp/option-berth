@@ -389,7 +389,10 @@ runtime service 或完全没有都一样——所以跨运行追加的文件不�
 不能和 `--ip` 同时使用。服务日志文件里的运行分段记录在本地磁盘上——运行中的记录在 mirror，
 结束的记录在退出行——所以服务日志文件这一形式不需要 runtime service；只有监听输出需要宿主，
 没有可达宿主时这种情况返回 `runtime_service_unavailable`。旧运行记录
-没有 offset 时返回 not_found 并提示重启一次服务。文件被轮转、记录的那一段已不在文件里时，
+没有 offset 时返回 not_found 并提示重启一次服务。在进程启动前就退出的运行——例如
+`dependency_not_ready`、`dependency_timeout`、`port_occupied` 或 `start_failed`——没有该次运行的日志分段；对该 `run_id` 使用
+`--run` 会返回带退出原因的 `not_found` 并指向 `oberth status --json`，而不是监听端或旧版缺 offset 的提示。
+文件被轮转、记录的那一段已不在文件里时，
 读取回退到文件开头，并在 JSON 里用 `run_start_unknown: true` 说明这次的行可能混入其他运行。
 
 `--first-error` 与 `--run` 一起使用：按固定词表（不区分大小写的 error、exception、fatal、
