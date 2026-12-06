@@ -1455,6 +1455,66 @@ class ArmTests(unittest.TestCase):
         finally:
             env.cleanup()
 
+    def test_stage_agent_hooks_normalize_binary_to_path_shim(self) -> None:
+        hook_fake = self.root / "hook-print-fake"
+        hook_fake.write_text(
+            '''#!/usr/bin/env python3
+import json, os, sys
+def _sq(value):
+    parts = value.split(chr(39))
+    return chr(39) + (chr(39) + chr(34) + chr(39) + chr(34) + chr(39)).join(parts) + chr(39)
+args = sys.argv[1:]
+binary = os.path.realpath(sys.argv[0])
+if len(args) >= 2 and args[0] == "agent" and args[1] in ("claude-hook", "codex-hook") and "--print-config" in args:
+    command = " ".join([
+        _sq(binary), "'agent'", _sq(args[1]), "'--project'", "'/x'",
+        "'--authorize'", "'lease-a'", "'--lease'", "'10m0s'",
+    ])
+    print(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": command, "timeout": 120, "onFailure": "block"}]}]}}))
+    sys.exit(0)
+if len(args) >= 2 and args[0] == "agent" and args[1] in ("claude-hook", "codex-hook"):
+    sys.exit(0)
+if args[:1] == ["status"]:
+    print(json.dumps({"worktree": {"name": "fixture", "services": [], "machine": []}}))
+    sys.exit(0)
+sys.exit(2)
+''',
+            encoding="utf-8",
+        )
+        hook_fake.chmod(0o755)
+        project = self.root / "project"
+        project.mkdir()
+        env = lib.ScenarioEnv(self.root / "env-hooks", hook_fake, os.environ.get("PATH", ""))
+        try:
+            for agent_id, rel, verb in (
+                ("claude", Path(".claude/settings.json"), "claude-hook"),
+                ("codex", Path(".codex/hooks.json"), "codex-hook"),
+            ):
+                path = lib.stage_agent_hooks(env, agent_id, project)
+                self.assertEqual(path, project / rel)
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                entry = doc["hooks"]["Stop"][0]["hooks"][0]
+                command = entry["command"]
+                self.assertTrue(command.startswith(f"'oberth' 'agent' '{verb}'"), command)
+                self.assertEqual(entry["timeout"], 120)
+                self.assertEqual(entry["onFailure"], "block")
+                self.assertNotIn(str(hook_fake), command)
+                self.assertNotIn(str(hook_fake.resolve()), command)
+                hook_run = subprocess.run(
+                    ["bash", "-c", command],
+                    env=env.base_env(shimmed=True),
+                    cwd=project,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(hook_run.returncode, 0, hook_run.stderr)
+            oberth_actions = [a for a in lib.read_actions(env.actions_log) if a.get("cmd") == "oberth"]
+            self.assertEqual(oberth_actions, [])
+        finally:
+            env.cleanup()
+
     def test_native_arm_flags_withheld_product_binary(self) -> None:
         product = self.root / "withheld" / "oberth"
         product.parent.mkdir(parents=True)

@@ -3261,6 +3261,50 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
     return dest
 
 
+def _shell_quote_hook_token(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def _normalize_staged_hook_commands(doc: dict, binary: Path) -> None:
+    """Replace the engine's absolute binary path with ``oberth`` on staged hooks.
+
+    ``--print-config`` must keep embedding ``os.Executable()`` for real installs;
+    the eval harness rewrites only the leading shell-quoted binary token so hook
+    commands resolve through the PATH shim and its internal-hook fast path.
+    """
+    hooks = doc.get("hooks")
+    if not isinstance(hooks, dict):
+        return
+    candidates: list[str] = []
+    for path in (binary, binary.resolve()):
+        text = str(path)
+        if text not in candidates:
+            candidates.append(text)
+    replacements = [(_shell_quote_hook_token(c), "'oberth'") for c in candidates]
+    for event_groups in hooks.values():
+        if not isinstance(event_groups, list):
+            continue
+        for group in event_groups:
+            if not isinstance(group, dict):
+                continue
+            inner = group.get("hooks")
+            if not isinstance(inner, list):
+                continue
+            for item in inner:
+                if not isinstance(item, dict):
+                    continue
+                command = item.get("command")
+                if not isinstance(command, str):
+                    continue
+                for old, new in replacements:
+                    if command == old:
+                        item["command"] = new
+                        break
+                    if command.startswith(old + " "):
+                        item["command"] = new + command[len(old):]
+                        break
+
+
 def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Path | None:
     """Write the project's official native hook configuration.
 
@@ -3318,6 +3362,7 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
         raise RuntimeError(f"{verb} --print-config did not print JSON: {exc}") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("hooks"), dict) or not doc["hooks"]:
         raise RuntimeError(f"{verb} --print-config printed no hooks: {proc.stdout[:500]!r}")
+    _normalize_staged_hook_commands(doc, env.binary)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     env.ensure_agent_ownership(target.parent)
