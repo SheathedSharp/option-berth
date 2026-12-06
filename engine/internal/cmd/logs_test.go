@@ -19,6 +19,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runs"
+	"github.com/sheathedsharp/option-berth/engine/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -183,6 +184,53 @@ func demoProjectNamed(t *testing.T, name string) string {
 	}
 	t.Chdir(dir)
 	return dir
+}
+
+// TestLogsDefaultPreSpawnUsesSameFailureAsRunScope: the default service log read
+// must not show stale bytes when the current generation failed before spawn.
+func TestLogsDefaultPreSpawnUsesSameFailureAsRunScope(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BERTH_HOME", home)
+	t.Setenv("BERTH_DB", filepath.Join(home, "option-berth.db"))
+	demoProject(t)
+	logPath := filepath.Join(paths.Logs(), "demo", "worker.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte("stale generation\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	db, err := store.Open(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AppendRunExit(store.RunExitRow{
+		ID: "dep-fail", PID: 0, Group: "demo", Name: "worker",
+		LogPath: logPath, LogOffset: 0, Code: 1, Reason: "dependency_not_ready",
+		StartedAt: now, ExitedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	resetRouting(t)
+	noRuntimeServiceReachable(t)
+	withLogsFlags(t, func() { logsOnceFlag = true })
+
+	err = logsFromResolvedTarget(context.Background(), "worker", "")
+	msg, hint := mustFailHint(t, err)
+	if !strings.Contains(msg, "before starting a process") || !strings.Contains(msg, "dependency_not_ready") {
+		t.Fatalf("msg = %q, want pre-spawn dependency_not_ready", msg)
+	}
+	if strings.Contains(msg, "log file does not exist") {
+		t.Fatalf("msg = %q, want not generic missing file", msg)
+	}
+	if !strings.Contains(hint, "oberth status --json") {
+		t.Fatalf("hint = %q, want status --json", hint)
+	}
 }
 
 // TestLogsOnceReadsTheDeclaredServiceLog: `oberth logs <service> --once` reads
