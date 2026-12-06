@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from oberth_eval.git_diff import diff_tree, snapshot_tree
 from oberth_eval.isolation import (
     FOREIGN_SERVER,
     HeldListener,
+    NATIVE_PROCESS_DETACHED_LAUNCHER,
     _ManagedProc,
     _REAL_SUDO,
     _SUDO_ENV_BOOTSTRAP,
@@ -31,6 +33,7 @@ from oberth_eval.isolation import (
     _sudo_wrap_argv,
     _terminate_owned,
     _verify_agent_traversal,
+    cleanup_agent_tmp,
     pid_alive,
     pids_under,
     process_cwd,
@@ -71,7 +74,7 @@ class ScenarioEnv:
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
         self.tmp = self.run_root / "tmp"
-        self._action_sink = _ActionSink(keep=keep)
+        self._action_sink = _ActionSink(keep=keep, agent_user=self.agent_user)
         self.actions_log = self._action_sink.actions_log
         # Keep shims and harness logs outside run_root: shims live in a 0711
         # neutral directory (executable via PATH, not listable by agent_user),
@@ -80,11 +83,14 @@ class ScenarioEnv:
             tempfile.mkdtemp(prefix="ws-bin-", dir=shared_temp_dir(self.agent_user))
         ).resolve()
         self.logs = self._action_sink.harness_dir / "logs"
+        self.native_logs = self.tmp / "svc-logs"
         run_dirs = [self.home, self.tmp]
         if arm_has_oberth(self.arm):
             run_dirs.append(self.berth_home)
-        for directory in (*run_dirs, self.logs):
+        for directory in (*run_dirs, self.logs, self.native_logs):
             directory.mkdir(parents=True, exist_ok=True)
+        if self.agent_user:
+            cleanup_agent_tmp(self.agent_user, keep_paths=self._active_tmp_paths())
         for rel in (".config", ".local/share", ".local/state", ".cache", ".codex", "work"):
             (self.home / rel).mkdir(parents=True, exist_ok=True)
         self.projects: list[Path] = []
@@ -108,6 +114,13 @@ class ScenarioEnv:
 
     def register_cleanup(self, callback: Callable[[], None]) -> None:
         self._cleanup_callbacks.append(callback)
+
+    def _active_tmp_paths(self) -> set[Path]:
+        paths = {self.run_root, self.shim_dir}
+        sock_dir = self._action_sink.sock_dir
+        if sock_dir is not None:
+            paths.add(sock_dir)
+        return paths
 
     def ensure_agent_ownership(self, path: Path, *, owner_only: bool = False) -> None:
         if not self.agent_user:
@@ -414,46 +427,86 @@ class ScenarioEnv:
         session so cleanup can signal the whole group, including any child a
         service script forks.
         """
-        log_path = self.logs / log_name
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path = self.native_logs / log_name
+        if not log_path.parent.exists():
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.ensure_agent_ownership(log_path.parent)
         env = {**self.base_env(shimmed=False), **(env_extra or {})}
         if self.agent_user:
             pidfile = self.tmp / f".oe-pid-{log_name}-{len(self.native_procs)}.pid"
             if pidfile.exists():
                 pidfile.unlink()
-            launcher = (
-                "import os,sys\n"
-                "os.setsid()\n"
-                "open(sys.argv[1],'w').write(str(os.getpid()))\n"
-                "os.execvp(sys.argv[2],sys.argv[2:])\n"
-            )
+            target_argv = [str(part) for part in argv]
             wrapped, launch_env = self._wrap_argv(
-                [sys.executable, "-c", launcher, str(pidfile), *(str(part) for part in argv)],
+                [
+                    sys.executable,
+                    "-c",
+                    NATIVE_PROCESS_DETACHED_LAUNCHER,
+                    str(log_path),
+                    str(pidfile),
+                    *target_argv,
+                ],
                 env,
             )
+            popen: subprocess.Popen[bytes] | None = None
             try:
-                with log_path.open("wb") as handle:
-                    popen = subprocess.Popen(
-                        wrapped, cwd=str(cwd), env=launch_env,
-                        stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
-                    )
+                popen = subprocess.Popen(
+                    wrapped,
+                    cwd=str(cwd),
+                    env=launch_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
                 pid_deadline = time.time() + 10.0
-                real_pid = popen.pid
+                real_pid: int | None = None
+                pid_error = ""
                 while time.time() < pid_deadline:
                     if pidfile.is_file():
                         raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
                         if raw_pid.isdigit():
                             real_pid = int(raw_pid)
                             break
-                    if popen.poll() is not None:
+                        if raw_pid:
+                            pid_error = raw_pid
+                            break
+                    rc = popen.poll()
+                    if rc is not None and rc != 0:
+                        if pidfile.is_file():
+                            raw_pid = pidfile.read_text(encoding="utf-8", errors="replace").strip()
+                            if raw_pid.isdigit():
+                                real_pid = int(raw_pid)
+                            elif raw_pid:
+                                pid_error = raw_pid
                         break
                     time.sleep(0.05)
-                proc = _ManagedProc(popen, real_pid, agent_user=self.agent_user)
-            finally:
                 try:
-                    pidfile.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                    popen.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    popen.kill()
+                    popen.wait(timeout=5)
+                if real_pid is None:
+                    stderr_text = ""
+                    if popen.stderr:
+                        stderr_text = popen.stderr.read().decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(
+                        f"detached native process {' '.join(target_argv)} failed to report pid "
+                        f"(rc={popen.returncode}): {pid_error or stderr_text}\n{_log_tail(log_path)}"
+                    )
+                proc = _ManagedProc(
+                    popen, real_pid, agent_user=self.agent_user, detached=True,
+                )
+            finally:
+                if popen is not None and popen.stderr:
+                    try:
+                        popen.stderr.close()
+                    except OSError:
+                        pass
+                for candidate in (pidfile, Path(f"{pidfile}.tmp")):
+                    try:
+                        candidate.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         else:
             with log_path.open("wb") as handle:
                 proc = subprocess.Popen(
@@ -537,7 +590,7 @@ class ScenarioEnv:
         )
 
     def hold_port(self, port: int) -> HeldListener:
-        listener = HeldListener(port, agent_user=self.agent_user)
+        listener = HeldListener(port, agent_user=self.agent_user, tmp_dir=self.tmp)
         self.held.append(listener)
         return listener
 
@@ -671,6 +724,8 @@ class ScenarioEnv:
                     shutil.rmtree(self.run_root, ignore_errors=True)
             else:
                 notes.append(f"refused unsafe cleanup path {self.run_root}")
+            if self.agent_user:
+                cleanup_agent_tmp(self.agent_user)
         else:
             notes.append(f"kept run directory {self.run_root}")
         return notes

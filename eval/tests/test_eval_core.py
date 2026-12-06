@@ -1622,6 +1622,7 @@ sys.exit(2)
         )
         env.agent_user = "evalagent"
         env._wrap_argv = lambda argv, proc_env: (argv, proc_env)  # type: ignore[method-assign]
+        proc = None
         try:
             proc = env.start_native_process(
                 env.run_root,
@@ -1629,11 +1630,13 @@ sys.exit(2)
                 log_name="pid-cleanup.log",
             )
             self.assertFalse(list(env.tmp.glob(".oe-pid-*")))
-            if proc.poll() is None:
-                proc.popen.terminate()
-                proc.popen.wait(timeout=5)
+            self.assertIsNotNone(proc.popen.poll(), "launcher parent must exit immediately")
+            self.assertNotEqual(proc.pid, proc.popen.pid)
+            self.assertIsNone(proc.poll(), "detached child must be alive")
         finally:
             env.agent_user = None
+            if proc is not None and proc.poll() is None:
+                env._stop_native_process(proc)
             env.native_procs.clear()
             env.cleanup()
 
