@@ -464,7 +464,10 @@ cannot be combined with `--ip`. A service's part of its log file is recorded on 
 a live run and the exit row for a finished one — so the form works without the runtime service for a
 service log file; only listener output needs a host, and with none reachable that case returns
 `runtime_service_unavailable`. Old run records without an offset return not_found with a suggestion to restart
-the service once. When the file has been rotated and the recorded part is no longer in it, reading
+the service once. Runs that exit before a process is started — for example `dependency_not_ready`,
+`dependency_timeout`, `port_occupied`, or `start_failed` — have no per-run log slice; `--run` for that
+`run_id` returns `not_found` naming the reason and points to `oberth status --json` instead of a
+listener or a legacy-offset hint. When the file has been rotated and the recorded part is no longer in it, reading
 falls back to the beginning of the file, and the JSON uses `run_start_unknown: true` to say that the
 lines this time may include other runs.
 
