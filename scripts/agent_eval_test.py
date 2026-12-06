@@ -157,6 +157,63 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(trace.steps, 1)
         self.assertIn("upstream 500", trace.error or "")
 
+    def test_codex_reconnect_error_cleared_by_turn_completed(self) -> None:
+        reconnect = (
+            "Reconnecting... 1/5 (stream disconnected before completion: "
+            "stream closed before response.completed)"
+        )
+        path = self.write([
+            {"type": "item.completed", "item": {"id": "1", "type": "command_execution"}},
+            {"type": "error", "message": reconnect},
+            {"type": "item.completed", "item": {"id": "2", "type": "agent_message", "text": "done"}},
+            {"type": "turn.completed", "message": "done", "usage": {
+                "input_tokens": 10, "output_tokens": 5}},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIsNone(trace.error)
+        self.assertEqual(trace.steps, 1)
+        self.assertEqual(trace.final, "done")
+        self.assertEqual(trace.tokens.total_tokens, 15)
+
+    def test_codex_reconnect_without_turn_completed_keeps_error(self) -> None:
+        reconnect = (
+            "Reconnecting... 5/5 (stream disconnected before completion: "
+            "stream closed before response.completed)"
+        )
+        path = self.write([
+            {"type": "error", "message": reconnect},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("Reconnecting", trace.error or "")
+        self.assertIn("5/5", trace.error or "")
+
+    def test_codex_turn_failed_not_cleared_by_later_turn_completed(self) -> None:
+        path = self.write([
+            {"type": "turn.failed", "error": {"message": "upstream 500"}},
+            {"type": "turn.completed", "message": "recovered anyway"},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("upstream 500", trace.error or "")
+
+    def test_codex_fatal_error_not_cleared_by_turn_completed(self) -> None:
+        path = self.write([
+            {"type": "error", "message": "invalid_request_error: missing parameter"},
+            {"type": "turn.completed", "message": "ignored"},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("invalid_request_error", trace.error or "")
+
+    def test_codex_late_reconnect_after_cleared_still_reports_error(self) -> None:
+        first_reconnect = "Reconnecting... 1/5 (stream disconnected)"
+        late_reconnect = "Reconnecting... 5/5 (stream disconnected)"
+        path = self.write([
+            {"type": "error", "message": first_reconnect},
+            {"type": "turn.completed", "message": "phase one"},
+            {"type": "error", "message": late_reconnect},
+        ])
+        trace = lib.parse_codex(path)
+        self.assertIn("5/5", trace.error or "")
+
     def test_a_clean_result_reports_no_error(self) -> None:
         # The guard must not turn every run into a failure: a result without
         # is_error is a pass, and its text stays the final answer.
@@ -1547,7 +1604,7 @@ sys.exit(2)
             arm=lib.ARM_NATIVE,
         )
         env.agent_user = "evalagent"
-        env._wrap_argv = lambda argv, proc_env: argv  # type: ignore[method-assign]
+        env._wrap_argv = lambda argv, proc_env: (argv, proc_env)  # type: ignore[method-assign]
         try:
             proc = env.start_native_process(
                 env.run_root,
@@ -2497,57 +2554,149 @@ class HardeningAndIsolationTests(unittest.TestCase):
             )
 
     def test_sudo_wrap_argv_preserves_secrets_without_putting_values_in_argv(self) -> None:
-        wrapped = lib._sudo_wrap_argv(
+        source_env = {
+            "PATH": "/tmp/ws-bin-abc:/usr/bin",
+            "TMPDIR": "/tmp/run",
+            "HOME": "/tmp/h",
+            "BERTH_HOME": "/tmp/b",
+            "BERTH_RUNTIME_SERVICE_SOCKET": "/tmp/b/runtime-service.sock",
+            "XDG_CONFIG_HOME": "/tmp/h/.config",
+            "CODEX_HOME": "/tmp/h/.codex",
+            "ANTHROPIC_AUTH_TOKEN": "super-secret-value",
+        }
+        wrapped, launch_env = lib._sudo_wrap_argv(
             "evalagent",
             ["oberth", "status"],
-            {
-                "PATH": "/shims:/usr/bin",
-                "TMPDIR": "/tmp/run",
-                "HOME": "/tmp/h",
-                "BERTH_HOME": "/tmp/b",
-                "BERTH_RUNTIME_SERVICE_SOCKET": "/tmp/b/runtime-service.sock",
-                "XDG_CONFIG_HOME": "/tmp/h/.config",
-                "CODEX_HOME": "/tmp/h/.codex",
-                "ANTHROPIC_AUTH_TOKEN": "super-secret-value",
-            },
+            source_env,
         )
         # Harness privilege drop must invoke sudo by absolute path so shim_dir/sudo
         # cannot intercept shimmed subprocess launches.
         self.assertTrue(os.path.isabs(wrapped[0]), wrapped[0])
         self.assertEqual(Path(wrapped[0]).name, "sudo")
-        self.assertIn("--preserve-env=ANTHROPIC_AUTH_TOKEN", wrapped)
-        env_idx = wrapped.index("/usr/bin/env")
-        after_env = wrapped[env_idx + 1:]
-        # PAM-injected host session vars and sudo metadata must always be unset AFTER sudo.
-        self.assertEqual(
-            after_env[:12],
-            [
-                "-u", "XDG_RUNTIME_DIR",
-                "-u", "DBUS_SESSION_BUS_ADDRESS",
-                "-u", "SUDO_COMMAND",
-                "-u", "SUDO_USER",
-                "-u", "SUDO_UID",
-                "-u", "SUDO_GID",
-            ],
+        self.assertIn(
+            f"--preserve-env=ANTHROPIC_AUTH_TOKEN,{lib._SUDO_ENV_BOOTSTRAP_VAR}",
+            wrapped,
         )
-        # Non-secret isolation vars must be set AFTER sudo + PAM so sudoers/PAM cannot reset them.
-        for expected in (
+        self.assertNotIn(lib._SUDO_ENV_BOOTSTRAP_VAR, source_env)
+        self.assertIsNotNone(launch_env)
+        assert launch_env is not None
+        override_doc = json.loads(launch_env[lib._SUDO_ENV_BOOTSTRAP_VAR])
+        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", override_doc)
+        self.assertEqual(override_doc["HOME"], "/tmp/h")
+        self.assertEqual(override_doc["PATH"], "/tmp/ws-bin-abc:/usr/bin")
+        self.assertEqual(override_doc["BERTH_HOME"], "/tmp/b")
+        joined = "\x00".join(wrapped)
+        for forbidden in (
+            "super-secret-value",
             "HOME=/tmp/h",
-            "BERTH_HOME=/tmp/b",
-            "BERTH_RUNTIME_SERVICE_SOCKET=/tmp/b/runtime-service.sock",
-            "PATH=/shims:/usr/bin",
-            "TMPDIR=/tmp/run",
-            "XDG_CONFIG_HOME=/tmp/h/.config",
-            "CODEX_HOME=/tmp/h/.codex",
+            "BERTH_HOME",
+            "BERTH_RUNTIME_SERVICE_SOCKET",
+            "PATH=",
+            "TMPDIR=",
+            "ws-bin",
         ):
-            self.assertIn(expected, after_env)
-        self.assertFalse(any("super-secret-value" in tok for tok in wrapped))
+            self.assertNotIn(forbidden, joined, joined)
+        self.assertIn("-c", wrapped)
 
-        # Even with env_dict=None (e.g. HeldListener), PAM session and sudo vars stay unset.
-        bare = lib._sudo_wrap_argv("evalagent", ["python3", "-c", "pass"])
-        self.assertIn("/usr/bin/env", bare)
-        for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID"):
-            self.assertIn(key, bare)
+        # Even with env_dict=None (e.g. HeldListener), bootstrap still scrubs PAM vars.
+        bare, bare_env = lib._sudo_wrap_argv("evalagent", ["python3", "-c", "pass"])
+        self.assertIsNone(bare_env)
+        self.assertIn("-c", bare)
+        self.assertNotIn(lib._SUDO_ENV_BOOTSTRAP_VAR, "\x00".join(bare[:4]))
+
+    def test_sudo_env_bootstrap_pops_carrier_and_applies_overrides(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            env_dir = Path(tmp)
+            overrides = {
+                "HOME": str(env_dir / "home"),
+                "PATH": f"{env_dir / 'shims'}:/usr/bin",
+                "TMPDIR": str(env_dir / "tmp"),
+            }
+            probe = (
+                "import json, os\n"
+                "print(json.dumps({\n"
+                "  'HOME': os.environ.get('HOME'),\n"
+                "  'PATH': os.environ.get('PATH'),\n"
+                "  'TMPDIR': os.environ.get('TMPDIR'),\n"
+                "  'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR'),\n"
+                "  'SUDO_USER': os.environ.get('SUDO_USER'),\n"
+                f"  'carrier': os.environ.get({lib._SUDO_ENV_BOOTSTRAP_VAR!r}),\n"
+                "}))\n"
+            )
+            env = {
+                **os.environ,
+                "XDG_RUNTIME_DIR": "/run/user/9999",
+                "SUDO_USER": "root",
+                lib._SUDO_ENV_BOOTSTRAP_VAR: json.dumps(overrides, sort_keys=True),
+            }
+            done = subprocess.run(
+                [sys.executable, "-c", lib._SUDO_ENV_BOOTSTRAP, sys.executable, "-c", probe],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            observed = json.loads(done.stdout)
+            self.assertEqual(observed["HOME"], overrides["HOME"])
+            self.assertEqual(observed["PATH"], overrides["PATH"])
+            self.assertEqual(observed["TMPDIR"], overrides["TMPDIR"])
+            self.assertIsNone(observed["XDG_RUNTIME_DIR"])
+            self.assertIsNone(observed["SUDO_USER"])
+            self.assertIsNone(observed["carrier"])
+
+    def test_native_base_env_excludes_berth_keys(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho \"$BERTH_HOME\"\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
+            try:
+                for shimmed in (False, True):
+                    built = env.base_env(shimmed=shimmed)
+                    for key in list(built):
+                        self.assertFalse(key.startswith("BERTH_"), f"shimmed={shimmed} key={key}")
+                # Harness-internal oberth calls still pin BERTH_HOME explicitly.
+                probe = env.oberth(env.home, ["version"])
+                self.assertEqual(probe.returncode, 0, probe.stderr)
+                self.assertEqual(probe.stdout.strip(), str(env.berth_home))
+            finally:
+                env.cleanup()
+
+    def test_wrap_argv_hides_isolation_values_from_sudo_cmdline(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(
+                root / "run", fake_bin, os.environ.get("PATH", ""),
+                arm=lib.ARM_OBERTH,
+                pass_env=["ANTHROPIC_AUTH_TOKEN"],
+            )
+            env.agent_user = "evalagent"
+            try:
+                with unittest.mock.patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "super-secret-value"}):
+                    for shimmed in (False, True):
+                        proc_env = env.base_env(shimmed=shimmed)
+                        wrapped, launch_env = env._wrap_argv([sys.executable, "-c", "pass"], proc_env)
+                        joined = "\x00".join(wrapped)
+                        self.assertNotIn("ws-bin", joined)
+                        self.assertNotIn("super-secret-value", joined)
+                        for key in (
+                            "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+                            "PATH=", "HOME=", "TMPDIR=",
+                        ):
+                            self.assertNotIn(key, joined, joined)
+                        self.assertIsNotNone(launch_env)
+                        assert launch_env is not None
+                        doc = json.loads(launch_env[lib._SUDO_ENV_BOOTSTRAP_VAR])
+                        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", doc)
+                        self.assertEqual(doc["BERTH_HOME"], str(env.berth_home))
+            finally:
+                env.cleanup()
 
     def test_base_env_pins_socket_and_strips_host_session_vars(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
