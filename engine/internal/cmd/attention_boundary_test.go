@@ -66,7 +66,7 @@ func TestRuntimeServiceAndScannerNeverImportTheModelClient(t *testing.T) {
 // keeps working while a package is being moved around.
 func TestControlPathCommandsNeverImportTheModelClient(t *testing.T) {
 	const jevImport = `"github.com/sheathedsharp/option-berth/engine/internal/attn/model"`
-	files := []string{"status.go", "up.go", "down.go", "restart.go", "logs.go", "start.go"}
+	files := []string{"status.go", "up.go", "down.go", "restart.go", "logs.go", "start.go", "ops.go"}
 	fset := token.NewFileSet()
 	for _, name := range files {
 		file, err := parser.ParseFile(fset, name, nil, parser.ImportsOnly)
