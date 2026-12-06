@@ -657,17 +657,40 @@ def _sudo_wrap_argv(agent_user: str | None, argv: list[str], env_dict: dict[str,
     return cmd
 
 
+def _safe_killpg(pid: int, sig: int) -> bool:
+    """Signal pid's process group only when it is a distinct user group.
+
+    Linux kernel threads report pgid 0, and POSIX killpg(0, sig) signals the
+    caller's own process group (which on CI includes the runner worker).
+    Refuse pgid <= 1 or the caller's own group so a stale or mocked PID can
+    never terminate the harness or test runner.
+    """
+    if pid <= 1:
+        return False
+    try:
+        target_pgid = os.getpgid(pid)
+    except OSError:
+        return False
+    if target_pgid <= 1 or target_pgid == os.getpgrp():
+        return False
+    try:
+        os.killpg(target_pgid, sig)
+        return True
+    except OSError:
+        return False
+
+
 def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool = False) -> None:
-    if pid <= 0:
+    if pid <= 1:
         return
     if not agent_user:
-        try:
-            if pgid:
-                os.killpg(os.getpgid(pid), sig)
-            else:
+        if pgid:
+            _safe_killpg(pid, sig)
+        elif pid != os.getpid():
+            try:
                 os.kill(pid, sig)
-        except OSError:
-            pass
+            except OSError:
+                pass
         return
     target = f"-{pid}" if pgid else str(pid)
     try:
@@ -1616,14 +1639,11 @@ class ScenarioEnv:
             return
         if self.agent_user:
             _signal_pid(proc.pid, signal.SIGTERM, agent_user=self.agent_user, pgid=True)
-        else:
+        elif not _safe_killpg(proc.pid, signal.SIGTERM):
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                proc.terminate()
             except OSError:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
+                pass
         try:
             proc.wait(timeout=3)
             return
@@ -1631,14 +1651,11 @@ class ScenarioEnv:
             pass
         if self.agent_user:
             _signal_pid(proc.pid, signal.SIGKILL, agent_user=self.agent_user, pgid=True)
-        else:
+        elif not _safe_killpg(proc.pid, signal.SIGKILL):
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                proc.kill()
             except OSError:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+                pass
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:

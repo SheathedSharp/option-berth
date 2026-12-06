@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -659,6 +660,8 @@ elif cmd == "status":
 elif cmd in ("down", "restart"):
     stopped = []
     for pid in _load_pids():
+        if not isinstance(pid, int) or pid <= 1 or pid == os.getpgrp():
+            continue
         try:
             os.killpg(pid, signal.SIGTERM)
             stopped.append(pid)
@@ -1498,6 +1501,63 @@ class ArmTests(unittest.TestCase):
         finally:
             env.agent_user = None
             env.native_procs.clear()
+            env.cleanup()
+
+    def test_signal_pid_refuses_kernel_init_and_caller_process_groups(self) -> None:
+        own_pgid = os.getpgrp()
+        distinct_pgid = own_pgid + 10000
+        for dangerous_pgid in (0, 1, own_pgid):
+            with mock.patch("os.getpgid", return_value=dangerous_pgid), \
+                    mock.patch("os.killpg") as killpg_mock:
+                lib._signal_pid(99, signal.SIGTERM, pgid=True)
+                killpg_mock.assert_not_called()
+
+        with mock.patch("os.getpgid", return_value=distinct_pgid), \
+                mock.patch("os.killpg") as killpg_mock:
+            lib._signal_pid(99, signal.SIGTERM, pgid=True)
+            killpg_mock.assert_called_once_with(distinct_pgid, signal.SIGTERM)
+
+        with mock.patch("os.kill") as kill_mock:
+            lib._signal_pid(os.getpid(), signal.SIGTERM, pgid=False)
+            lib._signal_pid(1, signal.SIGTERM, pgid=False)
+            kill_mock.assert_not_called()
+
+        with mock.patch("subprocess.run") as run_mock:
+            lib._signal_pid(1, signal.SIGTERM, agent_user="evalagent", pgid=True)
+            run_mock.assert_not_called()
+
+    def test_stop_native_process_refuses_kernel_or_caller_pgid(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "native-pgid-guard", self.binary, os.environ.get("PATH", ""),
+            arm=lib.ARM_NATIVE,
+        )
+        own_pgid = os.getpgrp()
+        distinct_pgid = own_pgid + 10000
+        try:
+            for dangerous_pgid in (0, 1, own_pgid):
+                proc = mock.Mock(
+                    pid=99,
+                    poll=mock.Mock(return_value=None),
+                    wait=mock.Mock(side_effect=[subprocess.TimeoutExpired(["x"], 3), 0]),
+                )
+                with mock.patch("os.getpgid", return_value=dangerous_pgid), \
+                        mock.patch("os.killpg") as killpg_mock:
+                    env._stop_native_process(proc)
+                    killpg_mock.assert_not_called()
+                    proc.terminate.assert_called_once_with()
+                    proc.kill.assert_called_once_with()
+
+            proc_ok = mock.Mock(
+                pid=99,
+                poll=mock.Mock(return_value=None),
+                wait=mock.Mock(return_value=0),
+            )
+            with mock.patch("os.getpgid", return_value=distinct_pgid), \
+                    mock.patch("os.killpg") as killpg_mock:
+                env._stop_native_process(proc_ok)
+                killpg_mock.assert_called_once_with(distinct_pgid, signal.SIGTERM)
+                proc_ok.terminate.assert_not_called()
+        finally:
             env.cleanup()
 
 
@@ -2947,7 +3007,7 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         try:
             with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: self._PLACEHOLDER}):
                 with unittest.mock.patch("subprocess.Popen") as popen_mock:
-                    popen_mock.return_value = unittest.mock.Mock(pid=99, poll=unittest.mock.Mock(return_value=None))
+                    popen_mock.return_value = unittest.mock.Mock(pid=99, poll=unittest.mock.Mock(return_value=0))
                     env.start_native_process(env.home, [sys.executable, "-c", "pass"])
                     proc_env = popen_mock.call_args.kwargs["env"]
                     self.assertNotIn(self._TOKEN_ENV, proc_env)
@@ -2960,7 +3020,11 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
                     ref_env = run_mock.call_args.kwargs["env"]
                     self.assertNotIn(self._TOKEN_ENV, ref_env)
         finally:
-            env.cleanup()
+            with unittest.mock.patch("os.getpgid") as getpgid_mock, \
+                    unittest.mock.patch("os.killpg") as killpg_mock:
+                env.cleanup()
+                getpgid_mock.assert_not_called()
+                killpg_mock.assert_not_called()
 
     def test_redact_helpers_scrub_literals_patterns_and_jsonl(self) -> None:
         sample = self._PLACEHOLDER
