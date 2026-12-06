@@ -251,6 +251,71 @@ services:
 	}
 }
 
+func TestPrepareFailureRecordsPrePrepareLogOffset(t *testing.T) {
+	h := newHarness(t)
+	port := h.freePort()
+	group := "prepare-offset"
+	logPath := h.logPath(group, "api")
+	earlier := "from an earlier run\n"
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(earlier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prePrepare := int64(len(earlier))
+	path := h.manifest(fmt.Sprintf(`name: %s
+services:
+  - name: api
+    prepare: /bin/sh -c 'echo prepare exploded >&2; exit 3'
+    cmd: %s
+    port: %d
+`, group, h.service(), port))
+
+	chunks, end := h.startChunks(rpc.GroupsStartParams{ConfigPath: &path})
+	if len(chunks) != 1 || len(end.Errors) != 1 {
+		t.Fatalf("chunks = %+v, end = %+v", chunks, end)
+	}
+	exit, ok := runsreg.Default.LatestExit(group, "api")
+	if !ok || exit.Reason != runsreg.ReasonStartFailed {
+		t.Fatalf("exit = %+v/%v, want start_failed", exit, ok)
+	}
+	if exit.LogOffset != prePrepare {
+		t.Fatalf("log_offset = %d, want the byte offset before prepare (%d)", exit.LogOffset, prePrepare)
+	}
+}
+
+func TestRecordStartFailureReasonUsesExistingFileSize(t *testing.T) {
+	h := newHarness(t)
+	reg := runsreg.New()
+	reg.Mirror = false
+	prev := runsreg.Default
+	runsreg.Default = reg
+	t.Cleanup(func() { runsreg.Default = prev })
+
+	group := "offset-record"
+	earlier := "stale generation\n"
+	logPath := h.logPath(group, "api")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(earlier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := int64(len(earlier))
+	cfg := &groups.Config{Path: filepath.Join(h.dir, groups.ConfigName)}
+	svc := groups.Service{Name: "api", Cmd: "true"}
+
+	recordStartFailureReason(cfg, group, svc, runsreg.Meta{}, runsreg.ReasonDependencyNotReady, "dependency missing", nil)
+	exit, ok := reg.LatestExit(group, "api")
+	if !ok || exit.Reason != runsreg.ReasonDependencyNotReady {
+		t.Fatalf("exit = %+v/%v, want dependency_not_ready", exit, ok)
+	}
+	if exit.LogOffset != want {
+		t.Fatalf("log_offset = %d, want %d", exit.LogOffset, want)
+	}
+}
+
 // TestAutoPortsAreAssignedAndReferenced: two `port: auto` services get ports
 // from the claim range, api waits for db on db's assigned port, and api's env
 // carries db's port through ${db.port} next to what the caller sent.

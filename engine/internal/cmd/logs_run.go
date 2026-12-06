@@ -39,13 +39,8 @@ func logsFromRun(ctx context.Context, c *client.Client, target, selector string)
 // the online and offline resolves: both end with one run and the other
 // generations that bound its bytes.
 func logsFromRunRecords(ctx context.Context, rec rpc.RunRecord, records []rpc.RunRecord) error {
-	if rec.Status == "exited" && rec.PID == 0 && isPreSpawnExitReason(rec.Reason) && (rec.LogPath == "" || rec.LogOffset == nil) {
-		msg := fmt.Sprintf("run %s ended before starting a process (%s)", rec.ID, rec.Reason)
-		hint := "see `oberth status --json` for the failure reason; run `oberth up` once it is resolved"
-		if rec.Reason == "start_failed" {
-			hint = fmt.Sprintf("see `oberth status --json` for the failure reason, or `oberth logs %s --once` if a prepare step wrote output", rec.Name)
-		}
-		return failHint("not_found", msg, hint)
+	if handled, err := preSpawnFailureApplies(rec, records); handled {
+		return err
 	}
 	if rec.LogPath == "" {
 		return failHint("not_found",
@@ -72,6 +67,41 @@ func logsFromRunRecords(ctx context.Context, rec rpc.RunRecord, records []rpc.Ru
 	}
 	applyLogMetadata(&doc, meta)
 	return printLogDocument(doc)
+}
+
+func preSpawnExitError(rec rpc.RunRecord, fileChecked bool) error {
+	msg := fmt.Sprintf("run %s ended before starting a process (%s)", rec.ID, rec.Reason)
+	hint := "see `oberth status --json` for the failure reason; run `oberth up` once it is resolved"
+	if rec.Reason == "start_failed" && !fileChecked {
+		hint = fmt.Sprintf("see `oberth status --json` for the failure reason, or `oberth logs %s --once` if a prepare step wrote output", rec.Name)
+	}
+	return failHint("not_found", msg, hint)
+}
+
+// preSpawnFailureApplies decides whether a pre-spawn exit has no log slice to
+// show and returns the not_found the reader should see instead of file I/O.
+func preSpawnFailureApplies(rec rpc.RunRecord, records []rpc.RunRecord) (bool, error) {
+	if !(rec.Status == "exited" && rec.PID == 0 && isPreSpawnExitReason(rec.Reason)) {
+		return false, nil
+	}
+	if rec.Reason != "start_failed" {
+		return true, preSpawnExitError(rec, true)
+	}
+	if rec.LogPath == "" || rec.LogOffset == nil {
+		return true, preSpawnExitError(rec, false)
+	}
+	if _, err := os.Stat(rec.LogPath); err != nil {
+		if os.IsNotExist(err) {
+			return true, preSpawnExitError(rec, true)
+		}
+		return false, nil
+	}
+	rng := runLogRange(rec, records)
+	lines, _, _, err := readRunLines(rec.LogPath, rng)
+	if err == nil && len(visibleLogLines(lines)) == 0 {
+		return true, preSpawnExitError(rec, true)
+	}
+	return false, nil
 }
 
 // isPreSpawnExitReason names exit reasons recorded before a service process
