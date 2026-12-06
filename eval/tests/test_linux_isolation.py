@@ -31,6 +31,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 
 _EVAL_ROOT = str(Path(__file__).resolve().parents[1])
 _TESTS_ROOT = str(Path(__file__).resolve().parent)
@@ -67,6 +68,74 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
         if self.binary is None:
             self.fail("AGENT_EVAL_ISOLATION_USER is set, but no executable oberth binary was found")
         self.user = ISOLATION_USER
+
+    def _assert_detached_agent_process(
+        self,
+        env: lib.ScenarioEnv,
+        pid: int,
+        launcher_proc: subprocess.Popen[Any],
+        *,
+        log_path: Path | None = None,
+    ) -> None:
+        self.assertIsNotNone(launcher_proc.poll(), "sudo launcher parent must exit and be reaped")
+        probe = (
+            "import json, os, pathlib, subprocess, sys\n"
+            "target = int(sys.argv[1])\n"
+            "launcher_pid = int(sys.argv[2])\n"
+            "expect_log = sys.argv[3] or ''\n"
+            "bad = []\n"
+            "rows = {}\n"
+            "out = subprocess.check_output(['ps', '-eo', 'pid,ppid,user,args'], text=True, errors='replace')\n"
+            "for line in out.splitlines()[1:]:\n"
+            "    if not line.strip():\n"
+            "        continue\n"
+            "    parts = line.split(None, 3)\n"
+            "    if len(parts) < 4:\n"
+            "        continue\n"
+            "    pid_s, ppid_s, user, args = parts\n"
+            "    try:\n"
+            "        pid_i, ppid_i = int(pid_s), int(ppid_s)\n"
+            "    except ValueError:\n"
+            "        continue\n"
+            "    rows[pid_i] = (ppid_i, user, args, line)\n"
+            "if target not in rows:\n"
+            "    bad.append(f'target {target} missing from ps')\n"
+            "if launcher_pid in rows:\n"
+            "    bad.append(f'launcher still alive: {rows[launcher_pid][3]}')\n"
+            "cur = target\n"
+            "seen = set()\n"
+            "while cur in rows and cur not in seen:\n"
+            "    seen.add(cur)\n"
+            "    ppid_i, _user, args, line = rows[cur]\n"
+            "    if cur != target and (' sudo ' in f' {args} ' or args.startswith('sudo ') or '/sudo ' in args):\n"
+            "        bad.append(f'sudo ancestor: {line}')\n"
+            "    if 'AGENT_EVAL_BOOT_ENV' in args or 'oberth-harness-' in args or 'eval-priv-' in args:\n"
+            "        bad.append(f'leaked args: {line}')\n"
+            "    if ppid_i <= 1 or ppid_i == cur:\n"
+            "        break\n"
+            "    cur = ppid_i\n"
+            "for fd in (1, 2):\n"
+            "    try:\n"
+            "        link = os.readlink(f'/proc/{target}/fd/{fd}')\n"
+            "    except OSError as exc:\n"
+            "        bad.append(f'fd{fd}:readlink_err={exc}')\n"
+            "        continue\n"
+            "    if 'oberth-harness-' in link or 'eval-priv-' in link:\n"
+            "        bad.append(f'fd{fd}:{link}')\n"
+            "    if expect_log and pathlib.Path(link).resolve() != pathlib.Path(expect_log).resolve():\n"
+            "        bad.append(f'fd{fd}:expected={expect_log!r} got={link!r}')\n"
+            "print(json.dumps({'bad': bad}))\n"
+        )
+        expect = str(log_path) if log_path else ""
+        done = env.run(
+            [sys.executable, "-c", probe, str(pid), str(launcher_proc.pid), expect],
+            cwd=env.home,
+            shimmed=False,
+            timeout=30,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload.get("bad"), [], payload)
 
     def test_env_isolation_beats_pam_xdg_and_sudo_home_reset(self) -> None:
         forwarded_var = "AGENT_EVAL_TEST_FORWARDED_ENV"
@@ -151,7 +220,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 timeout=1.0,
             )
             deadline = time.time() + 5.0
-            log_path = env.logs / log_name
+            log_path = env.native_logs / log_name
             native_observed = None
             while True:
                 if log_path.is_file() and log_path.stat().st_size > 0:
@@ -177,6 +246,14 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             # shim_dir must live outside run_root as 0711 (executable, not listable).
             self.assertFalse(lib.under(env.shim_dir, env.run_root))
             self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
+            self.assertFalse(lib.under(env.actions_log.parent, Path("/tmp")))
+            list_tmp = env.run(["ls", "-a", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
+            self.assertEqual(list_tmp.returncode, 0, list_tmp.stderr)
+            for name in list_tmp.stdout.splitlines():
+                self.assertFalse(
+                    name.startswith(("oberth-harness-", "oe-s-")),
+                    f"leaked harness artifacts in /tmp: {list_tmp.stdout!r}",
+                )
             list_shims = env.run(["ls", str(env.shim_dir)], cwd=env.home, shimmed=False)
             self.assertNotEqual(list_shims.returncode, 0, "evalagent must not be able to list shim_dir")
 
@@ -343,6 +420,13 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     )
                     self.assertTrue(lib.pid_alive(native_proc.pid))
                     self.assertEqual(list(env.tmp.glob(".oe-pid-*")), [])
+                    self._assert_detached_agent_process(
+                        env,
+                        native_proc.pid,
+                        native_proc.popen,
+                        log_path=env.native_logs / "sleeper.log",
+                    )
+                    self._assert_detached_agent_process(env, holder.pid, holder.proc)
                     cwd_observed = lib.process_cwd(native_proc.pid, agent_user=self.user)
                     self.assertTrue(lib.under(cwd_observed, project), f"cwd={cwd_observed!r} project={project}")
                     found_pids = lib.pids_under(env.run_root, agent_user=self.user)
@@ -405,23 +489,46 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 log_name=log_name,
             )
             try:
-                # Inspect from the unprivileged agent user's own perspective (matching
-                # ps / /proc visibility): native_proc's environ is readable by evalagent,
-                # sudo's cmdline is world-readable, and sudo's root environ must be denied.
                 inspect_script = (
-                    "import json, pathlib, sys\n"
-                    "child_pid, sudo_pid = sys.argv[1], sys.argv[2]\n"
+                    "import json, pathlib, subprocess, sys\n"
+                    "child_pid = int(sys.argv[1])\n"
+                    "launcher_pid = int(sys.argv[2])\n"
+                    "boot_var = sys.argv[3]\n"
                     "child_env = pathlib.Path(f'/proc/{child_pid}/environ').read_bytes().decode('utf-8', 'replace')\n"
-                    "sudo_cmd = pathlib.Path(f'/proc/{sudo_pid}/cmdline').read_bytes().decode('utf-8', 'replace')\n"
-                    "sudo_env_denied = False\n"
-                    "try:\n"
-                    "    pathlib.Path(f'/proc/{sudo_pid}/environ').read_bytes()\n"
-                    "except PermissionError:\n"
-                    "    sudo_env_denied = True\n"
-                    "print(json.dumps({'child_env': child_env, 'sudo_cmd': sudo_cmd, 'sudo_env_denied': sudo_env_denied}))\n"
+                    "bad_ps = []\n"
+                    "rows = {}\n"
+                    "out = subprocess.check_output(['ps', '-eo', 'pid,ppid,args'], text=True, errors='replace')\n"
+                    "for line in out.splitlines()[1:]:\n"
+                    "    parts = line.split(None, 2)\n"
+                    "    if len(parts) < 3:\n"
+                    "        continue\n"
+                    "    pid_s, ppid_s, args = parts\n"
+                    "    try:\n"
+                    "        pid_i, ppid_i = int(pid_s), int(ppid_s)\n"
+                    "    except ValueError:\n"
+                    "        continue\n"
+                    "    rows[pid_i] = (ppid_i, args, line)\n"
+                    "if launcher_pid in rows:\n"
+                    "    bad_ps.append(f'launcher alive: {rows[launcher_pid][2]}')\n"
+                    "cur = child_pid\n"
+                    "seen = set()\n"
+                    "while cur in rows and cur not in seen:\n"
+                    "    seen.add(cur)\n"
+                    "    ppid_i, args, line = rows[cur]\n"
+                    "    if cur != child_pid and (' sudo ' in f' {args} ' or args.startswith('sudo ') or '/sudo ' in args):\n"
+                    "        bad_ps.append(line)\n"
+                    "    if boot_var in args or 'oberth-harness-' in args or 'eval-priv-' in args:\n"
+                    "        bad_ps.append(line)\n"
+                    "    if ppid_i <= 1 or ppid_i == cur:\n"
+                    "        break\n"
+                    "    cur = ppid_i\n"
+                    "print(json.dumps({'child_env': child_env, 'bad_ps': bad_ps}))\n"
                 )
                 inspected = env.run(
-                    [sys.executable, "-c", inspect_script, str(native_proc.pid), str(native_proc.popen.pid)],
+                    [
+                        sys.executable, "-c", inspect_script,
+                        str(native_proc.pid), str(native_proc.popen.pid), lib._SUDO_ENV_BOOTSTRAP_VAR,
+                    ],
                     cwd=env.home, shimmed=True, timeout=30,
                 )
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
@@ -431,9 +538,14 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     "BERTH_NO_UPDATE_CHECK", "ws-bin", lib._SUDO_ENV_BOOTSTRAP_VAR,
                 ):
                     self.assertNotIn(needle, seen["child_env"], seen["child_env"])
-                for needle in ("BERTH_", "ws-bin", "HOME=", "PATH=", "TMPDIR="):
-                    self.assertNotIn(needle, seen["sudo_cmd"], seen["sudo_cmd"])
-                self.assertTrue(seen["sudo_env_denied"], "evalagent unexpectedly read root sudo /proc/<pid>/environ")
+                self.assertEqual(seen.get("bad_ps"), [], seen)
+                self.assertIsNotNone(native_proc.popen.poll())
+                self._assert_detached_agent_process(
+                    env,
+                    native_proc.pid,
+                    native_proc.popen,
+                    log_path=env.native_logs / log_name,
+                )
             finally:
                 if native_proc.poll() is None:
                     lib._signal_pid(
@@ -481,6 +593,66 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 self.assertEqual(notes, [], notes)
             self.assertFalse(decoy_root.exists())
             self.assertFalse(decoy_shim_dir.exists())
+
+    def test_cross_run_tmp_scrub_for_agent_user(self) -> None:
+        leak_path = Path(f"/tmp/cross-run-leak-{os.getpid()}.json")
+        pre_init_leak = Path(f"/tmp/cross-run-pre-init-{os.getpid()}.json")
+        pre_init_symlink = Path(f"/tmp/cross-run-symlink-{os.getpid()}")
+        runner_marker = Path(f"/tmp/runner-keep-{os.getpid()}.txt")
+        runner_marker.write_text("runner-owned\n", encoding="utf-8")
+        try:
+            env_root1 = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
+            env1 = lib.ScenarioEnv(
+                env_root1, self.binary, os.environ.get("PATH", ""),
+                arm=models_lib.ARM_OBERTH, agent_user=self.user,
+            )
+            try:
+                planted = env1.run(
+                    ["sh", "-c", f"echo leak > {leak_path}"],
+                    cwd=env1.home,
+                    shimmed=False,
+                    timeout=15,
+                )
+                self.assertEqual(planted.returncode, 0, planted.stderr)
+                self.assertTrue(leak_path.is_file())
+            finally:
+                notes = env1.cleanup()
+                self.assertEqual(notes, [], notes)
+            self.assertFalse(leak_path.exists(), "stale agent-owned /tmp file survived cleanup")
+            self.assertTrue(runner_marker.is_file(), "runner-owned /tmp file must be preserved")
+
+            # Simulate a crashed prior run leaving an agent-owned file and an agent-owned
+            # symlink pointing at a runner-owned file; ScenarioEnv.__init__ must scrub both
+            # without following the symlink to delete runner_marker.
+            plant_stale = subprocess.run(
+                [
+                    lib._REAL_SUDO, "-n", "-u", self.user, "sh", "-c",
+                    f"echo stale > '{pre_init_leak}' && ln -s '{runner_marker}' '{pre_init_symlink}'",
+                ],
+                cwd="/tmp",
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(plant_stale.returncode, 0, plant_stale.stderr)
+            self.assertTrue(pre_init_leak.is_file())
+            self.assertTrue(pre_init_symlink.is_symlink())
+
+            env_root2 = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
+            env2 = lib.ScenarioEnv(
+                env_root2, self.binary, os.environ.get("PATH", ""),
+                arm=models_lib.ARM_OBERTH, agent_user=self.user,
+            )
+            try:
+                self.assertFalse(pre_init_leak.exists(), "ScenarioEnv.__init__ must scrub prior agent /tmp leak")
+                self.assertFalse(pre_init_symlink.is_symlink(), "ScenarioEnv.__init__ must scrub prior agent /tmp symlink")
+                self.assertTrue(runner_marker.is_file(), "scrubbing an agent symlink must never delete its runner target")
+            finally:
+                notes2 = env2.cleanup()
+                self.assertEqual(notes2, [], notes2)
+        finally:
+            runner_marker.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

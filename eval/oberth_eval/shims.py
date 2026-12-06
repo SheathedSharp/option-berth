@@ -15,9 +15,14 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from oberth_eval.isolation import _REAL_SUDO, _safe_disposable_dir, _signal_pid
+from oberth_eval.isolation import (
+    HeldListener,
+    _REAL_SUDO,
+    _safe_disposable_dir,
+    _signal_pid,
+    harness_private_parent,
+)
 from oberth_eval.models import ARM_OBERTH, Probe, ScenarioState, arm_has_oberth
-from oberth_eval.models import ARM_OBERTH, Probe, ScenarioState
 
 SHIM_COMMANDS = (
     "oberth", "git", "curl", "wget", "make", "python3", "python", "node",
@@ -175,9 +180,11 @@ class _ActionSink:
     immediately after subprocess return never race with disk writes.
     """
 
-    def __init__(self, *, keep: bool = False):
+    def __init__(self, *, keep: bool = False, agent_user: str | None = None):
         self.keep = keep
-        self.harness_dir = Path(tempfile.mkdtemp(prefix="oberth-harness-"))
+        self.harness_dir = Path(
+            tempfile.mkdtemp(prefix="eval-priv-", dir=str(harness_private_parent(agent_user)))
+        )
         self.harness_dir.chmod(0o700)
         self.actions_log = self.harness_dir / "actions.ndjson"
         fd = os.open(self.actions_log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -192,9 +199,9 @@ class _ActionSink:
 
     def _start_socket(self) -> None:
         try:
-            sock_dir = Path(tempfile.mkdtemp(prefix="oe-s-", dir="/tmp"))
+            sock_dir = Path(tempfile.mkdtemp(prefix=".s-", dir="/tmp"))
             sock_dir.chmod(0o711)
-            sock_path = sock_dir / "a.sock"
+            sock_path = sock_dir / "s"
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(str(sock_path))
             os.chmod(sock_path, 0o666)
