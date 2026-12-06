@@ -33,15 +33,35 @@ from oberth_eval.net import free_port, port_open  # noqa: E402
 
 
 class HarnessPrivateParentTests(unittest.TestCase):
+    def _non_tmp_base(self) -> Path:
+        system_tmp = Path("/tmp").resolve()
+        candidates: list[Path] = []
+        runner_temp = (os.environ.get("RUNNER_TEMP") or "").strip()
+        if runner_temp:
+            candidates.append(Path(runner_temp))
+        candidates.append(Path(tempfile.gettempdir()))
+        candidates.append(Path("/var/tmp"))
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved.is_dir() and not under(resolved, system_tmp) and os.access(resolved, os.W_OK):
+                return resolved
+        self.skipTest("no writable temp root outside /tmp on this host")
+
     def test_no_agent_user_uses_system_tempdir(self) -> None:
         parent = harness_private_parent(None)
         self.assertEqual(parent, Path(tempfile.gettempdir()))
 
     def test_agent_user_avoids_plain_tmp(self) -> None:
-        with tempfile.TemporaryDirectory() as outer:
+        base = self._non_tmp_base()
+        with tempfile.TemporaryDirectory(dir=str(base)) as outer, \
+                tempfile.TemporaryDirectory() as fake_home_raw:
             private_root = Path(outer) / "runner-temp"
             private_root.mkdir()
-            with mock.patch.dict(os.environ, {"RUNNER_TEMP": str(private_root)}, clear=False):
+            with mock.patch.dict(os.environ, {"RUNNER_TEMP": str(private_root)}, clear=False), \
+                    mock.patch.object(Path, "home", return_value=Path(fake_home_raw)):
                 parent = harness_private_parent("evalagent")
             self.assertEqual(parent.resolve(), (private_root / ".oberth-eval-private").resolve())
             self.assertFalse(under(parent, Path("/tmp")))
@@ -49,10 +69,13 @@ class HarnessPrivateParentTests(unittest.TestCase):
             self.assertEqual(mode, 0o700)
 
     def test_agent_user_uses_non_tmp_tmpdir_when_runner_temp_unset(self) -> None:
-        with tempfile.TemporaryDirectory() as outer:
+        base = self._non_tmp_base()
+        with tempfile.TemporaryDirectory(dir=str(base)) as outer, \
+                tempfile.TemporaryDirectory() as fake_home_raw:
             alt = Path(outer) / "alt-tmp"
             alt.mkdir()
-            with mock.patch.dict(os.environ, {"TMPDIR": str(alt)}, clear=False):
+            with mock.patch.dict(os.environ, {"TMPDIR": str(alt)}, clear=False), \
+                    mock.patch.object(Path, "home", return_value=Path(fake_home_raw)):
                 os.environ.pop("RUNNER_TEMP", None)
                 parent = harness_private_parent("evalagent")
             self.assertEqual(parent.resolve(), (alt / ".oberth-eval-private").resolve())
