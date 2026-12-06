@@ -117,4 +117,57 @@ func TestCLIOnPathWrapperIntegration(t *testing.T) {
 		env.LookPath = func(string) (string, error) { return wrap, nil }
 		wantStatus(t, run(t, env, checkCLIOnPath), StatusWarn)
 	})
+
+	t.Run("compiled PATH wrapper argv0 matches PATH resolution", func(t *testing.T) {
+		env := fakeEnv(t)
+		root := t.TempDir()
+		real := write(t, filepath.Join(root, "libexec", "oberth"), "\x7fELF-real-binary\n")
+		wrap := write(t, filepath.Join(root, "bin", "oberth"), "\x7fELF-wrapper-binary\n")
+		mustChmod(t, real, 0o755)
+		mustChmod(t, wrap, 0o711)
+
+		env.Executable = func() (string, error) { return real, nil }
+		env.LookPath = func(string) (string, error) { return wrap, nil }
+		env.Argv0 = wrap
+		wantStatus(t, run(t, env, checkCLIOnPath), StatusOK)
+	})
+
+	t.Run("non-executable file matching argv0 still warns", func(t *testing.T) {
+		env := fakeEnv(t)
+		root := t.TempDir()
+		real := write(t, filepath.Join(root, "libexec", "oberth"), "\x7fELF-real-binary\n")
+		wrap := write(t, filepath.Join(root, "bin", "oberth"), "\x7fELF-not-exec\n")
+		mustChmod(t, real, 0o755)
+		mustChmod(t, wrap, 0o644)
+
+		env.Executable = func() (string, error) { return real, nil }
+		env.LookPath = func(string) (string, error) { return wrap, nil }
+		env.Argv0 = wrap
+		wantStatus(t, run(t, env, checkCLIOnPath), StatusWarn)
+	})
+
+	t.Run("argv0 is real binary while PATH names wrapper warns", func(t *testing.T) {
+		env := fakeEnv(t)
+		root := t.TempDir()
+		real := write(t, filepath.Join(root, "libexec", "oberth"), "fake\n")
+		wrap := write(t, filepath.Join(root, "bin", "oberth"), "wrapper\n")
+		mustChmod(t, real, 0o711)
+		mustChmod(t, wrap, 0o711)
+
+		env.Executable = func() (string, error) { return real, nil }
+		env.LookPath = func(string) (string, error) { return wrap, nil }
+		env.Argv0 = real
+		wantStatus(t, run(t, env, checkCLIOnPath), StatusWarn)
+	})
+
+	t.Run("relative argv0 warns", func(t *testing.T) {
+		env := fakeEnv(t)
+		root := t.TempDir()
+		real := write(t, filepath.Join(root, "oberth"), "fake\n")
+		wrap := write(t, filepath.Join(root, "wrap", "oberth"), "other\n")
+		env.Executable = func() (string, error) { return real, nil }
+		env.LookPath = func(string) (string, error) { return wrap, nil }
+		env.Argv0 = "oberth"
+		wantStatus(t, run(t, env, checkCLIOnPath), StatusWarn)
+	})
 }

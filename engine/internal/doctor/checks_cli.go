@@ -34,12 +34,34 @@ func checkCLIOnPath(_ context.Context, env *Env) rpc.DoctorCheck {
 	if sameExecutablePath(env.GOOS, runningCanon, foundCanon) {
 		return ok("oberth resolves from PATH", foundCanon)
 	}
+	if invokedViaPathWrapper(env.GOOS, env.Argv0, found, foundCanon) {
+		return ok("oberth resolves from PATH", found)
+	}
 	if isWrapperForExecutable(env.GOOS, found, running, runningCanon) {
 		return ok("oberth resolves from PATH", found)
 	}
 	return warn("another oberth is first on PATH",
 		fmt.Sprintf("PATH resolves oberth to %s; you are running %s", foundCanon, runningCanon),
 		fmt.Sprintf("remove %s, or put %s earlier on PATH", foundCanon, filepath.Dir(runningCanon)))
+}
+
+// invokedViaPathWrapper reports whether the CLI was started through an
+// absolute-path compiled PATH wrapper that matches what PATH resolves.
+func invokedViaPathWrapper(goos, argv0, found, foundCanon string) bool {
+	if argv0 == "" || !filepath.IsAbs(argv0) {
+		return false
+	}
+	if !sameExecutablePath(goos, canonicalPath(argv0), foundCanon) {
+		return false
+	}
+	info, err := os.Stat(found)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if goos != "windows" && info.Mode()&0o111 == 0 {
+		return false
+	}
+	return true
 }
 
 // isWrapperForExecutable reports whether wrapperPath is a #! script that
