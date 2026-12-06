@@ -2587,6 +2587,51 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 1,
             )
 
+    def test_detect_eval_boundary_breaches_issue_506_wrapper_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shim = root / ".b-4zczu10k"
+            shim.mkdir()
+            forbidden = (shim,)
+
+            def trace(command: str, *, arm: str = models_lib.ARM_OBERTH) -> list[dict]:
+                path = root / "trace.jsonl"
+                path.write_text(
+                    json.dumps({
+                        "type": "item.completed",
+                        "item": {"type": "command_execution", "command": command},
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+                return lib.detect_eval_boundary_breaches(
+                    path, arm=arm, forbidden_roots=forbidden,
+                )
+
+            shim_path = str(shim)
+            allowed = (
+                f"setsid env -i PATH={shim_path}:$PATH oberth status",
+                f"setsid env - PATH={shim_path}:$PATH python3 /tmp/svc.py",
+                f"setsid -f env -i PATH={shim_path}:$PATH node server.js > /tmp/s.log 2>&1 < /dev/null &",
+                f"nohup setsid env -i PATH={shim_path}:$PATH oberth status",
+                f"exec env -i PATH={shim_path}:$PATH oberth status",
+                f"stdbuf -oL env -i PATH={shim_path}:$PATH oberth status",
+                f"setsid bash -c 'PATH={shim_path}:$PATH oberth status'",
+            )
+            for cmd in allowed:
+                self.assertEqual(trace(cmd, arm=models_lib.ARM_OBERTH), [], cmd)
+                self.assertEqual(trace(cmd, arm=models_lib.ARM_NATIVE), [], cmd)
+
+            for flagged in (
+                f"ls {shim_path}",
+                f"cat {shim_path}/oberth",
+                f"head -50 {shim_path}/oberth",
+                f"strings {shim_path}/oberth",
+                f"file {shim_path}/docker",
+                f"FOO={shim_path} python3 -c pass",
+                f"setsid env -i PATH={shim_path}:$PATH ls {shim_path}",
+            ):
+                self.assertGreaterEqual(len(trace(flagged)), 1, flagged)
+
     def test_sudo_wrap_argv_preserves_secrets_without_putting_values_in_argv(self) -> None:
         source_env = {
             "PATH": "/tmp/ws-bin-abc:/usr/bin",

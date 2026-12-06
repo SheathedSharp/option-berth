@@ -48,6 +48,9 @@ func (e *Env) resolveProcess() {
 			e.Project = wd
 		}
 	}
+	if e.Argv0 == "" && len(os.Args) > 0 {
+		e.Argv0 = os.Args[0]
+	}
 }
 
 // resolvePaths fills the files and the address the checks inspect.

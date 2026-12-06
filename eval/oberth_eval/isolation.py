@@ -223,7 +223,7 @@ def _safe_disposable_dir(path: Path) -> bool:
             return resolved.parent == private_root and resolved.name.startswith("eval-priv-")
     allowed_prefixes = (
         "oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-",
-        "eval-priv-", "oe-s-", ".s-", "ws-", "ws-bin-",
+        "eval-priv-", "oe-s-", ".s-", "ws-", "ws-bin-", ".b-",
     )
     tmp_resolved = Path("/tmp").resolve()
     if resolved.name.startswith(allowed_prefixes):

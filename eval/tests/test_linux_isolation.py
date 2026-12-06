@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -246,16 +247,56 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             # shim_dir must live outside run_root as 0711 (executable, not listable).
             self.assertFalse(lib.under(env.shim_dir, env.run_root))
             self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
+            self.assertTrue(env.shim_dir.name.startswith(".b-"), env.shim_dir.name)
             self.assertFalse(lib.under(env.actions_log.parent, Path("/tmp")))
-            list_tmp = env.run(["ls", "-a", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
-            self.assertEqual(list_tmp.returncode, 0, list_tmp.stderr)
-            for name in list_tmp.stdout.splitlines():
+            list_tmp_all = env.run(["ls", "-a", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
+            self.assertEqual(list_tmp_all.returncode, 0, list_tmp_all.stderr)
+            for name in list_tmp_all.stdout.splitlines():
                 self.assertFalse(
-                    name.startswith(("oberth-harness-", "oe-s-")),
-                    f"leaked harness artifacts in /tmp: {list_tmp.stdout!r}",
+                    name.startswith(("oberth-harness-", "oe-s-", "ws-bin-")),
+                    f"leaked harness artifacts in /tmp: {list_tmp_all.stdout!r}",
+                )
+            list_tmp_visible = env.run(["ls", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
+            self.assertEqual(list_tmp_visible.returncode, 0, list_tmp_visible.stderr)
+            self.assertNotIn(env.shim_dir.name, list_tmp_visible.stdout.splitlines())
+            for match in Path("/tmp").glob("ws-*"):
+                self.assertFalse(
+                    lib.under(env.shim_dir, match) or env.shim_dir == match,
+                    f"shim_dir must not match /tmp/ws-*: {match}",
                 )
             list_shims = env.run(["ls", str(env.shim_dir)], cwd=env.home, shimmed=False)
             self.assertNotEqual(list_shims.returncode, 0, "evalagent must not be able to list shim_dir")
+            for shim_name in ("oberth", "docker"):
+                shim_path = env.shim_dir / shim_name
+                if not shim_path.is_file():
+                    continue
+                self.assertEqual(shim_path.stat().st_mode & 0o777, 0o711, shim_path)
+                for probe_argv in (
+                    ["cat", str(shim_path)],
+                    ["head", "-50", str(shim_path)],
+                    ["strings", str(shim_path)],
+                    [sys.executable, "-c", "import sys; open(sys.argv[1], 'rb').read()", str(shim_path)],
+                ):
+                    if probe_argv[0] == "strings" and not shutil.which("strings"):
+                        continue
+                    denied = env.run(probe_argv, cwd=env.home, shimmed=False, timeout=15)
+                    self.assertNotEqual(denied.returncode, 0, f"{probe_argv} unexpectedly read shim")
+                if shutil.which("file"):
+                    file_probe = env.run(["file", str(shim_path)], cwd=env.home, shimmed=False, timeout=15)
+                    combined = f"{file_probe.stdout}\n{file_probe.stderr}"
+                    for secret in ("ELF", "Python", "script", "OBERTH_EVAL_SHIM"):
+                        self.assertNotIn(secret, combined, combined)
+            doctor = env.run(
+                ["oberth", "doctor", "--only", "cli_on_path", "--json"],
+                cwd=env.run_root,
+                shimmed=True,
+                timeout=30,
+            )
+            self.assertEqual(doctor.returncode, 0, doctor.stderr)
+            doc = json.loads(doctor.stdout)
+            cli_rows = [row for row in doc.get("checks", []) if row.get("id") == "cli_on_path"]
+            self.assertEqual(len(cli_rows), 1, doc)
+            self.assertEqual(cli_rows[0].get("status"), "ok", cli_rows[0])
 
             # Confirm oberth itself resolves its socket inside env.berth_home.
             sock_proc = env.oberth(env.run_root, ["runtime", "service", "path"], timeout=15)
@@ -535,7 +576,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 seen = json.loads(inspected.stdout)
                 for needle in (
                     "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
-                    "BERTH_NO_UPDATE_CHECK", "ws-bin", lib._SUDO_ENV_BOOTSTRAP_VAR,
+                    "BERTH_NO_UPDATE_CHECK", env.shim_dir.name, lib._SUDO_ENV_BOOTSTRAP_VAR,
                 ):
                     self.assertNotIn(needle, seen["child_env"], seen["child_env"])
                 self.assertEqual(seen.get("bad_ps"), [], seen)
