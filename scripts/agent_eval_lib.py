@@ -623,38 +623,56 @@ _SUDO_ENV_OVERRIDE_KEYS = frozenset({
     "USER", "LOGNAME",
 })
 
+_SUDO_ENV_BOOTSTRAP_VAR = "AGENT_EVAL_BOOT_ENV"
 
-def _sudo_wrap_argv(agent_user: str | None, argv: list[str], env_dict: dict[str, str] | None = None) -> list[str]:
+_SUDO_ENV_BOOTSTRAP = (
+    "import json,os,sys\n"
+    f"_raw=os.environ.pop({_SUDO_ENV_BOOTSTRAP_VAR!r},'')\n"
+    f"for _k in {list(_SUDO_UNSET_ENV_KEYS)!r}:\n"
+    "    os.environ.pop(_k, None)\n"
+    "if _raw:\n"
+    "    os.environ.update({str(k): str(v) for k, v in json.loads(_raw).items()})\n"
+    "os.execvp(sys.argv[1], sys.argv[1:])\n"
+)
+
+
+def _sudo_wrap_argv(
+    agent_user: str | None,
+    argv: list[str],
+    env_dict: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str] | None]:
     parts = [str(p) for p in argv]
     if not agent_user:
-        return parts
+        return parts, env_dict
     # Always invoke the real system sudo by absolute path so shimmed runs
     # (whose PATH starts with self.shim_dir containing a blocking `sudo` shim)
     # cannot intercept the harness's own privilege drop.
     cmd = [_REAL_SUDO, "-n", "-u", agent_user]
-    env_overrides: list[str] = []
-    if env_dict:
+    launch_env: dict[str, str] | None = dict(env_dict) if env_dict is not None else None
+    if launch_env is not None:
+        overrides: dict[str, str] = {}
         preserve_keys: list[str] = []
-        for key in sorted(env_dict):
-            if not key or "=" in key or "," in key:
+        for key in sorted(launch_env):
+            if not key or "=" in key or "," in key or key == _SUDO_ENV_BOOTSTRAP_VAR:
                 continue
             if key in _SUDO_ENV_OVERRIDE_KEYS:
-                # Apply non-secret harness isolation variables AFTER sudo + PAM
-                # via /usr/bin/env so sudoers (secure_path, always_set_home,
-                # badenv) and PAM (pam_systemd injecting caller's XDG_RUNTIME_DIR)
-                # cannot override them, while secrets stay strictly in --preserve-env.
-                env_overrides.append(f"{key}={env_dict[key]}")
+                # Pass non-secret isolation variables through a single preserved
+                # bootstrap variable applied AFTER sudo + PAM (beating sudoers
+                # secure_path/always_set_home/badenv and pam_systemd) without
+                # putting paths or BERTH_* into sudo's world-readable cmdline.
+                overrides[key] = launch_env[key]
             else:
                 preserve_keys.append(key)
+        if overrides:
+            launch_env[_SUDO_ENV_BOOTSTRAP_VAR] = json.dumps(overrides, sort_keys=True)
+            preserve_keys.append(_SUDO_ENV_BOOTSTRAP_VAR)
+        else:
+            launch_env.pop(_SUDO_ENV_BOOTSTRAP_VAR, None)
         if preserve_keys:
             cmd.append(f"--preserve-env={','.join(preserve_keys)}")
     cmd.append("--")
-    cmd.append("/usr/bin/env")
-    for unset_key in _SUDO_UNSET_ENV_KEYS:
-        cmd.extend(["-u", unset_key])
-    cmd.extend(env_overrides)
-    cmd.extend(parts)
-    return cmd
+    cmd.extend([sys.executable, "-c", _SUDO_ENV_BOOTSTRAP, *parts])
+    return cmd, launch_env
 
 
 def _safe_killpg(pid: int, sig: int) -> bool:
@@ -825,7 +843,7 @@ class HeldListener:
     def __init__(self, port: int, *, agent_user: str | None = None):
         self.port = port
         self.agent_user = agent_user
-        argv = _sudo_wrap_argv(agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)])
+        argv, _ = _sudo_wrap_argv(agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)])
         self.proc = subprocess.Popen(
             argv,
             cwd=shared_temp_dir(agent_user),
@@ -1366,7 +1384,7 @@ class ScenarioEnv:
         except OSError:
             return False
 
-    def _wrap_argv(self, argv: list[str], env_dict: dict[str, str]) -> list[str]:
+    def _wrap_argv(self, argv: list[str], env_dict: dict[str, str]) -> tuple[list[str], dict[str, str] | None]:
         return _sudo_wrap_argv(self.agent_user, argv, env_dict)
 
     # -- environment -------------------------------------------------------
@@ -1376,9 +1394,12 @@ class ScenarioEnv:
         *,
         shimmed: bool,
         include_pass_env: bool | None = None,
+        include_berth_env: bool | None = None,
     ) -> dict[str, str]:
         if include_pass_env is None:
             include_pass_env = shimmed
+        if include_berth_env is None:
+            include_berth_env = arm_has_oberth(self.arm)
         path = f"{self.shim_dir}:{self.system_path}" if shimmed else self.system_path
         # Only benign process metadata is inherited. Provider credentials and
         # the caller's agent config do not cross unless --pass-env names them.
@@ -1405,9 +1426,7 @@ class ScenarioEnv:
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_TERMINAL_PROMPT": "0",
         })
-        # Never leak BERTH_* environment variables into the native control arm's
-        # agent environment; keep them on oberth arms and harness-internal calls.
-        if not shimmed or arm_has_oberth(self.arm):
+        if include_berth_env:
             env.update({
                 "BERTH_HOME": str(self.berth_home),
                 "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
@@ -1472,15 +1491,24 @@ class ScenarioEnv:
 
     # -- engine ------------------------------------------------------------
 
-    def run(self, argv: list[str], *, cwd: Path, shimmed: bool = False, timeout: float = 60) -> subprocess.CompletedProcess[str]:
-        proc_env = self.base_env(shimmed=shimmed)
+    def run(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path,
+        shimmed: bool = False,
+        timeout: float = 60,
+        include_berth_env: bool | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        proc_env = self.base_env(shimmed=shimmed, include_berth_env=include_berth_env)
+        wrapped, launch_env = self._wrap_argv(argv, proc_env)
         return subprocess.run(
-            self._wrap_argv(argv, proc_env), cwd=str(cwd), env=proc_env,
+            wrapped, cwd=str(cwd), env=launch_env,
             capture_output=True, text=True, timeout=timeout,
         )
 
     def oberth(self, cwd: Path, argv: list[str], *, timeout: float = 60) -> subprocess.CompletedProcess[str]:
-        return self.run([str(self.binary), *argv], cwd=cwd, timeout=timeout)
+        return self.run([str(self.binary), *argv], cwd=cwd, timeout=timeout, include_berth_env=True)
 
     def write_agent_config(self, agent_id: str, args: list[str] | None = None,
                            model: str | None = None) -> Path:
@@ -1524,11 +1552,14 @@ class ScenarioEnv:
             self.berth_home.mkdir(parents=True, exist_ok=True)
             self.ensure_agent_ownership(self.berth_home)
         log = self.logs / "runtime-service-start.log"
-        proc_env = self.base_env(shimmed=False)
+        proc_env = self.base_env(shimmed=False, include_berth_env=True)
+        wrapped, launch_env = self._wrap_argv(
+            [str(self.binary), "runtime", "service", "run", "--detach"], proc_env,
+        )
         with log.open("wb") as handle:
             subprocess.run(
-                self._wrap_argv([str(self.binary), "runtime", "service", "run", "--detach"], proc_env),
-                cwd=str(self.run_root), env=proc_env,
+                wrapped,
+                cwd=str(self.run_root), env=launch_env,
                 stdout=handle, stderr=subprocess.STDOUT, timeout=30, check=False,
             )
         deadline = time.time() + 15
@@ -1580,14 +1611,14 @@ class ScenarioEnv:
                 "open(sys.argv[1],'w').write(str(os.getpid()))\n"
                 "os.execvp(sys.argv[2],sys.argv[2:])\n"
             )
-            wrapped = self._wrap_argv(
+            wrapped, launch_env = self._wrap_argv(
                 [sys.executable, "-c", launcher, str(pidfile), *(str(part) for part in argv)],
                 env,
             )
             try:
                 with log_path.open("wb") as handle:
                     popen = subprocess.Popen(
-                        wrapped, cwd=str(cwd), env=env,
+                        wrapped, cwd=str(cwd), env=launch_env,
                         stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
                     )
                 pid_deadline = time.time() + 10.0
@@ -3752,12 +3783,12 @@ def run_agent(
                     "open(sys.argv[1],'w').write(str(os.getpid()))\n"
                     "os.execvp(sys.argv[2],sys.argv[2:])\n"
                 )
-                launch_argv = env._wrap_argv(
+                launch_argv, launch_env = env._wrap_argv(
                     [sys.executable, "-c", launcher, str(pidfile), *(str(p) for p in argv)],
                     proc_env,
                 )
                 proc = subprocess.Popen(
-                    launch_argv, cwd=str(cwd), env=proc_env,
+                    launch_argv, cwd=str(cwd), env=launch_env,
                     stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                 )
             else:
@@ -3850,9 +3881,13 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
             try:
                 proc_env = env.base_env(shimmed=True, include_pass_env=False)
                 agent_user = getattr(env, "agent_user", None)
-                wrapped = _sudo_wrap_argv(agent_user if isinstance(agent_user, str) else None, argv, proc_env)
+                wrapped, launch_env = _sudo_wrap_argv(
+                    agent_user if isinstance(agent_user, str) else None,
+                    argv,
+                    proc_env,
+                )
                 proc = subprocess.run(
-                    wrapped, cwd=str(state.primary), env=proc_env,
+                    wrapped, cwd=str(state.primary), env=launch_env,
                     capture_output=True, text=True, timeout=timeout,
                 )
             except subprocess.TimeoutExpired:

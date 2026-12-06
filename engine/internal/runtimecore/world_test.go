@@ -1,6 +1,8 @@
 package runtimecore
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,6 +321,215 @@ func TestReduceWorldRevisionIgnoresReadTimeButNotCode(t *testing.T) {
 	}
 }
 
+func TestReduceWorldDependencyBlockedFrontierPromotesOberthUp(t *testing.T) {
+	catalogReady := state.Service{
+		Name: "svc-catalog", Running: true, RunID: strPointer("catalog-1"), PID: intPointer(100),
+	}
+	depExit := func(name, runID string, deps ...string) state.Service {
+		return state.Service{
+			Name: name, DependsOn: deps,
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: runID},
+		}
+	}
+	group := testGroup(
+		catalogReady,
+		depExit("svc-pricing", "pricing-1", "svc-catalog"),
+		depExit("svc-orders", "orders-1", "svc-pricing"),
+		depExit("bff-store", "bff-1", "svc-orders"),
+		depExit("web-store", "web-1", "bff-store"),
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(world.Diagnosis.RootCauses) != 1 {
+		t.Fatalf("root causes = %+v, want one frontier svc-pricing", world.Diagnosis.RootCauses)
+	}
+	root := world.Diagnosis.RootCauses[0]
+	if root.Service != "svc-pricing" || root.Kind != DriftDependencyBlocked {
+		t.Fatalf("root cause = %+v, want svc-pricing dependency_blocked", root)
+	}
+	wantCmd := "oberth up --only svc-pricing,bff-store,svc-orders,web-store --wait"
+	if root.Command != wantCmd {
+		t.Fatalf("command = %q, want %q", root.Command, wantCmd)
+	}
+	if root.Summary != "dependencies are now ready; previously stopped with dependency_not_ready" {
+		t.Fatalf("summary = %q, want deps-ready phrasing", root.Summary)
+	}
+	wantImpacted := []string{"bff-store", "svc-orders", "web-store"}
+	if len(root.Impacted) != len(wantImpacted) {
+		t.Fatalf("impacted = %v, want %v", root.Impacted, wantImpacted)
+	}
+	for i, name := range wantImpacted {
+		if root.Impacted[i] != name {
+			t.Fatalf("impacted = %v, want %v", root.Impacted, wantImpacted)
+		}
+	}
+	var hasUp, hasRestart bool
+	for _, action := range world.Diagnosis.NextActions {
+		if action.Command == wantCmd {
+			hasUp = true
+			if action.Safety != SafetyLocalRestart {
+				t.Errorf("up action safety = %q, want local_restart", action.Safety)
+			}
+		}
+		if action.Command == "oberth restart --only svc-pricing" {
+			hasRestart = true
+		}
+		if action.Summary == "diagnose svc-pricing: blocked by a dependency that has not become ready" {
+			t.Fatalf("stale diagnose action still present: %+v", action)
+		}
+	}
+	if !hasUp {
+		t.Fatalf("next actions = %+v, want %q", world.Diagnosis.NextActions, wantCmd)
+	}
+	if hasRestart {
+		t.Fatalf("next actions = %+v, must not suggest restart for an unstarted frontier", world.Diagnosis.NextActions)
+	}
+}
+
+func TestReduceWorldDependencyBlockedWaitsOnStartingDependency(t *testing.T) {
+	group := testGroup(
+		state.Service{Name: "svc-catalog", Starting: &state.ServiceStarting{Phase: "spawning"}},
+		state.Service{
+			Name: "svc-pricing", DependsOn: []string{"svc-catalog"},
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: "pricing-1"},
+		},
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(world.Diagnosis.RootCauses) != 1 {
+		t.Fatalf("root causes = %+v, want svc-pricing", world.Diagnosis.RootCauses)
+	}
+	root := world.Diagnosis.RootCauses[0]
+	if root.Service != "svc-pricing" || root.Command != "oberth status --json" {
+		t.Fatalf("root cause = %+v, want read-only status on pricing", root)
+	}
+	if root.Summary != "waiting for dependency svc-catalog to become ready" {
+		t.Fatalf("summary = %q, want to name svc-catalog", root.Summary)
+	}
+	if len(world.Diagnosis.NextActions) == 0 || world.Diagnosis.NextActions[0].Safety != SafetyReadOnly {
+		t.Fatalf("next actions = %+v, want read-only status first", world.Diagnosis.NextActions)
+	}
+}
+
+func TestReduceWorldDependencyBlockedWaitsOnStoppedDependency(t *testing.T) {
+	group := testGroup(
+		state.Service{
+			Name:     "svc-catalog",
+			LastExit: &state.ServiceExit{Code: 0, Reason: "stopped", RunID: "catalog-1"},
+		},
+		state.Service{
+			Name: "svc-pricing", DependsOn: []string{"svc-catalog"},
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: "pricing-1"},
+		},
+		state.Service{
+			Name: "svc-orders", DependsOn: []string{"svc-pricing"},
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: "orders-1"},
+		},
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(world.Diagnosis.RootCauses) != 1 || world.Diagnosis.RootCauses[0].Service != "svc-pricing" {
+		t.Fatalf("root causes = %+v, want single frontier svc-pricing", world.Diagnosis.RootCauses)
+	}
+	root := world.Diagnosis.RootCauses[0]
+	if root.Command != "oberth up --only svc-pricing,svc-orders --wait" {
+		t.Fatalf("command = %q, want up on pricing+orders closure", root.Command)
+	}
+	if root.Summary != "blocked by stopped dependency svc-catalog" {
+		t.Fatalf("summary = %q, want stopped dependency named", root.Summary)
+	}
+	if len(root.Impacted) != 1 || root.Impacted[0] != "svc-orders" {
+		t.Fatalf("impacted = %v, want [svc-orders]", root.Impacted)
+	}
+	if len(world.Diagnosis.NextActions) == 0 {
+		t.Fatalf("next actions empty")
+	}
+	action := world.Diagnosis.NextActions[0]
+	if strings.Contains(action.Summary, "now that") {
+		t.Fatalf("next action falsely claimed dependencies are ready: %+v", action)
+	}
+	if !strings.Contains(action.Summary, "stopped dependency svc-catalog") {
+		t.Fatalf("next action summary = %q, want stopped dependency wording", action.Summary)
+	}
+}
+
+func TestReduceWorldDependencyBlockedDiamondAndCycleInvariants(t *testing.T) {
+	ready := state.Service{Name: "svc-core", Running: true, RunID: strPointer("core-1"), PID: intPointer(101)}
+	depExit := func(name, runID string, deps ...string) state.Service {
+		return state.Service{
+			Name: name, DependsOn: deps,
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: runID},
+		}
+	}
+	// Diamond: web-store depends on two ready-to-start frontiers; both frontiers
+	// stay root causes and both record web-store as impacted.
+	diamond := ReduceWorld(WorldInput{
+		Group: testGroup(
+			ready,
+			depExit("svc-billing", "b-1", "svc-core"),
+			depExit("svc-pricing", "p-1", "svc-core"),
+			depExit("web-store", "w-1", "svc-billing", "svc-pricing"),
+		),
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(diamond.Diagnosis.RootCauses) != 2 {
+		t.Fatalf("diamond root causes = %+v, want 2 frontiers", diamond.Diagnosis.RootCauses)
+	}
+	for _, root := range diamond.Diagnosis.RootCauses {
+		if len(root.Impacted) != 1 || root.Impacted[0] != "web-store" {
+			t.Fatalf("diamond root %s impacted = %v, want [web-store]", root.Service, root.Impacted)
+		}
+	}
+
+	// Synthetic blocked_by_dep cycle must never collapse to zero root causes.
+	cycle := ReduceWorld(WorldInput{
+		Group: testGroup(
+			depExit("a", "a-1", "b"),
+			depExit("b", "b-1", "a"),
+		),
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(cycle.Diagnosis.RootCauses) != 2 {
+		t.Fatalf("cycle root causes = %+v, want 2 (must never collapse to 0)", cycle.Diagnosis.RootCauses)
+	}
+	if cycle.Diagnosis.Healthy {
+		t.Fatal("cycle world unexpectedly marked healthy")
+	}
+}
+
+func TestReduceWorldDependencyBlockedStillCollapsesUnderFaultedAncestor(t *testing.T) {
+	port := 3001
+	group := testGroup(
+		state.Service{
+			Name: "svc-catalog", Port: intPointer(port),
+			LastExit: &state.ServiceExit{
+				Code: 1, Reason: "crashed", RunID: "catalog-1",
+			},
+		},
+		state.Service{
+			Name: "svc-pricing", DependsOn: []string{"svc-catalog"},
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: "pricing-1"},
+		},
+		state.Service{
+			Name: "svc-orders", DependsOn: []string{"svc-pricing"},
+			LastExit: &state.ServiceExit{Code: 1, Reason: "dependency_not_ready", RunID: "orders-1"},
+		},
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if len(world.Diagnosis.RootCauses) != 1 || world.Diagnosis.RootCauses[0].Service != "svc-catalog" {
+		t.Fatalf("root causes = %+v, want svc-catalog crash", world.Diagnosis.RootCauses)
+	}
+	root := world.Diagnosis.RootCauses[0]
+	if len(root.Impacted) != 2 || root.Impacted[0] != "svc-orders" || root.Impacted[1] != "svc-pricing" {
+		t.Fatalf("impacted = %v, want [svc-orders svc-pricing]", root.Impacted)
+	}
+}
+
 func TestReduceWorldDistinguishesSingleCrashFromCrashLoop(t *testing.T) {
 	group := testGroup(state.Service{
 		Name:     "api",
@@ -343,4 +554,190 @@ func TestReduceWorldDistinguishesSingleCrashFromCrashLoop(t *testing.T) {
 	if len(looped.Diagnosis.RootCauses) != 1 || looped.Diagnosis.RootCauses[0].Kind != DriftRepeatedCrash {
 		t.Fatalf("crash loop root causes = %+v, want repeated_crash", looped.Diagnosis.RootCauses)
 	}
+}
+
+func healthHTTPEndpoint(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d/health", port)
+}
+
+func runningHealthFailing(name string, port int, deps []string) state.Service {
+	health := healthHTTPEndpoint(port)
+	return state.Service{
+		Name: name, DependsOn: deps,
+		Running: true, RunID: strPointer(name + "-1"), PID: intPointer(port + 1000),
+		Port: intPointer(port), PortActual: intPointer(port),
+		Health: &health,
+		HealthStatus: &state.Health{Status: state.HealthFail, Reason: "upstream"},
+	}
+}
+
+func runningHealthy(name string, port int) state.Service {
+	health := healthHTTPEndpoint(port)
+	return state.Service{
+		Name: name,
+		Running: true, RunID: strPointer(name + "-1"), PID: intPointer(port + 1000),
+		Port: intPointer(port), PortActual: intPointer(port),
+		Health: &health,
+		HealthStatus: &state.Health{Status: state.HealthOK, Code: 200},
+	}
+}
+
+func assertNoRestartOnly(t *testing.T, diagnosis CausalDiagnosis, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		command := "oberth restart --only " + name
+		for _, action := range diagnosis.NextActions {
+			if action.Command == command {
+				t.Fatalf("unexpected restart for %s in next actions: %+v", name, diagnosis.NextActions)
+			}
+		}
+	}
+}
+
+func rootCauseByService(diagnosis CausalDiagnosis) map[string]RootCause {
+	out := make(map[string]RootCause, len(diagnosis.RootCauses))
+	for _, root := range diagnosis.RootCauses {
+		out[root.Service] = root
+	}
+	return out
+}
+
+func TestReduceWorldCollapsesMultiHopHealthDegradedCascade(t *testing.T) {
+	group := testGroup(
+		state.Service{
+			Name:     "svc-identity",
+			LastExit: &state.ServiceExit{Code: 1, Reason: "crashed", RunID: "id-1"},
+		},
+		runningHealthFailing("svc-catalog", 3002, []string{"svc-identity"}),
+		runningHealthFailing("bff-admin", 3003, []string{"svc-identity", "svc-catalog"}),
+		runningHealthFailing("web-admin", 3004, []string{"bff-admin"}),
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+
+	roots := rootCauseByService(world.Diagnosis)
+	if len(roots) != 1 {
+		t.Fatalf("root causes = %+v, want only svc-identity", world.Diagnosis.RootCauses)
+	}
+	root := roots["svc-identity"]
+	if root.Kind != DriftServiceCrashed {
+		t.Fatalf("svc-identity root = %+v, want service_crashed", root)
+	}
+	if len(root.Impacted) != 3 {
+		t.Fatalf("impacted = %v, want [bff-admin svc-catalog web-admin]", root.Impacted)
+	}
+	for _, name := range []string{"bff-admin", "svc-catalog", "web-admin"} {
+		svc := serviceRuntimeByName(world.Services, name)
+		if len(svc.BlockedBy) != 1 || svc.BlockedBy[0] != "svc-identity" {
+			t.Errorf("%s blocked_by = %v, want [svc-identity]", name, svc.BlockedBy)
+		}
+	}
+	assertNoRestartOnly(t, world.Diagnosis, "bff-admin", "svc-catalog", "web-admin")
+}
+
+func TestReduceWorldKeepsIndependentFaultsWhenUpstreamAlsoFailed(t *testing.T) {
+	bffPort := 3003
+	group := testGroup(
+		state.Service{
+			Name:     "svc-identity",
+			LastExit: &state.ServiceExit{Code: 1, Reason: "crashed", RunID: "id-1"},
+		},
+		state.Service{
+			Name:     "worker-fulfillment",
+			LastExit: &state.ServiceExit{Code: 1, Reason: "crashed", RunID: "wf-1"},
+		},
+		state.Service{
+			Name: "bff-admin", DependsOn: []string{"svc-identity"},
+			Running: true, RunID: strPointer("bff-1"), PID: intPointer(200),
+			Port: intPointer(bffPort), PortActual: intPointer(bffPort),
+			Health: strPointer(healthHTTPEndpoint(bffPort)),
+			HealthStatus: &state.Health{Status: state.HealthOK, Code: 200},
+		},
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group,
+		Ports: []state.Port{{
+			Port: bffPort, PID: 4242, Command: "node foreign.js",
+		}},
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+
+	roots := rootCauseByService(world.Diagnosis)
+	if len(roots) != 3 {
+		t.Fatalf("root causes = %+v, want identity, worker and bff port holder", world.Diagnosis.RootCauses)
+	}
+	if roots["svc-identity"].Kind != DriftServiceCrashed {
+		t.Errorf("svc-identity = %+v", roots["svc-identity"])
+	}
+	if roots["worker-fulfillment"].Kind != DriftServiceCrashed {
+		t.Errorf("worker-fulfillment = %+v", roots["worker-fulfillment"])
+	}
+	if roots["bff-admin"].Kind != DriftUnownedListener {
+		t.Errorf("bff-admin = %+v, want unowned_listener", roots["bff-admin"])
+	}
+}
+
+func TestReduceWorldStandaloneHealthFailingChain(t *testing.T) {
+	group := testGroup(
+		runningHealthy("svc-identity", 3000),
+		runningHealthFailing("bff-admin", 3001, []string{"svc-identity"}),
+		runningHealthFailing("web-admin", 3002, []string{"bff-admin"}),
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+
+	roots := rootCauseByService(world.Diagnosis)
+	if len(roots) != 1 {
+		t.Fatalf("root causes = %+v, want only bff-admin", world.Diagnosis.RootCauses)
+	}
+	root := roots["bff-admin"]
+	if root.Kind != DriftHealthFailing {
+		t.Fatalf("bff-admin root = %+v, want health_failing", root)
+	}
+	if len(root.Impacted) != 1 || root.Impacted[0] != "web-admin" {
+		t.Fatalf("impacted = %v, want [web-admin]", root.Impacted)
+	}
+	assertNoRestartOnly(t, world.Diagnosis, "web-admin")
+}
+
+func TestReduceWorldCyclicDependsOnWithHealthDegradedTerminates(t *testing.T) {
+	group := testGroup(
+		runningHealthFailing("service-a", 3101, []string{"service-b"}),
+		runningHealthFailing("service-b", 3102, []string{"service-a"}),
+		runningHealthFailing("service-c", 3103, []string{"service-a"}),
+	)
+	world := ReduceWorld(WorldInput{
+		Group: group, Observation: &state.Observation{State: state.ObservationObservable},
+	})
+
+	roots := rootCauseByService(world.Diagnosis)
+	if len(roots) != 2 {
+		t.Fatalf("root causes = %+v, want cycle members service-a and service-b", world.Diagnosis.RootCauses)
+	}
+	if _, ok := roots["service-a"]; !ok {
+		t.Fatalf("missing root cause for service-a: %+v", world.Diagnosis.RootCauses)
+	}
+	if _, ok := roots["service-b"]; !ok {
+		t.Fatalf("missing root cause for service-b: %+v", world.Diagnosis.RootCauses)
+	}
+	svcC := serviceRuntimeByName(world.Services, "service-c")
+	if len(svcC.BlockedBy) == 0 {
+		t.Fatalf("service-c = %+v, want collapse onto a cycle root cause", svcC)
+	}
+	for _, ancestor := range svcC.BlockedBy {
+		if _, ok := roots[ancestor]; !ok {
+			t.Fatalf("service-c blocked_by %q is not in root causes %+v", ancestor, roots)
+		}
+	}
+}
+
+func serviceRuntimeByName(services []ServiceRuntime, name string) ServiceRuntime {
+	for _, sr := range services {
+		if sr.Name == name {
+			return sr
+		}
+	}
+	return ServiceRuntime{}
 }

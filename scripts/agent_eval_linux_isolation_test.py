@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -100,6 +101,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 "  'SUDO_GID': os.environ.get('SUDO_GID'),\n"
                 "  'TMPDIR': os.environ.get('TMPDIR'),\n"
                 "  'PATH': os.environ.get('PATH'),\n"
+                f"  'carrier': os.environ.get({lib._SUDO_ENV_BOOTSTRAP_VAR!r}),\n"
                 f"  'forwarded': os.environ.get({forwarded_var!r}),\n"
                 "}))\n"
             )
@@ -118,6 +120,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID",
             ):
                 self.assertIsNone(observed[scrubbed], f"{scrubbed} leaked into agent_user env")
+            self.assertIsNone(observed["carrier"], "bootstrap carrier env var leaked into child")
             self.assertEqual(observed["TMPDIR"], str(env.tmp))
             self.assertTrue((observed["PATH"] or "").startswith(str(env.shim_dir) + ":"))
             self.assertEqual(observed["forwarded"], forwarded_val)
@@ -373,6 +376,54 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             self.assertNotEqual(which_oberth.returncode, 0)
             missing = env.run(["sh", "-c", "oberth status"], cwd=env.home, shimmed=True)
             self.assertEqual(missing.returncode, 127)
+
+            log_name = "native-proc-leak-probe.log"
+            native_proc = env.start_native_process(
+                env.home,
+                [sys.executable, "-c", "import time; time.sleep(120)"],
+                log_name=log_name,
+            )
+            try:
+                # Inspect from the unprivileged agent user's own perspective (matching
+                # ps / /proc visibility): native_proc's environ is readable by evalagent,
+                # sudo's cmdline is world-readable, and sudo's root environ must be denied.
+                inspect_script = (
+                    "import json, pathlib, sys\n"
+                    "child_pid, sudo_pid = sys.argv[1], sys.argv[2]\n"
+                    "child_env = pathlib.Path(f'/proc/{child_pid}/environ').read_bytes().decode('utf-8', 'replace')\n"
+                    "sudo_cmd = pathlib.Path(f'/proc/{sudo_pid}/cmdline').read_bytes().decode('utf-8', 'replace')\n"
+                    "sudo_env_denied = False\n"
+                    "try:\n"
+                    "    pathlib.Path(f'/proc/{sudo_pid}/environ').read_bytes()\n"
+                    "except PermissionError:\n"
+                    "    sudo_env_denied = True\n"
+                    "print(json.dumps({'child_env': child_env, 'sudo_cmd': sudo_cmd, 'sudo_env_denied': sudo_env_denied}))\n"
+                )
+                inspected = env.run(
+                    [sys.executable, "-c", inspect_script, str(native_proc.pid), str(native_proc.popen.pid)],
+                    cwd=env.home, shimmed=True, timeout=30,
+                )
+                self.assertEqual(inspected.returncode, 0, inspected.stderr)
+                seen = json.loads(inspected.stdout)
+                for needle in (
+                    "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+                    "BERTH_NO_UPDATE_CHECK", "ws-bin", lib._SUDO_ENV_BOOTSTRAP_VAR,
+                ):
+                    self.assertNotIn(needle, seen["child_env"], seen["child_env"])
+                for needle in ("BERTH_", "ws-bin", "HOME=", "PATH=", "TMPDIR="):
+                    self.assertNotIn(needle, seen["sudo_cmd"], seen["sudo_cmd"])
+                self.assertTrue(seen["sudo_env_denied"], "evalagent unexpectedly read root sudo /proc/<pid>/environ")
+            finally:
+                if native_proc.poll() is None:
+                    lib._signal_pid(
+                        native_proc.pid, signal.SIGTERM, agent_user=self.user,
+                    )
+                    try:
+                        native_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        lib._signal_pid(
+                            native_proc.pid, signal.SIGKILL, agent_user=self.user,
+                        )
         finally:
             notes = env.cleanup()
             self.assertEqual(notes, [], notes)

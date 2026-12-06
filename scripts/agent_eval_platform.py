@@ -318,10 +318,11 @@ def _prepare_env(env: ScenarioEnv, spec: dict[str, Any]) -> dict[str, str]:
 
 def _run_prepare(env: ScenarioEnv, cwd: Path, spec: dict[str, Any]) -> None:
     proc_env = _prepare_env(env, spec)
+    wrapped, launch_env = env._wrap_argv(["sh", "-c", spec["prepare"]], proc_env)
     done = subprocess.run(
-        env._wrap_argv(["sh", "-c", spec["prepare"]], proc_env),
+        wrapped,
         cwd=str(cwd),
-        env=proc_env,
+        env=launch_env,
         capture_output=True,
         text=True,
         timeout=600,

@@ -50,6 +50,12 @@ var upCmd = &cobra.Command{
 		"the reason to pass --wait: `up --wait --json` is the one call that answers\n" +
 		"whether a service is really up, and a started service with\n" +
 		"services[].ready false is unconfirmed, not failed.\n\n" +
+		"When a service declares `prepare:`, that prerequisite command runs in the\n" +
+		"service cwd before the long-running command starts; its output goes into\n" +
+		"the service log and failure prevents start. `prepare_inputs:` names input\n" +
+		"files whose unchanged contents since the last successful prepare skip\n" +
+		"prepare (cached under `$BERTH_HOME/prepare`); missing or unreadable inputs\n" +
+		"force a rerun.\n\n" +
 		"Each service runs detached in its own process group, with stdout and\n" +
 		"stderr in ~/.option-berth/logs/<project>/<service>.log. Stop them all\n" +
 		"again with `oberth down`.\n\n" +
