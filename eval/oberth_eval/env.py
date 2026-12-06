@@ -41,7 +41,7 @@ from oberth_eval.isolation import (
     under,
 )
 from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, arm_has_oberth
-from oberth_eval.net import free_port, http_get, http_post_json, port_open, sha256_file
+from oberth_eval.net import _log_tail, free_port, http_get, http_post_json, port_open, sha256_file
 from oberth_eval.shims import (
     NATIVE_OBERTH_SHIM_TEMPLATE,
     PROCESS_PROBE_COMMANDS,
