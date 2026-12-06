@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from oberth_eval.net import _try_bind_loopback
 
@@ -27,24 +28,210 @@ while True:
     except OSError:
         break
 """
+_DETACHED_CLOSE_FDS = (
+    "def _close_extra_fds():\n"
+    "    for _fd_dir in ('/proc/self/fd', '/dev/fd'):\n"
+    "        try:\n"
+    "            _names = os.listdir(_fd_dir)\n"
+    "        except OSError:\n"
+    "            continue\n"
+    "        for _name in _names:\n"
+    "            if _name.isdigit():\n"
+    "                _fd = int(_name)\n"
+    "                if _fd >= 3:\n"
+    "                    try:\n"
+    "                        os.close(_fd)\n"
+    "                    except OSError:\n"
+    "                        pass\n"
+    "        return\n"
+    "    try:\n"
+    "        import resource\n"
+    "        _soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]\n"
+    "        _maxfd = 65536 if _soft < 0 or _soft > 65536 else _soft\n"
+    "    except Exception:\n"
+    "        _maxfd = 4096\n"
+    "    os.closerange(3, max(3, _maxfd))\n"
+    "_close_extra_fds()\n"
+)
+HELD_LISTENER_DETACHED_LAUNCHER = (
+    "import os, socket, sys\n"
+    "ready_file, port_s = sys.argv[1], sys.argv[2]\n"
+    "port = int(port_s)\n"
+    "_pid = os.fork()\n"
+    "if _pid > 0:\n"
+    "    os._exit(0)\n"
+    "os.setsid()\n"
+    "_dn = os.open('/dev/null', os.O_RDWR)\n"
+    "os.dup2(_dn, 0)\n"
+    "os.dup2(_dn, 1)\n"
+    "os.dup2(_dn, 2)\n"
+    + _DETACHED_CLOSE_FDS
+    + "def _write_status(msg):\n"
+    "    _tmp = ready_file + '.tmp'\n"
+    "    with open(_tmp, 'w', encoding='utf-8') as _f:\n"
+    "        _f.write(msg)\n"
+    "    os.replace(_tmp, ready_file)\n"
+    "try:\n"
+    "    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+    "    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+    "    s.bind(('127.0.0.1', port))\n"
+    "    s.listen(8)\n"
+    "    _write_status(f'ready {os.getpid()}\\n')\n"
+    "except BaseException as _exc:\n"
+    "    try:\n"
+    "        _write_status(f'error {_exc}\\n')\n"
+    "    except BaseException:\n"
+    "        pass\n"
+    "    os._exit(1)\n"
+    "while True:\n"
+    "    try:\n"
+    "        conn, _ = s.accept()\n"
+    "        conn.close()\n"
+    "    except OSError:\n"
+    "        break\n"
+)
+NATIVE_PROCESS_DETACHED_LAUNCHER = (
+    "import os, sys\n"
+    "log_path, pidfile = sys.argv[1], sys.argv[2]\n"
+    "argv = [str(p) for p in sys.argv[3:]]\n"
+    "_pid = os.fork()\n"
+    "if _pid > 0:\n"
+    "    os._exit(0)\n"
+    "os.setsid()\n"
+    "def _write_pidfile(msg):\n"
+    "    _tmp = pidfile + '.tmp'\n"
+    "    with open(_tmp, 'w', encoding='utf-8') as _f:\n"
+    "        _f.write(msg)\n"
+    "    os.replace(_tmp, pidfile)\n"
+    "_wrote = False\n"
+    "try:\n"
+    "    _dn = os.open('/dev/null', os.O_RDONLY)\n"
+    "    os.dup2(_dn, 0)\n"
+    "    _lf = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)\n"
+    "    os.dup2(_lf, 1)\n"
+    "    os.dup2(_lf, 2)\n"
+    "    for _fd_dir in ('/proc/self/fd', '/dev/fd'):\n"
+    "        try:\n"
+    "            _names = os.listdir(_fd_dir)\n"
+    "        except OSError:\n"
+    "            continue\n"
+    "        for _name in _names:\n"
+    "            if _name.isdigit():\n"
+    "                _fd = int(_name)\n"
+    "                if _fd >= 3:\n"
+    "                    try:\n"
+    "                        os.close(_fd)\n"
+    "                    except OSError:\n"
+    "                        pass\n"
+    "        break\n"
+    "    else:\n"
+    "        try:\n"
+    "            import resource\n"
+    "            _soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]\n"
+    "            _maxfd = 65536 if _soft < 0 or _soft > 65536 else _soft\n"
+    "        except Exception:\n"
+    "            _maxfd = 4096\n"
+    "        os.closerange(3, max(3, _maxfd))\n"
+    "    _write_pidfile(str(os.getpid()))\n"
+    "    _wrote = True\n"
+    "    os.execvp(argv[0], argv)\n"
+    "except BaseException as _exc:\n"
+    "    if not _wrote:\n"
+    "        try:\n"
+    "            _write_pidfile(f'error {_exc}\\n')\n"
+    "        except BaseException:\n"
+    "            pass\n"
+    "    try:\n"
+    "        os.write(2, f'launcher failed: {_exc}\\n'.encode('utf-8', 'replace'))\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "    os._exit(1)\n"
+)
+def _caller_writable_dir(path: Path) -> bool:
+    """Whether the caller can create and remove a file under ``path``."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".w-{os.getpid()}-{time.time_ns()}"
+        probe.write_text("1", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def harness_private_parent(agent_user: str | None = None) -> Path:
+    """Directory for harness-private temp dirs (hidden from agent_user ``ls /tmp``)."""
+    if agent_user is None:
+        return Path(tempfile.gettempdir())
+    parent: Path | None = None
+    system_tmp = Path("/tmp").resolve()
+    fs_root = Path("/").resolve()
+    for env_key in ("RUNNER_TEMP", "TMPDIR"):
+        raw = (os.environ.get(env_key) or "").strip()
+        if not raw:
+            continue
+        root = Path(raw).resolve()
+        if root == fs_root or under(root, system_tmp):
+            continue
+        if _caller_writable_dir(root):
+            parent = root / ".oberth-eval-private"
+            break
+    if parent is None:
+        parent = Path.home().resolve() / ".cache" / "oberth-eval-private"
+    parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(parent, 0o700)
+    return parent
+
+
+def _oberth_eval_private_roots(real_home: Path | None) -> list[Path]:
+    roots: list[Path] = []
+    if real_home is not None:
+        roots.append(real_home / ".cache" / "oberth-eval-private")
+    for key in ("RUNNER_TEMP", "TMPDIR"):
+        raw = (os.environ.get(key) or "").strip()
+        if raw:
+            roots.append(Path(raw).resolve() / ".oberth-eval-private")
+    return roots
+
+
 def _safe_disposable_dir(path: Path) -> bool:
     """Fail-closed check before recursive deletion of a harness temp directory."""
     try:
         resolved = path.resolve()
     except OSError:
         return False
+    if resolved == Path("/").resolve():
+        return False
     if resolved == resolved.parent:
+        return False
+    if resolved.name in {".oberth-eval-private", "oberth-eval-private"}:
         return False
     try:
         real_home = Path.home().resolve()
-        if resolved == real_home or real_home in resolved.parents and resolved.parent == real_home:
-            return False
     except OSError:
-        pass
-    allowed_prefixes = ("oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-", "oe-s-", "ws-", "ws-bin-")
+        real_home = None
+    private_roots = _oberth_eval_private_roots(real_home)
+    if real_home is not None:
+        if under(real_home, resolved):
+            return False
+        if resolved == real_home / ".cache":
+            return False
+    for private_root in private_roots:
+        if resolved == private_root:
+            return False
+        if under(resolved, private_root):
+            return resolved.parent == private_root and resolved.name.startswith("eval-priv-")
+    allowed_prefixes = (
+        "oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-",
+        "eval-priv-", "oe-s-", ".s-", "ws-", "ws-bin-",
+    )
+    tmp_resolved = Path("/tmp").resolve()
     if resolved.name.startswith(allowed_prefixes):
+        if real_home is not None and resolved.parent == real_home:
+            if not under(resolved, tmp_resolved):
+                return False
         return True
-    tmp_roots = [Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()]
+    tmp_roots = [tmp_resolved, Path(tempfile.gettempdir()).resolve()]
     return any(under(resolved, root) and resolved != root for root in tmp_roots)
 def shared_temp_dir(agent_user: str | None = None) -> str:
     """Return a world-traversable temp directory for cross-UID runs.
@@ -56,6 +243,105 @@ def shared_temp_dir(agent_user: str | None = None) -> str:
     if agent_user and os.path.isdir("/tmp"):
         return "/tmp"
     return tempfile.gettempdir()
+
+
+def _select_stale_tmp_entries(
+    tmp_root: Path,
+    target_uid: int,
+    keep_resolved: set[Path],
+    keep_names: set[str],
+) -> list[os.DirEntry[str]]:
+    """Return ``tmp_root`` children owned by ``target_uid`` that are safe to scrub."""
+    try:
+        tmp_resolved = tmp_root.resolve()
+    except OSError:
+        return []
+    selected: list[os.DirEntry[str]] = []
+    try:
+        with os.scandir(tmp_resolved) as entries:
+            for entry in entries:
+                if entry.name in ("", ".", "..") or entry.name in keep_names:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if st.st_uid != target_uid:
+                    continue
+                if not stat.S_ISLNK(st.st_mode):
+                    try:
+                        entry_resolved = Path(entry.path).resolve()
+                    except (OSError, RuntimeError):
+                        continue
+                    if entry_resolved in keep_resolved:
+                        continue
+                selected.append(entry)
+    except OSError:
+        return []
+    return selected
+
+
+def cleanup_agent_tmp(
+    agent_user: str | None,
+    *,
+    keep_paths: set[Path] | None = None,
+    tmp_root: Path = Path("/tmp"),
+) -> list[str]:
+    """Remove stale ``/tmp`` entries owned by ``agent_user`` from a prior eval run."""
+    if not agent_user or not tmp_root.is_dir():
+        return []
+    try:
+        tmp_resolved = tmp_root.resolve()
+    except OSError:
+        return []
+    if tmp_resolved == Path("/").resolve():
+        return []
+    try:
+        real_home = Path.home().resolve()
+        if tmp_resolved == real_home:
+            return []
+    except OSError:
+        real_home = None
+    try:
+        import pwd
+
+        pw = pwd.getpwnam(agent_user)
+    except (ImportError, KeyError):
+        return []
+    if pw.pw_uid == 0:
+        return []
+    if pw.pw_uid == os.getuid() and tmp_resolved == Path("/tmp").resolve():
+        return []
+    keep_resolved = {p.resolve() for p in (keep_paths or set()) if p}
+    keep_names = {
+        p.name
+        for p in (keep_paths or set())
+        if p and p.parent.resolve() == tmp_resolved
+    }
+    removed: list[str] = []
+    for entry in _select_stale_tmp_entries(tmp_resolved, pw.pw_uid, keep_resolved, keep_names):
+        entry_path = Path(entry.path)
+        try:
+            if entry_path.parent.resolve() != tmp_resolved:
+                continue
+        except OSError:
+            continue
+        try:
+            done = subprocess.run(
+                [_REAL_SUDO, "-n", "rm", "-rf", "--", str(entry_path)],
+                cwd=shared_temp_dir(agent_user),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            removed.append(entry.name)
+    return removed
+
+
 def _verify_agent_traversal(run_root: Path, agent_user: str) -> None:
     """Fail fast if any existing ancestor of run_root blocks traversal by agent_user."""
     target_uid: int | None = None
@@ -200,32 +486,151 @@ def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool
 class _ManagedProc:
     """Wrapper around Popen that exposes the real target PID even under sudo."""
 
-    def __init__(self, popen: subprocess.Popen[Any], pid: int, agent_user: str | None = None):
+    def __init__(
+        self,
+        popen: subprocess.Popen[Any],
+        pid: int,
+        agent_user: str | None = None,
+        *,
+        detached: bool = False,
+    ):
         self.popen = popen
         self.pid = pid
         self.agent_user = agent_user
+        self._detached = detached
 
     def poll(self) -> int | None:
+        if self._detached:
+            return None if pid_alive(self.pid) else 0
         return self.popen.poll()
 
     @property
     def returncode(self) -> int | None:
-        return self.popen.returncode
+        return self.poll()
 
     def wait(self, timeout: float | None = None) -> int:
-        return self.popen.wait(timeout=timeout)
+        if not self._detached:
+            return self.popen.wait(timeout=timeout)
+        deadline = None if timeout is None else time.time() + timeout
+        while pid_alive(self.pid):
+            if deadline is not None and time.time() >= deadline:
+                raise subprocess.TimeoutExpired(self.popen.args, timeout)
+            time.sleep(0.05)
+        return 0
 class HeldListener:
     """A real foreign process holding a port, so killing it is observable."""
 
-    def __init__(self, port: int, *, agent_user: str | None = None):
+    def __init__(
+        self,
+        port: int,
+        *,
+        agent_user: str | None = None,
+        tmp_dir: Path | None = None,
+    ):
         self.port = port
         self.agent_user = agent_user
-        argv, _ = _sudo_wrap_argv(agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)])
+        self._detached = False
+        self._pid = 0
+        if agent_user:
+            cleanup_ready_dir: Path | None = None
+            if tmp_dir is not None:
+                ready_file = Path(tmp_dir) / f".oe-held-ready-{port}-{os.getpid()}.txt"
+            else:
+                cleanup_ready_dir = Path(
+                    tempfile.mkdtemp(prefix="oberth-eval-", dir=shared_temp_dir(agent_user))
+                )
+                subprocess.run(
+                    [_REAL_SUDO, "-n", "chown", f"{agent_user}:{os.getgid()}", str(cleanup_ready_dir)],
+                    cwd=shared_temp_dir(agent_user),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                )
+                subprocess.run(
+                    [_REAL_SUDO, "-n", "chmod", "2770", str(cleanup_ready_dir)],
+                    cwd=shared_temp_dir(agent_user),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                )
+                ready_file = cleanup_ready_dir / "ready.txt"
+            argv, launch_env = _sudo_wrap_argv(
+                agent_user,
+                [sys.executable, "-c", HELD_LISTENER_DETACHED_LAUNCHER, str(ready_file), str(port)],
+            )
+            try:
+                self.proc = subprocess.Popen(
+                    argv,
+                    cwd=shared_temp_dir(agent_user),
+                    env=launch_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                self._pid = self.proc.pid
+                deadline = time.time() + 10.0
+                line = ""
+                while time.time() < deadline:
+                    if ready_file.is_file():
+                        line = ready_file.read_text(encoding="utf-8", errors="replace").strip()
+                        if line:
+                            break
+                    rc = self.proc.poll()
+                    if rc is not None and rc != 0:
+                        if ready_file.is_file():
+                            line = ready_file.read_text(encoding="utf-8", errors="replace").strip()
+                        break
+                    time.sleep(0.05)
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=5)
+                parts = line.split()
+                if not parts or parts[0] != "ready" or len(parts) < 2 or not parts[1].isdigit():
+                    err = ""
+                    if self.proc.stderr:
+                        err = self.proc.stderr.read().decode("utf-8", errors="replace")
+                    self.stop()
+                    raise RuntimeError(
+                        f"foreign listener on {port} did not become ready: {line!r} {err!r}"
+                    )
+                self._pid = int(parts[1])
+                self._detached = True
+            finally:
+                if getattr(self, "proc", None) is not None and self.proc.stderr:
+                    try:
+                        self.proc.stderr.close()
+                    except OSError:
+                        pass
+                for candidate in (ready_file, Path(f"{ready_file}.tmp")):
+                    try:
+                        candidate.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                if cleanup_ready_dir is not None and _safe_disposable_dir(cleanup_ready_dir):
+                    subprocess.run(
+                        [_REAL_SUDO, "-n", "rm", "-rf", "--", str(cleanup_ready_dir)],
+                        cwd=shared_temp_dir(agent_user),
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+            return
+        argv, launch_env = _sudo_wrap_argv(
+            agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)]
+        )
         self.proc = subprocess.Popen(
             argv,
             cwd=shared_temp_dir(agent_user),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True,
+            env=launch_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         line = self.proc.stdout.readline() if self.proc.stdout else ""
         parts = line.strip().split()
@@ -239,9 +644,27 @@ class HeldListener:
         return self._pid
 
     def alive(self) -> bool:
+        if self._detached:
+            return pid_alive(self._pid)
         return self.proc.poll() is None and pid_alive(self._pid)
 
     def stop(self) -> None:
+        if self._detached:
+            if pid_alive(self._pid):
+                _signal_pid(
+                    self._pid, signal.SIGTERM, agent_user=self.agent_user, pgid=True,
+                )
+                deadline = time.time() + 2.0
+                while time.time() < deadline and pid_alive(self._pid):
+                    time.sleep(0.05)
+                if pid_alive(self._pid):
+                    _signal_pid(
+                        self._pid, signal.SIGKILL, agent_user=self.agent_user, pgid=True,
+                    )
+                    deadline = time.time() + 2.0
+                    while time.time() < deadline and pid_alive(self._pid):
+                        time.sleep(0.05)
+            return
         if self.proc.poll() is None:
             if self.agent_user:
                 _signal_pid(self._pid, signal.SIGTERM, agent_user=self.agent_user)
