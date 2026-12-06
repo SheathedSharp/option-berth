@@ -8,9 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+if _EVAL_ROOT not in sys.path:
+    sys.path.insert(0, _EVAL_ROOT)
 
-import export_site_eval as export  # noqa: E402
+import oberth_eval.export_site as export  # noqa: E402
 
 
 def run(scenario: str, arm: str, repeat: int, steps: int, *,
@@ -175,7 +177,7 @@ class ThreeArmTests(unittest.TestCase):
     def test_the_site_build_accepts_a_three_arm_snapshot(self) -> None:
         import importlib.util
 
-        path = Path(__file__).resolve().parent.parent / "site" / "build.py"
+        path = Path(__file__).resolve().parents[2] / "site" / "build.py"
         spec = importlib.util.spec_from_file_location("site_build_three_arm", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -283,7 +285,7 @@ class TokenMetricTests(unittest.TestCase):
 class SiteBuildSnapshotTests(unittest.TestCase):
     def load_build(self):
         import importlib.util
-        path = Path(__file__).resolve().parent.parent / "site" / "build.py"
+        path = Path(__file__).resolve().parents[2] / "site" / "build.py"
         spec = importlib.util.spec_from_file_location("site_build_for_test", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

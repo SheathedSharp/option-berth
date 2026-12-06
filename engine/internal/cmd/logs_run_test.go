@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 )
 
@@ -427,6 +428,172 @@ func TestLogsFromRunRecordsPreSpawnFailure(t *testing.T) {
 				t.Fatalf("hint = %q, want no listener or legacy offset hint", hint)
 			}
 		})
+	}
+}
+
+func TestPreSpawnFailureAppliesRuntimeRecordShape(t *testing.T) {
+	dir := t.TempDir()
+	assertPreSpawn := func(t *testing.T, rec rpc.RunRecord, records []rpc.RunRecord) {
+		t.Helper()
+		err := logsFromRunRecords(context.Background(), rec, records)
+		msg, hint := mustFailHint(t, err)
+		if strings.Contains(msg, "log file does not exist") || strings.Contains(hint, "start the service with `oberth up`") {
+			t.Fatalf("msg = %q hint = %q, want pre-spawn not_found not generic file missing", msg, hint)
+		}
+		if !strings.Contains(hint, "oberth status --json") {
+			t.Fatalf("hint = %q, want status --json", hint)
+		}
+	}
+
+	t.Run("dependency reasons with RecordPreSpawnExit shape and no file", func(t *testing.T) {
+		for _, reason := range []string{"dependency_not_ready", "dependency_timeout", "port_occupied"} {
+			reason := reason
+			t.Run(reason, func(t *testing.T) {
+				rec := rpc.RunRecord{
+					ID: "run-" + reason, Group: "shop", Name: "api", Status: "exited", PID: 0,
+					Reason: reason, LogPath: filepath.Join(dir, "missing.log"), LogOffset: int64Ptr(0),
+				}
+				assertPreSpawn(t, rec, nil)
+			})
+		}
+	})
+
+	t.Run("dependency_not_ready ignores earlier generation bytes", func(t *testing.T) {
+		path := filepath.Join(dir, "stale-deps.log")
+		earlier := "old run ERROR stale\n"
+		if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := rpc.RunRecord{
+			ID: "run-stale-deps", Group: "shop", Name: "api", Status: "exited", PID: 0,
+			Reason: "dependency_not_ready", LogPath: path, LogOffset: int64Ptr(0),
+			StartedAt: "2026-11-01T10:00:00Z", ExitedAt: "2026-11-01T10:01:00Z",
+		}
+		assertPreSpawn(t, rec, []rpc.RunRecord{rec})
+	})
+
+	t.Run("start_failed with no file", func(t *testing.T) {
+		rec := rpc.RunRecord{
+			ID: "run-no-file", Group: "shop", Name: "api", Status: "exited", PID: 0,
+			Reason: "start_failed", LogPath: filepath.Join(dir, "nofile.log"), LogOffset: int64Ptr(0),
+		}
+		assertPreSpawn(t, rec, nil)
+		err := logsFromRunRecords(context.Background(), rec, nil)
+		_, hint := mustFailHint(t, err)
+		if strings.Contains(hint, "oberth logs api --once") {
+			t.Fatalf("hint = %q, must not tell caller to re-read a log file already confirmed missing", hint)
+		}
+	})
+
+	t.Run("start_failed with only earlier bytes", func(t *testing.T) {
+		path := filepath.Join(dir, "prepare-empty.log")
+		earlier := "previous generation\n"
+		if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		off := int64(len(earlier))
+		rec := rpc.RunRecord{
+			ID: "run-empty-prepare", Group: "shop", Name: "api", Status: "exited", PID: 0,
+			Reason: "start_failed", LogPath: path, LogOffset: &off,
+			StartedAt: "2026-11-01T10:00:00Z", ExitedAt: "2026-11-01T10:01:00Z",
+		}
+		assertPreSpawn(t, rec, []rpc.RunRecord{rec})
+	})
+
+	t.Run("start_failed returns prepare output", func(t *testing.T) {
+		for name, earlier := range map[string]string{"fresh file": "", "after earlier run": "old line\n"} {
+			name, earlier := name, earlier
+			t.Run(name, func(t *testing.T) {
+				path := filepath.Join(dir, "prepare-out-"+strings.ReplaceAll(name, " ", "-")+".log")
+				prepare := "prepare wrote this\n"
+				if err := os.WriteFile(path, []byte(earlier+prepare), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				off := int64(len(earlier))
+				rec := rpc.RunRecord{
+					ID: "run-prepare-out", Group: "shop", Name: "api", Status: "exited", PID: 0,
+					Reason: "start_failed", LogPath: path, LogOffset: &off,
+					StartedAt: "2026-11-01T10:00:00Z", ExitedAt: "2026-11-01T10:01:00Z",
+				}
+				doc, err := readFileLogsFrom(path, runLogRange(rec, []rpc.RunRecord{rec}), 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Join(doc.Lines, "|"); got != strings.TrimSpace(prepare) {
+					t.Fatalf("lines = %q, want only prepare output", got)
+				}
+				prevColor := display.NoColor
+				display.NoColor = true
+				t.Cleanup(func() { display.NoColor = prevColor })
+				out := captureStdout(t, func() {
+					if err := logsFromRunRecords(context.Background(), rec, []rpc.RunRecord{rec}); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if !strings.Contains(out, strings.TrimSpace(prepare)) {
+					t.Fatalf("run logs = %q, want prepare output only", out)
+				}
+				if earlier != "" && strings.Contains(out, strings.TrimSpace(earlier)) {
+					t.Fatalf("run logs = %q, want no earlier-generation line", out)
+				}
+			})
+		}
+	})
+
+	t.Run("start_failed prepare output with first-error", func(t *testing.T) {
+		path := filepath.Join(dir, "prepare-first-error.log")
+		if err := os.WriteFile(path, []byte("ERROR from prepare\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := rpc.RunRecord{
+			ID: "run-prepare-fe", Group: "shop", Name: "api", Status: "exited", PID: 0,
+			Reason: "start_failed", LogPath: path, LogOffset: int64Ptr(0),
+			StartedAt: "2026-11-01T10:00:00Z", ExitedAt: "2026-11-01T10:01:00Z",
+		}
+		prev := logsFirstErr
+		logsFirstErr = true
+		t.Cleanup(func() { logsFirstErr = prev })
+		out := captureStdout(t, func() {
+			if err := logsFromRunRecords(context.Background(), rec, []rpc.RunRecord{rec}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !strings.Contains(out, "ERROR from prepare") {
+			t.Fatalf("output = %q, want the prepare error line", out)
+		}
+	})
+
+	t.Run("dependency with first-error still pre-spawn", func(t *testing.T) {
+		path := filepath.Join(dir, "deps-first-error.log")
+		if err := os.WriteFile(path, []byte("ERROR stale\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := rpc.RunRecord{
+			ID: "run-deps-fe", Group: "shop", Name: "api", Status: "exited", PID: 0,
+			Reason: "dependency_not_ready", LogPath: path, LogOffset: int64Ptr(0),
+		}
+		prev := logsFirstErr
+		logsFirstErr = true
+		t.Cleanup(func() { logsFirstErr = prev })
+		assertPreSpawn(t, rec, nil)
+	})
+}
+
+func TestPreSpawnFailureAppliesMatchesLogsFromRunRecords(t *testing.T) {
+	dir := t.TempDir()
+	rec := rpc.RunRecord{
+		ID: "run-check", Group: "shop", Name: "api", Status: "exited", PID: 0,
+		Reason: "dependency_not_ready", LogPath: filepath.Join(dir, "x.log"), LogOffset: int64Ptr(0),
+	}
+	handled, err := preSpawnFailureApplies(rec, nil)
+	if !handled || err == nil {
+		t.Fatalf("handled = %v err = %v, want pre-spawn", handled, err)
+	}
+	runErr := logsFromRunRecords(context.Background(), rec, nil)
+	msg1, hint1 := mustFailHint(t, err)
+	msg2, hint2 := mustFailHint(t, runErr)
+	if msg1 != msg2 || hint1 != hint2 {
+		t.Fatalf("logsFromRunRecords msg/hint = %q/%q, want %q/%q", msg2, hint2, msg1, hint1)
 	}
 }
 

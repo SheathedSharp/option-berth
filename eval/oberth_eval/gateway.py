@@ -20,7 +20,7 @@ prints the key.
 
     AGENT_GATEWAY_BASE_URL=https://gateway.example \
     AGENT_GATEWAY_API_KEY=... \
-    python3 scripts/check_agent_gateway.py --agents claude,codex \
+    PYTHONPATH=eval python3 -m oberth_eval.gateway --agents claude,codex \
         --decisions-model <model>
 """
 

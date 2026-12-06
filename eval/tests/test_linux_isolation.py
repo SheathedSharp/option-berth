@@ -32,12 +32,17 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+_TESTS_ROOT = str(Path(__file__).resolve().parent)
+for _path in (_EVAL_ROOT, _TESTS_ROOT):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
-import agent_eval  # noqa: E402
-import agent_eval_lib as lib  # noqa: E402
+import lib_compat as lib  # noqa: E402
+import oberth_eval.runner as agent_eval  # noqa: E402
+import oberth_eval.models as models_lib
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 ISOLATION_USER = (os.environ.get("AGENT_EVAL_ISOLATION_USER") or "").strip()
 
 
@@ -73,13 +78,13 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "cannot traverse ancestor"):
                 lib.ScenarioEnv(
                     Path(priv) / "run", self.binary, os.environ.get("PATH", ""),
-                    arm=lib.ARM_OBERTH, agent_user=self.user,
+                    arm=models_lib.ARM_OBERTH, agent_user=self.user,
                 )
 
         env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
         env = lib.ScenarioEnv(
             env_root, self.binary, os.environ.get("PATH", ""),
-            pass_env=[forwarded_var], arm=lib.ARM_OBERTH, agent_user=self.user,
+            pass_env=[forwarded_var], arm=models_lib.ARM_OBERTH, agent_user=self.user,
         )
         old_xdg = os.environ.get("XDG_RUNTIME_DIR")
         old_fwd = os.environ.get(forwarded_var)
@@ -220,7 +225,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
                 env = lib.ScenarioEnv(
                     env_root, self.binary, os.environ.get("PATH", ""),
-                    arm=lib.ARM_OBERTH, agent_user=self.user,
+                    arm=models_lib.ARM_OBERTH, agent_user=self.user,
                 )
                 try:
                     # OS-enforced boundary: agent_user cannot read harness files,
@@ -365,7 +370,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
         env = lib.ScenarioEnv(
             env_root, self.binary, clean_path,
-            arm=lib.ARM_NATIVE, agent_user=self.user,
+            arm=models_lib.ARM_NATIVE, agent_user=self.user,
         )
         shim_dir = env.shim_dir
         try:
@@ -456,7 +461,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             decoy_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
             env_decoy = lib.ScenarioEnv(
                 decoy_root, self.binary, f"{decoy_dir}{os.pathsep}{clean_path}",
-                arm=lib.ARM_NATIVE, agent_user=self.user,
+                arm=models_lib.ARM_NATIVE, agent_user=self.user,
             )
             decoy_shim_dir = env_decoy.shim_dir
             try:

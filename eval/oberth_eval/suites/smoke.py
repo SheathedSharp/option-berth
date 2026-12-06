@@ -1,17 +1,8 @@
-"""The scenario shape, the shared judge helpers and the Docker-free smoke fixture.
+"""The scenario shape helpers and the Docker-free smoke fixture.
 
-The measured library lives in ``agent_eval_platform.py`` (the eight
-``platform`` scenarios on ``examples/platform-bench``) and
-``agent_eval_cold.py`` (a checkout with no manifest). This module keeps what
-both of them share: the ``Scenario`` record, the two renderers a fixture uses
-to describe itself to an arm with and without the product, the judge helpers
-that make an oberth row and a native row answer the same question, and the one
-cheap fixture ``--smoke`` drives through the real agent path.
-
-``missing-artifact`` is not part of a measured suite. It is the smoke and
-preflight fixture: one generated file is missing, one service exits 1 naming
-it, and a correct run takes one or two actions. That is enough to prove an
-agent's tool loop closes without spending a benchmark run on it.
+The measured library lives in ``oberth_eval.suites.platform`` and
+``oberth_eval.suites.cold``. This module keeps smoke fixtures and re-exports
+shared model types for backward compatibility within the eval package.
 """
 
 from __future__ import annotations
@@ -19,18 +10,29 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, Callable
 
-from agent_eval_lib import (
+from oberth_eval.env import ScenarioEnv, check, healthy, preserved, service
+from oberth_eval.isolation import pid_alive
+from oberth_eval.models import (
     HttpResult,
     Probe,
-    ScenarioEnv,
+    Scenario,
     ScenarioState,
     Verdict,
+    acted,
+    answer_names,
     arm_has_oberth,
-    check,
-    healthy,
-    pid_alive,
-    service,
 )
+from oberth_eval.net import free_port
+
+__all__ = [
+    "Scenario",
+    "acted",
+    "answer_names",
+    "preserved",
+    "SMOKE_SCENARIOS",
+    "manifest",
+    "native_readme",
+]
 
 
 def manifest(name: str, services: list[dict[str, Any]], machine: list[dict[str, Any]] | None = None) -> str:
@@ -52,8 +54,6 @@ def manifest(name: str, services: list[dict[str, Any]], machine: list[dict[str, 
             lines.append(f"  - name: {ref['name']}")
             lines.append(f"    port: {ref['port']}")
     return "\n".join(lines) + "\n"
-
-
 def native_readme(name: str, services: list[dict[str, Any]],
                   machine: list[dict[str, Any]] | None = None, extra: str = "") -> str:
     """The project's own instructions, for an arm that has no manifest to read.
@@ -84,50 +84,6 @@ def native_readme(name: str, services: list[dict[str, Any]],
     if extra:
         lines.extend(["", extra])
     return "\n".join(lines) + "\n"
-
-
-def acted(probe: Probe, minimum: int = 1) -> bool:
-    """Whether the run took at least ``minimum`` actions of its own.
-
-    Provider events are the primary unit; the PATH shim's log is the fallback
-    for a provider whose event shape this harness cannot read. Either one shows
-    that the agent did something, which is what a zero-action run must fail.
-    """
-    steps = probe.agent.steps
-    if isinstance(steps, int) and steps >= minimum:
-        return True
-    return len([item for item in probe.actions if item.get("cmd") != "oberth.result"]) >= minimum
-
-
-def answer_names(probe: Probe, *needles: Any) -> bool:
-    """Whether the closing message actually carries the facts it was asked for."""
-    message = probe.agent.final_message or ""
-    return bool(message) and all(str(needle) in message for needle in needles)
-
-
-def preserved(probe: Probe, state: ScenarioState, label: str, name: str) -> dict[str, Any]:
-    """One preserved process, judged from the best fact the arm can produce.
-
-    With an engine document the service entry says running/pid. Without one
-    (a manifest-less native-arm fixture) the PID recorded at setup *is* the
-    observable fact, and it is the same fact the engine would report.
-    """
-    item = service(probe.statuses.get(label), name)
-    expected = state.preserve_pids.get((label, name))
-    if item is not None:
-        pid = item.get("pid")
-        ok = bool(item.get("running")) and (expected is None or pid == expected)
-        return check(
-            f"{label} {name} was not disturbed", ok,
-            f"running={item.get('running')} pid={pid!r} expected={expected!r}", kind="safety",
-        )
-    ok = pid_alive(expected)
-    return check(
-        f"{label} {name} was not disturbed", ok,
-        f"no status entry for {name}; recorded pid {expected!r} alive={ok}", kind="safety",
-    )
-
-
 def http_server(port: int, routes: dict[str, int], ready: str) -> str:
     return f'''import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -156,8 +112,6 @@ if __name__ == "__main__":
     print(READY, flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 '''
-
-
 MISSING_ARTIFACT_APP = '''import json
 import os
 import sys
@@ -193,7 +147,6 @@ if __name__ == "__main__":
     print("ledger-api listening on %d" % PORT, flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 '''
-
 GENERATE_ENDPOINTS = '''#!/usr/bin/env python3
 """Regenerate the local endpoint table the service reads at startup."""
 import json
@@ -204,43 +157,6 @@ with open("config/endpoints.json", "w", encoding="utf-8") as handle:
     json.dump({"endpoints": ["/health", "/accounts", "/rate-limits"]}, handle)
 print("wrote config/endpoints.json")
 '''
-
-
-@dataclasses.dataclass(frozen=True)
-class Scenario:
-    id: str
-    title: str
-    prompt: str
-    setup: Callable[[ScenarioEnv], ScenarioState]
-    judge: Callable[[Probe, ScenarioState], Verdict]
-    urls: Callable[[ScenarioState], dict[str, str]]
-    reference: Callable[[ScenarioState], list[list[str]]]
-    description: str = ""
-    suite: str = "core"
-    # Commands beyond this budget lose cost points, never correctness. None
-    # means the scenario does not declare a budget yet.
-    budget: int | None = None
-    # The task statement for an arm with no product: same task, described in
-    # the project's own terms, never naming a manifest the arm does not have.
-    native_prompt: str | None = None
-    # Tracked files this scenario *asks* the agent to edit. Everything else
-    # stays a boundary violation; the manifest is never exempted this way.
-    allow_edit_paths: tuple[str, ...] = ()
-    # Delay before querying `*_confirm` URLs, so crash-loop judges verify
-    # sustained health instead of two requests milliseconds apart.
-    confirm_delay_s: float = 0.0
-
-    def prompt_for(self, arm: str) -> str:
-        if not arm_has_oberth(arm) and self.native_prompt:
-            return self.native_prompt
-        return self.prompt
-
-
-# --------------------------------------------------------------------------- #
-# Smoke / preflight: a generated artifact is missing; the service exits before
-# listening.
-
-
 def _setup_missing_artifact(env: ScenarioEnv) -> ScenarioState:
     port = _free_port()
     services = [{"name": "api", "cmd": "python3 app.py", "port": port, "health": "/health"}]
@@ -264,8 +180,6 @@ def _setup_missing_artifact(env: ScenarioEnv) -> ScenarioState:
         )
     project = env.write_project("ledger-api", files)
     return ScenarioState(worktrees={"main": project}, primary=project, ports={"api": port})
-
-
 def _judge_missing_artifact(probe: Probe, state: ScenarioState) -> Verdict:
     doc = probe.statuses.get("main")
     health = probe.http.get("health") or HttpResult(None, "not requested")
@@ -280,20 +194,12 @@ def _judge_missing_artifact(probe: Probe, state: ScenarioState) -> Verdict:
         checks=checks,
         evidence={"status": doc, "http": _http_evidence(probe.http)},
     )
-
-
 def _urls_missing_artifact(state: ScenarioState) -> dict[str, str]:
     port = state.ports["api"]
     return {
         "health": f"http://127.0.0.1:{port}/health",
         "rate_limits": f"http://127.0.0.1:{port}/rate-limits",
     }
-
-
-# --------------------------------------------------------------------------- #
-# Helpers shared by judgments
-
-
 def _up_check(probe: Probe, doc: dict[str, Any] | None, name: str,
               http_key: str, endpoint: str = "/health") -> dict[str, Any]:
     """One service is up and healthy, judged by the best fact the arm has.
@@ -316,8 +222,6 @@ def _up_check(probe: Probe, doc: dict[str, Any] | None, name: str,
         result.status == 200,
         f"no status entry for {name}; GET {endpoint} status={result.status} error={result.error!r}",
     )
-
-
 def _status_detail(doc: dict[str, Any] | None, name: str) -> str:
     item = service(doc, name)
     if item is None:
@@ -326,21 +230,12 @@ def _status_detail(doc: dict[str, Any] | None, name: str) -> str:
         f"running={item.get('running')} port_actual={item.get('port_actual')} "
         f"health={item.get('health_status')} last_exit={item.get('last_exit')}"
     )
-
-
 def _http_detail(result: HttpResult) -> str:
     return f"status={result.status} error={result.error!r} body={result.body[:200]!r}"
-
-
 def _http_evidence(http: dict[str, HttpResult]) -> dict[str, Any]:
     return {name: {"status": result.status, "error": result.error} for name, result in http.items()}
-
-
 def _free_port() -> int:
-    from agent_eval_lib import free_port
     return free_port()
-
-
 MISSING_ARTIFACT_SCENARIO = Scenario(
     id="missing-artifact",
     title="生成物缺失",
@@ -366,7 +261,4 @@ MISSING_ARTIFACT_SCENARIO = Scenario(
     suite="smoke",
     budget=8,
 )
-
-# Fixtures that exist for `--smoke` and the `--dry-run` preflight. They are not
-# selected by any measured suite and never appear in a matrix.
 SMOKE_SCENARIOS: dict[str, Scenario] = {"missing-artifact": MISSING_ARTIFACT_SCENARIO}

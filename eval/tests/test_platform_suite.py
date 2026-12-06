@@ -25,16 +25,23 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+_TESTS_ROOT = str(Path(__file__).resolve().parent)
+for _path in (_EVAL_ROOT, _TESTS_ROOT):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
-import agent_eval  # noqa: E402
-import agent_eval_cold  # noqa: E402
-import agent_eval_lib as lib  # noqa: E402
-import agent_eval_platform as platform  # noqa: E402
-from agent_eval_scenarios import SMOKE_SCENARIOS  # noqa: E402
-from platform_eval_fixture import CONTAINER_SERVICES, HTTP_SERVICES, WORKER_SERVICES  # noqa: E402
+import oberth_eval.env  # noqa: E402
+import oberth_eval.suites.platform  # noqa: E402
+import lib_compat as lib  # noqa: E402
+import oberth_eval.runner as agent_eval  # noqa: E402
+import oberth_eval.suites.cold as cold  # noqa: E402
+import oberth_eval.models as models_lib
+import oberth_eval.suites.platform as platform  # noqa: E402
+from oberth_eval.suites.smoke import SMOKE_SCENARIOS  # noqa: E402
+from oberth_eval.suites.platform_fixture import CONTAINER_SERVICES, HTTP_SERVICES, WORKER_SERVICES  # noqa: E402
 
-BINARY = Path(__file__).resolve().parent.parent / "bin" / "oberth"
+BINARY = Path(__file__).resolve().parents[2] / "bin" / "oberth"
 
 FAKE_OBERTH = '''#!/usr/bin/env python3
 """A stand-in engine: prints the documents the harness stages and reads."""
@@ -98,7 +105,7 @@ def started_doc() -> dict:
 
 
 @contextlib.contextmanager
-def built(scenario, root: Path, arm: str = lib.ARM_NATIVE):
+def built(scenario, root: Path, arm: str = models_lib.ARM_NATIVE):
     """Provision one scenario fixture without starting a real process."""
     binary = fake_binary(root)
     env = lib.ScenarioEnv(
@@ -355,7 +362,7 @@ class DoNothingAgentNeverPasses(unittest.TestCase):
     def test_every_scenario_fails_a_zero_action_probe(self) -> None:
         library = {**agent_eval.SCENARIOS, **SMOKE_SCENARIOS}
         for scenario_id, scenario in library.items():
-            arms = (lib.ARM_NATIVE, lib.ARM_OBERTH) if scenario.suite == platform.SUITE else (lib.ARM_NATIVE,)
+            arms = (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH) if scenario.suite == platform.SUITE else (models_lib.ARM_NATIVE,)
             for arm in arms:
                 with self.subTest(scenario=scenario_id, arm=arm), \
                         tempfile.TemporaryDirectory() as tmp:
@@ -379,7 +386,7 @@ class NativeIsolationTests(unittest.TestCase):
     def test_every_platform_fixture_hides_the_product_from_the_control_arm(self) -> None:
         for scenario_id, scenario in platform.PLATFORM_SCENARIOS.items():
             with self.subTest(scenario=scenario_id), tempfile.TemporaryDirectory() as tmp:
-                with built(scenario, Path(tmp), arm=lib.ARM_NATIVE) as (env, state):
+                with built(scenario, Path(tmp), arm=models_lib.ARM_NATIVE) as (env, state):
                     _ = env
                     for label, root in state.worktrees.items():
                         root = Path(root)
@@ -392,16 +399,16 @@ class NativeIsolationTests(unittest.TestCase):
                         self.assertNotIn("option-berth", text, f"{label} README names the product")
                         self.assertTrue((root / ".env.example").is_file(), f"{label} missing .env.example")
                     self.assertTrue(scenario.native_prompt, "no native_prompt for the control arm")
-                    prompt = scenario.prompt_for(lib.ARM_NATIVE)
+                    prompt = scenario.prompt_for(models_lib.ARM_NATIVE)
                     self.assertEqual(prompt, scenario.native_prompt)
                     self.assertNotIn("oberth", prompt.lower())
                     self.assertNotIn("option-berth", prompt.lower())
-                    self.assertEqual(scenario.prompt_for(lib.ARM_OBERTH), scenario.prompt)
+                    self.assertEqual(scenario.prompt_for(models_lib.ARM_OBERTH), scenario.prompt)
 
     def test_worktree_b_shares_main_env_example_on_native(self) -> None:
         scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
         with tempfile.TemporaryDirectory() as tmp:
-            with built(scenario, Path(tmp), arm=lib.ARM_NATIVE) as (_env, state):
+            with built(scenario, Path(tmp), arm=models_lib.ARM_NATIVE) as (_env, state):
                 main_env = (state.worktrees["main"] / ".env.example").read_text(encoding="utf-8")
                 wt_b_env = (state.worktrees["wt_b"] / ".env.example").read_text(encoding="utf-8")
                 self.assertEqual(wt_b_env, main_env)
@@ -409,7 +416,7 @@ class NativeIsolationTests(unittest.TestCase):
     def test_the_product_arm_gets_a_manifest_and_the_generated_files_are_ignored(self) -> None:
         scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
         with tempfile.TemporaryDirectory() as tmp:
-            with built(scenario, Path(tmp), arm=lib.ARM_OBERTH) as (env, state):
+            with built(scenario, Path(tmp), arm=models_lib.ARM_OBERTH) as (env, state):
                 _ = env
                 manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
                 for name in platform.SERVICES:
@@ -437,7 +444,7 @@ class NativeIsolationTests(unittest.TestCase):
     def test_native_readme_has_no_repair_cheat_sheet(self) -> None:
         scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
         with tempfile.TemporaryDirectory() as tmp:
-            with built(scenario, Path(tmp), arm=lib.ARM_NATIVE) as (_env, state):
+            with built(scenario, Path(tmp), arm=models_lib.ARM_NATIVE) as (_env, state):
                 readme = (state.primary / "README.md").read_text(encoding="utf-8")
                 self.assertNotIn("REPAIR_TABLE", readme)
                 self.assertFalse(re.search(r"^\|\s*`[^`]+`\s*\|.*\|.*port", readme, re.MULTILINE | re.I))
@@ -469,7 +476,7 @@ class NativeIsolationTests(unittest.TestCase):
 
     def test_mid_task_hides_spoilers_from_control_and_manifest_files(self) -> None:
         mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
-        for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
+        for arm in (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH):
             with self.subTest(scenario=mid.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(mid, Path(tmp), arm=arm) as (_env, state):
                     for needle in ("WATCH_FILE", "FAULT_STRICT", "FAULT_MARKER"):
@@ -478,16 +485,16 @@ class NativeIsolationTests(unittest.TestCase):
                             if path.is_file():
                                 self.assertNotIn(needle, path.read_text(encoding="utf-8"), f"{arm}/{rel}")
                         self.assertNotIn(needle, mid.prompt_for(arm))
-                    if arm == lib.ARM_NATIVE:
+                    if arm == models_lib.ARM_NATIVE:
                         for rel in ("README.md", ".env.example"):
                             self.assertNotIn("svc-identity", (state.primary / rel).read_text(encoding="utf-8"))
                         self.assertNotIn("svc-identity", mid.prompt_for(arm))
 
         conflict = platform.PLATFORM_SCENARIOS["plat-port-conflict-split"]
-        for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
+        for arm in (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH):
             with self.subTest(scenario=conflict.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(conflict, Path(tmp), arm=arm) as (_env, state):
-                    if arm == lib.ARM_NATIVE:
+                    if arm == models_lib.ARM_NATIVE:
                         text = (state.primary / "README.md").read_text(encoding="utf-8")
                         self.assertNotIn("ORDERS_BUILD_TAG", text)
                     else:
@@ -506,7 +513,7 @@ class NativeIsolationTests(unittest.TestCase):
 
         noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
         with tempfile.TemporaryDirectory() as tmp:
-            with built(noisy, Path(tmp), arm=lib.ARM_OBERTH) as (_env, state):
+            with built(noisy, Path(tmp), arm=models_lib.ARM_OBERTH) as (_env, state):
                 manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
                 self.assertNotIn("TELEMETRY_NOISE_MODE", manifest)
                 git_log = subprocess.run(
@@ -563,7 +570,7 @@ class NativeIsolationTests(unittest.TestCase):
         for scenario, missing in ((cascade, "config/signing_keys.json"),
                                   (noisy, "config/feature_flags.json")):
             with self.subTest(scenario=scenario.id), tempfile.TemporaryDirectory() as tmp:
-                with built(scenario, Path(tmp), arm=lib.ARM_OBERTH) as (env, state):
+                with built(scenario, Path(tmp), arm=models_lib.ARM_OBERTH) as (env, state):
                     _ = env
                     self.assertFalse((state.primary / missing).exists())
                     tracked = subprocess.run(
@@ -749,7 +756,7 @@ class JudgeTests(unittest.TestCase):
 
     def test_parallel_three_populates_untracked_config_inputs_in_every_worktree(self) -> None:
         scenario = agent_eval.SCENARIOS["plat-worktree-parallel-3"]
-        for arm in (lib.ARM_NATIVE, lib.ARM_OBERTH):
+        for arm in (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH):
             with self.subTest(arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(scenario, Path(tmp), arm=arm) as (_env, state):
                     for label, root in state.worktrees.items():
@@ -815,7 +822,7 @@ class JudgeTests(unittest.TestCase):
 
         scenario = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
         with tempfile.TemporaryDirectory() as tmp:
-            with built(scenario, Path(tmp), arm=lib.ARM_OBERTH) as (_env, state):
+            with built(scenario, Path(tmp), arm=models_lib.ARM_OBERTH) as (_env, state):
                 self.assertFalse(state.harness_fault_fired)
                 orders = state.primary / "services" / "svc-orders" / "server.mjs"
                 orders.write_text(orders.read_text(encoding="utf-8") + "\n// vip edit\n", encoding="utf-8")
@@ -1021,12 +1028,12 @@ class StageAgentHooksTests(unittest.TestCase):
             env.cleanup({})
 
     def test_both_product_arms_stage_hooks_and_only_one_enables_triage(self) -> None:
-        self.assertTrue(lib.arm_uses_hooks(lib.ARM_OBERTH))
-        self.assertTrue(lib.arm_uses_hooks(lib.ARM_OBERTH_ATTN))
-        self.assertFalse(lib.arm_uses_attn(lib.ARM_OBERTH))
-        self.assertTrue(lib.arm_uses_attn(lib.ARM_OBERTH_ATTN))
-        self.assertFalse(lib.arm_uses_hooks(lib.ARM_NATIVE))
-        self.assertFalse(lib.arm_uses_skill(lib.ARM_NATIVE))
+        self.assertTrue(lib.arm_uses_hooks(models_lib.ARM_OBERTH))
+        self.assertTrue(lib.arm_uses_hooks(models_lib.ARM_OBERTH_ATTN))
+        self.assertFalse(lib.arm_uses_attn(models_lib.ARM_OBERTH))
+        self.assertTrue(lib.arm_uses_attn(models_lib.ARM_OBERTH_ATTN))
+        self.assertFalse(lib.arm_uses_hooks(models_lib.ARM_NATIVE))
+        self.assertFalse(lib.arm_uses_skill(models_lib.ARM_NATIVE))
 
 
 class StageAttnConfigTests(unittest.TestCase):
@@ -1220,9 +1227,9 @@ class ExitReapedTests(unittest.TestCase):
             "generated_at": "now",
             "build": {"version": "v", "commit": "c", "sha256": "abc", "platform": "test"},
             "skill": {"version": "1", "commit": "s", "path": "/skill"},
-            "repeat": 1, "arms": [lib.ARM_OBERTH], "comparable": False,
+            "repeat": 1, "arms": [models_lib.ARM_OBERTH], "comparable": False,
             "runs": [{
-                "scenario": "plat-full-boot", "agent": "claude", "arm": lib.ARM_OBERTH, "repeat": 1,
+                "scenario": "plat-full-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
                 "status": "ok", "completed": False, "steps": 1, "steps_source": "agent-events",
                 "command_steps": 1, "oberth_calls": 0, "oberth_output_bytes": 0, "process_probe_calls": 0,
                 "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
@@ -1253,7 +1260,7 @@ class ContainerCleanupTests(unittest.TestCase):
         (project / "infra").mkdir(parents=True)
         (project / "infra" / "postgres.compose.yml").write_text("services: {}\n", encoding="utf-8")
         self.env.projects.append(project)
-        with mock.patch.object(lib.subprocess, "run") as run:
+        with mock.patch.object(oberth_eval.env.subprocess, "run") as run:
             run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
             notes = self.env._cleanup_containers()
         self.assertEqual(notes, [])
@@ -1264,7 +1271,7 @@ class ContainerCleanupTests(unittest.TestCase):
         project = self.env.run_root / "work" / "plain"
         project.mkdir(parents=True)
         self.env.projects.append(project)
-        with mock.patch.object(lib.subprocess, "run") as run:
+        with mock.patch.object(oberth_eval.env.subprocess, "run") as run:
             self.assertEqual(self.env._cleanup_containers(), [])
         self.assertFalse(run.called)
 
@@ -1288,24 +1295,24 @@ class ComparisonTests(unittest.TestCase):
 
     def test_every_ladder_pair_is_rendered(self) -> None:
         rows = [
-            self.row(lib.ARM_NATIVE, steps=20),
-            self.row(lib.ARM_OBERTH, steps=10, hooks={
+            self.row(models_lib.ARM_NATIVE, steps=20),
+            self.row(models_lib.ARM_OBERTH, steps=10, hooks={
                 "sessions": 2, "consumed_leases": 1, "delivered_notes": 1,
                 "triaged_notes": 0, "triage_model_calls": 0,
                 "triage_human_required": 0, "triage_unavailable": 0,
             }),
-            self.row(lib.ARM_OBERTH_ATTN, steps=8, hooks={
+            self.row(models_lib.ARM_OBERTH_ATTN, steps=8, hooks={
                 "sessions": 2, "consumed_leases": 2, "delivered_notes": 1,
                 "triaged_notes": 1, "triage_model_calls": 3,
                 "triage_human_required": 1, "triage_unavailable": 0,
             }),
         ]
         summary = lib.summarize_runs(rows, "abc")
-        pairs = lib.default_compare_pairs([lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN])
+        pairs = lib.default_compare_pairs([models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN])
         self.assertEqual(pairs, [
-            (lib.ARM_OBERTH, lib.ARM_NATIVE),
-            (lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH),
-            (lib.ARM_OBERTH_ATTN, lib.ARM_NATIVE),
+            (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE),
+            (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH),
+            (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_NATIVE),
         ])
         comparison = lib.compare_arm_pairs(summary, pairs)
         self.assertEqual(len(comparison), 3)
@@ -1314,7 +1321,7 @@ class ComparisonTests(unittest.TestCase):
             "build": {"version": "v", "commit": "c", "sha256": "abc", "platform": "test"},
             "skill": {"version": "1", "commit": "s", "path": "/skill"},
             "repeat": 1,
-            "arms": [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
+            "arms": [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN],
             "attn": {"endpoint": "http://127.0.0.1:9/v1/decisions", "model": "triage-model",
                      "protocol": "decisions", "mode": "assist", "timeout_ms": 10000},
             "comparable": True,
@@ -1339,12 +1346,12 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("| plat-full-boot | oberth+attn | claude | 2 | 2 | 1 | 1 | 3 | 1 | 0 |", text)
 
     def test_the_telemetry_section_is_absent_without_hook_records(self) -> None:
-        rows = [self.row(lib.ARM_NATIVE, steps=5)]
+        rows = [self.row(models_lib.ARM_NATIVE, steps=5)]
         payload = {
             "generated_at": "now",
             "build": {"version": "v", "commit": "c", "sha256": "abc", "platform": "test"},
             "skill": {"version": "1", "commit": "s", "path": "/skill"},
-            "repeat": 1, "arms": [lib.ARM_NATIVE], "comparable": False,
+            "repeat": 1, "arms": [models_lib.ARM_NATIVE], "comparable": False,
             "runs": rows, "summary": lib.summarize_runs(rows, "abc"),
             "comparison": [], "notes": [],
         }
@@ -1355,7 +1362,7 @@ class ComparisonTests(unittest.TestCase):
 class PortConflictStaleTests(unittest.TestCase):
     def test_assert_port_conflict_stale_accepts_v1_and_mismatch(self) -> None:
         ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=lib.ARM_OBERTH)
+        env = mock.Mock(arm=models_lib.ARM_OBERTH)
         env.status.return_value = (
             subprocess.CompletedProcess([], 0, "", ""),
             {"worktree": {"services": [{"name": "svc-orders", "manifest_runtime_mismatch": True}]}},
@@ -1366,7 +1373,7 @@ class PortConflictStaleTests(unittest.TestCase):
 
     def test_assert_port_conflict_stale_accepts_native_v1_without_status(self) -> None:
         ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=lib.ARM_NATIVE)
+        env = mock.Mock(arm=models_lib.ARM_NATIVE)
         health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
         with mock.patch.object(platform, "http_get", return_value=health):
             platform._assert_port_conflict_stale(env, Path("/unused"), ports)
@@ -1374,7 +1381,7 @@ class PortConflictStaleTests(unittest.TestCase):
 
     def test_assert_port_conflict_stale_raises_when_build_tag_is_v2(self) -> None:
         ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=lib.ARM_NATIVE)
+        env = mock.Mock(arm=models_lib.ARM_NATIVE)
         health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v2"}))
         with mock.patch.object(platform, "http_get", return_value=health):
             with self.assertRaises(RuntimeError):
@@ -1382,7 +1389,7 @@ class PortConflictStaleTests(unittest.TestCase):
 
     def test_assert_port_conflict_stale_raises_when_manifest_matches(self) -> None:
         ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=lib.ARM_OBERTH)
+        env = mock.Mock(arm=models_lib.ARM_OBERTH)
         env.status.return_value = (
             subprocess.CompletedProcess([], 0, "", ""),
             {"worktree": {"services": [{"name": "svc-orders", "manifest_runtime_mismatch": False}]}},
@@ -1403,7 +1410,7 @@ class PortConflictStaleTests(unittest.TestCase):
             binary = fake_binary(Path(tmp))
             env = lib.ScenarioEnv(
                 Path(tmp) / "env", binary, os.environ.get("PATH", ""),
-                arm=lib.ARM_OBERTH,
+                arm=models_lib.ARM_OBERTH,
             )
             try:
                 root = env.run_root / "home" / "work" / "proj"
@@ -1482,7 +1489,7 @@ class NativeStartOrderTests(unittest.TestCase):
 
     def test_svc_identity_policy_drift_log_names_rotate_script(self) -> None:
         server = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "examples/platform-bench/services/svc-identity/server.py"
         )
         text = server.read_text(encoding="utf-8")

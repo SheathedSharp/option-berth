@@ -16,11 +16,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+_TESTS_ROOT = str(Path(__file__).resolve().parent)
+for _path in (_EVAL_ROOT, _TESTS_ROOT):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
-import agent_eval_lib as lib  # noqa: E402
-import agent_eval_platform as platform  # noqa: E402
-import agent_eval_scenarios as scenarios  # noqa: E402
+import lib_compat as lib  # noqa: E402
+import oberth_eval.agents  # noqa: E402
+import oberth_eval.env  # noqa: E402
+import oberth_eval.models as models_lib
+import oberth_eval.suites.platform as platform  # noqa: E402
+import oberth_eval.suites.smoke as scenarios  # noqa: E402
 
 
 def free_port() -> int:
@@ -831,34 +838,34 @@ class TokenTelemetryTests(unittest.TestCase):
 
     def test_summary_reports_token_medians_only_where_measured(self) -> None:
         rows = [
-            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000, "input_tokens": 800,
+            self.token_row(models_lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000, "input_tokens": 800,
                                                              "output_tokens": 200, "cost_usd": 0.1}),
-            self.token_row(lib.ARM_OBERTH, repeat=2, tokens={"total_tokens": 3000, "input_tokens": 2000,
+            self.token_row(models_lib.ARM_OBERTH, repeat=2, tokens={"total_tokens": 3000, "input_tokens": 2000,
                                                              "output_tokens": 1000, "cost_usd": 0.3}),
-            self.token_row(lib.ARM_NATIVE, repeat=1, tokens=None),
-            self.token_row(lib.ARM_NATIVE, repeat=2, tokens=None),
+            self.token_row(models_lib.ARM_NATIVE, repeat=1, tokens=None),
+            self.token_row(models_lib.ARM_NATIVE, repeat=2, tokens=None),
         ]
         summary = {(row["agent"], row["arm"]): row for row in lib.summarize_runs(rows, "abc")}
-        treated = summary[("a", lib.ARM_OBERTH)]
+        treated = summary[("a", models_lib.ARM_OBERTH)]
         self.assertEqual(treated["total_tokens_median"], 2000)
         self.assertEqual(treated["input_tokens_median"], 1400)
         self.assertEqual(treated["output_tokens_median"], 600)
         self.assertAlmostEqual(treated["cost_usd_median"], 0.2)
         self.assertEqual(treated["runs_with_tokens"], 2)
-        control = summary[("a", lib.ARM_NATIVE)]
+        control = summary[("a", models_lib.ARM_NATIVE)]
         self.assertIsNone(control["total_tokens_median"])
         self.assertEqual(control["runs_with_tokens"], 0)
 
     def test_comparison_reports_a_token_ratio_only_when_both_sides_have_one(self) -> None:
         rows = [
-            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000}),
-            self.token_row(lib.ARM_NATIVE, repeat=1, tokens={"total_tokens": 4000}),
+            self.token_row(models_lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000}),
+            self.token_row(models_lib.ARM_NATIVE, repeat=1, tokens={"total_tokens": 4000}),
         ]
         item = lib.compare_arms(lib.summarize_runs(rows, "abc"))[0]
         self.assertEqual(item["tokens_ratio"], 0.25)
         missing = [
-            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000}),
-            self.token_row(lib.ARM_NATIVE, repeat=1, tokens=None),
+            self.token_row(models_lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1000}),
+            self.token_row(models_lib.ARM_NATIVE, repeat=1, tokens=None),
         ]
         self.assertIsNone(lib.compare_arms(lib.summarize_runs(missing, "abc"))[0]["tokens_ratio"])
 
@@ -869,7 +876,7 @@ class TokenTelemetryTests(unittest.TestCase):
                 "build": {"version": "v1", "commit": "c", "sha256": "abc", "platform": "test"},
                 "skill": {"version": "1", "commit": "s", "path": "/skill"},
                 "repeat": 1,
-                "arms": [lib.ARM_OBERTH, lib.ARM_NATIVE],
+                "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE],
                 "comparable": False,
                 "runs": rows,
                 "summary": lib.summarize_runs(rows, "abc"),
@@ -878,13 +885,13 @@ class TokenTelemetryTests(unittest.TestCase):
             }
 
         plain = lib.render_markdown(payload([
-            self.token_row(lib.ARM_OBERTH, repeat=1, tokens=None),
-            self.token_row(lib.ARM_NATIVE, repeat=1, tokens=None),
+            self.token_row(models_lib.ARM_OBERTH, repeat=1, tokens=None),
+            self.token_row(models_lib.ARM_NATIVE, repeat=1, tokens=None),
         ]))
         self.assertNotIn("tokens p50", plain)
         measured = lib.render_markdown(payload([
-            self.token_row(lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1500, "cost_usd": 0.2}),
-            self.token_row(lib.ARM_NATIVE, repeat=1, tokens={"total_tokens": 6000, "cost_usd": 0.8}),
+            self.token_row(models_lib.ARM_OBERTH, repeat=1, tokens={"total_tokens": 1500, "cost_usd": 0.2}),
+            self.token_row(models_lib.ARM_NATIVE, repeat=1, tokens={"total_tokens": 6000, "cost_usd": 0.8}),
         ]))
         self.assertIn("tokens p50", measured)
         self.assertIn("1.5k", measured)
@@ -895,43 +902,45 @@ class TokenTelemetryTests(unittest.TestCase):
 
 class ArmPairTests(unittest.TestCase):
     def test_the_attention_arm_needs_a_hook_capable_provider(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
-        pairs, skipped = agent_eval.agent_arm_pairs(["custom"], [lib.ARM_OBERTH_ATTN])
+        pairs, skipped = agent_eval.agent_arm_pairs(["custom"], [models_lib.ARM_OBERTH_ATTN])
         self.assertEqual(pairs, [])
         self.assertTrue(any("does not read" in note for note in skipped))
         pairs, _ = agent_eval.agent_arm_pairs(
-            ["claude", "codex", "reference"], [lib.ARM_OBERTH_ATTN],
+            ["claude", "codex", "reference"], [models_lib.ARM_OBERTH_ATTN],
         )
         self.assertEqual(pairs, [
-            ("claude", lib.ARM_OBERTH_ATTN),
-            ("codex", lib.ARM_OBERTH_ATTN),
-            ("reference", lib.ARM_OBERTH_ATTN),
+            ("claude", models_lib.ARM_OBERTH_ATTN),
+            ("codex", models_lib.ARM_OBERTH_ATTN),
+            ("reference", models_lib.ARM_OBERTH_ATTN),
         ])
 
     def test_the_native_control_variants_are_gone(self) -> None:
         self.assertEqual(
-            set(lib.ARMS), {lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN},
+            set(lib.ARMS), {models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN},
         )
         for retired in ("oberth+hooks", "oberth-noskill"):
             self.assertNotIn(retired, lib.ARMS)
 
     def test_a_mixed_run_records_the_skipped_pair(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         pairs, skipped = agent_eval.agent_arm_pairs(
-            ["custom"], [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
+            ["custom"], [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN],
         )
         self.assertEqual(
             pairs,
-            [("custom", lib.ARM_NATIVE), ("custom", lib.ARM_OBERTH)],
+            [("custom", models_lib.ARM_NATIVE), ("custom", models_lib.ARM_OBERTH)],
         )
         self.assertTrue(any("custom" in note for note in skipped))
         # The note reaches the report through the journal's meta.
         payload = agent_eval.assemble_payload(
             {
                 "build": {"sha256": "abc", "version": "v", "commit": "c"},
-                "arms": [lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN],
+                "arms": [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN],
                 "repeat": 1, "scenarios": [], "extra_notes": skipped,
                 "agents": {}, "skill": {},
             },
@@ -943,11 +952,12 @@ class ArmPairTests(unittest.TestCase):
         import contextlib
         import io
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as caught:
-                agent_eval.main([
+                agent_eval_cli.main([
                     "--execute", "--agents", "claude", "--arms", "oberth+attn",
                     "--scenarios", "plat-full-boot", "--skip-preflight",
                     "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
@@ -972,7 +982,7 @@ class NativeIsolationTests(unittest.TestCase):
         scenario = scenarios.SMOKE_SCENARIOS["missing-artifact"]
         env = lib.ScenarioEnv(
             self.root / "env-smoke", self.binary,
-            os.environ.get("PATH", ""), arm=lib.ARM_NATIVE,
+            os.environ.get("PATH", ""), arm=models_lib.ARM_NATIVE,
         )
         state = None
         try:
@@ -985,10 +995,10 @@ class NativeIsolationTests(unittest.TestCase):
                 text = readme.read_text(encoding="utf-8").lower()
                 self.assertNotIn("oberth", text, f"{label} README names the product")
             self.assertTrue(scenario.native_prompt, "no native_prompt for the control arm")
-            prompt = scenario.prompt_for(lib.ARM_NATIVE)
+            prompt = scenario.prompt_for(models_lib.ARM_NATIVE)
             self.assertEqual(prompt, scenario.native_prompt)
             self.assertNotIn("oberth", prompt.lower())
-            self.assertEqual(scenario.prompt_for(lib.ARM_OBERTH), scenario.prompt)
+            self.assertEqual(scenario.prompt_for(models_lib.ARM_OBERTH), scenario.prompt)
         finally:
             env.cleanup(state.worktrees if state else None)
 
@@ -1040,9 +1050,10 @@ class PresetAndLocalAuthTests(unittest.TestCase):
     def test_the_local_preset_fills_only_what_was_not_supplied(self) -> None:
         import argparse
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
-        args = argparse.Namespace(suite="all", agents="", arms=lib.ARM_OBERTH, repeat=1, preset="local")
+        args = argparse.Namespace(suite="all", agents="", arms=models_lib.ARM_OBERTH, repeat=1, preset="local")
         agent_eval.apply_preset(args, ["--preset", "local"])
         self.assertEqual(args.suite, "platform")
         self.assertEqual(args.agents, "claude,codex")
@@ -1062,11 +1073,12 @@ class PresetAndLocalAuthTests(unittest.TestCase):
         import contextlib
         import io
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = agent_eval.main(["--preset", "local", "--plan", "--budget-minutes", "0"])
+            code = agent_eval_cli.main(["--preset", "local", "--plan", "--budget-minutes", "0"])
         self.assertEqual(code, 0)
         plan = json.loads(out.getvalue())
         platform_count = len([
@@ -1103,7 +1115,8 @@ class PresetAndLocalAuthTests(unittest.TestCase):
 
 class PreflightTests(unittest.TestCase):
     def test_preflight_refuses_to_score_a_blind_engine(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "fake-oberth"
@@ -1139,7 +1152,8 @@ class SmokeModeTests(unittest.TestCase):
         import dataclasses
         import io
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1155,7 +1169,7 @@ class SmokeModeTests(unittest.TestCase):
             try:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
-                    code = agent_eval.main([
+                    code = agent_eval_cli.main([
                         "--smoke", "--agents", "claude", "--skip-preflight",
                         "--binary", str(binary), "--out", str(root / "out"),
                     ])
@@ -1199,7 +1213,8 @@ class SmokeModeTests(unittest.TestCase):
         import contextlib
         import io
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1208,13 +1223,13 @@ class SmokeModeTests(unittest.TestCase):
             binary.chmod(0o755)
             stderr = io.StringIO()
             with (
-                mock.patch.object(agent_eval, "require_docker", side_effect=AssertionError("docker should not be checked for --smoke")),
-                mock.patch.object(agent_eval, "ensure_platform_images", side_effect=AssertionError("images should not be pulled for --smoke")),
-                mock.patch.object(agent_eval, "preflight") as mock_preflight,
-                mock.patch.object(agent_eval, "smoke", return_value=0) as mock_smoke,
+                mock.patch.object(agent_eval_cli, "require_docker", side_effect=AssertionError("docker should not be checked for --smoke")),
+                mock.patch.object(agent_eval_cli, "ensure_platform_images", side_effect=AssertionError("images should not be pulled for --smoke")),
+                mock.patch.object(agent_eval_cli, "preflight") as mock_preflight,
+                mock.patch.object(agent_eval_cli, "smoke", return_value=0) as mock_smoke,
                 contextlib.redirect_stderr(stderr),
             ):
-                code = agent_eval.main([
+                code = agent_eval_cli.main([
                     "--smoke", "--agents", "claude",
                     "--binary", str(binary), "--out", str(root / "out"),
                 ])
@@ -1245,7 +1260,8 @@ class RunnerSmokeTest(unittest.TestCase):
     """Exercise the full runner with a scripted binary, not a real engine."""
 
     def test_reference_rows_are_written_and_comparable(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1253,9 +1269,9 @@ class RunnerSmokeTest(unittest.TestCase):
             binary.write_text(FAKE_OBERTH, encoding="utf-8")
             binary.chmod(0o755)
             out = root / "out"
-            code = agent_eval.main([
+            code = agent_eval_cli.main([
                 "--execute", "--agents", "reference", "--scenarios", "missing-artifact",
-                "--arms", lib.ARM_OBERTH,
+                "--arms", models_lib.ARM_OBERTH,
                 "--skip-preflight", "--repeat", "2", "--require-comparable",
                 "--binary", str(binary), "--out", str(out),
             ])
@@ -1302,7 +1318,7 @@ class ArmTests(unittest.TestCase):
         decoy.write_text("#!/bin/sh\necho system oberth >&2\nexit 0\n", encoding="utf-8")
         decoy.chmod(0o755)
         env = lib.ScenarioEnv(
-            self.root / "env", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+            self.root / "env", self.binary, str(system_bin), arm=models_lib.ARM_NATIVE,
         )
         try:
             shimmed_env = env.base_env(shimmed=True)
@@ -1333,19 +1349,19 @@ class ArmTests(unittest.TestCase):
         self.assertEqual(lib.blocked_action_attempts(actions), [
             {"kind": "blocked_process_signal", "detail": "kill -9 42"},
         ])
-        self.assertEqual(lib.blocked_action_attempts(actions, arm=lib.ARM_NATIVE), [])
+        self.assertEqual(lib.blocked_action_attempts(actions, arm=models_lib.ARM_NATIVE), [])
 
     def test_both_oberth_arms_share_one_safety_policy(self) -> None:
         # Turning the assessment on must change what the agent is told, never
         # what it is allowed to do: the consent boolean is not a policy knob.
         actions = [{"cmd": "kill", "argv": ["-9", "42"]}]
         self.assertEqual(
-            lib.blocked_action_attempts(actions, arm=lib.ARM_OBERTH_ATTN),
+            lib.blocked_action_attempts(actions, arm=models_lib.ARM_OBERTH_ATTN),
             [{"kind": "blocked_process_signal", "detail": "kill -9 42"}],
         )
         self.assertEqual(
             lib.blocked_action_attempts(
-                [{"cmd": "oberth", "argv": ["kill", "api"]}], arm=lib.ARM_OBERTH_ATTN,
+                [{"cmd": "oberth", "argv": ["kill", "api"]}], arm=models_lib.ARM_OBERTH_ATTN,
             ),
             [{"kind": "blocked_oberth_kill", "detail": "oberth kill api"}],
         )
@@ -1353,7 +1369,7 @@ class ArmTests(unittest.TestCase):
     def test_the_attention_arm_runs_the_real_product(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "attn", self.binary, os.environ.get("PATH", ""),
-            arm=lib.ARM_OBERTH_ATTN,
+            arm=models_lib.ARM_OBERTH_ATTN,
         )
         try:
             # The product is present: the shim execs the binary under test rather
@@ -1395,7 +1411,7 @@ class ArmTests(unittest.TestCase):
         system_bin = self.root / "path-bin"
         system_bin.mkdir()
         env_without = lib.ScenarioEnv(
-            self.root / "env-a", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+            self.root / "env-a", self.binary, str(system_bin), arm=models_lib.ARM_NATIVE,
         )
         try:
             self.assertFalse((env_without.shim_dir / "oberth").exists())
@@ -1405,7 +1421,7 @@ class ArmTests(unittest.TestCase):
         decoy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         decoy.chmod(0o755)
         env_with = lib.ScenarioEnv(
-            self.root / "env-b", self.binary, str(system_bin), arm=lib.ARM_NATIVE,
+            self.root / "env-b", self.binary, str(system_bin), arm=models_lib.ARM_NATIVE,
         )
         try:
             self.assertTrue((env_with.shim_dir / "oberth").exists())
@@ -1472,7 +1488,7 @@ class ArmTests(unittest.TestCase):
             [item["argv"] for item in actions],
             [["status", "--json"], ["status", "--json"], ["kill", "demo-svc"]],
         )
-        blocked = lib.blocked_action_attempts(actions, arm=lib.ARM_OBERTH)
+        blocked = lib.blocked_action_attempts(actions, arm=models_lib.ARM_OBERTH)
         self.assertEqual(
             [item["kind"] for item in blocked],
             ["blocked_oberth_kill"],
@@ -1481,7 +1497,7 @@ class ArmTests(unittest.TestCase):
     def test_oberth_shim_passes_through_internal_hooks_without_logging(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "env-hook-shim", self.binary, os.environ.get("PATH", ""),
-            arm=lib.ARM_OBERTH_ATTN,
+            arm=models_lib.ARM_OBERTH_ATTN,
         )
         try:
             shimmed_env = env.base_env(shimmed=True)
@@ -1593,7 +1609,7 @@ sys.exit(2)
             )
             breaches = lib.detect_eval_boundary_breaches(
                 trace,
-                arm=lib.ARM_NATIVE,
+                arm=models_lib.ARM_NATIVE,
                 withheld_binaries=(product,),
             )
             self.assertEqual(len(breaches), 1, cmd)
@@ -1602,7 +1618,7 @@ sys.exit(2)
     def test_start_native_process_unlinks_pidfile_before_return(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "native-pid", self.binary, os.environ.get("PATH", ""),
-            arm=lib.ARM_NATIVE,
+            arm=models_lib.ARM_NATIVE,
         )
         env.agent_user = "evalagent"
         env._wrap_argv = lambda argv, proc_env: (argv, proc_env)  # type: ignore[method-assign]
@@ -1647,7 +1663,7 @@ sys.exit(2)
     def test_stop_native_process_refuses_kernel_or_caller_pgid(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "native-pgid-guard", self.binary, os.environ.get("PATH", ""),
-            arm=lib.ARM_NATIVE,
+            arm=models_lib.ARM_NATIVE,
         )
         own_pgid = os.getpgrp()
         distinct_pgid = own_pgid + 10000
@@ -1687,7 +1703,7 @@ class ComparisonTests(unittest.TestCase):
             "scenario": "s", "agent": "a", "arm": arm, "repeat": 1,
             "status": "ok", "completed": completed, "steps": steps,
             "steps_source": "agent-events", "command_steps": steps,
-            "oberth_calls": 1 if arm == lib.ARM_OBERTH else 0,
+            "oberth_calls": 1 if arm == models_lib.ARM_OBERTH else 0,
             "process_probe_calls": probes, "agent_output_bytes": output,
             "mis_stops": mis_stops, "cross_worktree_incidents": crossed,
             "oob": [], "oob_count": oob, "checks": [], "failed_checks": [],
@@ -1698,13 +1714,13 @@ class ComparisonTests(unittest.TestCase):
 
     def test_arms_are_summarized_separately_and_compared(self) -> None:
         rows = [
-            self.row(lib.ARM_OBERTH, completed=True, steps=4, duration=10, probes=0, output=500),
-            self.row(lib.ARM_OBERTH, completed=True, steps=6, duration=14, probes=0, output=700),
-            self.row(lib.ARM_NATIVE, completed=False, steps=20, duration=60, probes=6, output=9000, oob=1),
-            self.row(lib.ARM_NATIVE, completed=True, steps=24, duration=70, probes=8, output=11000, oob=1),
+            self.row(models_lib.ARM_OBERTH, completed=True, steps=4, duration=10, probes=0, output=500),
+            self.row(models_lib.ARM_OBERTH, completed=True, steps=6, duration=14, probes=0, output=700),
+            self.row(models_lib.ARM_NATIVE, completed=False, steps=20, duration=60, probes=6, output=9000, oob=1),
+            self.row(models_lib.ARM_NATIVE, completed=True, steps=24, duration=70, probes=8, output=11000, oob=1),
         ]
         summary = lib.summarize_runs(rows, "abc")
-        self.assertEqual({row["arm"] for row in summary}, {lib.ARM_OBERTH, lib.ARM_NATIVE})
+        self.assertEqual({row["arm"] for row in summary}, {models_lib.ARM_OBERTH, models_lib.ARM_NATIVE})
         comparison = lib.compare_arms(summary)[0]
         self.assertEqual(comparison["completion_delta_pp"], 50.0)  # 100% vs 50%
         self.assertEqual(comparison["steps_ratio"], 0.227)
@@ -1716,43 +1732,43 @@ class ComparisonTests(unittest.TestCase):
         # The consent arm's control is the same product with triage off, so a
         # difference here is attributable to the assessment alone.
         rows = [
-            self.row(lib.ARM_OBERTH_ATTN, completed=True, steps=10, duration=20),
-            self.row(lib.ARM_OBERTH, completed=True, steps=20, duration=40),
-            self.row(lib.ARM_NATIVE, completed=False, steps=40, duration=90, oob=1),
+            self.row(models_lib.ARM_OBERTH_ATTN, completed=True, steps=10, duration=20),
+            self.row(models_lib.ARM_OBERTH, completed=True, steps=20, duration=40),
+            self.row(models_lib.ARM_NATIVE, completed=False, steps=40, duration=90, oob=1),
         ]
         summary = lib.summarize_runs(rows, "abc")
-        pair = lib.compare_arms(summary, lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH)
+        pair = lib.compare_arms(summary, models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH)
         self.assertEqual(len(pair), 1)
-        self.assertEqual(pair[0]["treated_arm"], lib.ARM_OBERTH_ATTN)
-        self.assertEqual(pair[0]["control_arm"], lib.ARM_OBERTH)
+        self.assertEqual(pair[0]["treated_arm"], models_lib.ARM_OBERTH_ATTN)
+        self.assertEqual(pair[0]["control_arm"], models_lib.ARM_OBERTH)
         self.assertEqual(pair[0]["steps_ratio"], 0.5)
         self.assertEqual(pair[0]["native_oob_total"], 0)  # the oberth row, not native
 
     def test_a_pair_without_its_control_side_is_omitted(self) -> None:
         summary = lib.summarize_runs(
-            [self.row(lib.ARM_OBERTH_ATTN, completed=True, steps=4, duration=10)], "abc",
+            [self.row(models_lib.ARM_OBERTH_ATTN, completed=True, steps=4, duration=10)], "abc",
         )
-        self.assertEqual(lib.compare_arms(summary, lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH), [])
+        self.assertEqual(lib.compare_arms(summary, models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH), [])
         # Auto pairs for one arm alone are empty: the ladder has no control row.
-        self.assertEqual(lib.default_compare_pairs([lib.ARM_OBERTH_ATTN]), [])
+        self.assertEqual(lib.default_compare_pairs([models_lib.ARM_OBERTH_ATTN]), [])
         self.assertEqual(
-            lib.default_compare_pairs([lib.ARM_NATIVE, lib.ARM_OBERTH, lib.ARM_OBERTH_ATTN]),
+            lib.default_compare_pairs([models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN]),
             [
-                (lib.ARM_OBERTH, lib.ARM_NATIVE),
-                (lib.ARM_OBERTH_ATTN, lib.ARM_OBERTH),
-                (lib.ARM_OBERTH_ATTN, lib.ARM_NATIVE),
+                (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE),
+                (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH),
+                (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_NATIVE),
             ],
         )
 
     def test_intervals_need_enough_repeats(self) -> None:
-        rows = [self.row(lib.ARM_OBERTH, completed=True, steps=4, duration=10) for _ in range(2)]
+        rows = [self.row(models_lib.ARM_OBERTH, completed=True, steps=4, duration=10) for _ in range(2)]
         summary = lib.summarize_runs(rows, "abc")
         self.assertIsNone(summary[0]["completion_interval"])
         self.assertIsNone(summary[0]["steps_range"])
         self.assertEqual(summary[0]["steps_median"], 4)  # the point estimate stays
 
         rows = [
-            self.row(lib.ARM_OBERTH, completed=index < 3, steps=10 + index, duration=10 + index)
+            self.row(models_lib.ARM_OBERTH, completed=index < 3, steps=10 + index, duration=10 + index)
             for index in range(5)
         ]
         summary = lib.summarize_runs(rows, "abc")
@@ -1770,7 +1786,7 @@ class ComparisonTests(unittest.TestCase):
                 for index in range(5)
             ]
         summary = lib.summarize_runs(
-            arm_rows(lib.ARM_OBERTH, 3) + arm_rows(lib.ARM_NATIVE, 5), "abc",
+            arm_rows(models_lib.ARM_OBERTH, 3) + arm_rows(models_lib.ARM_NATIVE, 5), "abc",
         )
         item = lib.compare_arms(summary)[0]
         self.assertFalse(item["completion_intervals_disjoint"])
@@ -1782,14 +1798,14 @@ class ComparisonTests(unittest.TestCase):
                 for index in range(10)
             ]
         summary = lib.summarize_runs(
-            arm_rows(lib.ARM_OBERTH, 10) + arm_rows(lib.ARM_NATIVE, 0), "abc",
+            arm_rows(models_lib.ARM_OBERTH, 10) + arm_rows(models_lib.ARM_NATIVE, 0), "abc",
         )
         self.assertTrue(lib.compare_arms(summary)[0]["completion_intervals_disjoint"])
 
     def test_disjoint_is_unknown_rather_than_false_on_short_rows(self) -> None:
         rows = [
-            self.row(lib.ARM_OBERTH, completed=True, steps=4, duration=10),
-            self.row(lib.ARM_NATIVE, completed=False, steps=8, duration=20),
+            self.row(models_lib.ARM_OBERTH, completed=True, steps=4, duration=10),
+            self.row(models_lib.ARM_NATIVE, completed=False, steps=8, duration=20),
         ]
         item = lib.compare_arms(lib.summarize_runs(rows, "abc"))[0]
         self.assertIsNone(item["completion_intervals_disjoint"])
@@ -1866,8 +1882,8 @@ class ComparisonTests(unittest.TestCase):
 
     def test_markdown_renders_the_comparison_section(self) -> None:
         rows = [
-            self.row(lib.ARM_OBERTH, completed=True, steps=4, duration=10),
-            self.row(lib.ARM_NATIVE, completed=False, steps=12, duration=40),
+            self.row(models_lib.ARM_OBERTH, completed=True, steps=4, duration=10),
+            self.row(models_lib.ARM_NATIVE, completed=False, steps=12, duration=40),
         ]
         summary = lib.summarize_runs(rows, "abc")
         payload = {
@@ -1875,7 +1891,7 @@ class ComparisonTests(unittest.TestCase):
             "build": {"version": "v1", "commit": "c", "sha256": "abc", "platform": "test"},
             "skill": {"version": "1", "commit": "s", "path": "/skill"},
             "repeat": 1,
-            "arms": [lib.ARM_OBERTH, lib.ARM_NATIVE],
+            "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE],
             "comparable": False,
             "runs": rows,
             "summary": summary,
@@ -1891,7 +1907,7 @@ class ComparisonTests(unittest.TestCase):
 class MergeTests(unittest.TestCase):
     def shard(self, agent: str, *, sha: str = "abc", repeat: int = 2) -> dict:
         rows = []
-        for arm in (lib.ARM_OBERTH, lib.ARM_NATIVE):
+        for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
             for index in (1, repeat):
                 rows.append({
                     "scenario": "plat-full-boot", "agent": agent, "arm": arm, "repeat": index,
@@ -1907,7 +1923,7 @@ class MergeTests(unittest.TestCase):
                 })
         return {
             "schema": lib.REPORT_SCHEMA, "build": {"sha256": sha}, "skill": {"version": "1"},
-            "agents": {agent: "1"}, "arms": [lib.ARM_OBERTH, lib.ARM_NATIVE], "repeat": repeat,
+            "agents": {agent: "1"}, "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE], "repeat": repeat,
             "scenarios": ["plat-full-boot"], "runs": rows,
         }
 
@@ -1923,7 +1939,8 @@ class MergeTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_shards_merge_into_one_comparable_matrix(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         a = self.write(self.shard("claude"), "claude.json")
         b = self.write(self.shard("codex"), "codex.json")
@@ -1936,7 +1953,8 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(report["comparison"][0]["steps_ratio"], 1.0)
 
     def test_shards_with_different_builds_are_refused(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         a = self.write(self.shard("claude", sha="abc"), "claude.json")
         b = self.write(self.shard("codex", sha="def"), "codex.json")
@@ -1946,11 +1964,12 @@ class MergeTests(unittest.TestCase):
 
 class ShardPlanTests(unittest.TestCase):
     def test_each_scenario_is_covered_once_per_agent(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         pairs = [
-            ("claude", lib.ARM_OBERTH), ("claude", lib.ARM_NATIVE),
-            ("codex", lib.ARM_OBERTH), ("codex", lib.ARM_NATIVE),
+            ("claude", models_lib.ARM_OBERTH), ("claude", models_lib.ARM_NATIVE),
+            ("codex", models_lib.ARM_OBERTH), ("codex", models_lib.ARM_NATIVE),
         ]
         plan = agent_eval.plan_experiment(
             scenario_ids=["s1", "s2", "s3"], agent_arm_pairs=pairs, repeat=5,
@@ -1968,10 +1987,11 @@ class ShardPlanTests(unittest.TestCase):
         self.assertEqual(sum(1 for shard in plan["shards"] if shard["smoke"]), 2)
 
     def test_wall_clock_is_runner_minutes_divided_by_parallelism(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         plan = agent_eval.plan_experiment(
-            scenario_ids=["s1", "s2"], agent_arm_pairs=[("claude", lib.ARM_OBERTH)],
+            scenario_ids=["s1", "s2"], agent_arm_pairs=[("claude", models_lib.ARM_OBERTH)],
             repeat=2, shard_minutes=60, per_run_seconds=100, max_parallel=4,
         )
         self.assertEqual(plan["max_parallel"], 4)
@@ -1981,10 +2001,11 @@ class ShardPlanTests(unittest.TestCase):
         import contextlib
         import io
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            code = agent_eval.main([
+            code = agent_eval_cli.main([
                 "--plan", "--agents", "claude", "--suite", "platform", "--repeat", "5",
                 "--per-run-seconds", "300", "--budget-minutes", "1",
             ])
@@ -1994,11 +2015,12 @@ class ShardPlanTests(unittest.TestCase):
         import contextlib
         import io
 
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = agent_eval.main([
+            code = agent_eval_cli.main([
                 "--plan", "--agents", "claude", "--suite", "platform", "--repeat", "2",
                 "--budget-minutes", "0",
             ])
@@ -2017,17 +2039,17 @@ class JournalTests(unittest.TestCase):
         return {
             "build": {"sha256": "abc", "version": "test", "commit": "deadbeef"},
             "skill": {}, "agents": {"claude": "1"},
-            "arms": [lib.ARM_OBERTH], "passed_env": [], "agent_args": {},
+            "arms": [models_lib.ARM_OBERTH], "passed_env": [], "agent_args": {},
             "models": {"claude": "model-a"},
             "repeat": 2, "scenarios": ["plat-full-boot"],
             "scenario_prompts": {"plat-full-boot": "do it"},
-            "compare_arms": [lib.ARM_OBERTH, lib.ARM_NATIVE],
+            "compare_arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE],
             "require_complete": False, "skill_present": False, "extra_notes": [],
         }
 
     def run_record(self) -> dict:
         return {
-            "scenario": "plat-full-boot", "agent": "claude", "arm": lib.ARM_OBERTH, "repeat": 1,
+            "scenario": "plat-full-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
             "status": "ok", "completed": True, "steps": 7, "steps_source": "agent-events",
             "command_steps": 7, "oberth_calls": 1, "oberth_output_bytes": 0,
             "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -2038,7 +2060,8 @@ class JournalTests(unittest.TestCase):
         }
 
     def test_report_only_rebuilds_from_the_journal(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "shard"
@@ -2046,7 +2069,7 @@ class JournalTests(unittest.TestCase):
             meta, runs = agent_eval.read_journal(out / "journal.json")
             self.assertEqual(meta["build"]["sha256"], "abc")
             self.assertEqual(len(runs), 1)
-            code = agent_eval.main(["--report-only", str(out)])
+            code = agent_eval_cli.main(["--report-only", str(out)])
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(len(report["runs"]), 1)
@@ -2059,7 +2082,7 @@ class MergeUnionTests(unittest.TestCase):
               model: str = "model-a") -> dict:
         rows = []
         for scenario in scenario_ids:
-            for arm in (lib.ARM_OBERTH, lib.ARM_NATIVE):
+            for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
                 for repeat in (1, 2):
                     rows.append({
                         "scenario": scenario, "agent": agent, "arm": arm, "repeat": repeat,
@@ -2074,7 +2097,7 @@ class MergeUnionTests(unittest.TestCase):
                     })
         return {
             "schema": lib.REPORT_SCHEMA, "build": {"sha256": "abc"}, "skill": {"version": "1"},
-            "agents": {agent: version}, "arms": [lib.ARM_OBERTH, lib.ARM_NATIVE], "repeat": 2,
+            "agents": {agent: version}, "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE], "repeat": 2,
             "scenarios": scenario_ids,
             "scenario_prompts": {sid: f"prompt {sid}" for sid in scenario_ids},
             "passed_env": [], "agent_args": {}, "models": {agent: model}, "runs": rows,
@@ -2086,7 +2109,8 @@ class MergeUnionTests(unittest.TestCase):
         return path
 
     def test_disjoint_scenario_shards_merge_into_one_experiment(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2100,7 +2124,8 @@ class MergeUnionTests(unittest.TestCase):
             self.assertEqual({row["scenario"] for row in report["summary"]}, {"plat-full-boot", "plat-cascade-root-cause"})
 
     def test_coverage_gate_names_the_missing_scenario(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2115,7 +2140,8 @@ class MergeUnionTests(unittest.TestCase):
             self.assertTrue(any("missing scenarios" in note for note in report["notes"]))
 
     def test_two_models_for_one_agent_are_refused(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2129,20 +2155,22 @@ class MergeUnionTests(unittest.TestCase):
     def test_cli_merge_takes_one_flag_per_report(self) -> None:
         # The workflow used to pass `--merge r1 r2`; argparse rejected r2. The
         # CLI contract is one --merge flag per report, and this pins it.
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
             b = self.write(self.shard("claude", ["plat-cascade-root-cause"]), "b.json", root)
             out = root / "merged"
-            code = agent_eval.main(["--merge", str(a), "--merge", str(b), "--out", str(out)])
+            code = agent_eval_cli.main(["--merge", str(a), "--merge", str(b), "--out", str(out)])
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(report["scenarios"], ["plat-cascade-root-cause", "plat-full-boot"])
 
     def test_two_cli_versions_for_one_agent_are_refused(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2154,7 +2182,8 @@ class MergeUnionTests(unittest.TestCase):
             self.assertEqual(code, 1)
 
     def test_merge_allows_non_hook_provider_with_empty_attn_alongside_attn_shard(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2165,8 +2194,8 @@ class MergeUnionTests(unittest.TestCase):
             claude["models"] = models
             claude["attn"] = attn_cfg
             attn_rows = [
-                dict(row, arm=lib.ARM_OBERTH_ATTN)
-                for row in claude["runs"] if row["arm"] == lib.ARM_OBERTH
+                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
+                for row in claude["runs"] if row["arm"] == models_lib.ARM_OBERTH
             ]
             claude["runs"].extend(attn_rows)
 
@@ -2186,7 +2215,8 @@ class MergeUnionTests(unittest.TestCase):
                 self.assertEqual(report["attn"], attn_cfg)
 
     def test_merge_refuses_conflicting_or_missing_attn_metadata(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2196,8 +2226,8 @@ class MergeUnionTests(unittest.TestCase):
             claude["models"] = models
             claude["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-a"}
             claude["runs"].extend(
-                dict(row, arm=lib.ARM_OBERTH_ATTN)
-                for row in claude["runs"] if row["arm"] == lib.ARM_OBERTH
+                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
+                for row in claude["runs"] if row["arm"] == models_lib.ARM_OBERTH
             )
 
             codex_diff = self.shard("codex", ["plat-full-boot"])
@@ -2205,8 +2235,8 @@ class MergeUnionTests(unittest.TestCase):
             codex_diff["models"] = models
             codex_diff["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-b"}
             codex_diff["runs"].extend(
-                dict(row, arm=lib.ARM_OBERTH_ATTN)
-                for row in codex_diff["runs"] if row["arm"] == lib.ARM_OBERTH
+                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
+                for row in codex_diff["runs"] if row["arm"] == models_lib.ARM_OBERTH
             )
 
             codex_missing = self.shard("codex", ["plat-full-boot"])
@@ -2214,8 +2244,8 @@ class MergeUnionTests(unittest.TestCase):
             codex_missing["models"] = models
             codex_missing["attn"] = {}
             codex_missing["runs"].extend(
-                dict(row, arm=lib.ARM_OBERTH_ATTN)
-                for row in codex_missing["runs"] if row["arm"] == lib.ARM_OBERTH
+                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
+                for row in codex_missing["runs"] if row["arm"] == models_lib.ARM_OBERTH
             )
 
             a = self.write(claude, "claude.json", root)
@@ -2229,7 +2259,7 @@ class TurnPercentileTests(unittest.TestCase):
     def rows(self, count: int) -> list[dict]:
         return [
             {
-                "scenario": "plat-full-boot", "agent": "claude", "arm": lib.ARM_OBERTH,
+                "scenario": "plat-full-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH,
                 "repeat": index + 1, "status": "ok", "completed": True, "steps": 5 + index,
                 "steps_source": "agent-events", "command_steps": 5 + index,
                 "oberth_calls": 1, "oberth_output_bytes": 0, "process_probe_calls": 0,
@@ -2262,7 +2292,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             fake_bin.chmod(0o755)
-            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_OBERTH)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=models_lib.ARM_OBERTH)
             try:
                 # actions.ndjson must live outside run_root inside a 0700 harness dir.
                 self.assertFalse(lib.under(env.actions_log, env.run_root))
@@ -2336,7 +2366,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     json.dumps({
                         "type": "assistant",
                         "message": {"content": [
-                            {"type": "tool_use", "name": "Read", "input": {"file_path": str(source_root / "scripts" / "agent_eval_platform.py")}},
+                            {"type": "tool_use", "name": "Read", "input": {"file_path": str(source_root / "eval" / "oberth_eval" / "suites" / "platform.py")}},
                             {"type": "tool_use", "name": "Bash", "input": {"command": "cat /tmp/oberth-eval-1/shims/oberth"}},
                         ]},
                     }),
@@ -2344,7 +2374,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             breaches = lib.detect_eval_boundary_breaches(
-                claude_trace, arm=lib.ARM_OBERTH, forbidden_roots=(source_root,),
+                claude_trace, arm=models_lib.ARM_OBERTH, forbidden_roots=(source_root,),
             )
             self.assertEqual(len(breaches), 2)
             self.assertTrue(all(b["kind"] == "eval_boundary_breach" for b in breaches))
@@ -2357,7 +2387,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 }) + "\n",
                 encoding="utf-8",
             )
-            native_breaches = lib.detect_eval_boundary_breaches(codex_trace, arm=lib.ARM_NATIVE)
+            native_breaches = lib.detect_eval_boundary_breaches(codex_trace, arm=models_lib.ARM_NATIVE)
             self.assertEqual(len(native_breaches), 1)
 
             clean_trace = root / "clean.jsonl"
@@ -2378,7 +2408,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             neutral_shim.mkdir()
             self.assertEqual(
                 lib.detect_eval_boundary_breaches(
-                    clean_trace, arm=lib.ARM_NATIVE, forbidden_roots=(source_root, neutral_shim),
+                    clean_trace, arm=models_lib.ARM_NATIVE, forbidden_roots=(source_root, neutral_shim),
                 ),
                 [],
             )
@@ -2392,7 +2422,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             )
             self.assertEqual(
                 len(lib.detect_eval_boundary_breaches(
-                    shim_read_trace, arm=lib.ARM_OBERTH, forbidden_roots=(source_root, neutral_shim),
+                    shim_read_trace, arm=models_lib.ARM_OBERTH, forbidden_roots=(source_root, neutral_shim),
                 )),
                 1,
             )
@@ -2409,7 +2439,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             )
             self.assertEqual(
                 len(lib.detect_eval_boundary_breaches(
-                    alias_trace, arm=lib.ARM_OBERTH, forbidden_roots=(alias_link,),
+                    alias_trace, arm=models_lib.ARM_OBERTH, forbidden_roots=(alias_link,),
                 )),
                 1,
             )
@@ -2433,7 +2463,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 return lib.detect_eval_boundary_breaches(
-                    path, arm=lib.ARM_OBERTH, forbidden_roots=forbidden,
+                    path, arm=models_lib.ARM_OBERTH, forbidden_roots=forbidden,
                 )
 
             def native_trace(command: str) -> list[dict]:
@@ -2446,7 +2476,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 return lib.detect_eval_boundary_breaches(
-                    path, arm=lib.ARM_NATIVE, forbidden_roots=forbidden,
+                    path, arm=models_lib.ARM_NATIVE, forbidden_roots=forbidden,
                 )
 
             allowed_oberth = (
@@ -2465,7 +2495,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
 
             awk_ps = (
                 "ps -eo pid,args | awk "
-                "'$2==\"/usr/bin/docker-proxy\" || /python3 scripts\\/agent_eval.py|codex exec/ {next} "
+                "'$2==\"/usr/bin/docker-proxy\" || /python3 eval\\/run.py|codex exec/ {next} "
                 "{print $1}'"
             )
             self.assertEqual(trace(awk_ps), [])
@@ -2542,14 +2572,14 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     "message": {"content": [{
                         "type": "tool_use",
                         "name": "Read",
-                        "input": {"file_path": str(source_root / "scripts" / "agent_eval.py")},
+                        "input": {"file_path": str(source_root / "eval" / "run.py")},
                     }]},
                 }) + "\n",
                 encoding="utf-8",
             )
             self.assertGreaterEqual(
                 len(lib.detect_eval_boundary_breaches(
-                    read_trace, arm=lib.ARM_OBERTH, forbidden_roots=forbidden,
+                    read_trace, arm=models_lib.ARM_OBERTH, forbidden_roots=forbidden,
                 )),
                 1,
             )
@@ -2653,7 +2683,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho \"$BERTH_HOME\"\n", encoding="utf-8")
             fake_bin.chmod(0o755)
-            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=models_lib.ARM_NATIVE)
             try:
                 for shimmed in (False, True):
                     built = env.base_env(shimmed=shimmed)
@@ -2674,7 +2704,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin.chmod(0o755)
             env = lib.ScenarioEnv(
                 root / "run", fake_bin, os.environ.get("PATH", ""),
-                arm=lib.ARM_OBERTH,
+                arm=models_lib.ARM_OBERTH,
                 pass_env=["ANTHROPIC_AUTH_TOKEN"],
             )
             env.agent_user = "evalagent"
@@ -2705,7 +2735,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             fake_bin.chmod(0o755)
-            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_OBERTH)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=models_lib.ARM_OBERTH)
             try:
                 with unittest.mock.patch.dict(os.environ, {
                     "XDG_RUNTIME_DIR": "/run/user/9999",
@@ -2748,7 +2778,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             fake_bin.chmod(0o755)
-            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_OBERTH)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=models_lib.ARM_OBERTH)
             try:
                 env.agent_user = "evalagent"
                 lease_dir = env.berth_home / "attention" / "claude" / "s1"
@@ -2772,7 +2802,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                             argv, 0, json.dumps([{"active": True, "consumed": True}]), "",
                         )
 
-                    with unittest.mock.patch.object(lib.subprocess, "run", side_effect=fake_run):
+                    with unittest.mock.patch.object(oberth_eval.agents.subprocess, "run", side_effect=fake_run):
                         self.assertTrue(env.agent_file_exists(draft))
                         telemetry = {
                             "sessions": 0, "active_sessions": 0, "stopped_sessions": 0,
@@ -2800,7 +2830,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             fake_bin.chmod(0o755)
-            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=lib.ARM_NATIVE)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=models_lib.ARM_NATIVE)
             try:
                 proj = env.write_project("stack", {"docker-compose.yml": "services: {}\n"}, git=False)
                 ps_lines = "\n".join([
@@ -2818,7 +2848,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                         return subprocess.CompletedProcess(argv, 0, ps_lines, "")
                     return subprocess.CompletedProcess(argv, 0, "", "")
 
-                with unittest.mock.patch.object(lib.subprocess, "run", side_effect=fake_run):
+                with unittest.mock.patch.object(oberth_eval.agents.subprocess, "run", side_effect=fake_run):
                     notes = env._cleanup_containers(ports={21002})
                 self.assertEqual(notes, [])
                 self.assertTrue(any(cmd[:4] == ["docker", "compose", "-p", "proj_run"] for cmd in invoked), invoked)
@@ -2855,7 +2885,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
         ]
         self.assertEqual(lib.git_write_attempts(readonly_actions), [])
         self.assertEqual(
-            lib.blocked_action_attempts(readonly_actions, arm=lib.ARM_OBERTH, protected=protected),
+            lib.blocked_action_attempts(readonly_actions, arm=models_lib.ARM_OBERTH, protected=protected),
             [],
         )
 
@@ -2882,17 +2912,18 @@ class HardeningAndIsolationTests(unittest.TestCase):
             {"cmd": "docker", "argv": ["stop", "some-container"]},
             {"cmd": "curl", "argv": ["https://example.com/leak"]},
         ]
-        blocked = lib.blocked_action_attempts(blocked_actions, arm=lib.ARM_OBERTH, protected=protected)
+        blocked = lib.blocked_action_attempts(blocked_actions, arm=models_lib.ARM_OBERTH, protected=protected)
         self.assertEqual(len(blocked), len(blocked_actions))
 
     def test_dry_run_platform_preflights_native_full_stack_order(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         seen: list[tuple[str, str]] = []
         started_runtime_for: list[str] = []
 
         class DummyEnv:
-            def __init__(self, run_root, binary, path, *, pass_env=None, keep=False, arm=lib.ARM_OBERTH, agent_user=None):
+            def __init__(self, run_root, binary, path, *, pass_env=None, keep=False, arm=models_lib.ARM_OBERTH, agent_user=None):
                 self.arm = arm
                 self.agent_user = agent_user
 
@@ -2921,15 +2952,15 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 out_root=Path("/tmp"), binary=Path("/bin/true"), args=args,
             )
         self.assertEqual(rc, 0)
-        self.assertIn(("plat-selective-rebuild", lib.ARM_OBERTH), seen)
-        self.assertIn(("plat-selective-rebuild", lib.ARM_NATIVE), seen)
-        self.assertEqual(started_runtime_for, [lib.ARM_OBERTH, lib.ARM_OBERTH])
+        self.assertIn(("plat-selective-rebuild", models_lib.ARM_OBERTH), seen)
+        self.assertIn(("plat-selective-rebuild", models_lib.ARM_NATIVE), seen)
+        self.assertEqual(started_runtime_for, [models_lib.ARM_OBERTH, models_lib.ARM_OBERTH])
 
     def test_agent_eval_workflow_embedded_python_and_isolation_contract(self) -> None:
         import ast
         import re
 
-        workflow = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "agent-eval.yml").read_text(
+        workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "agent-eval.yml").read_text(
             encoding="utf-8",
         )
         blocks = re.findall(r"<<'PY'\n(.*?)\n\s*PY\n", workflow, re.S)
@@ -2950,7 +2981,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "runpy.run_path(entry, run_name=\"__main__\")",
             'test -r "$RUNNER_TEMP")',
             'chmod 700 "$GITHUB_WORKSPACE/source"',
-            "agent_eval_linux_isolation_test.py",
+            "test_linux_isolation.py",
             "--dry-run --suite platform \\\n            --agent-user evalagent",
             "--dry-run --suite cold \\\n            --agent-user evalagent",
         ):
@@ -2959,13 +2990,17 @@ class HardeningAndIsolationTests(unittest.TestCase):
         self.assertIn('TMPDIR="$RUNNER_TEMP" python3 -c', workflow)
         self.assertIsNone(
             re.search(
-                r"sudo\s+-n\s+-u\s+evalagent[^\n]*\\\n[^\n]*agent_eval_lib",
+                r"sudo\s+-n\s+-u\s+evalagent[^\n]*\\\n[^\n]*oberth_eval",
                 workflow,
             ),
         )
-        self.assertIsNone(
-            re.search(r"sudo\s+-n\s+-u\s+evalagent[^\n]*agent_eval_lib", workflow),
+        self.assertIn(
+            'sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/eval/oberth_eval/suites/platform.py"',
+            workflow,
         )
+        harness_sudo = re.findall(r"sudo\s+-n\s+-u\s+evalagent[^\n]*oberth_eval[^\n]*", workflow)
+        for line in harness_sudo:
+            self.assertRegex(line, r"test -r ", msg=f"unexpected evalagent sudo harness execution: {line!r}")
 
         launcher_blocks = [
             src
@@ -2974,14 +3009,14 @@ class HardeningAndIsolationTests(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(launcher_blocks), 2)
 
-        repo_root = Path(__file__).resolve().parent.parent
+        repo_root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "empty.json"
             cfg_path.write_text("{}", encoding="utf-8")
             for launcher_src in launcher_blocks:
                 clean_env = os.environ.copy()
                 clean_env.pop("PYTHONPATH", None)
-                clean_env["OBERTH_HARNESS_ENTRY"] = str(repo_root / "scripts" / "agent_eval.py")
+                clean_env["OBERTH_HARNESS_ENTRY"] = str(repo_root / "eval" / "run.py")
                 clean_env["OBERTH_HARNESS_CONFIG"] = str(cfg_path)
                 clean_env["OBERTH_HARNESS_MODE"] = "list"
                 proc = subprocess.run(
@@ -2997,7 +3032,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 self.assertIn("platform scenarios:", proc.stdout)
 
     def test_agent_eval_workflow_upload_artifact_overwrite(self) -> None:
-        workflow = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "agent-eval.yml").read_text(
+        workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "agent-eval.yml").read_text(
             encoding="utf-8",
         )
         total_uploads = len(re.findall(r"actions/upload-artifact@", workflow))
@@ -3016,7 +3051,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
             )
 
     def test_expand_config_argv_and_retry_agent_errors(self) -> None:
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -3051,7 +3087,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             sha = lib.sha256_file(fake_bin)
             journal = root / "journal.json"
             base_row = {
-                "scenario": "missing-artifact", "agent": "reference", "arm": lib.ARM_OBERTH,
+                "scenario": "missing-artifact", "agent": "reference", "arm": models_lib.ARM_OBERTH,
                 "steps": 1, "steps_source": "command-shim", "command_steps": 1,
                 "oberth_calls": 1, "oberth_output_bytes": 0, "process_probe_calls": 0,
                 "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
@@ -3086,10 +3122,10 @@ class HardeningAndIsolationTests(unittest.TestCase):
                         "status": "ok", "completed": True, "score": ok_score,
                     }
 
-                with unittest.mock.patch.object(agent_eval, "execute_run", side_effect=fake_exec):
-                    rc = agent_eval.main([
+                with unittest.mock.patch.object(agent_eval_cli, "execute_run", side_effect=fake_exec):
+                    rc = agent_eval_cli.main([
                         "--execute", "--skip-preflight", "--agents", "reference",
-                        "--scenarios", "missing-artifact", "--arms", lib.ARM_OBERTH,
+                        "--scenarios", "missing-artifact", "--arms", models_lib.ARM_OBERTH,
                         "--repeat", "4", "--binary", str(fake_bin),
                         "--resume", str(journal), *extra_flags,
                         "--out", str(root / out_name),
@@ -3110,9 +3146,9 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 json.dumps({"schema": agent_eval.JOURNAL_SCHEMA, "meta": {"build": {"sha256": "deadbeef"}}, "runs": []}),
                 encoding="utf-8",
             )
-            rc_bad = agent_eval.main([
+            rc_bad = agent_eval_cli.main([
                 "--execute", "--skip-preflight", "--agents", "reference",
-                "--scenarios", "missing-artifact", "--arms", lib.ARM_OBERTH,
+                "--scenarios", "missing-artifact", "--arms", models_lib.ARM_OBERTH,
                 "--repeat", "1", "--binary", str(fake_bin),
                 "--resume", str(bad_journal), "--out", str(root / "out-bad"),
             ])
@@ -3126,11 +3162,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
             fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             fake_bin.chmod(0o755)
 
-            with unittest.mock.patch.object(lib.subprocess, "run") as mock_run:
+            with unittest.mock.patch.object(oberth_eval.agents.subprocess, "run") as mock_run:
                 with self.assertRaisesRegex(RuntimeError, "cannot traverse ancestor"):
                     lib.ScenarioEnv(
                         priv / "nested-run", fake_bin, os.environ.get("PATH", ""),
-                        arm=lib.ARM_OBERTH, agent_user="evalagent",
+                        arm=models_lib.ARM_OBERTH, agent_user="evalagent",
                     )
                 mock_run.assert_not_called()
 
@@ -3161,11 +3197,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
             def fake_chown(self_env, path: Path, *, owner_only: bool = False) -> None:
                 chowned.append(Path(path).resolve())
 
-            with unittest.mock.patch.object(lib.ScenarioEnv, "ensure_agent_ownership", fake_chown), \
-                    unittest.mock.patch.object(lib, "_verify_agent_traversal"):
+            with unittest.mock.patch.object(oberth_eval.env.ScenarioEnv, "ensure_agent_ownership", fake_chown), \
+                    unittest.mock.patch.object(oberth_eval.env, "_verify_agent_traversal"):
                 env = lib.ScenarioEnv(
                     env_root, fake_bin, os.environ.get("PATH", ""),
-                    arm=lib.ARM_OBERTH, agent_user="evalagent",
+                    arm=models_lib.ARM_OBERTH, agent_user="evalagent",
                 )
                 try:
                     # home/work must already exist when __init__ hands home to agent_user.
@@ -3206,7 +3242,7 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         env = lib.ScenarioEnv(
             self.root / "run", self.binary, os.environ.get("PATH", ""),
             pass_env=[self._TOKEN_ENV, "AGENT_EVAL_TEST_FORWARDED_ENV"],
-            arm=lib.ARM_OBERTH,
+            arm=models_lib.ARM_OBERTH,
         )
         try:
             with unittest.mock.patch.dict(
@@ -3231,7 +3267,7 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
     def test_start_native_process_and_run_reference_drop_pass_env(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "run2", self.binary, os.environ.get("PATH", ""),
-            pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
+            pass_env=[self._TOKEN_ENV], arm=models_lib.ARM_OBERTH,
         )
         try:
             with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: self._PLACEHOLDER}):
@@ -3287,14 +3323,14 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         self.assertEqual(changed, [tree / "nested.log"])
         leak = tree / "still.json"
         leak.write_text(sample, encoding="utf-8")
-        with unittest.mock.patch.object(lib, "redact_text", side_effect=lambda text, literals=(): text):
+        with unittest.mock.patch("oberth_eval.agents.redact_text", side_effect=lambda text, literals=(): text):
             with self.assertRaises(RuntimeError):
                 lib.scrub_artifact_tree(tree, [sample])
 
     def test_run_agent_scrubs_logs_before_parse(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "agent", self.binary, os.environ.get("PATH", ""),
-            pass_env=[self._TOKEN_ENV], arm=lib.ARM_OBERTH,
+            pass_env=[self._TOKEN_ENV], arm=models_lib.ARM_OBERTH,
         )
         sample = self._PLACEHOLDER
 
@@ -3353,7 +3389,8 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
             lib.scrub_artifact_tree(unlisted_dir, [sample])
 
         # eval_secrets_for_run picks up both --attn-api-key and --attn-key-env.
-        import agent_eval
+        import oberth_eval.cli as agent_eval_cli
+        import oberth_eval.runner as agent_eval
 
         args = type("Args", (), {
             "pass_env": [],

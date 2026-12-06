@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "platform-bench"
+EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "platform-bench"
 
 CONTAINER_SERVICES = ("postgres", "redis", "nats")
 DOMAIN_SERVICES = (

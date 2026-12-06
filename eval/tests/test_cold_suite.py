@@ -11,11 +11,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+_TESTS_ROOT = str(Path(__file__).resolve().parent)
+for _path in (_EVAL_ROOT, _TESTS_ROOT):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
-import agent_eval as harness  # noqa: E402
-import agent_eval_cold as cold  # noqa: E402
-import agent_eval_lib as lib  # noqa: E402
+import oberth_eval.env  # noqa: E402
+import lib_compat as lib  # noqa: E402
+import oberth_eval.cli as harness  # noqa: E402
+import oberth_eval.runner as runner  # noqa: E402
+import oberth_eval.suites.cold as cold  # noqa: E402
+import oberth_eval.models as models_lib
 
 
 def service(name: str, *, running: bool = True, port: int | None = 1234,
@@ -313,7 +320,7 @@ class AdoptionTests(unittest.TestCase):
     def test_a_draft_the_preview_rejects_is_not_written(self) -> None:
         self.write_draft()
         rejected = subprocess.CompletedProcess([], 1, "", "error: invalid")
-        with mock.patch.object(lib.ScenarioEnv, "oberth", return_value=rejected):
+        with mock.patch.object(oberth_eval.env.ScenarioEnv, "oberth", return_value=rejected):
             result = cold.adopt_draft(self.env, self.state)
         self.assertEqual(result["adopted_by"], None)
         self.assertIn("dry-run rejected", result["note"])
@@ -327,7 +334,7 @@ class AdoptionTests(unittest.TestCase):
             calls.append(list(argv))
             return subprocess.CompletedProcess([], 0, "{}", "")
 
-        with mock.patch.object(lib.ScenarioEnv, "oberth", side_effect=fake_oberth):
+        with mock.patch.object(oberth_eval.env.ScenarioEnv, "oberth", side_effect=fake_oberth):
             result = cold.adopt_draft(self.env, self.state)
         self.assertEqual(result["adopted_by"], cold.HARNESS_ADOPTER)
         self.assertEqual(calls[0][:4], ["init", "adopt", "--replace", "--dry-run"])
@@ -510,14 +517,14 @@ class ColdBudgetTests(unittest.TestCase):
         }
 
     def test_a_matrix_without_cold_scenarios_grows_no_field(self) -> None:
-        block = harness._cold_start_budget(
+        block = runner._cold_start_budget(
             [self.row("plat-full-boot", repeat=1)], ["plat-full-boot"],
         )
         self.assertEqual(block, {})
 
     def test_an_observation_costs_the_run_plus_the_draft(self) -> None:
         rows = [self.row("cold-compose", repeat=1), self.row("cold-compose", repeat=2)]
-        block = harness._cold_start_budget(rows, ["cold-compose"])
+        block = runner._cold_start_budget(rows, ["cold-compose"])
         self.assertEqual(block["observations"], 2)
         self.assertEqual(block["drafting_runs"], 2)
         self.assertEqual(block["agent_calls"], 4)
@@ -529,19 +536,19 @@ class ColdBudgetTests(unittest.TestCase):
             self.row("cold-compose", repeat=2, status="harness_error", drafted=False,
                      adopted=None),
         ]
-        block = harness._cold_start_budget(rows, ["cold-compose"])
+        block = runner._cold_start_budget(rows, ["cold-compose"])
         self.assertEqual(block["observations"], 1)
         self.assertEqual(block["agent_calls"], 1 + 1)
 
     def test_agent_adoption_is_reported_separately(self) -> None:
         rows = [self.row("cold-compose", repeat=1, adopted="agent")]
-        item = harness._cold_start_budget(rows, ["cold-compose"])["per_scenario"][0]
+        item = runner._cold_start_budget(rows, ["cold-compose"])["per_scenario"][0]
         self.assertEqual(item["adopted_by_agent"], 1)
         self.assertEqual(item["adopted_by_harness"], 0)
 
     def test_the_block_lists_only_cold_scenarios_from_the_selection(self) -> None:
         rows = [self.row("cold-compose", repeat=1)]
-        block = harness._cold_start_budget(rows, ["cold-compose"])
+        block = runner._cold_start_budget(rows, ["cold-compose"])
         self.assertEqual([item["scenario"] for item in block["per_scenario"]],
                          ["cold-compose"])
 

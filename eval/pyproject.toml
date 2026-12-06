@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oberth-eval"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+oberth-eval = "oberth_eval.cli:main"
+oberth-eval-gateway = "oberth_eval.gateway:main"
+oberth-eval-export = "oberth_eval.export_site:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["oberth_eval*"]
