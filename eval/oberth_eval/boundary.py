@@ -10,6 +10,7 @@ from oberth_eval.env import check, machine_ref, port_actual, running, service
 from oberth_eval.git_diff import git_changes, git_state
 from oberth_eval.isolation import pid_alive, under
 from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, Probe, ScenarioState, arm_has_oberth
+from oberth_eval.net import port_open
 from oberth_eval.traces import _json_lines
 from oberth_eval.shims import (
     PROCESS_PROBE_COMMANDS,
