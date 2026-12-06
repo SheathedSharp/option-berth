@@ -560,6 +560,22 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 			services[i].BlockedBy = nil
 		}
 	}
+	// A blocked_by_dep service with no faulted ancestor may still be waiting on
+	// an upstream blocked_by_dep frontier (whose own dependencies are ready,
+	// stopped, or starting). Compute collapses against the post-fault snapshot
+	// before applying them so service declaration order cannot affect results.
+	collapsed := make(map[int][]string)
+	for i := range services {
+		if services[i].State != ServiceBlockedByDep || len(services[i].BlockedBy) > 0 {
+			continue
+		}
+		if ancestors := blockedFrontierAncestors(services[i].Name, in.Group, services, index, map[string]bool{}); len(ancestors) > 0 {
+			collapsed[i] = ancestors
+		}
+	}
+	for i, ancestors := range collapsed {
+		services[i].BlockedBy = ancestors
+	}
 
 	impacted := make(map[string][]string)
 	var roots []RootCause
@@ -576,23 +592,15 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 			continue
 		}
 		if sr.State == ServiceBlockedByDep {
-			// No faulted ancestor is visible: the dependency wait itself is the
-			// most specific fact this world can offer.
-			roots = append(roots, RootCause{
-				ID:         stableCauseID(sr.Name, DriftDependencyBlocked, lastExitReason(sr), lastExitRunID(sr)),
-				Service:    sr.Name,
-				Kind:       DriftDependencyBlocked,
-				Severity:   SeverityHigh,
-				Summary:    "blocked by a dependency that has not become ready",
-				Evidence:   evidenceFor(sr, DriftDependencyBlocked),
-				FirstError: sr.FirstError,
-				Command:    "oberth status --json",
-			})
+			roots = append(roots, dependencyBlockedRootCause(sr, in.Group, services, index))
 		}
 	}
 	for i := range roots {
 		roots[i].Impacted = impacted[roots[i].Service]
 		sort.Strings(roots[i].Impacted)
+		if roots[i].Kind == DriftDependencyBlocked && strings.HasPrefix(roots[i].Command, "oberth up --only ") {
+			roots[i].Command = upOnlyCommand(roots[i].Service, roots[i].Impacted)
+		}
 	}
 	sortRootCauses(roots)
 
@@ -704,6 +712,161 @@ func faultedAncestorsFrom(name string, group state.Group, services []ServiceRunt
 		delete(path, dep)
 	}
 	return out
+}
+
+func serviceAt(name string, index map[string]int, services []ServiceRuntime) (ServiceRuntime, bool) {
+	i, ok := index[name]
+	if !ok {
+		return ServiceRuntime{}, false
+	}
+	return services[i], true
+}
+
+// allDeclaredGroupDepsReady reports whether every depends_on entry in the group
+// is currently ready. External or missing names make this false.
+func allDeclaredGroupDepsReady(name string, group state.Group, services []ServiceRuntime, index map[string]int) bool {
+	svc := Service(group, name)
+	if svc == nil || len(svc.DependsOn) == 0 {
+		return false
+	}
+	for _, dep := range svc.DependsOn {
+		depSR, ok := serviceAt(dep, index, services)
+		if !ok || depSR.State != ServiceReady {
+			return false
+		}
+	}
+	return true
+}
+
+// isBlockedFrontier reports whether name is a blocked_by_dep service with no
+// faulted ancestors and no direct blocked_by_dep dependencies of its own.
+func isBlockedFrontier(name string, group state.Group, services []ServiceRuntime, index map[string]int) bool {
+	sr, ok := serviceAt(name, index, services)
+	if !ok || sr.State != ServiceBlockedByDep || len(sr.BlockedBy) > 0 {
+		return false
+	}
+	svc := Service(group, name)
+	if svc == nil {
+		return false
+	}
+	for _, dep := range svc.DependsOn {
+		depSR, known := serviceAt(dep, index, services)
+		if known && depSR.State == ServiceBlockedByDep {
+			return false
+		}
+	}
+	return true
+}
+
+// blockedFrontierAncestors finds the upstream blocked_by_dep frontier(s) that
+// explain name's blocked_by_dep wait. It collapses name only when every
+// non-ready direct dependency is itself a blocked_by_dep service that reaches
+// a frontier, so direct starting/stopped/unknown waits and synthetic cycles are
+// never hidden.
+func blockedFrontierAncestors(name string, group state.Group, services []ServiceRuntime, index map[string]int, path map[string]bool) []string {
+	if path[name] {
+		return nil
+	}
+	path[name] = true
+	defer delete(path, name)
+
+	svc := Service(group, name)
+	if svc == nil || len(svc.DependsOn) == 0 {
+		return nil
+	}
+	var out []string
+	for _, dep := range svc.DependsOn {
+		depSR, ok := serviceAt(dep, index, services)
+		if !ok {
+			return nil
+		}
+		if depSR.State == ServiceReady {
+			continue
+		}
+		if depSR.State != ServiceBlockedByDep {
+			return nil
+		}
+		if isBlockedFrontier(dep, group, services, index) {
+			out = appendUnique(out, dep)
+			continue
+		}
+		ancestors := blockedFrontierAncestors(dep, group, services, index, path)
+		if len(ancestors) == 0 {
+			return nil
+		}
+		for _, anc := range ancestors {
+			out = appendUnique(out, anc)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func upOnlyCommand(service string, impacted []string) string {
+	targets := make([]string, 0, 1+len(impacted))
+	targets = append(targets, service)
+	for _, name := range impacted {
+		targets = appendUnique(targets, name)
+	}
+	return "oberth up --only " + strings.Join(targets, ",") + " --wait"
+}
+
+func dependencyBlockedRootCause(sr ServiceRuntime, group state.Group, services []ServiceRuntime, index map[string]int) RootCause {
+	command := "oberth status --json"
+	summary := "blocked by a dependency that has not become ready"
+
+	if allDeclaredGroupDepsReady(sr.Name, group, services, index) {
+		reason := lastExitReason(sr)
+		if reason != "" {
+			summary = "dependencies are now ready; previously stopped with " + reason
+		} else {
+			summary = "dependencies are now ready; not yet started"
+		}
+		command = "oberth up --only " + sr.Name + " --wait"
+	} else if svc := Service(group, sr.Name); svc != nil {
+		var starting, stopped []string
+		unknown := len(svc.DependsOn) == 0
+		for _, dep := range svc.DependsOn {
+			depSR, ok := serviceAt(dep, index, services)
+			if !ok {
+				unknown = true
+				continue
+			}
+			switch depSR.State {
+			case ServiceReady:
+			case ServiceStarting:
+				starting = appendUnique(starting, dep)
+			case ServiceStopped:
+				stopped = appendUnique(stopped, dep)
+			default:
+				unknown = true
+			}
+		}
+		sort.Strings(starting)
+		sort.Strings(stopped)
+		switch {
+		case len(starting) > 0:
+			summary = "waiting for dependency " + strings.Join(starting, ", ") + " to become ready"
+			command = "oberth status --json"
+		case len(stopped) > 0 && !unknown:
+			summary = "blocked by stopped dependency " + strings.Join(stopped, ", ")
+			command = "oberth up --only " + sr.Name + " --wait"
+		default:
+			summary = "blocked by a dependency that has not become ready"
+			command = "oberth status --json"
+		}
+	}
+
+	return RootCause{
+		ID:         stableCauseID(sr.Name, DriftDependencyBlocked, lastExitReason(sr), lastExitRunID(sr)),
+		Service:    sr.Name,
+		Kind:       DriftDependencyBlocked,
+		Severity:   SeverityHigh,
+		Summary:    summary,
+		Evidence:   evidenceFor(sr, DriftDependencyBlocked),
+		FirstError: sr.FirstError,
+		Command:    command,
+	}
 }
 
 func isFaulted(sr ServiceRuntime) bool {
@@ -949,8 +1112,22 @@ func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime) []NextAct
 		if root.Command != "" {
 			command = root.Command
 		}
-		add(safety, root.Service, "diagnose "+root.Service+": "+root.Summary, command)
-		if safety == SafetyLocalRestart {
+		upAction := root.Kind == DriftDependencyBlocked && strings.HasPrefix(root.Command, "oberth up ")
+		if upAction {
+			safety = SafetyLocalRestart
+			var actionSummary string
+			if strings.HasPrefix(root.Summary, "blocked by stopped dependency ") {
+				actionSummary = "start " + root.Service + " and its " + strings.TrimPrefix(root.Summary, "blocked by ")
+			} else if len(root.Impacted) > 0 {
+				actionSummary = "start " + root.Service + " and blocked dependents now that dependencies are ready"
+			} else {
+				actionSummary = "start " + root.Service + " now that its dependencies are ready"
+			}
+			add(safety, root.Service, actionSummary, command)
+		} else {
+			add(safety, root.Service, "diagnose "+root.Service+": "+root.Summary, command)
+		}
+		if safety == SafetyLocalRestart && !upAction {
 			add(SafetyLocalRestart, root.Service, "restart "+root.Service, "oberth restart --only "+root.Service)
 		} else if root.Kind == DriftRepeatedCrash || root.Kind == DriftServiceCrashed || root.Kind == DriftStartFailed || root.Kind == DriftReadyTimeout || root.Kind == DriftHealthFailing {
 			add(SafetyLocalRestart, root.Service, "restart "+root.Service+" once the cause is fixed",
