@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -3029,6 +3030,25 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn("platform scenarios:", proc.stdout)
+
+    def test_agent_eval_workflow_upload_artifact_overwrite(self) -> None:
+        workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "agent-eval.yml").read_text(
+            encoding="utf-8",
+        )
+        total_uploads = len(re.findall(r"actions/upload-artifact@", workflow))
+        with_blocks = re.findall(
+            r"uses: actions/upload-artifact@[^\n]*\n        with:\n(.*?)(?=\n      - |\n  [a-z_]+:|\Z)",
+            workflow,
+            re.S,
+        )
+        self.assertEqual(total_uploads, 3, "agent-eval.yml must define exactly three upload-artifact steps")
+        self.assertEqual(len(with_blocks), total_uploads, "every upload-artifact step must define a with: block")
+        for index, block in enumerate(with_blocks, 1):
+            self.assertRegex(
+                block,
+                r"(?m)^ {10}overwrite:\s*true\s*(?:#.*)?$",
+                f"upload-artifact step {index} must set overwrite: true for workflow re-runs",
+            )
 
     def test_expand_config_argv_and_retry_agent_errors(self) -> None:
         import oberth_eval.cli as agent_eval_cli
