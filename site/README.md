@@ -136,13 +136,13 @@ CI=1 npm test                  # CI 两种浏览器引擎
 [docs/agent/validation.md](../docs/agent/validation.md) 为准。
 
 首页的实测区（`proof`）读 `site/data/eval.json`，不是示意数字，也不是手写常量。这份快照由
-`scripts/export_site_eval.py` 从一次 merged report 生成并提交，`site/build.py` 在构建时
+`PYTHONPATH=eval python3 -m oberth_eval.export_site` 从一次 merged report 生成并提交，`site/build.py` 在构建时
 校验：缺文件、schema 不对、缺字段、没有 run URL 都会让构建失败。刷新一次快照：
 
 ```sh
 # 1. 手动跑一次 agent eval（workflow_dispatch）
 # 2. 下载该 run 的 agent-eval-merged-* artifact，取出 report.json
-python3 scripts/export_site_eval.py report.json \
+PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
   --out site/data/eval.json \
   --run-url https://github.com/SheathedSharp/option-berth/actions/runs/<id> \
   --suite large

@@ -52,7 +52,7 @@ def load_snapshot(path: Path = SNAPSHOT) -> dict:
     """Load the promoted agent-eval snapshot the page renders.
 
     The page must never show hand-typed results. The snapshot is produced by
-    scripts/export_site_eval.py from a finished merged report and committed;
+    PYTHONPATH=eval python3 -m oberth_eval.export_site from a finished merged report and committed;
     the build refuses a missing or malformed one instead of shipping numbers
     nobody can trace to a run.
     """
@@ -60,7 +60,7 @@ def load_snapshot(path: Path = SNAPSHOT) -> dict:
         snapshot = json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ValueError(
-            f"measured data: cannot read {path}; run scripts/export_site_eval.py"
+            f"measured data: cannot read {path}; run PYTHONPATH=eval python3 -m oberth_eval.export_site"
         ) from exc
     except json.JSONDecodeError as exc:
         raise ValueError(f"measured data: {path} is not valid JSON: {exc}") from exc

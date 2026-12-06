@@ -120,7 +120,7 @@ building or publishing assets. There is no option to skip tests or force a publi
 
 ### Agent scenario matrix before release
 
-The fixed scenario library's entry point is `scripts/agent_eval.py`, contracted in
+The fixed scenario library's entry point is `eval/run.py`, contracted in
 [agent-eval.md](agent-eval.md). A release candidate should run `--execute --repeat 2` on an ordinary
 terminal that can observe listeners (or in CI with credentials) and attach `report.md` as release
 evidence; `--require-comparable` confirms the same scenario really ran repeatedly from the same build.
