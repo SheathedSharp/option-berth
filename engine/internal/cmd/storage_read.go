@@ -37,7 +37,10 @@ func storageReadError(err error) error {
 	return err
 }
 func storedRunExits(ctx context.Context) ([]store.RunExitRow, error) {
-	return storedRead(ctx, store.Path(), "run_exits", noRuntimeServiceFlag, existingStorageOwner,
+	return storedRunExitsWith(ctx, noRuntimeServiceFlag)
+}
+func storedRunExitsWith(ctx context.Context, noRuntimeService bool) ([]store.RunExitRow, error) {
+	return storedRead(ctx, store.Path(), "run_exits", noRuntimeService, existingStorageOwner,
 		func(result rpc.RuntimeStorageReadResult) ([]store.RunExitRow, error) {
 			if result.RunExits == nil {
 				return nil, fmt.Errorf("Runtime Service omitted run-exit read receipt")
@@ -50,7 +53,10 @@ func storedRunExits(ctx context.Context) ([]store.RunExitRow, error) {
 		}, func(db *store.Store) ([]store.RunExitRow, error) { return db.RunExitsContext(ctx, 0) })
 }
 func storedWorktrees(ctx context.Context) ([]store.WorktreeIdentity, error) {
-	return storedRead(ctx, store.Path(), "worktrees", noRuntimeServiceFlag, existingStorageOwner,
+	return storedWorktreesWith(ctx, noRuntimeServiceFlag)
+}
+func storedWorktreesWith(ctx context.Context, noRuntimeService bool) ([]store.WorktreeIdentity, error) {
+	return storedRead(ctx, store.Path(), "worktrees", noRuntimeService, existingStorageOwner,
 		func(result rpc.RuntimeStorageReadResult) ([]store.WorktreeIdentity, error) {
 			if result.Worktrees == nil {
 				return nil, fmt.Errorf("Runtime Service omitted worktree read receipt")

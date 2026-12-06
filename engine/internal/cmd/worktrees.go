@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sort"
-	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -65,42 +63,17 @@ type worktreesDocument struct {
 }
 
 func worktreesRun(cmd *cobra.Command, _ []string) error {
-	identities, err := storedWorktrees(cmd.Context())
-	if err != nil {
-		return storageReadError(err)
-	}
-	running := runningServicesByIdentity(cmd.Context())
-	rows := make([]worktreeIdentityRow, 0, len(identities))
-	for _, identity := range identities {
-		exists := checkoutExists(identity.Root)
-		if worktreesGoneFlag && exists {
-			continue
-		}
-		row := worktreeIdentityRow{
-			Identity: identity.Identity,
-			Root:     identity.Root,
-			Group:    identity.Group,
-			Exists:   exists,
-		}
-		if count, ok := running[identity.Identity]; ok {
-			row.RunningServices = &count
-		}
-		if !identity.LastSeen.IsZero() {
-			row.LastSeen = identity.LastSeen.UTC().Format(time.RFC3339)
-		}
-		rows = append(rows, row)
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Group != rows[j].Group {
-			return rows[i].Group < rows[j].Group
-		}
-		return rows[i].Identity < rows[j].Identity
+	doc, err := execWorktrees(cmd.Context(), worktreesExecOpts{
+		Gone:             worktreesGoneFlag,
+		NoRuntimeService: noRuntimeServiceFlag,
 	})
-
-	if worktreesJSONFlag {
-		return printJSON(worktreesDocument{Worktrees: rows})
+	if err != nil {
+		return err
 	}
-	printWorktrees(rows)
+	if worktreesJSONFlag {
+		return printJSON(doc)
+	}
+	printWorktrees(doc.Worktrees)
 	return nil
 }
 
@@ -109,7 +82,11 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 // read-time join against group facts. No runtime service means no entry, which the JSON
 // omits, rather than a zero the command did not observe.
 func runningServicesByIdentity(ctx context.Context) map[string]int {
-	if noRuntimeServiceFlag {
+	return runningServicesByIdentityWith(ctx, noRuntimeServiceFlag)
+}
+
+func runningServicesByIdentityWith(ctx context.Context, noRuntimeService bool) map[string]int {
+	if noRuntimeService {
 		return nil
 	}
 	c, err := dialRuntimeService(ctx)

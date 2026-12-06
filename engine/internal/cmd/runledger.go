@@ -79,8 +79,12 @@ func exitRunRecord(row store.RunExitRow) rpc.RunRecord {
 // reason to start one). Otherwise a host failure is returned rather than
 // silently answered from a possibly staler local copy.
 func worktreeRuns(ctx context.Context, c *client.Client, group string) ([]rpc.RunRecord, error) {
+	return worktreeRunsWith(ctx, c, group, noRuntimeServiceFlag)
+}
+
+func worktreeRunsWith(ctx context.Context, c *client.Client, group string, noRuntimeService bool) ([]rpc.RunRecord, error) {
 	if c == nil {
-		return offlineRunRecords(ctx, group)
+		return offlineRunRecordsWith(ctx, group, noRuntimeService)
 	}
 	var listed rpc.RunsListResult
 	if err := c.Call(ctx, "runs.list", rpc.Empty{}, &listed); err != nil {

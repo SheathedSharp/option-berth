@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
-	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/spawn"
 	"github.com/spf13/cobra"
@@ -21,138 +20,46 @@ func restartAdHocRun(cmd *cobra.Command, args []string) error {
 	if len(restartOnly) > 0 {
 		return usageError{fmt.Errorf("--run and --only select different subjects; use one")}
 	}
-	group := ""
+	project := ""
 	if len(args) == 1 {
-		group = strings.TrimSpace(args[0])
+		project = strings.TrimSpace(args[0])
 	}
-	if group == "" {
-		wd, err := os.Getwd()
+	wd := ""
+	if project == "" {
+		var err error
+		wd, err = os.Getwd()
 		if err != nil {
 			return fmt.Errorf("resolving the working directory: %w", err)
 		}
-		group, _ = projectAt(wd)
 	}
-	if group == "" {
-		return failHint("not_found",
-			"no project contains this run",
-			"name the project: `oberth restart --run <id> <project>`")
+	res, err := execRestartRun(cmd.Context(), restartRunExecOpts{
+		WorktreeDir:     wd,
+		Project:         project,
+		Run:             restartRunFlag,
+		Force:           restartForce,
+		CaptureSnapshot: !restartJSON,
+	})
+	doc := res.Document
+	if !restartJSON && doc.Stopped != nil {
+		if reportErr := reportKill(os.Stdout, doc.Stopped.Results, res.Snapshot, false, false); reportErr != nil {
+			return reportErr
+		}
+		fmt.Println()
 	}
-
-	c, err := connectForWrite(cmd.Context())
 	if err != nil {
-		return err
-	}
-	defer c.Close()
-	if !hasCapability(c.Hello(), rpc.CapabilityKillRuns) {
-		return failHint("runtime_service_unavailable",
-			"this runtime service does not know exact-run stops",
-			"restart the runtime service with `oberth runtime service restart`, then retry")
-	}
-
-	records, err := worktreeRuns(cmd.Context(), c, "")
-	if err != nil {
-		return err
-	}
-	rec, err := selectNamedRun(records, group, restartRunFlag)
-	if err != nil {
-		return err
-	}
-	if len(rec.Argv) == 0 {
-		return failHint("not_found",
-			fmt.Sprintf("run %s predates recorded argv and cannot be restarted faithfully", rec.ID),
-			"run the recorded start line instead: "+adHocStartCommand(rec))
-	}
-	if rec.Cwd == "" {
-		return failHint("not_found",
-			fmt.Sprintf("run %s has no recorded working directory", rec.ID),
-			"run the recorded start line instead: "+adHocStartCommand(rec))
-	}
-
-	var snapshot []ports.ListeningPort
-	if !restartJSON {
-		snapshot, err = runtimeServiceList(cmd.Context(), c)
-		if err != nil {
-			return cliError(err)
-		}
-	}
-
-	var stopped *rpc.KillEnvelope
-	if rec.Status != "exited" {
-		var envelope rpc.KillEnvelope
-		stop := rpc.GroupsKillParams{
-			Name:  group,
-			Runs:  []string{rec.ID},
-			Force: restartForce,
-		}
-		if err := c.Call(cmd.Context(), "groups.kill", stop, &envelope); err != nil {
-			return cliError(err)
-		}
-		stopped = &envelope
-		if !restartJSON {
-			if err := reportKill(os.Stdout, envelope.Results, snapshot, false, false); err != nil {
-				return err
-			}
-			fmt.Println()
-		}
-		if !envelope.OK {
-			// A failed stop never starts a replacement: the same rule the
-			// manifest restart holds.
-			if restartJSON {
-				if err := printJSON(runRestartDocument{RestartedOf: rec.ID, Stopped: stopped}); err != nil {
-					return err
-				}
-			}
-			return errSilent
-		}
-	}
-
-	spawnGroup := rec.Group
-	if spawnGroup == "" {
-		spawnGroup = group
-	}
-	params := rpc.RunsSpawnParams{
-		Argv:             append([]string(nil), rec.Argv...),
-		Cwd:              rec.Cwd,
-		Env:              callerEnv(),
-		AllowOutsideHome: true,
-	}
-	if spawnGroup != "" {
-		params.Group = &spawnGroup
-	}
-	if rec.Name != "" {
-		name := rec.Name
-		params.Name = &name
-	}
-	if rec.PortHint != nil {
-		params.PortHint = rec.PortHint
-	}
-	var started rpc.RunsSpawnResult
-	if err := c.Call(cmd.Context(), "runs.spawn", params, &started); err != nil {
-		coded := cliError(err)
-		if restartJSON {
-			// The stop already happened; keep its receipt in the document
-			// rather than losing it behind the stderr error.
-			if printErr := printJSON(runRestartDocument{
-				RestartedOf: rec.ID, Stopped: stopped, Error: err.Error(),
-			}); printErr != nil {
+		if restartJSON && doc.RestartedOf != "" {
+			if printErr := printJSON(doc); printErr != nil {
 				return printErr
 			}
 		}
-		return coded
+		return err
 	}
-
 	if restartJSON {
-		return printJSON(runRestartDocument{
-			RestartedOf: rec.ID,
-			Stopped:     stopped,
-			RunID:       started.RunID,
-			PID:         started.PID,
-			LogPath:     started.LogPath,
-		})
+		return printJSON(doc)
 	}
-	printStarted(spawn.Resolution{Group: spawnGroup, Name: rec.Name}, started.PID, started.LogPath)
-	if started.LogPath != "" {
-		fmt.Println(display.Dim("logs " + started.LogPath))
+	printStarted(spawn.Resolution{Group: res.Group, Name: res.Service}, doc.PID, doc.LogPath)
+	if doc.LogPath != "" {
+		fmt.Println(display.Dim("logs " + doc.LogPath))
 	}
 	return nil
 }

@@ -225,6 +225,14 @@ func logsDirect(_ context.Context, port int, bindIP string) error {
 // file. Services without a port (workers) still have a log path because the
 // runtime service records every declared run, not only listeners.
 func resolveLogTarget(ctx context.Context, c *client.Client, target, bindIP string) (*ports.ListeningPort, string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, "", err
+	}
+	return resolveLogTargetIn(ctx, c, wd, target, bindIP, noRuntimeServiceFlag)
+}
+
+func resolveLogTargetIn(ctx context.Context, c *client.Client, dir, target, bindIP string, noRuntimeService bool) (*ports.ListeningPort, string, error) {
 	if port, err := strconv.Atoi(target); err == nil {
 		if c != nil {
 			row, err := runtimeServiceFindPort(ctx, c, port, bindIP)
@@ -237,16 +245,12 @@ func resolveLogTarget(ctx context.Context, c *client.Client, target, bindIP stri
 		return row, "", nil
 	}
 
-	wd, err := os.Getwd()
-	if err != nil {
-		return nil, "", err
-	}
-	name, _ := projectAt(wd)
+	name, _ := projectAt(dir)
 	if name == "" {
 		return nil, "", failHint("not_found", fmt.Sprintf("no project contains service %q", target),
 			"run this command inside a worktree with an oberth.yaml")
 	}
-	_, groups, obs, err := groupRowsObserved(ctx)
+	_, groups, obs, err := groupRowsObservedWith(ctx, noRuntimeService)
 	if err != nil {
 		return nil, "", cliError(err)
 	}
@@ -295,7 +299,7 @@ func resolveLogTarget(ctx context.Context, c *client.Client, target, bindIP stri
 	// exit hint is `oberth logs X --once`, so the name has to resolve here. The
 	// run record is the authority for its own log path, the same rule
 	// `logs --run` follows.
-	if rec, _, ok := currentRunForLogs(ctx, c, name, target); ok && rec.LogPath != "" {
+	if rec, _, ok := currentRunForLogsIn(ctx, c, dir, target); ok && rec.LogPath != "" {
 		return nil, rec.LogPath, nil
 	}
 	if groupKnown {

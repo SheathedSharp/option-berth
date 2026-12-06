@@ -19,6 +19,10 @@ import (
 // available; a live run is enough for the default read, while `--run` can say
 // why it cannot resolve a finished generation.
 func offlineRunRecords(ctx context.Context, group string) ([]rpc.RunRecord, error) {
+	return offlineRunRecordsWith(ctx, group, noRuntimeServiceFlag)
+}
+
+func offlineRunRecordsWith(ctx context.Context, group string, noRuntimeService bool) ([]rpc.RunRecord, error) {
 	records := make([]rpc.RunRecord, 0)
 	if snapshot := runs.Load(); snapshot != nil {
 		for _, entry := range snapshot.Active() {
@@ -30,7 +34,7 @@ func offlineRunRecords(ctx context.Context, group string) ([]rpc.RunRecord, erro
 	}
 
 	var historyErr error
-	rows, err := storedRunExits(ctx)
+	rows, err := storedRunExitsWith(ctx, noRuntimeService)
 	if err != nil {
 		historyErr = err
 	} else {
@@ -76,8 +80,21 @@ func currentRunForLogs(ctx context.Context, c *client.Client, group, target stri
 		if err != nil {
 			return rpc.RunRecord{}, nil, false
 		}
-		group, _ = projectAt(wd)
+		return currentRunForLogsIn(ctx, c, wd, target)
 	}
+	records, err := worktreeRuns(ctx, c, group)
+	if err != nil {
+		return rpc.RunRecord{}, nil, false
+	}
+	rec, err := selectRunForLogs(records, group, target, "current")
+	if err != nil {
+		return rpc.RunRecord{}, nil, false
+	}
+	return rec, records, true
+}
+
+func currentRunForLogsIn(ctx context.Context, c *client.Client, dir, target string) (rpc.RunRecord, []rpc.RunRecord, bool) {
+	group, _ := projectAt(dir)
 	if group == "" {
 		return rpc.RunRecord{}, nil, false
 	}

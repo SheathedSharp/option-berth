@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -97,110 +96,63 @@ func restartRun(cmd *cobra.Command, args []string) error {
 		}
 		return restartAdHocRun(cmd, args)
 	}
-	startParams, cfg, err := projectStartParams(args, restartOnly, restartAllowOutsideHome)
-	if err != nil {
-		return restartWithoutManifest(cmd.Context(), startParams, err)
+	project := ""
+	if len(args) == 1 {
+		project = strings.TrimSpace(args[0])
 	}
-	if len(restartOnly) == 0 && !restartAll && cfg != nil && len(cfg.Services) > 1 {
-		names := manifestServiceNames(cfg)
-		return failHint("invalid_params",
-			fmt.Sprintf("this manifest declares %d services; pass --only <name,...> to restart specific services, or --all to restart every declared service", len(cfg.Services)),
-			fmt.Sprintf("declared services: %s — e.g. `oberth restart --only %s` or `oberth restart --all`",
-				strings.Join(names, ", "), cfg.Services[0].Name))
-	}
-
-	c, err := connectForWrite(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	if err := requireConfigSupport(c, cfg); err != nil {
-		return err
-	}
-	// Restarting triggers the same dependency waits a named start does, so a
-	// named project gets the same manifest capability check.
-	if err := requireNamedProjectSupport(cmd.Context(), c, startParams); err != nil {
-		return err
-	}
-
-	var snapshot []ports.ListeningPort
-	if !restartJSON {
-		snapshot, err = runtimeServiceList(cmd.Context(), c)
-		if err != nil {
-			return cliError(err)
+	wd := ""
+	if project == "" {
+		var wdErr error
+		wd, wdErr = os.Getwd()
+		if wdErr != nil {
+			return fmt.Errorf("resolving the working directory: %w", wdErr)
 		}
 	}
-
-	// Read the code facts before the stop: a source change is why the restart
-	// will run the same old build, and the warning is only actionable while the
-	// caller can still cancel. It is best effort — an older host without
-	// groups.code or an unreadable snapshot leaves the restart unchanged.
-	warnings := restartCodeWarnings(cmd.Context(), c, startParams)
-	if !restartJSON {
-		printRestartWarnings(warnings)
+	only := restartOnly
+	if restartAll {
+		only = nil
 	}
-
-	stop := rpc.GroupsKillParams{
-		Force:   restartForce,
-		Release: true,
-		Only:    restartOnly,
-	}
-	if startParams.Name != nil {
-		stop.Name = *startParams.Name
-	} else if startParams.ConfigPath != nil {
-		stop.ConfigPath = startParams.ConfigPath
-	}
-
-	startParams.Progress = !restartJSON && hasCapability(c.Hello(), rpc.CapabilityStartPhases)
-
-	return restartout.Execute(cmd.Context(),
-		func(ctx context.Context) (rpc.KillEnvelope, error) {
-			var stopped rpc.KillEnvelope
-			if err := c.Call(ctx, "groups.kill", stop, &stopped); err != nil {
-				return stopped, restartRefusal(ctx, c, startParams, err)
-			}
-			return stopped, nil
-		},
-		func(ctx context.Context) (restartout.Start, error) {
-			var result restartout.Start
-			stream, err := c.Stream(ctx, "groups.start", startParams, &result.Initial)
-			if err != nil {
-				return result, cliError(err)
-			}
-			defer stream.Close()
-			return finishRestartStart(ctx, c, stream, startParams, cfg, waitMode)
-		},
-		func(doc restartout.Document, complete bool) error {
-			doc.Warnings = warnings
-			if complete {
-				doc.Next = restartReadinessNext(doc.Services, waitMode.wait)
-			}
+	opts := restartExecOpts{
+		WorktreeDir:      wd,
+		Project:          project,
+		Only:             only,
+		All:              restartAll,
+		Force:            restartForce,
+		AllowOutsideHome: restartAllowOutsideHome,
+		Wait:             waitMode.wait,
+		WaitTimeout:      waitMode.timeout,
+		WaitTimeoutSet:   waitMode.timeoutSet,
+		RequestProgress:  !restartJSON,
+		CaptureSnapshot:  !restartJSON,
+		OnResult: func(doc restartout.Document, complete bool, snapshot []ports.ListeningPort) error {
 			return reportRestart(doc, complete, snapshot)
-		})
+		},
+	}
+	if !restartJSON {
+		opts.BeforeWait = func() {
+			fmt.Println(display.Dim("waiting for services to be ready…"))
+		}
+		opts.OnWarnings = printRestartWarnings
+		opts.OnProgress = func(c rpc.GroupsStartChunk) {
+			printStartProgress(os.Stderr, c)
+		}
+	}
+	_, err = execRestart(cmd.Context(), opts)
+	return err
 }
 
 // finishRestartStart drains the start stream, optionally waits for readiness,
 // and returns the start result for restartout.Execute.
 func finishRestartStart(ctx context.Context, c killCaller, stream startChunkStream,
 	params rpc.GroupsStartParams, cfg *groups.Config, waitMode upWaitMode) (restartout.Start, error) {
-	chunks, end, err := collectStartChunks(stream, os.Stderr, waitMode.wait, restartJSON, false)
-	if err != nil {
-		return restartout.Start{}, err
-	}
-	var cleanupErr error
-	if waitMode.wait {
+	beforeWait := func() {
 		if !restartJSON {
 			fmt.Println(display.Dim("waiting for services to be ready…"))
 		}
-		timedOut, waitErr := waitForStartReady(ctx, params, cfg, chunks, &end, waitMode.timeout, waitMode.timeoutSet)
-		if waitErr != nil {
-			return restartout.Start{Chunks: chunks, End: end}, waitErr
-		}
-		if len(timedOut) > 0 && c != nil {
-			cleanupErr = stopTimedOutServices(ctx, c, params, timedOut)
-		}
 	}
-	return restartout.Start{Chunks: chunks, End: end}, cleanupErr
+	return finishRestartStartIn(ctx, c, stream, params, cfg, waitMode, !restartJSON, beforeWait, func(chunk rpc.GroupsStartChunk) {
+		printStartProgress(os.Stderr, chunk)
+	})
 }
 
 // reportRestart uses the normal CLI encoders and preserves the operation error
@@ -246,16 +198,11 @@ func reportRestart(doc restartout.Document, complete bool, snapshot []ports.List
 // them; the run ledger still carries the command, cwd and port hint the caller
 // needs to do it themselves.
 func restartRefusal(ctx context.Context, c *client.Client, params rpc.GroupsStartParams, err error) error {
-	converted := cliError(err)
-	coded, ok := converted.(*cliErr)
-	if !ok || coded.Code != "not_found" || len(params.Only) == 0 {
-		return converted
+	wd, wdErr := os.Getwd()
+	if wdErr != nil {
+		wd = ""
 	}
-	records, recordsErr := worktreeRuns(ctx, c, "")
-	if recordsErr != nil {
-		return converted
-	}
-	return adHocRestartRefusal(coded, records, params)
+	return restartRefusalIn(ctx, c, wd, params, err)
 }
 
 // restartWithoutManifest answers a restart whose project could not be resolved.
@@ -269,12 +216,8 @@ func restartRefusal(ctx context.Context, c *client.Client, params rpc.GroupsStar
 // and an unreadable store leaves the live runs standing rather than replacing the
 // refusal with a storage error.
 func restartWithoutManifest(ctx context.Context, params rpc.GroupsStartParams, err error) error {
-	var coded *cliErr
-	if !errors.As(err, &coded) || coded.Code != "not_found" {
-		return err
-	}
-	records, _ := worktreeRuns(ctx, nil, "")
-	return adHocRestartRefusal(coded, records, params)
+	wd, _ := os.Getwd()
+	return restartWithoutManifestIn(ctx, wd, params, err)
 }
 
 // adHocRestartRefusal keeps a refusal's code and message and replaces its hint
@@ -282,26 +225,19 @@ func restartWithoutManifest(ctx context.Context, params rpc.GroupsStartParams, e
 // that decides whether a refusal is explained this way, so a restart refusing an
 // undeclared name and a restart with no manifest answer in the same words.
 func adHocRestartRefusal(coded *cliErr, records []rpc.RunRecord, params rpc.GroupsStartParams) error {
-	hint := adHocRestartHint(records, params.Only, restartGroup(params))
-	if hint == "" {
-		return coded
-	}
-	return &cliErr{Code: coded.Code, Msg: coded.Msg, Hint: hint}
+	wd, _ := os.Getwd()
+	return adHocRestartRefusalIn(coded, records, params, restartGroupIn(wd, params))
 }
 
 // restartGroup is the project the request belongs to: the name the caller gave,
 // or the project the working directory sits in. The ledger keeps runs from every
 // worktree, so without it a name would match another project's run.
 func restartGroup(params rpc.GroupsStartParams) string {
-	if params.Name != nil {
-		return *params.Name
-	}
 	wd, err := os.Getwd()
 	if err != nil {
-		return ""
+		return restartGroupIn("", params)
 	}
-	group, _ := projectAt(wd)
-	return group
+	return restartGroupIn(wd, params)
 }
 
 // restartCodeWarnings reads the same code comparison status publishes, through
@@ -310,15 +246,8 @@ func restartGroup(params rpc.GroupsStartParams) string {
 // read, leaves the restart exactly as it was — a warning is not worth blocking
 // a stop the caller explicitly asked for.
 func restartCodeWarnings(ctx context.Context, c *client.Client, params rpc.GroupsStartParams) []restartout.Warning {
-	group := restartGroup(params)
-	if group == "" {
-		return nil
-	}
-	var result rpc.GroupsCodeResult
-	if err := c.Call(ctx, "groups.code", rpc.GroupsCodeParams{Name: group}, &result); err != nil {
-		return nil
-	}
-	return restartWarnings(result.Services, restartOnly)
+	wd, _ := os.Getwd()
+	return restartCodeWarningsIn(ctx, c, wd, params, restartOnly)
 }
 
 // restartWarnings projects code facts onto the warnings a restart publishes. A

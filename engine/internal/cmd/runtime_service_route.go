@@ -60,7 +60,12 @@ var dialRuntimeService = func(ctx context.Context) (*client.Client, error) {
 // silent here because whether it deserves a note depends on what the caller
 // does next.
 func dialOrNil(ctx context.Context) *client.Client {
-	if noRuntimeServiceFlag {
+	return dialOrNilWith(ctx, noRuntimeServiceFlag)
+}
+
+// dialOrNilWith is dialOrNil with an explicit --no-runtime-service choice.
+func dialOrNilWith(ctx context.Context, noRuntimeService bool) *client.Client {
+	if noRuntimeService {
 		return nil
 	}
 	c, err := dialRuntimeService(ctx)
@@ -74,8 +79,13 @@ func dialOrNil(ctx context.Context) *client.Client {
 // back to a direct scan. A nil result with --no-runtime-service is silent; a runtime service that
 // could not be reached prints the one-line note first.
 func runtimeServiceClient(ctx context.Context) *client.Client {
-	c := dialOrNil(ctx)
-	if c == nil && !noRuntimeServiceFlag {
+	return runtimeServiceClientWith(ctx, noRuntimeServiceFlag)
+}
+
+// runtimeServiceClientWith is runtimeServiceClient with an explicit flag value.
+func runtimeServiceClientWith(ctx context.Context, noRuntimeService bool) *client.Client {
+	c := dialOrNilWith(ctx, noRuntimeService)
+	if c == nil && !noRuntimeService {
 		noteFallback()
 	}
 	return c

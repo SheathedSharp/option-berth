@@ -1,0 +1,671 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/ports"
+	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+)
+
+type inspectExecOpts struct {
+	WorktreeDir      string
+	Only             []string
+	Mark             bool
+	NoRuntimeService bool
+	SkipWorld        bool
+}
+
+type inspectExecResult struct {
+	Status statusDocument
+	Brief  briefStatusDocument
+	World  runtimecore.World
+}
+
+func execInspect(ctx context.Context, opts inspectExecOpts) (inspectExecResult, error) {
+	dir := strings.TrimSpace(opts.WorktreeDir)
+	if dir == "" {
+		return inspectExecResult{}, usageError{fmt.Errorf("the path is empty")}
+	}
+	doc, err := buildStatusDocumentWith(ctx, dir, opts.Mark, opts.Only, opts.NoRuntimeService)
+	if err != nil {
+		return inspectExecResult{}, err
+	}
+	if len(opts.Only) > 0 {
+		if err := scopeStatusDocument(&doc, opts.Only); err != nil {
+			return inspectExecResult{}, err
+		}
+	}
+	var world runtimecore.World
+	if !opts.SkipWorld {
+		world, err = runtimeInspectWorldFromDoc(ctx, doc, opts.NoRuntimeService)
+		if err != nil {
+			return inspectExecResult{}, err
+		}
+	}
+	return inspectExecResult{
+		Status: doc,
+		Brief:  briefStatusFrom(doc),
+		World:  world,
+	}, nil
+}
+
+type worktreesExecOpts struct {
+	Gone             bool
+	NoRuntimeService bool
+}
+
+func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocument, error) {
+	identities, err := storedWorktreesWith(ctx, opts.NoRuntimeService)
+	if err != nil {
+		return worktreesDocument{}, storageReadError(err)
+	}
+	running := runningServicesByIdentityWith(ctx, opts.NoRuntimeService)
+	rows := make([]worktreeIdentityRow, 0, len(identities))
+	for _, identity := range identities {
+		exists := checkoutExists(identity.Root)
+		if opts.Gone && exists {
+			continue
+		}
+		row := worktreeIdentityRow{
+			Identity: identity.Identity,
+			Root:     identity.Root,
+			Group:    identity.Group,
+			Exists:   exists,
+		}
+		if count, ok := running[identity.Identity]; ok {
+			row.RunningServices = &count
+		}
+		if !identity.LastSeen.IsZero() {
+			row.LastSeen = identity.LastSeen.UTC().Format(time.RFC3339)
+		}
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Group != rows[j].Group {
+			return rows[i].Group < rows[j].Group
+		}
+		return rows[i].Identity < rows[j].Identity
+	})
+	return worktreesDocument{Worktrees: rows}, nil
+}
+
+type logsExecOpts struct {
+	WorktreeDir      string
+	Service          string
+	Run              string
+	FirstError       bool
+	Lines            int
+	MaxBytes         int
+	NoRuntimeService bool
+}
+
+func execLogs(ctx context.Context, opts logsExecOpts) (logsDocument, error) {
+	dir := strings.TrimSpace(opts.WorktreeDir)
+	service := strings.TrimSpace(opts.Service)
+	if dir == "" || service == "" {
+		return logsDocument{}, usageError{fmt.Errorf("worktree directory and service are required")}
+	}
+	run := strings.TrimSpace(opts.Run)
+	if run == "" {
+		run = "current"
+	}
+	if _, err := strconv.Atoi(service); err == nil {
+		return logsDocument{}, usageError{fmt.Errorf("--run selects a service run, not a port; name the service instead")}
+	}
+
+	c := runtimeServiceClientWith(ctx, opts.NoRuntimeService)
+	if c != nil {
+		defer c.Close()
+		rec, records, err := resolveRunForLogsIn(ctx, c, dir, service, run)
+		if err != nil {
+			return logsDocument{}, err
+		}
+		if handled, err := preSpawnFailureApplies(rec, records); handled {
+			return logsDocument{}, err
+		}
+		lines := opts.Lines
+		if !opts.FirstError && lines <= 0 {
+			lines = 50
+		}
+		return readRunLogDocument(rec, records, opts.FirstError, lines, true, opts.MaxBytes)
+	}
+
+	group, _ := projectAt(dir)
+	if group == "" {
+		return logsDocument{}, failHint("not_found",
+			fmt.Sprintf("no project contains service %q", service),
+			"run this command inside a worktree with an oberth.yaml")
+	}
+	records, historyErr := offlineRunRecordsWith(ctx, group, opts.NoRuntimeService)
+	rec, err := selectRunForLogs(records, group, service, run)
+	if err == nil {
+		if handled, err := preSpawnFailureApplies(rec, records); handled {
+			return logsDocument{}, err
+		}
+		lines := opts.Lines
+		if !opts.FirstError && lines <= 0 {
+			lines = 50
+		}
+		return readRunLogDocument(rec, records, opts.FirstError, lines, true, opts.MaxBytes)
+	}
+	_, logPath, resolveErr := resolveLogTargetIn(ctx, nil, dir, service, "", opts.NoRuntimeService)
+	if resolveErr != nil {
+		return logsDocument{}, resolveErr
+	}
+	if logPath == "" {
+		return logsDocument{}, failHint("runtime_service_unavailable",
+			"logs --run needs the runtime service for a listener",
+			"start one with `oberth runtime service run --detach`")
+	}
+	if historyErr != nil {
+		return logsDocument{}, failHint("runtime_service_unavailable",
+			"the run history could not be read: "+historyErr.Error(),
+			"start the runtime service with `oberth runtime service run --detach`")
+	}
+	return logsDocument{}, err
+}
+
+type upExecOpts struct {
+	WorktreeDir      string
+	Project          string
+	Only             []string
+	NoDeps           bool
+	Replace          bool
+	AllowOutsideHome bool
+	Wait             bool
+	WaitTimeout      time.Duration
+	WaitTimeoutSet   bool
+	RequestProgress  bool
+	BeforeWait       func()
+	OnProgress       func(rpc.GroupsStartChunk)
+	OnOutcome        func(rpc.GroupsStartChunk)
+}
+
+type upExecResult struct {
+	Document   upDocument
+	CleanupErr error
+}
+
+func execUp(ctx context.Context, opts upExecOpts) (upExecResult, error) {
+	mode, err := upWaitModeFromFlags(opts.WaitTimeoutSet, opts.Wait, opts.WaitTimeout)
+	if err != nil {
+		return upExecResult{}, err
+	}
+	params, cfg, err := projectStartParamsIn(opts.WorktreeDir, opts.Project, opts.Only, opts.AllowOutsideHome)
+	if err != nil {
+		return upExecResult{}, err
+	}
+	params.IncludeDependencies = !opts.NoDeps && namesServices(opts.Only)
+	params.Replace = opts.Replace
+
+	c, err := connectForWrite(ctx)
+	if err != nil {
+		return upExecResult{}, err
+	}
+	defer c.Close()
+
+	if err := requireStartSupport(ctx, c, params, cfg); err != nil {
+		return upExecResult{}, err
+	}
+	if opts.RequestProgress && hasCapability(c.Hello(), rpc.CapabilityStartPhases) {
+		params.Progress = true
+	}
+
+	var initial rpc.GroupsStartResult
+	stream, err := c.Stream(ctx, "groups.start", params, &initial)
+	if err != nil {
+		return upExecResult{}, cliError(err)
+	}
+	defer stream.Close()
+
+	var onOutcome func(rpc.GroupsStartChunk)
+	if opts.OnOutcome != nil && !mode.wait {
+		onOutcome = opts.OnOutcome
+	}
+	chunks, summary, err := collectStartChunksWith(stream, mode.wait, opts.OnProgress, onOutcome)
+	if err != nil {
+		return upExecResult{}, err
+	}
+
+	var cleanupErr error
+	if mode.wait {
+		if opts.BeforeWait != nil {
+			opts.BeforeWait()
+		}
+		timedOut, waitErr := waitForStartReady(ctx, params, cfg, chunks, &summary, mode.timeout, mode.timeoutSet)
+		if waitErr != nil {
+			return upExecResult{}, waitErr
+		}
+		if len(timedOut) > 0 {
+			cleanupErr = stopTimedOutServices(ctx, c, params, timedOut)
+		}
+	}
+
+	doc := upDocument{
+		Services:       chunks,
+		Next:           readinessNext(chunks, mode.wait),
+		GroupsStartEnd: summary,
+	}
+	return upExecResult{Document: doc, CleanupErr: cleanupErr}, nil
+}
+
+type restartExecOpts struct {
+	WorktreeDir      string
+	Project          string
+	Only             []string
+	All              bool
+	Force            bool
+	AllowOutsideHome bool
+	Wait             bool
+	WaitTimeout      time.Duration
+	WaitTimeoutSet   bool
+	RequestProgress  bool
+	CaptureSnapshot  bool
+	BeforeWait       func()
+	OnProgress       func(rpc.GroupsStartChunk)
+	OnWarnings       func([]restartout.Warning)
+	OnResult         func(restartout.Document, bool, []ports.ListeningPort) error
+}
+
+type restartExecResult struct {
+	Document restartout.Document
+	Complete bool
+	Snapshot []ports.ListeningPort
+}
+
+func execRestart(ctx context.Context, opts restartExecOpts) (restartExecResult, error) {
+	waitMode, err := upWaitModeFromFlags(opts.WaitTimeoutSet, opts.Wait, opts.WaitTimeout)
+	if err != nil {
+		return restartExecResult{}, err
+	}
+	if opts.All && len(opts.Only) > 0 {
+		return restartExecResult{}, usageError{fmt.Errorf("--all and --only cannot be combined")}
+	}
+	startParams, cfg, err := projectStartParamsIn(opts.WorktreeDir, opts.Project, opts.Only, opts.AllowOutsideHome)
+	if err != nil {
+		return restartExecResult{}, restartWithoutManifestIn(ctx, opts.WorktreeDir, startParams, err)
+	}
+	if len(opts.Only) == 0 && !opts.All && cfg != nil && len(cfg.Services) > 1 {
+		names := manifestServiceNames(cfg)
+		return restartExecResult{}, failHint("invalid_params",
+			fmt.Sprintf("this manifest declares %d services; pass --only <name,...> to restart specific services, or --all to restart every declared service", len(cfg.Services)),
+			fmt.Sprintf("declared services: %s — e.g. `oberth restart --only %s` or `oberth restart --all`",
+				strings.Join(names, ", "), cfg.Services[0].Name))
+	}
+
+	c, err := connectForWrite(ctx)
+	if err != nil {
+		return restartExecResult{}, err
+	}
+	defer c.Close()
+	if err := requireConfigSupport(c, cfg); err != nil {
+		return restartExecResult{}, err
+	}
+	if err := requireNamedProjectSupport(ctx, c, startParams); err != nil {
+		return restartExecResult{}, err
+	}
+
+	var snapshot []ports.ListeningPort
+	if opts.CaptureSnapshot {
+		snapshot, err = runtimeServiceList(ctx, c)
+		if err != nil {
+			return restartExecResult{}, cliError(err)
+		}
+	}
+
+	warnings := restartCodeWarningsIn(ctx, c, opts.WorktreeDir, startParams, opts.Only)
+	if opts.OnWarnings != nil {
+		opts.OnWarnings(warnings)
+	}
+
+	stop := rpc.GroupsKillParams{
+		Force:   opts.Force,
+		Release: true,
+		Only:    opts.Only,
+	}
+	if startParams.Name != nil {
+		stop.Name = *startParams.Name
+	} else if startParams.ConfigPath != nil {
+		stop.ConfigPath = startParams.ConfigPath
+	}
+
+	if opts.RequestProgress && hasCapability(c.Hello(), rpc.CapabilityStartPhases) {
+		startParams.Progress = true
+	}
+
+	var out restartExecResult
+	out.Snapshot = snapshot
+	emit := func(doc restartout.Document, complete bool) error {
+		doc.Warnings = warnings
+		if complete {
+			doc.Next = restartReadinessNext(doc.Services, waitMode.wait)
+		}
+		out.Document = doc
+		out.Complete = complete
+		if opts.OnResult != nil {
+			return opts.OnResult(doc, complete, snapshot)
+		}
+		return nil
+	}
+	err = restartout.Execute(ctx,
+		func(ctx context.Context) (rpc.KillEnvelope, error) {
+			var stopped rpc.KillEnvelope
+			if err := c.Call(ctx, "groups.kill", stop, &stopped); err != nil {
+				return stopped, restartRefusalIn(ctx, c, opts.WorktreeDir, startParams, err)
+			}
+			return stopped, nil
+		},
+		func(ctx context.Context) (restartout.Start, error) {
+			var result restartout.Start
+			stream, err := c.Stream(ctx, "groups.start", startParams, &result.Initial)
+			if err != nil {
+				return result, cliError(err)
+			}
+			defer stream.Close()
+			return finishRestartStartIn(ctx, c, stream, startParams, cfg, waitMode, opts.RequestProgress, opts.BeforeWait, opts.OnProgress)
+		},
+		emit)
+	if err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+type restartRunExecOpts struct {
+	WorktreeDir     string
+	Project         string
+	Run             string
+	Force           bool
+	CaptureSnapshot bool
+}
+
+type restartRunExecResult struct {
+	Document runRestartDocument
+	Snapshot []ports.ListeningPort
+	Service  string
+	Group    string
+}
+
+func execRestartRun(ctx context.Context, opts restartRunExecOpts) (restartRunExecResult, error) {
+	group := strings.TrimSpace(opts.Project)
+	if group == "" {
+		group, _ = projectAt(opts.WorktreeDir)
+	}
+	if group == "" {
+		return restartRunExecResult{}, failHint("not_found",
+			"no project contains this run",
+			"name the project: `oberth restart --run <id> <project>`")
+	}
+
+	c, err := connectForWrite(ctx)
+	if err != nil {
+		return restartRunExecResult{}, err
+	}
+	defer c.Close()
+	if !hasCapability(c.Hello(), rpc.CapabilityKillRuns) {
+		return restartRunExecResult{}, failHint("runtime_service_unavailable",
+			"this runtime service does not know exact-run stops",
+			"restart the runtime service with `oberth runtime service restart`, then retry")
+	}
+
+	records, err := worktreeRuns(ctx, c, "")
+	if err != nil {
+		return restartRunExecResult{}, err
+	}
+	rec, err := selectNamedRun(records, group, opts.Run)
+	if err != nil {
+		return restartRunExecResult{}, err
+	}
+	if len(rec.Argv) == 0 {
+		return restartRunExecResult{}, failHint("not_found",
+			fmt.Sprintf("run %s predates recorded argv and cannot be restarted faithfully", rec.ID),
+			"run the recorded start line instead: "+adHocStartCommand(rec))
+	}
+	if rec.Cwd == "" {
+		return restartRunExecResult{}, failHint("not_found",
+			fmt.Sprintf("run %s has no recorded working directory", rec.ID),
+			"run the recorded start line instead: "+adHocStartCommand(rec))
+	}
+
+	var snapshot []ports.ListeningPort
+	if opts.CaptureSnapshot {
+		snapshot, err = runtimeServiceList(ctx, c)
+		if err != nil {
+			return restartRunExecResult{}, cliError(err)
+		}
+	}
+
+	var stopped *rpc.KillEnvelope
+	if rec.Status != "exited" {
+		var envelope rpc.KillEnvelope
+		stop := rpc.GroupsKillParams{
+			Name:  group,
+			Runs:  []string{rec.ID},
+			Force: opts.Force,
+		}
+		if err := c.Call(ctx, "groups.kill", stop, &envelope); err != nil {
+			return restartRunExecResult{}, cliError(err)
+		}
+		stopped = &envelope
+		if !envelope.OK {
+			return restartRunExecResult{
+				Document: runRestartDocument{RestartedOf: rec.ID, Stopped: stopped},
+				Snapshot: snapshot,
+			}, errSilent
+		}
+	}
+
+	spawnGroup := rec.Group
+	if spawnGroup == "" {
+		spawnGroup = group
+	}
+	params := rpc.RunsSpawnParams{
+		Argv:             append([]string(nil), rec.Argv...),
+		Cwd:              rec.Cwd,
+		Env:              callerEnv(),
+		AllowOutsideHome: true,
+	}
+	if spawnGroup != "" {
+		params.Group = &spawnGroup
+	}
+	if rec.Name != "" {
+		name := rec.Name
+		params.Name = &name
+	}
+	if rec.PortHint != nil {
+		params.PortHint = rec.PortHint
+	}
+	var started rpc.RunsSpawnResult
+	if err := c.Call(ctx, "runs.spawn", params, &started); err != nil {
+		return restartRunExecResult{
+			Document: runRestartDocument{
+				RestartedOf: rec.ID, Stopped: stopped, Error: err.Error(),
+			},
+			Snapshot: snapshot,
+		}, cliError(err)
+	}
+	return restartRunExecResult{
+		Document: runRestartDocument{
+			RestartedOf: rec.ID,
+			Stopped:     stopped,
+			RunID:       started.RunID,
+			PID:         started.PID,
+			LogPath:     started.LogPath,
+		},
+		Snapshot: snapshot,
+		Service:  rec.Name,
+		Group:    spawnGroup,
+	}, nil
+}
+
+type downExecOpts struct {
+	WorktreeDir     string
+	Identity        string
+	Project         string
+	ManifestDir     string
+	Force           bool
+	CaptureSnapshot bool
+}
+
+type downExecResult struct {
+	Envelope rpc.KillEnvelope
+	Snapshot []ports.ListeningPort
+}
+
+func execDown(ctx context.Context, opts downExecOpts) (downExecResult, error) {
+	params, local, err := downParamsFromExec(opts)
+	if err != nil {
+		return downExecResult{}, err
+	}
+
+	c, err := connectForWrite(ctx)
+	if err != nil {
+		return downExecResult{}, err
+	}
+	defer c.Close()
+
+	if err := requireStopConfigSupport(c, local); err != nil {
+		return downExecResult{}, err
+	}
+
+	var rows []ports.ListeningPort
+	if opts.CaptureSnapshot {
+		rows, err = runtimeServiceList(ctx, c)
+		if err != nil {
+			return downExecResult{}, cliError(err)
+		}
+	}
+
+	var envelope rpc.KillEnvelope
+	if err := c.Call(ctx, "groups.kill", params, &envelope); err != nil {
+		return downExecResult{}, cliError(err)
+	}
+	return downExecResult{Envelope: envelope, Snapshot: rows}, nil
+}
+
+func downParamsFromExec(opts downExecOpts) (rpc.GroupsKillParams, *groups.Config, error) {
+	params := rpc.GroupsKillParams{Force: opts.Force, Release: true}
+	worktree := strings.TrimSpace(opts.WorktreeDir)
+	identity := strings.TrimSpace(opts.Identity)
+	project := strings.TrimSpace(opts.Project)
+	var args []string
+	if project != "" {
+		args = []string{project}
+	}
+	if err := exclusiveDownSelector(worktree, identity, args); err != nil {
+		return params, nil, err
+	}
+	switch {
+	case worktree != "":
+		abs, err := filepath.Abs(worktree)
+		if err != nil {
+			return params, nil, usageError{fmt.Errorf("resolving --worktree %q: %w", worktree, err)}
+		}
+		params.WorktreePath = &abs
+	case identity != "":
+		params.Identity = &identity
+	case project != "":
+		params.Name = project
+	default:
+		dir := strings.TrimSpace(opts.ManifestDir)
+		if dir == "" {
+			return params, nil, usageError{fmt.Errorf("manifest directory is required when no stop selector is given")}
+		}
+		cfg, err := nearestConfig(dir)
+		if err != nil {
+			return params, nil, err
+		}
+		path := cfg.Path
+		params.ConfigPath = &path
+		return params, cfg, nil
+	}
+	return params, nil, nil
+}
+
+func restartGroupIn(dir string, params rpc.GroupsStartParams) string {
+	if params.Name != nil {
+		return *params.Name
+	}
+	group, _ := projectAt(dir)
+	return group
+}
+
+func restartCodeWarningsIn(ctx context.Context, c *client.Client, dir string, params rpc.GroupsStartParams, only []string) []restartout.Warning {
+	group := restartGroupIn(dir, params)
+	if group == "" {
+		return nil
+	}
+	var result rpc.GroupsCodeResult
+	if err := c.Call(ctx, "groups.code", rpc.GroupsCodeParams{Name: group}, &result); err != nil {
+		return nil
+	}
+	return restartWarnings(result.Services, only)
+}
+
+func restartRefusalIn(ctx context.Context, c *client.Client, dir string, params rpc.GroupsStartParams, err error) error {
+	converted := cliError(err)
+	coded, ok := converted.(*cliErr)
+	if !ok || coded.Code != "not_found" || len(params.Only) == 0 {
+		return converted
+	}
+	records, recordsErr := worktreeRuns(ctx, c, "")
+	if recordsErr != nil {
+		return converted
+	}
+	return adHocRestartRefusalIn(coded, records, params, restartGroupIn(dir, params))
+}
+
+func restartWithoutManifestIn(ctx context.Context, dir string, params rpc.GroupsStartParams, err error) error {
+	var coded *cliErr
+	if !errors.As(err, &coded) || coded.Code != "not_found" {
+		return err
+	}
+	records, _ := worktreeRuns(ctx, nil, "")
+	return adHocRestartRefusalIn(coded, records, params, restartGroupIn(dir, params))
+}
+
+func adHocRestartRefusalIn(coded *cliErr, records []rpc.RunRecord, params rpc.GroupsStartParams, group string) error {
+	hint := adHocRestartHint(records, params.Only, group)
+	if hint == "" {
+		return coded
+	}
+	return &cliErr{Code: coded.Code, Msg: coded.Msg, Hint: hint}
+}
+
+func finishRestartStartIn(ctx context.Context, c killCaller, stream startChunkStream,
+	params rpc.GroupsStartParams, cfg *groups.Config, waitMode upWaitMode, requestProgress bool,
+	beforeWait func(), onProgress func(rpc.GroupsStartChunk)) (restartout.Start, error) {
+	var progress func(rpc.GroupsStartChunk)
+	if requestProgress && onProgress != nil {
+		progress = onProgress
+	}
+	chunks, end, err := collectStartChunksWith(stream, waitMode.wait, progress, nil)
+	if err != nil {
+		return restartout.Start{}, err
+	}
+	var cleanupErr error
+	if waitMode.wait {
+		if beforeWait != nil {
+			beforeWait()
+		}
+		timedOut, waitErr := waitForStartReady(ctx, params, cfg, chunks, &end, waitMode.timeout, waitMode.timeoutSet)
+		if waitErr != nil {
+			return restartout.Start{Chunks: chunks, End: end}, waitErr
+		}
+		if len(timedOut) > 0 && c != nil {
+			cleanupErr = stopTimedOutServices(ctx, c, params, timedOut)
+		}
+	}
+	return restartout.Start{Chunks: chunks, End: end}, cleanupErr
+}
