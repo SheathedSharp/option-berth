@@ -585,6 +585,7 @@ func (c *startCall) prepareStep(svc groups.Service, step groups.Step, attempt *s
 		return false, err
 	}
 	started := time.Now()
+	prePrepareOffset := fileSizeOrZero(spawn.LogPath(c.group, svc.Name))
 	if err := c.runPrepare(svc); err != nil {
 		// prepare has already killed and reaped its attached child, so the
 		// request being cancelled says nothing about the service.
@@ -599,6 +600,7 @@ func (c *startCall) prepareStep(svc groups.Service, step groups.Step, attempt *s
 		return false, c.reportFailure(svc, step, serviceFailure{
 			reason: "start_failed", message: "prepare failed: " + message, hint: hint,
 			recordReason: runsreg.ReasonStartFailed, recordMessage: "prepare: " + message,
+			logOffset: &prePrepareOffset,
 		})
 	}
 	elapsed := time.Since(started)
@@ -791,13 +793,14 @@ func (c *startCall) logCodeIdentity(service, what string, err error) {
 type serviceFailure struct {
 	reason, message, hint       string
 	recordReason, recordMessage string
+	logOffset                   *int64
 }
 
 // reportFailure is the one exit for a failed step: it records the failure, wakes
 // the observer, and sends the chunk. A stream that cannot carry it is the only
 // thing returned, so no path can fail a service without leaving the same trace.
 func (c *startCall) reportFailure(svc groups.Service, step groups.Step, f serviceFailure) error {
-	recordStartFailureReason(c.cfg, c.group, svc, c.meta, f.recordReason, f.recordMessage)
+	recordStartFailureReason(c.cfg, c.group, svc, c.meta, f.recordReason, f.recordMessage, f.logOffset)
 	c.end.Errors = append(c.end.Errors, svc.Name)
 	c.rt.Scanner.Wake()
 	return c.stream.Send(rpc.GroupsStartChunk{
@@ -854,7 +857,19 @@ func startFailureReason(message string) string {
 	}
 }
 
-func recordStartFailureReason(cfg *groups.Config, group string, svc groups.Service, meta runsreg.Meta, reason, message string) {
+func fileSizeOrZero(path string) int64 {
+	if info, err := os.Stat(path); err == nil {
+		return info.Size()
+	}
+	return 0
+}
+
+func recordStartFailureReason(cfg *groups.Config, group string, svc groups.Service, meta runsreg.Meta, reason, message string, logOffset *int64) {
+	logPath := spawn.LogPath(group, svc.Name)
+	offset := fileSizeOrZero(logPath)
+	if logOffset != nil {
+		offset = *logOffset
+	}
 	runsreg.Default.StartFailedWithReason(runsreg.Record{
 		ID:         spawn.NewID(),
 		Group:      group,
@@ -866,7 +881,8 @@ func recordStartFailureReason(cfg *groups.Config, group string, svc groups.Servi
 		StartID:    meta.StartID,
 		Origin:     meta.Origin,
 		SpecHash:   groups.ServiceSpecHash(svc),
-		LogPath:    spawn.LogPath(group, svc.Name),
+		LogPath:    logPath,
+		LogOffset:  offset,
 	}, reason, message)
 }
 
