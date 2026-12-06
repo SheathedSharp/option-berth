@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -365,6 +366,116 @@ func TestFollowOfAFinishedRunWithoutASuccessorReturns(t *testing.T) {
 	if !t.Failed() && !strings.Contains(out, "listening on 3000") {
 		t.Fatalf("output = %q, want the run's lines before returning", out)
 	}
+}
+
+func TestUpAndRestartHelpMentionPrepare(t *testing.T) {
+	for name, long := range map[string]string{"up": upCmd.Long, "restart": restartCmd.Long} {
+		if !strings.Contains(long, "prepare:") {
+			t.Errorf("%s Long missing prepare:", name)
+		}
+		if !strings.Contains(long, "prepare_inputs:") {
+			t.Errorf("%s Long missing prepare_inputs:", name)
+		}
+	}
+}
+
+func TestLogsFromRunRecordsPreSpawnFailure(t *testing.T) {
+	cases := []struct {
+		name   string
+		rec    rpc.RunRecord
+		reason string
+	}{
+		{
+			name: "dependency_not_ready without log path",
+			rec: rpc.RunRecord{
+				ID: "run-deps", Group: "shop", Name: "api", Status: "exited", PID: 0,
+				Reason: "dependency_not_ready",
+			},
+			reason: "dependency_not_ready",
+		},
+		{
+			name: "port_occupied without log path",
+			rec: rpc.RunRecord{
+				ID: "run-port", Group: "shop", Name: "web", Status: "exited", PID: 0,
+				Reason: "port_occupied",
+			},
+			reason: "port_occupied",
+		},
+		{
+			name: "log path set but offset never recorded",
+			rec: rpc.RunRecord{
+				ID: "run-path", Group: "shop", Name: "api", Status: "exited", PID: 0,
+				Reason: "start_failed", LogPath: "/logs/api.log",
+			},
+			reason: "start_failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := logsFromRunRecords(context.Background(), tc.rec, nil)
+			msg, hint := mustFailHint(t, err)
+			if !strings.Contains(msg, tc.rec.ID) || !strings.Contains(msg, "before starting a process") {
+				t.Fatalf("msg = %q, want run id and pre-spawn wording", msg)
+			}
+			if !strings.Contains(msg, tc.reason) {
+				t.Fatalf("msg = %q, want reason %q", msg, tc.reason)
+			}
+			if !strings.Contains(hint, "oberth status --json") {
+				t.Fatalf("hint = %q, want status --json", hint)
+			}
+			if strings.Contains(hint, "listener") || strings.Contains(hint, "with this version") {
+				t.Fatalf("hint = %q, want no listener or legacy offset hint", hint)
+			}
+		})
+	}
+}
+
+func TestLogsFromRunRecordsUnchangedNotFoundHints(t *testing.T) {
+	t.Run("listener-only run without log file", func(t *testing.T) {
+		rec := rpc.RunRecord{ID: "live", Group: "shop", Name: "api", Status: "running", PID: 0}
+		err := logsFromRunRecords(context.Background(), rec, nil)
+		_, hint := mustFailHint(t, err)
+		if !strings.Contains(hint, "for its listener") {
+			t.Fatalf("hint = %q, want listener guidance", hint)
+		}
+	})
+	t.Run("legacy run without log offset", func(t *testing.T) {
+		rec := rpc.RunRecord{
+			ID: "legacy", Group: "shop", Name: "api", Status: "exited", PID: 4242,
+			LogPath: "/logs/api.log",
+		}
+		err := logsFromRunRecords(context.Background(), rec, nil)
+		_, hint := mustFailHint(t, err)
+		if !strings.Contains(hint, "with this version") {
+			t.Fatalf("hint = %q, want restart-once hint", hint)
+		}
+	})
+	t.Run("legacy exited run without pid or pre-spawn reason keeps offset hint", func(t *testing.T) {
+		rec := rpc.RunRecord{
+			ID: "legacy-stopped", Group: "shop", Name: "api", Status: "exited", PID: 0,
+			Reason: "stopped", LogPath: "/logs/api.log",
+		}
+		err := logsFromRunRecords(context.Background(), rec, nil)
+		_, hint := mustFailHint(t, err)
+		if !strings.Contains(hint, "with this version") {
+			t.Fatalf("hint = %q, want restart-once hint", hint)
+		}
+	})
+}
+
+func mustFailHint(t *testing.T, err error) (msg, hint string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var ce *cliErr
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %v, want *cliErr", err)
+	}
+	if ce.Code != "not_found" {
+		t.Fatalf("code = %q, want not_found", ce.Code)
+	}
+	return ce.Msg, ce.Hint
 }
 
 func TestSelectRunForLogsPicksTheNewestRun(t *testing.T) {
