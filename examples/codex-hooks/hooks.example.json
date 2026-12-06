@@ -40,7 +40,7 @@
           {
             "type": "command",
             "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
+            "timeout": 3
           }
         ]
       }
@@ -51,7 +51,7 @@
           {
             "type": "command",
             "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
+            "timeout": 3
           }
         ]
       }

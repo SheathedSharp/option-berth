@@ -319,8 +319,9 @@ func TestCodexHookPrintConfigEmitsOnlyTheCodexLifecycle(t *testing.T) {
 		if entry.Type != "command" {
 			t.Fatalf("%s type = %q", event, entry.Type)
 		}
-		if entry.Timeout != int(claudehook.HookCommandTimeout/time.Second) {
-			t.Fatalf("%s timeout = %d, want the command budget %d", event, entry.Timeout, int(claudehook.HookCommandTimeout/time.Second))
+		wantTimeout := int(claudehook.HookEventTimeout("codex", event) / time.Second)
+		if entry.Timeout != wantTimeout {
+			t.Fatalf("%s timeout = %d, want %d", event, entry.Timeout, wantTimeout)
 		}
 		if !strings.Contains(entry.Command, "'codex-hook'") {
 			t.Fatalf("%s command does not invoke the quoted codex-hook verb: %q", event, entry.Command)

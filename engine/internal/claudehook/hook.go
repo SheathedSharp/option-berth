@@ -30,6 +30,20 @@ const MaxLease = 10 * time.Minute
 // model call before consume.
 const HookCommandTimeout = 20 * time.Second
 
+// CodexCloseHookTimeout is the print-config timeout for Codex Interrupt and
+// SessionEnd: local lease teardown only, and Codex CLI hard-clamps these events.
+const CodexCloseHookTimeout = 3 * time.Second
+
+// HookEventTimeout is the print-config timeout doctor compares for one native
+// hook event. Codex Interrupt and SessionEnd use CodexCloseHookTimeout; every
+// other event uses HookCommandTimeout.
+func HookEventTimeout(provider, event string) time.Duration {
+	if provider == "codex" && (event == "Interrupt" || event == "SessionEnd") {
+		return CodexCloseHookTimeout
+	}
+	return HookCommandTimeout
+}
+
 const previousFindingSeparator = "\n\n"
 
 // The deliberately small input ignores prompt, transcripts, answers and error_details.

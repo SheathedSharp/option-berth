@@ -136,7 +136,7 @@ JSON 值，不混入诊断。旧 runtime service 不认识 `progress`，旧 CLI 
 --json 返回一个值，其中 `stopped` 是停止结果，`services` 和汇总字段是重新启动结果。
 不带 `--wait` 或 `--ready` 时 `restart` 不等待就绪，因此 `started` 服务带 `ready:false`，人读同样
 标注未确认就绪；`--json` 可按与 `up` 相同的约定带上 `next`，指向
-`oberth restart --only <services> --wait --json`。
+`oberth up --only <services> --wait --json`（与 `up` 相同的幂等就绪确认，不会再次重启服务）。
 `--wait`（`--ready` 的别名）在停止并重新启动之后、返回之前等待本次选择的服务真正就绪；仅适用于清单声明的
 manifest 重启（`restart`、`--only` 或 `--all`），不适用于 `--run`。`--run` 与 `--wait`、`--ready` 或
 `--wait-timeout` 组合会在任何停止之前以 usage 错误拒绝。就绪计时、观察失败、结构化 `ready_timeout`
