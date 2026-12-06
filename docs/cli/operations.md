@@ -182,7 +182,8 @@ graceful stop. --json returns one value in which `stopped` is the stop result an
 summary fields are the restart result. Without `--wait` or `--ready`, `restart` does not wait for
 readiness, so `started` services carry `ready:false`, and the human-readable output likewise marks
 readiness as unconfirmed; `--json` may include `next` naming
-`oberth restart --only <services> --wait --json` for the same confirmation contract as `up`.
+`oberth up --only <services> --wait --json` for the same idempotent readiness confirmation as `up`
+(without restarting services a second time).
 `--wait` (an alias of `--ready`) waits, after stop and start, for the services selected this restart
 to be ready before returning; it applies only to declared manifest restarts (`restart`, `--only`, or
 `--all`), not to `--run`. Combining `--run` with `--wait`, `--ready`, or `--wait-timeout` is a usage

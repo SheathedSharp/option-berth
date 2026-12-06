@@ -106,7 +106,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 				return warn(
 					"project Codex hooks are enabled, but the hook budget is too short",
 					path+": "+strings.Join(problems, "; "),
-					"merge a fresh `oberth agent codex-hook --project <worktree> --print-config` into the project's .codex/hooks.json; keep timeout at 20 or higher, and do not pass `--lease 10s`. A newer oberth binary cannot stop Codex from cutting a shorter hook timeout first. doctor does not rewrite this file")
+					"merge a fresh `oberth agent codex-hook --project <worktree> --print-config` into the project's .codex/hooks.json; use timeout 20 or higher for UserPromptSubmit, PostToolUse, and Stop, timeout 3 for Interrupt and SessionEnd, and do not pass `--lease 10s`. A newer oberth binary cannot stop Codex from cutting a shorter hook timeout first. doctor does not rewrite this file")
 			}
 			if !isLinked {
 				return ok("project .codex/hooks.json enables oberth Codex hooks", path)
@@ -127,7 +127,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 					primaryPath+": "+strings.Join(problems, "; "),
 					"merge a fresh `oberth agent codex-hook --project "+primaryRoot+
 						" --allow-linked-worktrees --print-config` into "+primaryPath+
-						"; keep timeout at 20 or higher, and do not pass `--lease 10s`. doctor does not rewrite this file")
+						"; use timeout 20 or higher for UserPromptSubmit, PostToolUse, and Stop, timeout 3 for Interrupt and SessionEnd, and do not pass `--lease 10s`. doctor does not rewrite this file")
 			}
 			linkedDotCodex := filepath.Join(env.Project, ".codex")
 			info, err := os.Stat(linkedDotCodex)
@@ -199,7 +199,11 @@ func hookBudgetProblemsFor(text, name string) []string {
 		return nil
 	}
 	hooks, _ := doc["hooks"].(map[string]any)
-	budget := claudehook.HookCommandTimeout
+	provider := "claude"
+	if name == codexHookCommand {
+		provider = "codex"
+	}
+	leaseBudget := claudehook.HookCommandTimeout
 	var problems []string
 	for event, raw := range hooks {
 		blocks, _ := raw.([]any)
@@ -212,12 +216,13 @@ func hookBudgetProblemsFor(text, name string) []string {
 				if !strings.Contains(command, name) {
 					continue
 				}
+				eventBudget := claudehook.HookEventTimeout(provider, event)
 				timeout, hasTimeout := hookCommandTimeout(item)
-				if hasTimeout && timeout < budget {
-					problems = append(problems, fmt.Sprintf("%s timeout is %s, shorter than the %s hook command budget", event, timeout, budget))
+				if hasTimeout && timeout < eventBudget {
+					problems = append(problems, fmt.Sprintf("%s timeout is %s, shorter than the %s hook command budget", event, timeout, eventBudget))
 				}
-				if lease, ok := hookCommandLease(command); ok && lease < budget {
-					problems = append(problems, fmt.Sprintf("%s --lease is %s, shorter than the %s hook command budget", event, lease, budget))
+				if lease, ok := hookCommandLease(command); ok && lease < leaseBudget {
+					problems = append(problems, fmt.Sprintf("%s --lease is %s, shorter than the %s hook command budget", event, lease, leaseBudget))
 				}
 			}
 		}

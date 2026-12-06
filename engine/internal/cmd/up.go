@@ -557,8 +557,11 @@ func readinessNext(results []rpc.GroupsStartChunk, wait bool) string {
 	return readinessNextCommand(results, wait, "up")
 }
 
+// restartReadinessNext publishes the idempotent readiness confirmation after
+// restart: up --only --wait skips already-running services instead of SIGTERMing
+// them again, unlike restart --only --wait.
 func restartReadinessNext(results []rpc.GroupsStartChunk, wait bool) string {
-	return readinessNextCommand(results, wait, "restart")
+	return readinessNextCommand(results, wait, "up")
 }
 
 func readinessNextCommand(results []rpc.GroupsStartChunk, wait bool, command string) string {

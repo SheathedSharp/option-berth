@@ -201,8 +201,9 @@ jobs:
         run: go test -race -count=1 magefiles/build.go magefiles/workflow.go magefiles/workflow_test.go
       - name: Measurement helper tests
         if: needs.changes.outputs.engine == 'true' && (success() || failure())
+        timeout-minutes: 8
         shell: bash
-        run: python3 -m unittest discover -s scripts -p '*_test.py'
+        run: python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'scripts', '-p', '*_test.py', '-v'])"
       - name: Agent eval Linux cross-UID isolation tests
         if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true' && (success() || failure())
         shell: bash
