@@ -3117,7 +3117,8 @@ def parse_claude(path: Path) -> AgentTrace:
 def parse_codex(path: Path) -> AgentTrace:
     steps = 0
     final = None
-    error = None
+    terminal_error = None
+    transient_error = None
     parsed = False
     seen: set[str] = set()
     tokens: list[TokenUsage | None] = []
@@ -3154,6 +3155,7 @@ def parse_codex(path: Path) -> AgentTrace:
             seen.add(item_id)
             steps += 1
         elif event_type == "turn.completed":
+            transient_error = None
             if isinstance(obj.get("message"), str):
                 if not trailing_messages:
                     final = obj["message"]
@@ -3172,9 +3174,17 @@ def parse_codex(path: Path) -> AgentTrace:
         elif event_type in ("turn.failed", "error", "stream_error"):
             # Codex reports a failed turn as its own event rather than a
             # non-zero exit with no steps, so the failure has to be read here.
-            error = _error_text(obj) or _error_text(item) or "agent reported a failed turn"
+            # Mid-turn reconnect errors are transient until turn.completed clears them.
+            msg = _error_text(obj) or _error_text(item) or "agent reported a failed turn"
+            if event_type == "turn.failed":
+                terminal_error = msg
+            elif msg.strip().lower().startswith("reconnecting"):
+                transient_error = msg
+            else:
+                terminal_error = msg
     if trailing_messages:
         final = "\n\n".join(trailing_messages)
+    error = terminal_error or transient_error
     return AgentTrace(steps if parsed else None, final, error, sum_tokens(tokens))
 
 
