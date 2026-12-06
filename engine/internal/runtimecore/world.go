@@ -546,6 +546,20 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 			services[i].BlockedBy = ancestors
 		}
 	}
+	// A mutual cycle of degraded services cannot explain itself away to zero
+	// root causes: break any BlockedBy cycle so cycle members remain root causes
+	// while non-cycle dependents still collapse onto them.
+	blockedMap := make(map[string][]string, len(services))
+	for _, sr := range services {
+		if len(sr.BlockedBy) > 0 {
+			blockedMap[sr.Name] = sr.BlockedBy
+		}
+	}
+	for i := range services {
+		if len(services[i].BlockedBy) > 0 && blockedByReaches(services[i].Name, services[i].Name, blockedMap) {
+			services[i].BlockedBy = nil
+		}
+	}
 	// A blocked_by_dep service with no faulted ancestor may still be waiting on
 	// an upstream blocked_by_dep frontier (whose own dependencies are ready,
 	// stopped, or starting). Compute collapses against the post-fault snapshot
@@ -611,35 +625,92 @@ func dependencyExplains(sr ServiceRuntime, ancestors []string) bool {
 	case ServiceBlockedByDep, ServiceStarting, ServiceStopped:
 		return true
 	}
-	return false
+	return isHealthOnlyDegraded(sr)
+}
+
+// isHealthOnlyDegraded is a running service whose only high/critical fault is a
+// failing health check — typically because an upstream dependency is down. These
+// rows can collapse to the fault that actually broke the chain.
+func isHealthOnlyDegraded(sr ServiceRuntime) bool {
+	if !sr.Running || sr.State != ServiceDegraded || sr.PortHolder != nil {
+		return false
+	}
+	hasHealth := false
+	for _, drift := range sr.Drifts {
+		if drift.Kind == DriftDependencyBlocked {
+			continue
+		}
+		if drift.Severity != SeverityCritical && drift.Severity != SeverityHigh {
+			continue
+		}
+		switch drift.Kind {
+		case DriftHealthFailing:
+			hasHealth = true
+		default:
+			return false
+		}
+	}
+	return hasHealth
 }
 
 func faultedAncestors(name string, group state.Group, services []ServiceRuntime, index map[string]int) []string {
-	var out []string
-	path := map[string]bool{}
-	var visit func(string)
-	visit = func(current string) {
-		svc := Service(group, current)
-		if svc == nil {
-			return
+	path := map[string]bool{name: true}
+	return faultedAncestorsFrom(name, group, services, index, path)
+}
+
+func blockedByReaches(start, target string, blockedMap map[string][]string) bool {
+	seen := map[string]bool{}
+	stack := append([]string(nil), blockedMap[start]...)
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == target {
+			return true
 		}
-		for _, dep := range svc.DependsOn {
-			if path[dep] {
-				continue
-			}
-			path[dep] = true
-			i, known := index[dep]
-			if !known {
-				continue
-			}
-			if isFaulted(services[i]) {
-				out = appendUnique(out, dep)
-				continue
-			}
-			visit(dep)
+		if seen[cur] {
+			continue
 		}
+		seen[cur] = true
+		stack = append(stack, blockedMap[cur]...)
 	}
-	visit(name)
+	return false
+}
+
+func faultedAncestorsFrom(name string, group state.Group, services []ServiceRuntime, index map[string]int, path map[string]bool) []string {
+	var out []string
+	svc := Service(group, name)
+	if svc == nil {
+		return nil
+	}
+	for _, dep := range svc.DependsOn {
+		if path[dep] {
+			continue
+		}
+		path[dep] = true
+		i, known := index[dep]
+		if !known {
+			delete(path, dep)
+			continue
+		}
+		sr := services[i]
+		if isHealthOnlyDegraded(sr) {
+			deeper := faultedAncestorsFrom(dep, group, services, index, path)
+			if len(deeper) > 0 {
+				for _, ancestor := range deeper {
+					out = appendUnique(out, ancestor)
+				}
+			} else {
+				out = appendUnique(out, dep)
+			}
+		} else if isFaulted(sr) {
+			out = appendUnique(out, dep)
+		} else {
+			for _, ancestor := range faultedAncestorsFrom(dep, group, services, index, path) {
+				out = appendUnique(out, ancestor)
+			}
+		}
+		delete(path, dep)
+	}
 	return out
 }
 

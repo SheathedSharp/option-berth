@@ -39,6 +39,14 @@ func logsFromRun(ctx context.Context, c *client.Client, target, selector string)
 // the online and offline resolves: both end with one run and the other
 // generations that bound its bytes.
 func logsFromRunRecords(ctx context.Context, rec rpc.RunRecord, records []rpc.RunRecord) error {
+	if rec.Status == "exited" && rec.PID == 0 && isPreSpawnExitReason(rec.Reason) && (rec.LogPath == "" || rec.LogOffset == nil) {
+		msg := fmt.Sprintf("run %s ended before starting a process (%s)", rec.ID, rec.Reason)
+		hint := "see `oberth status --json` for the failure reason; run `oberth up` once it is resolved"
+		if rec.Reason == "start_failed" {
+			hint = fmt.Sprintf("see `oberth status --json` for the failure reason, or `oberth logs %s --once` if a prepare step wrote output", rec.Name)
+		}
+		return failHint("not_found", msg, hint)
+	}
 	if rec.LogPath == "" {
 		return failHint("not_found",
 			fmt.Sprintf("run %s has no log file", rec.ID),
@@ -64,6 +72,17 @@ func logsFromRunRecords(ctx context.Context, rec rpc.RunRecord, records []rpc.Ru
 	}
 	applyLogMetadata(&doc, meta)
 	return printLogDocument(doc)
+}
+
+// isPreSpawnExitReason names exit reasons recorded before a service process
+// was spawned, so no per-run log slice or listener exists for the failed run.
+func isPreSpawnExitReason(reason string) bool {
+	switch reason {
+	case "dependency_not_ready", "dependency_timeout", "port_occupied", "start_failed":
+		return true
+	default:
+		return false
+	}
 }
 
 // logRange is the part of a log file one read covers, in bytes: [start, end).
