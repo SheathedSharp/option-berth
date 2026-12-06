@@ -148,12 +148,18 @@ func logsFromResolvedTarget(ctx context.Context, target, bindIP string) error {
 		// A service log file is append-only across generations. Scope the
 		// default read to the generation that is current now; when no run
 		// records its start, read the file but say the scope is unknown.
-		if rec, records, ok := currentRunForLogs(ctx, c, "", target); ok &&
-			rec.LogPath == logPath && rec.LogOffset != nil {
-			meta = logMetadataFromRunRecord(rec)
-			meta.Service = target
-			rng := runLogRange(rec, records)
-			return logsFromFile(ctx, logPath, meta, &rng)
+		if rec, records, ok := currentRunForLogs(ctx, c, "", target); ok {
+			if rec.LogPath == logPath || (rec.LogPath == "" && rec.Status == "exited" && rec.PID == 0 && isPreSpawnExitReason(rec.Reason)) {
+				if handled, err := preSpawnFailureApplies(rec, records); handled {
+					return err
+				}
+			}
+			if rec.LogPath == logPath && rec.LogOffset != nil {
+				meta = logMetadataFromRunRecord(rec)
+				meta.Service = target
+				rng := runLogRange(rec, records)
+				return logsFromFile(ctx, logPath, meta, &rng)
+			}
 		}
 		// Only claim an unknown scope when a run is actually known. A service
 		// with no run record at all is a whole-file read, not a failed scope.
