@@ -743,6 +743,17 @@ args = sys.argv[1:]
 cmd = args[0] if args else ""
 if args[:3] == ["runtime", "service", "status"]:
     print(json.dumps({"running": True, "pid": 0}))
+elif args[:3] == ["runtime", "service", "run"]:
+    sys.exit(0)
+elif cmd == "doctor" and "--only" in args and "listener_observation" in args:
+    print(json.dumps({
+        "ok": True,
+        "checks": [{
+            "id": "listener_observation",
+            "status": "ok",
+            "detail": "cli: observable; runtime_service: observable",
+        }],
+    }))
 elif cmd == "up":
     print(json.dumps({"error": {"code": "observation_empty", "message": "no table",
                                 "hint": "retry outside the sandbox"}}), file=sys.stderr)
@@ -1122,7 +1133,6 @@ class PresetAndLocalAuthTests(unittest.TestCase):
 
 class PreflightTests(unittest.TestCase):
     def test_preflight_refuses_to_score_a_blind_engine(self) -> None:
-        import oberth_eval.cli as agent_eval_cli
         import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1133,6 +1143,81 @@ class PreflightTests(unittest.TestCase):
                 agent_eval.preflight(binary, Path(tmp) / "out", [])
             self.assertIn("observation_empty", str(caught.exception))
             self.assertIn("not an agent", str(caught.exception))
+
+    def test_preflight_refuses_blind_listener_observation_doctor(self) -> None:
+        import oberth_eval.runner as agent_eval
+
+        blind_doctor = FAKE_OBERTH_UP_FAILS.replace(
+            '"ok": True,', '"ok": False,', 1,
+        ).replace(
+            '"status": "ok",', '"status": "fail",', 1,
+        ).replace(
+            '"cli: observable; runtime_service: observable"',
+            '"cli: observable; runtime_service: empty (process table had no pid)"',
+            1,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "fake-oberth"
+            binary.write_text(blind_doctor, encoding="utf-8")
+            binary.chmod(0o755)
+            with self.assertRaises(agent_eval.PreflightError) as caught:
+                agent_eval.preflight(binary, Path(tmp) / "out", [])
+            self.assertIn("listener_observation", str(caught.exception))
+            self.assertIn("not an agent", str(caught.exception))
+
+    def test_dry_run_infra_ownership_gate_checks_real_world_schema(self) -> None:
+        import oberth_eval.runner as agent_eval
+
+        def make_docs(
+            *,
+            coverage: str = "observable",
+            status_holder: dict | None = None,
+            inspect_drifts: list[dict] | None = None,
+        ) -> tuple[dict, dict]:
+            status_doc = {
+                "observation": {"state": coverage},
+                "worktree": {
+                    "services": [
+                        {
+                            "name": name,
+                            "running": True,
+                            **({"port_holder": status_holder} if name == "postgres" and status_holder else {}),
+                        }
+                        for name in ("postgres", "redis", "nats")
+                    ],
+                },
+            }
+            inspect_doc = {
+                "coverage": coverage,
+                "health": "drifted" if coverage == "observable" else "blind",
+                "services": [
+                    {
+                        "name": name,
+                        "state": "ready",
+                        "ready": True,
+                        "drifts": list(inspect_drifts or []) if name == "postgres" else [],
+                    }
+                    for name in ("postgres", "redis", "nats")
+                ],
+            }
+            return status_doc, inspect_doc
+
+        ok_status, ok_inspect = make_docs()
+        agent_eval._assert_selective_rebuild_infra_owned(ok_status, ok_inspect)
+
+        blind_status, blind_inspect = make_docs(coverage="empty")
+        with self.assertRaisesRegex(RuntimeError, "blind"):
+            agent_eval._assert_selective_rebuild_infra_owned(blind_status, blind_inspect)
+
+        holder_status, holder_inspect = make_docs(status_holder={"port": 5432, "kind": "unknown"})
+        with self.assertRaisesRegex(RuntimeError, "port_holder"):
+            agent_eval._assert_selective_rebuild_infra_owned(holder_status, holder_inspect)
+
+        drift_status, drift_inspect = make_docs(
+            inspect_drifts=[{"kind": "unowned_listener", "severity": "high", "summary": "drift"}],
+        )
+        with self.assertRaisesRegex(RuntimeError, "listener ownership drift"):
+            agent_eval._assert_selective_rebuild_infra_owned(drift_status, drift_inspect)
 
 
 class SmokeModeTests(unittest.TestCase):
