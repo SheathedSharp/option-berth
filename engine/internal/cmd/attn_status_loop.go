@@ -143,6 +143,9 @@ func attnLoopNext(facts attnLoopFacts, consent model.Resolved, activity model.Ac
 	if facts.artifact.Present && !facts.observedAfter {
 		return "a published anomaly has no following observation; this command does not start one"
 	}
+	if facts.delivery.Active > 0 {
+		return ""
+	}
 	if activity.State == "no_session" {
 		return "attach a task-scoped `oberth attn assess --follow --project <worktree> --task <summary> --authorize <fixed-options>`; no background session was started"
 	}

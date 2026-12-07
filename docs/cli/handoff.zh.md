@@ -153,13 +153,13 @@ oberth agent claude-hook --project "$PWD" --service api \
 
 `--project` 必填，必须与 hook 输入解析到同一 worktree。`--allow-linked-worktrees` 需显式启用，默认关闭；启用后，可与 `--project` 指向的主 checkout 同仓的 sibling linked git worktree 运行 hook，租约、自动范围与中途提示始终落在当前 linked worktree，不会落到主 checkout。`--service` 选声明服务；`--run` 选已登记的精确运行 ID，包括无端口 worker；两者都接受逗号分隔值。两者都省略、且工作树里有一份有效的 `oberth.yaml` 时，hook 自动收窄到清单声明的服务；显式选择器总是优先，没有清单时仍返回 `scope_required`。不认领同名陌生进程或替换代际的临时运行。`--authorize` 是固定只读评估选项的明确子集，不是工具或操作许可。范围在租约内固定；后来创建的临时运行需要在后续项目/任务配置中明确关联。不生成清单、不扫描 home、不启动缺失服务。已有 Runtime 必须认识所选项目；服务缺失、项目未登记或 Runtime 上下文不可用时返回 `runtime_context_unavailable`，不会转为全机扫描。原因已知时会限定为 `runtime_context_unavailable:runtime_service_required`、`runtime_context_unavailable:project_not_registered_in_runtime` 或 `runtime_context_unavailable:timeout`。未知的 Prepare 失败保持不加限定，避免把原始 RPC 文本写入 hook 消息。hook 不读源码、git diff 或日志正文。任务确实需要服务时仍走已有授权的 `up`/`start`，健康的既有运行作为事实复用。
 
-`PostToolUse` 是任务中途的交付路径。它不占交付租约，跳过任务边界的密钥派生和同意检查，在锁内读取这个工作树的提示文件。它输出 `hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: "..."}`，至多 500 个字符，而且只在有尚未在该世界修订下交付过的、落在任务范围内的活跃提示时才输出；每对 `(note, world_revision)` 只交付一次。处在 `OBERTH_CLAUDE_TASK_MODE=edit` 下、或工作树没有提示文件时保持沉默。
+`PostToolUse` 是任务中途的交付路径。它不占交付租约，跳过任务边界的密钥派生和同意检查，在锁内读取这个工作树的提示文件。它输出 `hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: "..."}`，至多 500 个字符，而且只在有实质内容尚未交付过、落在任务范围内的活跃提示时才输出；每条未变化的发现只交付一次，仅当内容变化或解决后再次出现时再交付。处在 `OBERTH_CLAUDE_TASK_MODE=edit` 下、或工作树没有提示文件时保持沉默。
 
 `UserPromptSubmit` 绑定规范 worktree、不可推导含义的会话身份与新的任务代际。只把所选 Runtime 事实加入任务，并保留观测覆盖：监听盲区或窄视图不会被解释成 `running:false`。精确任务运行读取已有完整退出事实，不受 status 展示最近五条的上限影响。忽略 `prompt`、`transcript_path`、助手答复和错误详情。评估摘要使用保守的固定开发任务标签，相关性细节少于人工提供的脱敏摘要；适配器不存档对话，也不用对话充当评估摘要。
 
 范围、明确选项及既有 Attention 同意/配置齐备时，有界子观察器复用现有 runner、限定变化订阅、重连、缓存和质量账本。先过滤事件再请求模型；无合格事件不请求模型。`on` 本身不启动观察，也不是无限模型费用承诺。Attention 关闭时，所选 Runtime 事实仍可进入任务；缺许可、配置或选项另行说明。无范围显示 `scope_required`；纯编辑会话可设 `OBERTH_CLAUDE_TASK_MODE=edit`，关闭观察和上下文并显示 `pure_edit`。适配器不靠读 prompt 猜运行需求；否则项目明确选择的服务范围会保守地用于每个提交任务。
 
-到 `Stop` 时，hook 取消并等待自己的观察器回收，再核同意状态、配置身份、范围、事件修订与新鲜度。相关只读建议与需请人选择/评估不可用的发现都能返回。通过官方顶层 `decision: "block"` / `reason` JSON，给同一原生 Claude 任务**至多一次**有界报告/检查反馈；`systemMessage` 说明本地状态。不注入按键、不偷读 transcript、不新增工具权限、不自动控制服务。先记录已消费再输出：崩溃可能丢一次反馈，但不会重放。`stop_hook_active` 和消费游标防循环；得到原生答复不等于发现已修好。
+到 `Stop` 时，hook 取消并等待自己的观察器回收，再核同意状态、配置身份、范围、事件修订与新鲜度。相关只读建议与需请人选择/评估不可用的发现都能返回。已通过 `PostToolUse` 中途交付过活跃提示的只读 `continue` 发现，在 `Stop` 时不会再次 block。通过官方顶层 `decision: "block"` / `reason` JSON，给同一原生 Claude 任务**至多一次**有界报告/检查反馈；`systemMessage` 说明本地状态。不注入按键、不偷读 transcript、不新增工具权限、不自动控制服务。先记录已消费再输出：崩溃可能丢一次反馈，但不会重放。`stop_hook_active` 和消费游标防循环；得到原生答复不等于发现已修好。
 
 `StopFailure`、`SessionEnd` 只回收，不继续；新提交任务替换并等待旧代际回收。默认且最长不可续租时间为 `10m`，`--lease` 可缩短。丢失或被杀的观察器不会恢复。观察器租约到期时，若 Pending 仍然新鲜，`Stop` 仍可交付；同一会话稍后的 `UserPromptSubmit` 会在开启新代际之前，把上一代未消费发现写入新 prompt 上下文。过期的 Pending 仍会被丢弃。hook 命令预算与 `--print-config` 的 `timeout` 使用同一值，并且大于 Attention 客户端超时，以便 `Stop` 能够等待仍持有 `active.lock` 的评估。成功交付只写入生命周期遥测，不会伪造人工或 Attention feedback 标签。若用户中断没有提供 Stop/SessionEnd，靠下次 prompt 或租约到期回收，不宣称收到即时回调。清理不停止共享服务。`BERTH_HOME/attention/claude/` 只保存少量用户私有交付游标，不是另一份运行 registry。删除项目 hooks 不会同步通知已经持有的租约；可关闭 Attention 撤销评估，或让有界租约结束。不要求会话级或全局 hooks。
 
@@ -177,7 +177,7 @@ oberth agent codex-hook --project "$PWD" --service api \
 `--print-config` 必须带 `--project <worktree>`，不会从当前目录推断项目，只打印供审阅的 JSON，且仅输出这 5 个事件（`UserPromptSubmit` 带 `onFailure: "block"`，`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` 不带 `onFailure`；`UserPromptSubmit`、`PostToolUse`、`Stop` 的 `timeout` 为 `20`，`Interrupt` 与 `SessionEnd` 的 `timeout` 为 `3`）。审阅后把其中 `hooks` 合入项目可提交的 `.codex/hooks.json`（[示例配置](../../examples/codex-hooks/hooks.example.json) 给出最小结构）；没有任何命令会自动写入该文件、安装全局 hooks 或更改 Attention 同意状态。
 
 `codex-hook` 与 `claude-hook` 共用相同的 `--service`、`--run`、`--authorize`、`--lease`（默认且最长不可续租 `10m`）、
-`--allow-linked-worktrees`，以及省略 `--service` 与 `--run` 时从 `oberth.yaml` 自动推导范围、`PostToolUse` 任务中途提示交付（`hookSpecificOutput` 至多 500 个字符的 `additionalContext`，每对 `(note, world_revision)` 只交付一次），以及 `Stop` 单次继续（`decision: "block"` / `reason`）规则。纯编辑模式使用 `OBERTH_CODEX_TASK_MODE=edit`（与 `OBERTH_CLAUDE_TASK_MODE` 相互独立），以 `pure_edit` 关闭观测与上下文注入，并让 `PostToolUse` 保持沉默。
+`--allow-linked-worktrees`，以及省略 `--service` 与 `--run` 时从 `oberth.yaml` 自动推导范围、`PostToolUse` 任务中途提示交付（`hookSpecificOutput` 至多 500 个字符的 `additionalContext`，每条未变化发现只交付一次，直至内容变化或再次出现问题），以及 `Stop` 单次继续（`decision: "block"` / `reason`）规则。纯编辑模式使用 `OBERTH_CODEX_TASK_MODE=edit`（与 `OBERTH_CLAUDE_TASK_MODE` 相互独立），以 `pure_edit` 关闭观测与上下文注入，并让 `PostToolUse` 保持沉默。
 
 Codex 从当前所用 checkout 内的 `.codex/hooks.json` 发现项目 hooks。在 `.git` 为文件的 linked git worktree 中，若 hooks 只放在该 worktree 内，Codex CLI 可能不会加载它。请把审阅后的 hooks 写在 `<主 checkout>/.codex/hooks.json`，并在打印命令中带 `--allow-linked-worktrees`，以便在 linked worktree 中运行的任务挂到正确范围。
 

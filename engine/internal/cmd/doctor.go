@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -87,11 +86,9 @@ func doctorRun(cmd *cobra.Command, _ []string) error {
 
 	switch {
 	case doctorJSONFlag:
-		encoded, err := json.MarshalIndent(result, "", "  ")
-		if err != nil {
+		if err := encodeJSON(os.Stdout, result); err != nil {
 			return err
 		}
-		fmt.Println(string(encoded))
 	default:
 		renderDoctor(os.Stdout, result)
 	}

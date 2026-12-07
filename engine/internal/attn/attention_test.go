@@ -18,6 +18,32 @@ func TestClassifyIgnoresNormalStop(t *testing.T) {
 	}
 }
 
+func TestClassifyAllIgnoresHistoricalExitsOfDeclaredServices(t *testing.T) {
+	now := time.Date(2026, 9, 27, 1, 2, 3, 0, time.UTC)
+	f := Facts{
+		ObservedAt: now, WorktreeRoot: "/tmp/worktree",
+		Services: []Service{{
+			Name: "api", Running: true, RunID: "run-new",
+		}},
+		Runs: []Service{{
+			Name: "api", Running: false, RunID: "run-old",
+			LastExit: &Exit{Reason: "crashed", Code: 1, RunID: "run-old", At: now},
+		}},
+	}
+	if events := ClassifyAll(f); len(events) != 0 {
+		t.Fatalf("events = %+v, want none for a recovered declared service", events)
+	}
+
+	f.Runs = []Service{{
+		Name: "adhoc", Running: false, RunID: "adhoc-run", RunOnly: true,
+		LastExit: &Exit{Reason: "crashed", Code: 1, RunID: "adhoc-run", At: now},
+	}}
+	events := ClassifyAll(f)
+	if len(events) != 1 || !events[0].RunOnly || events[0].Service != "adhoc" {
+		t.Fatalf("events = %+v, want one ad-hoc RunOnly crash", events)
+	}
+}
+
 func TestClassifyHealthFailure(t *testing.T) {
 	now := time.Date(2026, 9, 27, 1, 2, 3, 0, time.UTC)
 	f := Facts{

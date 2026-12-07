@@ -177,6 +177,43 @@ func TestSummarizeDeliveryKeepsAnObservingLease(t *testing.T) {
 	}
 }
 
+func TestSummarizeDeliveryActiveObservingLeaseIsNotUnconsumed(t *testing.T) {
+	home := t.TempDir()
+	worktree := "0a12d03a15d322c08e082efd"
+	writeLease(t, home, strings.Repeat("ab", 32), Lease{
+		WorktreeID: worktree,
+		Consumed:   false,
+		Finished:   false,
+		Active:     true,
+		Status:     "observing",
+		Reason:     "task_scoped",
+		Expires:    time.Date(2026, 11, 20, 14, 39, 26, 0, time.UTC),
+	})
+	writeLease(t, home, strings.Repeat("cd", 32), Lease{
+		WorktreeID: worktree,
+		Consumed:   false,
+		Finished:   true,
+		Active:     false,
+		Status:     "stopped",
+		Reason:     "lease_expired",
+		Expires:    time.Date(2026, 11, 20, 14, 37, 42, 0, time.UTC),
+	})
+
+	got, err := SummarizeDelivery(home, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sessions != 2 || got.Active != 1 || got.Unconsumed != 1 || got.Consumed != 0 {
+		t.Fatalf("counts = %+v", got)
+	}
+	if got.LastStatus != "observing" || got.LastReason != "task_scoped" {
+		t.Fatalf("latest lease = %+v", got)
+	}
+	if got := publicLeaseReason("task_scoped"); got != "task_scoped" {
+		t.Fatalf("task_scoped reason = %q", got)
+	}
+}
+
 func TestPublicLeaseReasonDoesNotEchoUnknownSuffixes(t *testing.T) {
 	if got := publicLeaseReason("runtime_context_unavailable:timeout"); got != "runtime_context_unavailable:timeout" {
 		t.Fatalf("known qualifier = %q", got)

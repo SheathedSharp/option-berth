@@ -521,3 +521,51 @@ func TestHookCommandTimeoutExceedsAttentionClientTimeout(t *testing.T) {
 		t.Fatalf("HookCommandTimeout %s must exceed Attention client timeout %s so Stop can join an in-flight assessment", HookCommandTimeout, model.DefaultTimeout)
 	}
 }
+
+func TestConsumeSuppressesReadonlyContinueWhenAlreadyDelivered(t *testing.T) {
+	root := t.TempDir()
+	a := Adapter{
+		Home: root, Root: root, Identity: "config-one",
+		Task:             model.TaskContext{Task: Summary, RunIDs: []string{"worker-1"}, AuthorizedOptions: []string{"inspect_logs"}},
+		Consent:          func() error { return nil },
+		AlreadyDelivered: func(context.Context, Feedback) bool { return true },
+		Fresh:            func(context.Context, model.TaskContext, Feedback) bool { return true },
+	}
+	body := `{"status":"continue","events":[{"kind":"service_failed","service":"worker"}],"decision":{"needs_human":false}}`
+	s := Lease{
+		WorktreeID: model.WorktreeID(root),
+		Consent:    "config-one",
+		Finished:   true,
+		Expires:    time.Now().Add(time.Minute),
+		Task:       model.TaskContext{Task: Summary, RunIDs: []string{"worker-1"}, AuthorizedOptions: []string{"inspect_logs"}},
+		Pending:    &Feedback{Until: time.Now().Add(time.Minute).Format(time.RFC3339Nano), Body: body},
+	}
+	r := a.consume(context.Background(), s)
+	if r.Decision != "" || !strings.Contains(r.Message, "already_delivered_mid_turn") {
+		t.Fatalf("consume = %+v, want already_delivered_mid_turn", r)
+	}
+}
+
+func TestConsumeDoesNotSuppressHumanRequiredWhenAlreadyDelivered(t *testing.T) {
+	root := t.TempDir()
+	a := Adapter{
+		Home: root, Root: root, Identity: "config-one",
+		Task:             model.TaskContext{Task: Summary, RunIDs: []string{"worker-1"}, AuthorizedOptions: []string{"inspect_logs"}},
+		Consent:          func() error { return nil },
+		AlreadyDelivered: func(context.Context, Feedback) bool { return true },
+		Fresh:            func(context.Context, model.TaskContext, Feedback) bool { return true },
+	}
+	body := `{"status":"human_required","events":[{"kind":"service_failed","service":"worker"}]}`
+	s := Lease{
+		WorktreeID: model.WorktreeID(root),
+		Consent:    "config-one",
+		Finished:   true,
+		Expires:    time.Now().Add(time.Minute),
+		Task:       model.TaskContext{Task: Summary, RunIDs: []string{"worker-1"}, AuthorizedOptions: []string{"inspect_logs"}},
+		Pending:    &Feedback{Until: time.Now().Add(time.Minute).Format(time.RFC3339Nano), Body: body},
+	}
+	r := a.consume(context.Background(), s)
+	if r.Decision != "block" {
+		t.Fatalf("consume = %+v, want block for human_required", r)
+	}
+}

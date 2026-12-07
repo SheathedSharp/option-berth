@@ -104,7 +104,11 @@ type Note struct {
 	// DeliveredRev is the world revision already injected into an agent turn.
 	// It is what keeps a PostToolUse hook from repeating the same alert on
 	// every tool call.
-	DeliveredRev string        `json:"delivered_rev,omitempty"`
+	DeliveredRev string `json:"delivered_rev,omitempty"`
+	// DeliveredSig fingerprints the substantive finding content last injected.
+	// It is what keeps an unrelated world revision from re-delivering the
+	// same note.
+	DeliveredSig string        `json:"delivered_sig,omitempty"`
 	Triage       *TriageResult `json:"triage,omitempty"`
 }
 
@@ -245,6 +249,7 @@ func (s NoteStore) MarkDelivered(root, revision string, at time.Time) error {
 				continue
 			}
 			note.DeliveredRev = revision
+			note.DeliveredSig = NoteDeliverySignature(*note)
 			note.DeliveredAt = at.UTC().Format(time.RFC3339Nano)
 			if note.Status == NoteOpen || note.Status == NoteTriaged {
 				note.Status = NoteDelivered
@@ -357,7 +362,11 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 		}
 		var fresh []Note
 		for _, note := range ActiveNotes(doc) {
-			if note.DeliveredRev == doc.WorldRevision {
+			sig := NoteDeliverySignature(note)
+			if note.DeliveredSig != "" && note.DeliveredSig == sig {
+				continue
+			}
+			if note.DeliveredSig == "" && note.DeliveredRev == doc.WorldRevision {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
@@ -379,6 +388,7 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 				continue
 			}
 			note.DeliveredRev = doc.WorldRevision
+			note.DeliveredSig = NoteDeliverySignature(*note)
 			note.DeliveredAt = now
 			if note.Status == NoteOpen || note.Status == NoteTriaged {
 				note.Status = NoteDelivered
@@ -481,4 +491,89 @@ func urgencyOf(note Note) float64 {
 		return *note.Triage.Urgency
 	}
 	return -1
+}
+
+// NoteDeliverySignature is the substantive content of a finding used to
+// deduplicate mid-turn delivery and Stop suppression. It ignores revision,
+// timestamps, status and triage recommendations.
+func NoteDeliverySignature(note Note) string {
+	loop := ""
+	if note.Loop != nil {
+		loop = string(note.Loop.Kind) + ":" + fmt.Sprint(note.Loop.Count)
+	}
+	return strings.Join([]string{
+		string(note.Severity), note.Service, string(note.Kind),
+		note.Summary, note.FirstError, note.Command, note.Safety,
+		strings.Join(note.Impacted, ","), loop,
+	}, "\x00")
+}
+
+// CoversDelivered reports whether every active note tied to services was
+// already injected mid-turn with a signature that still matches its content,
+// and every named service is covered by at least one such note.
+func (s NoteStore) CoversDelivered(root string, services []string) bool {
+	if len(services) == 0 {
+		return false
+	}
+	doc, err := s.Load(root)
+	if err != nil {
+		return false
+	}
+	scope := make(map[string]bool, len(services))
+	for _, service := range services {
+		if service != "" {
+			scope[service] = true
+		}
+	}
+	if len(scope) == 0 {
+		return false
+	}
+	active := ActiveNotes(doc)
+	if len(active) == 0 {
+		return false
+	}
+	matched := false
+	for _, note := range active {
+		touches := scope[note.Service]
+		for _, impacted := range note.Impacted {
+			if scope[impacted] {
+				touches = true
+				break
+			}
+		}
+		if !touches {
+			continue
+		}
+		matched = true
+		if note.DeliveredAt == "" || note.DeliveredSig == "" ||
+			note.DeliveredSig != NoteDeliverySignature(note) {
+			return false
+		}
+	}
+	if !matched {
+		return false
+	}
+	for service := range scope {
+		covered := false
+		for _, note := range active {
+			if note.DeliveredAt == "" || note.DeliveredSig == "" ||
+				note.DeliveredSig != NoteDeliverySignature(note) {
+				continue
+			}
+			if note.Service == service {
+				covered = true
+				break
+			}
+			for _, impacted := range note.Impacted {
+				if impacted == service {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
 }

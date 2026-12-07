@@ -98,6 +98,8 @@ func portsText(ports []int) string {
 type briefService struct {
 	Name    string `json:"name"`
 	Running bool   `json:"running"`
+	PID     int    `json:"pid,omitempty"`
+	RunID   string `json:"run_id,omitempty"`
 	// Port is the declared port; PortActual is where the service is listening
 	// now, including a port assigned to `port: auto`.
 	Port       *int `json:"port,omitempty"`
@@ -274,6 +276,14 @@ func briefStatusFrom(doc statusDocument) briefStatusDocument {
 		}
 		if svc.Starting != nil {
 			item.Starting = briefStartingFrom(svc.Starting)
+		}
+		if svc.Running {
+			if svc.PID != nil && *svc.PID > 0 {
+				item.PID = *svc.PID
+			}
+			if svc.RunID != nil && *svc.RunID != "" {
+				item.RunID = *svc.RunID
+			}
 		}
 		if svc.LastExit != nil {
 			item.ExitReason = svc.LastExit.Reason

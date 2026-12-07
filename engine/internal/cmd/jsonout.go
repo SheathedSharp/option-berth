@@ -6,7 +6,8 @@ import (
 	"os"
 )
 
-// encodeJSON writes one value as indented JSON to w.
+// encodeJSON writes one JSON value to w, indented on a terminal and compact
+// when piped.
 //
 // Every JSON code path in the CLI goes through here, because docs/cli.md
 // promises one shape. This file used to compete with three other spellings of
@@ -15,7 +16,11 @@ import (
 // two commands end up disagreeing about what `--json` prints.
 func encodeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
+	if file, ok := w.(*os.File); ok {
+		if stat, err := file.Stat(); err == nil && stat.Mode()&os.ModeCharDevice != 0 {
+			enc.SetIndent("", "  ")
+		}
+	}
 	// The default escaping turns `<`, `>` and `&` into \u003c and friends, so a
 	// command path or a log line comes back mangled. Agent callers read these
 	// strings.

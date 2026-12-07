@@ -168,6 +168,28 @@ func TestGroupsConfigGetByPath(t *testing.T) {
 	}
 }
 
+func TestGroupsConfigGetColdRegistrationAppearsInSnapshot(t *testing.T) {
+	rig := newBareRig(t)
+	if err := os.WriteFile(rig.file, []byte(demoManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := rig.file
+	if e := rig.cl.call("groups.config.get", rpc.GroupsConfigGetParams{Path: &path}, &rpc.GroupsConfigGetResult{}); e != nil {
+		t.Fatalf("groups.config.get by path: %v", e)
+	}
+	snap := rig.h.snapshotAs(rig.t.Context(), rig.t, rpc.Include{})
+	found := false
+	for _, g := range snap.Groups {
+		if g.Name == "demo" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("state.snapshot after cold groups.config.get = %+v, want demo indexed", snap.Groups)
+	}
+}
+
 // TestGroupsConfigGetReloadsEditedManifest: groups.config.get re-reads the
 // file on disk so direct editor writes show up without groups.reload.
 func TestGroupsConfigGetReloadsEditedManifest(t *testing.T) {

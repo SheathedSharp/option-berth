@@ -151,7 +151,7 @@ func TestSummarizeAllDeliveriesAggregatesBothProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if codex.Sessions != 1 || codex.Unconsumed != 1 || codex.Active != 1 {
+	if codex.Sessions != 1 || codex.Unconsumed != 0 || codex.Active != 1 {
 		t.Fatalf("Codex view = %+v", codex)
 	}
 
@@ -159,7 +159,7 @@ func TestSummarizeAllDeliveriesAggregatesBothProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all.Sessions != 2 || all.Consumed != 1 || all.Unconsumed != 1 || all.Active != 1 {
+	if all.Sessions != 2 || all.Consumed != 1 || all.Unconsumed != 0 || all.Active != 1 {
 		t.Fatalf("aggregate = %+v", all)
 	}
 	// The lease with the later expiry supplies the status, whichever host wrote it.
@@ -174,7 +174,7 @@ func TestCodexSharesStopFeedbackActiveAnomalyPayload(t *testing.T) {
 		Status: "continue", EventID: "event-codex", AttnRevision: "rev-codex",
 		FreshUntil: time.Now().Add(time.Minute).Format(time.RFC3339Nano),
 		Assessment: &attn.Assessment{TaskRelevant: &relevance},
-		Request: &runner.HILRequest{Events: []attn.Event{{Kind: attn.EventServiceFailed, Service: "web-store", RunID: "store-1", Reason: "start_failed", Port: 4173}}},
+		Request:    &runner.HILRequest{Events: []attn.Event{{Kind: attn.EventServiceFailed, Service: "web-store", RunID: "store-1", Reason: "start_failed", Port: 4173}}},
 	})
 	if got == nil {
 		t.Fatal("feedback returned nil")
