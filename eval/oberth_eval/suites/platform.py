@@ -15,7 +15,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import threading
 import time
@@ -205,9 +204,7 @@ def _linked_worktree(
     for rel in UNTRACKED_FIXTURE_INPUTS:
         source = main / rel
         if source.is_file():
-            dest = linked / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
+            env.write_agent_file(linked / rel, source.read_bytes())
     env.ensure_agent_ownership(linked)
     env.projects.append(linked)
     return linked
@@ -320,10 +317,10 @@ def _prepare_env(env: ScenarioEnv, spec: dict[str, Any]) -> dict[str, str]:
 
 def _run_prepare(env: ScenarioEnv, cwd: Path, spec: dict[str, Any]) -> None:
     proc_env = _prepare_env(env, spec)
-    wrapped, launch_env = env._wrap_argv(["sh", "-c", spec["prepare"]], proc_env)
+    wrapped, launch_env = env._wrap_argv(["sh", "-c", spec["prepare"]], proc_env, cwd=cwd)
     done = subprocess.run(
         wrapped,
-        cwd=str(cwd),
+        cwd=env._host_cwd(cwd),
         env=launch_env,
         capture_output=True,
         text=True,
