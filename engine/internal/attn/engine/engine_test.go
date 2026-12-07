@@ -318,8 +318,9 @@ func TestObserveAttachesAsyncTriage(t *testing.T) {
 	}
 }
 
-// A slow answer about an old revision must be dropped, not attached.
-func TestTriageIsRejectedWhenTheWorldMovedOn(t *testing.T) {
+// A slow answer still attaches when only the world revision moved and the
+// active causal findings are unchanged.
+func TestTriageAttachesWhenWorldRevisionMovesButFindingsUnchanged(t *testing.T) {
 	gate := make(chan struct{})
 	var calls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -339,7 +340,6 @@ func TestTriageIsRejectedWhenTheWorldMovedOn(t *testing.T) {
 	engine.Observe(brokenWorld("rev-1"))
 	waitFor(t, "first provider call", func() bool { return calls.Load() == 1 })
 
-	// The world moves on while the answer is still in flight.
 	engine.Observe(brokenWorld("rev-2"))
 	close(gate)
 	waitFor(t, "triage job finished", func() bool {
@@ -355,18 +355,48 @@ func TestTriageIsRejectedWhenTheWorldMovedOn(t *testing.T) {
 	if doc.WorldRevision != "rev-2" {
 		t.Fatalf("revision = %q, want rev-2", doc.WorldRevision)
 	}
-	for _, note := range doc.Notes {
-		if note.Triage != nil {
-			t.Fatalf("a stale answer was attached: %+v", note.Triage)
+	for _, note := range ActiveNotes(doc) {
+		if note.Triage == nil || note.Triage.Summary == "" {
+			t.Fatalf("in-flight triage was not attached: %+v", note)
 		}
 	}
+}
 
-	// The next observe for the current revision is answered and attached.
-	engine.Observe(brokenWorld("rev-2"))
-	waitFor(t, "fresh triage attached", func() bool {
-		latest, err := store.Load(testRoot)
-		return err == nil && latest.WorldRevision == "rev-2" && len(latest.Notes) > 0 && latest.Notes[0].Triage != nil
+func TestTriageIsRejectedWhenActiveFindingsResolve(t *testing.T) {
+	gate := make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-gate
+		body, _ := json.Marshal(`{"task_relevant":0.9,"needs_human":0.2,"urgency":0.5,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the log."}`)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(body) + `}}]}`))
+	}))
+	defer server.Close()
+
+	engine, store := newTestEngine(t, Options{
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    1,
 	})
+	engine.Start(context.Background())
+	engine.Observe(brokenWorld("rev-1"))
+	waitFor(t, "first provider call", func() bool { return calls.Load() == 1 })
+
+	engine.Observe(healthyWorld("rev-2"))
+	close(gate)
+	waitFor(t, "triage job finished", func() bool {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return len(engine.pending) == 0
+	})
+	time.Sleep(20 * time.Millisecond)
+	doc, err := store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ActiveNotes(doc)) != 0 {
+		t.Fatalf("active notes = %+v, want none", ActiveNotes(doc))
+	}
 }
 
 // Three consecutive transport failures open the breaker; while it is open no
@@ -750,15 +780,32 @@ func TestTakeMidTurnBriefDeliversOncePerRevision(t *testing.T) {
 
 	clock.advance(time.Second)
 	engine.Observe(brokenWorld("rev-2"))
-	brief, ok = store.TakeMidTurnBrief(testRoot)
-	if !ok || brief.Revision != "rev-2" {
-		t.Fatalf("a new revision was not delivered: %+v ok=%v", brief, ok)
+	if _, ok := store.TakeMidTurnBrief(testRoot); ok {
+		t.Fatal("an unrelated world revision re-delivered the same finding")
 	}
 
 	// A healthy world has nothing to say, even though the document changed.
 	engine.Observe(healthyWorld("rev-3"))
 	if _, ok := store.TakeMidTurnBrief(testRoot); ok {
 		t.Fatal("a healthy world produced a brief")
+	}
+}
+
+func TestTakeMidTurnBriefRedeliversAfterResolveAndReoccurrence(t *testing.T) {
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{Now: clock.now})
+	engine.Observe(brokenWorld("rev-1"))
+	if _, ok := store.TakeMidTurnBrief(testRoot); !ok {
+		t.Fatal("no initial brief")
+	}
+	engine.Observe(healthyWorld("rev-2"))
+	engine.Observe(brokenWorld("rev-3"))
+	brief, ok := store.TakeMidTurnBrief(testRoot)
+	if !ok {
+		t.Fatal("resolved finding that re-occurred was not delivered again")
+	}
+	if brief.Revision != "rev-3" || !strings.Contains(brief.Text, "crashed with exit code 1") {
+		t.Fatalf("brief = %+v", brief)
 	}
 }
 

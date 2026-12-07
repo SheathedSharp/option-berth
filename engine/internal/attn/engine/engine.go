@@ -8,6 +8,8 @@ package attnengine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -73,9 +75,10 @@ type Engine struct {
 }
 
 type triageJob struct {
-	root     string
-	world    runtimecore.World
-	resolved model.Resolved
+	root        string
+	world       runtimecore.World
+	resolved    model.Resolved
+	scopeDigest string
 }
 
 // New returns an engine. It does nothing until Start is called: constructing an
@@ -198,7 +201,9 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 	if !resolved.Enabled || resolved.Reason != "" {
 		return
 	}
-	e.enqueue(triageJob{root: doc.WorktreeRoot, world: world, resolved: resolved})
+	job := triageJob{root: doc.WorktreeRoot, world: world, resolved: resolved}
+	job.scopeDigest = triageScopeDigest(ActiveNotes(doc))
+	e.enqueue(job)
 }
 
 func noteWantsTriage(note Note, now time.Time) bool {
@@ -403,7 +408,7 @@ func (e *Engine) attachTriage(job triageJob, result model.WorldTriageResult) {
 		if err != nil {
 			return err
 		}
-		if doc.WorldRevision != job.world.Revision {
+		if triageScopeDigest(ActiveNotes(doc)) != job.scopeDigest {
 			return nil
 		}
 		changed := false
@@ -440,7 +445,7 @@ func (e *Engine) attachUnavailable(job triageJob, cause error) {
 		if err != nil {
 			return err
 		}
-		if doc.WorldRevision != job.world.Revision {
+		if triageScopeDigest(ActiveNotes(doc)) != job.scopeDigest {
 			return nil
 		}
 		stamp := e.now().Format(time.RFC3339Nano)
@@ -582,7 +587,7 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 			note.Status = NoteOpen
 			note.FirstSeen = stamp
 			note.ResolvedAt = ""
-			note.DeliveredAt, note.DeliveredRev = "", ""
+			note.DeliveredAt, note.DeliveredRev, note.DeliveredSig = "", "", ""
 			note.Triage = nil
 			changed = true
 		}
@@ -710,6 +715,22 @@ func safetyFor(kind runtimecore.DriftKind, command string) string {
 	default:
 		return runtimecore.SafetyReadOnly
 	}
+}
+
+// triageScopeDigest fingerprints the active causal findings a triage job is
+// about. An unrelated world revision that leaves them unchanged must not drop
+// an in-flight answer.
+func triageScopeDigest(notes []Note) string {
+	if len(notes) == 0 {
+		return ""
+	}
+	ordered := append([]Note(nil), notes...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	h := sha256.New()
+	for _, note := range ordered {
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", note.ID, NoteDeliverySignature(note))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // noteSignature is the content a change is measured against. LastSeen and the

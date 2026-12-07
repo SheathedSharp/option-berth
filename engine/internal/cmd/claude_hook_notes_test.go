@@ -97,14 +97,40 @@ func TestClaudeHookPostToolUseDeliversFreshNoteOncePerRevision(t *testing.T) {
 		t.Fatalf("duplicate delivery: %+v", second)
 	}
 
-	// A new world revision is news again.
+	// An unrelated world revision does not re-deliver unchanged content.
 	publishNotes(t, home, root, "rev-2")
 	third, err := adapter.Handle(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if third.Specific == nil {
-		t.Fatal("a new revision was not delivered")
+	if third.Specific != nil {
+		t.Fatalf("duplicate delivery after revision-only bump: %+v", third)
+	}
+}
+
+func TestClaudeHookPostToolUseRedeliversWhenFindingContentChanges(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BERTH_HOME", home)
+	root := groups.Canonical(t.TempDir())
+	publishNotes(t, home, root, "rev-1")
+	adapter := claudehook.Adapter{Home: home, Root: root, MidTurn: claudeMidTurn(root, nil)}
+	in := claudehook.Input{Event: "PostToolUse", Session: "s1", Cwd: root}
+	if _, err := adapter.Handle(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+
+	world := hookWorld(root, "rev-2")
+	world.Diagnosis.RootCauses[0].Summary = "crashed with exit code 137"
+	engine := attnengine.New(attnengine.Options{Home: home})
+	t.Cleanup(engine.Stop)
+	engine.Observe(world)
+
+	out, err := adapter.Handle(context.Background(), in)
+	if err != nil || out.Specific == nil {
+		t.Fatalf("changed finding was not delivered: %+v err=%v", out, err)
+	}
+	if !strings.Contains(out.Specific.Text, "exit code 137") {
+		t.Fatalf("context = %q", out.Specific.Text)
 	}
 }
 
@@ -377,5 +403,25 @@ services:
 	}
 	if doc.Source != "derived" {
 		t.Fatalf("source = %q, want derived: %s", doc.Source, out)
+	}
+}
+
+func TestNoteStoreCoversDeliveredForRootCauseAndImpactedServices(t *testing.T) {
+	home := t.TempDir()
+	root := groups.Canonical(t.TempDir())
+	store := attnengine.NoteStore{Home: home}
+	world := hookWorld(root, "rev-1")
+	world.Diagnosis.RootCauses[0].Impacted = []string{"web"}
+	engine := attnengine.New(attnengine.Options{Home: home})
+	t.Cleanup(engine.Stop)
+	engine.Observe(world)
+	if _, ok := store.TakeMidTurnBrief(root); !ok {
+		t.Fatal("no mid-turn delivery recorded")
+	}
+	if !store.CoversDelivered(root, []string{"api", "web"}) {
+		t.Fatal("delivered root cause and impacted services were not covered")
+	}
+	if store.CoversDelivered(root, []string{"api", "worker"}) {
+		t.Fatal("an undelivered broken service was treated as covered")
 	}
 }
