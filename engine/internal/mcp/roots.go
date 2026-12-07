@@ -1,0 +1,81 @@
+package mcp
+
+import (
+	"net/url"
+	"path/filepath"
+	"strings"
+)
+
+// FileURIToPath parses file:// URIs (localhost, empty host, percent-encoding).
+func FileURIToPath(uri string) (string, bool) {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return "", false
+	}
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "file" {
+		return "", false
+	}
+	if h := u.Host; h != "" && h != "localhost" {
+		return "", false
+	}
+	p := u.Path
+	if p == "" {
+		return "", false
+	}
+	// Windows file URIs may carry a leading slash before the drive letter.
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.Clean(p), true
+}
+
+// ResolveWorktree picks the checkout root using the fail-closed three-tier rule.
+func ResolveWorktree(explicit, pinned string, roots []string) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		abs, err := filepath.Abs(filepath.Clean(explicit))
+		if err != nil {
+			return "", &CodedError{Code: "invalid_params", Message: "worktree path is invalid", Hint: "pass an absolute worktree path"}
+		}
+		return abs, nil
+	}
+	if strings.TrimSpace(pinned) != "" {
+		abs, err := filepath.Abs(filepath.Clean(pinned))
+		if err != nil {
+			return "", &CodedError{Code: "invalid_params", Message: "pinned worktree path is invalid", Hint: "fix oberth mcp --worktree"}
+		}
+		return abs, nil
+	}
+	valid := make([]string, 0, len(roots))
+	for _, r := range roots {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		abs, err := filepath.Abs(filepath.Clean(r))
+		if err != nil {
+			continue
+		}
+		valid = append(valid, abs)
+	}
+	if len(valid) == 1 {
+		return valid[0], nil
+	}
+	msg := "worktree is ambiguous or missing"
+	hint := "pass absolute 'worktree' path, or call oberth_inspect(scope='worktrees') to list known checkouts"
+	if len(valid) > 1 {
+		msg = "multiple MCP roots; worktree is ambiguous"
+	}
+	return "", &CodedError{Code: "invalid_params", Message: msg, Hint: hint}
+}
+
+// RootsFromMCP converts client roots to local paths.
+func RootsFromMCP(roots []Root) []string {
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if p, ok := FileURIToPath(r.URI); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
