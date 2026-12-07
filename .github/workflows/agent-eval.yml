@@ -276,10 +276,10 @@ jobs:
           printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
           sudo chmod 0440 /etc/sudoers.d/evalagent
           sudo visudo -cf /etc/sudoers.d/evalagent
-          sudo install -d -m 0755 /usr/local/libexec/oberth
-          sudo install -m 0755 bin/oberth /usr/local/libexec/oberth/oberth
+          sudo install -d -m 0755 /usr/local/libexec/rt-bin
+          sudo install -m 0711 bin/oberth /usr/local/libexec/rt-bin/oberth
           AGENT_EVAL_ISOLATION_USER=evalagent \
-            OBERTH_BIN=/usr/local/libexec/oberth/oberth \
+            OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
             PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
       - name: Preflight the platform fixtures
         # Only the platform benchmark needs Docker and real services. A cold
@@ -295,7 +295,7 @@ jobs:
           # scenarios bring up the full service stack here, so a broken service
           # script fails this step instead of the matrix.
           python3 eval/run.py --dry-run --suite platform \
-            --agent-user evalagent --binary /usr/local/libexec/oberth/oberth \
+            --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
             --out "$RUNNER_TEMP/agent-eval/preflight-platform"
       - name: Provision the cold-start fixtures
         if: ${{ env.SUITE == 'cold' || env.SUITE == 'all' || contains(env.SCENARIOS, 'cold-') }}
@@ -307,7 +307,7 @@ jobs:
           # provisioning it is cheap; doing it here means a broken fixture fails
           # before any drafting run spends model quota.
           python3 eval/run.py --dry-run --suite cold \
-            --agent-user evalagent --binary /usr/local/libexec/oberth/oberth \
+            --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
             --out "$RUNNER_TEMP/agent-eval/preflight-cold"
       - name: Plan the shards and estimate the cost
         id: matrix
@@ -637,7 +637,7 @@ jobs:
         run: |
           set -euo pipefail
           config_dir="$RUNNER_TEMP/agent-eval"
-          catalog="$config_dir/codex-models.json"
+          catalog="$config_dir/models.json"
           mkdir -p "$config_dir/codex-home"
           # Codex's built-in metadata for GPT-6 models selects code-mode-only
           # and Responses Lite, which sends tools as additional_tools input
@@ -682,10 +682,10 @@ jobs:
 
           # Copy the engine binary and Codex catalog to neutral system paths so
           # evalagent can invoke them without traversing `source` or RUNNER_TEMP.
-          sudo install -d -m 0755 /usr/local/libexec/oberth /usr/local/share/oberth-eval
-          sudo install -m 0755 "$GITHUB_WORKSPACE/source/bin/oberth" /usr/local/libexec/oberth/oberth
-          if [[ -f "$RUNNER_TEMP/agent-eval/codex-models.json" ]]; then
-            sudo install -m 0644 "$RUNNER_TEMP/agent-eval/codex-models.json" /usr/local/share/oberth-eval/codex-models.json
+          sudo install -d -m 0755 /usr/local/libexec/rt-bin /usr/local/share/codex-catalog
+          sudo install -m 0711 "$GITHUB_WORKSPACE/source/bin/oberth" /usr/local/libexec/rt-bin/oberth
+          if [[ -f "$RUNNER_TEMP/agent-eval/models.json" ]]; then
+            sudo install -m 0644 "$RUNNER_TEMP/agent-eval/models.json" /usr/local/share/codex-catalog/models.json
           fi
 
           mkdir -p "$GITHUB_WORKSPACE/agent-eval-report"
@@ -717,11 +717,11 @@ jobs:
             cd /tmp
             EVAL_ENV_PROBE=ok sudo -n -u evalagent --preserve-env=EVAL_ENV_PROBE -- /usr/bin/env PATH="$PATH" \
               python3 -c 'import os, shutil, sys; assert os.environ.get("EVAL_ENV_PROBE") == "ok"; missing = [t for t in (sys.argv[1], "go", "node", "python3", "docker") if not shutil.which(t)]; sys.exit(f"missing tools for evalagent: {missing}") if missing else None' "$AGENT"
-            sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" /usr/local/libexec/oberth/oberth version --json >/dev/null
+            sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" /usr/local/libexec/rt-bin/oberth version --json >/dev/null
             sudo -n -u evalagent -- /usr/bin/env PATH="$PATH" docker info --format '{{.ServerVersion}}' >/dev/null
           )
           AGENT_EVAL_ISOLATION_USER=evalagent \
-            OBERTH_BIN=/usr/local/libexec/oberth/oberth \
+            OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
             PYTHONPATH="$GITHUB_WORKSPACE/source/eval" \
             python3 "$GITHUB_WORKSPACE/source/eval/tests/test_linux_isolation.py" -v
           echo "evalagent OS isolation verified"
@@ -792,7 +792,7 @@ jobs:
 
           common = {
               "agents": os.environ["AGENT"],
-              "binary": "/usr/local/libexec/oberth/oberth",
+              "binary": "/usr/local/libexec/rt-bin/oberth",
               "agent_user": "evalagent",
               "skill_dir": os.path.join(workspace, "option-berth-skill"),
               "forbidden_root": [
@@ -843,7 +843,7 @@ jobs:
                   "codex=-c",
                   f'codex=model="{codex_model}"',
                   "codex=-c",
-                  'codex=model_catalog_json="/usr/local/share/oberth-eval/codex-models.json"',
+                  'codex=model_catalog_json="/usr/local/share/codex-catalog/models.json"',
                   "codex=-c",
                   'codex=approval_policy="never"',
               ],
@@ -995,7 +995,7 @@ jobs:
           runner_temp = os.environ.get("RUNNER_TEMP", "")
           if runner_temp:
               temp_base = Path(runner_temp) / "agent-eval"
-              for rel in ("smoke", "codex-models.json", "build.json", "agent-versions.txt"):
+              for rel in ("smoke", "models.json", "build.json", "agent-versions.txt"):
                   candidate = temp_base / rel
                   if candidate.exists():
                       targets.append(candidate)
@@ -1011,7 +1011,7 @@ jobs:
           path: |
             agent-eval-report/
             ${{ runner.temp }}/agent-eval/smoke/
-            ${{ runner.temp }}/agent-eval/codex-models.json
+            ${{ runner.temp }}/agent-eval/models.json
             ${{ runner.temp }}/agent-eval/build.json
             ${{ runner.temp }}/agent-eval/agent-versions.txt
           overwrite: true
