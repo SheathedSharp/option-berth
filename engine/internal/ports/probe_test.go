@@ -34,6 +34,15 @@ func TestProbeListenerObservation(t *testing.T) {
 		}
 	})
 
+	t.Run("hidden owner pid", func(t *testing.T) {
+		got := probeListenerObservation(context.Background(), func(_ context.Context, port, pid int) ([]ListeningPort, error) {
+			return []ListeningPort{{Port: port, PID: 0, BindAddress: "127.0.0.1"}}, nil
+		})
+		if got.State != ObservationBlind || got.Code != CodeObservationBlind || got.Hint != observationOwnerHiddenHint {
+			t.Fatalf("probe = %+v", got)
+		}
+	})
+
 	t.Run("collector failure is blindness, not an empty machine", func(t *testing.T) {
 		collector := &ObservationError{Code: CodeObservationEmpty, Detail: "no table"}
 		got := probeListenerObservation(context.Background(), func(context.Context, int, int) ([]ListeningPort, error) {

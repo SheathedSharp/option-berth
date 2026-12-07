@@ -44,6 +44,10 @@ const (
 		"run `oberth doctor --only listener_observation`, then retry outside an agent sandbox if it also fails"
 	observationBlindHint = "this process cannot see its own listener, so an empty listener list is not evidence that nothing runs; " +
 		"retry outside the sandbox or run `oberth doctor --only listener_observation`"
+	observationOwnerHiddenHint = "the listener table shows this process's port, but its owner pid is hidden " +
+		"(for example Linux hidepid, restricted /proc/<pid>/fd, or an unreadable executable); " +
+		"restarting the runtime service in the same restricted environment will not fix it — " +
+		"check binary read permissions or run `oberth doctor --only listener_observation` outside the restriction"
 	observationBindDeniedHint = "this process cannot bind a local port, so services started from here cannot listen either; " +
 		"retry outside the sandbox or allow option-berth's network access"
 )

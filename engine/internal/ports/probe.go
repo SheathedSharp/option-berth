@@ -101,10 +101,14 @@ func probeListenerObservationSource(ctx context.Context, scan func(context.Conte
 			}
 			return ProbeResult{State: ObservationObservable, Detail: detail, Source: source}
 		}
+		hint := observationBlindHint
+		if row.PID == 0 {
+			hint = observationOwnerHiddenHint
+		}
 		return ProbeResult{
 			State: ObservationBlind, Code: CodeObservationBlind,
 			Detail: fmt.Sprintf("saw 127.0.0.1:%d but its owner pid is %d, not this process (%d)", port, row.PID, pid),
-			Hint:   observationBlindHint,
+			Hint:   hint,
 		}
 	}
 	return ProbeResult{
