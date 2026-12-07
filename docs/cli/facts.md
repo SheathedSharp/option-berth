@@ -23,7 +23,8 @@ happens after the full snapshot and the "last look" marker are written, so it ne
 state as the baseline for the next comparison. Code comparison also runs only for the selected
 services, and sources outside the scope are not re-read.
 
-`--brief` keeps only runtime facts: the state of services and dependencies, declared/actual ports,
+`--brief` keeps only runtime facts: the state of services and dependencies, `pid` and `run_id` for
+running services, declared/actual ports,
 health results, the current exit reason and next step, code changes (`code_changed_since_start`,
 `code_changed_files`, `code_hint`), the executable facts (`executable_path`,
 `executable_modified_at`, `executable_changed_since_start`), and listening ports plus `observation`.
@@ -216,7 +217,8 @@ is not in the repository. Without `--file`, a clean checkout is also exit `0` wi
     "running_services": 1,
     "resources": {"cpu_percent": 1.2, "memory_rss_bytes": 104857600, "services": 1},
     "services": [
-      {"name": "api", "running": true, "port": 3000, "port_actual": 3001,
+      {"name": "api", "running": true, "pid": 64530, "run_id": "api-run-1",
+       "port": 3000, "port_actual": 3001,
        "health": {"status": "ok", "code": 200},
        "code_changed_since_start": true, "code_changed_files": 2,
        "code_hint": "oberth restart --only api",

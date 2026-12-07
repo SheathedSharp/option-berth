@@ -20,7 +20,7 @@
 「上次看」标记写入之后，因此不会把部分状态写成下一次比较的基线。代码比较也只对选中的
 服务做，不会为范围外的服务重读源码。
 
-`--brief` 只保留运行时事实：服务与依赖的状态、声明/实际端口、健康结果、当前退出原因和
+`--brief` 只保留运行时事实：服务与依赖的状态、运行中服务的 `pid` 与 `run_id`、声明/实际端口、健康结果、当前退出原因和
 下一步、代码变更（`code_changed_since_start`、`code_changed_files`、`code_hint`）、可执行文件
 事实（`executable_path`、`executable_modified_at`、`executable_changed_since_start`），以及
 监听端口与 `observation`。它不输出 `git`、`drafts`、`changed`、attention 交接或每个服务
@@ -171,7 +171,8 @@ JSON 顶层固定包含：
     "running_services": 1,
     "resources": {"cpu_percent": 1.2, "memory_rss_bytes": 104857600, "services": 1},
     "services": [
-      {"name": "api", "running": true, "port": 3000, "port_actual": 3001,
+      {"name": "api", "running": true, "pid": 64530, "run_id": "api-run-1",
+       "port": 3000, "port_actual": 3001,
        "health": {"status": "ok", "code": 200},
        "code_changed_since_start": true, "code_changed_files": 2,
        "code_hint": "oberth restart --only api",

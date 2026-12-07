@@ -139,6 +139,27 @@ func TestStatusOnlyTrimsAndDeduplicatesNames(t *testing.T) {
 	}
 }
 
+func TestBriefStatusEmitsPIDAndRunIDOnlyForRunningServices(t *testing.T) {
+	doc := statusScopeFixture()
+	pid := 4242
+	doc.Worktree.Services[0].PID = &pid
+	stoppedPID := 9999
+	doc.Worktree.Services[1].PID = &stoppedPID
+	doc.Worktree.Services[1].Running = false
+	run := "worker-run"
+	doc.Worktree.Services[1].RunID = &run
+
+	brief := briefStatusFrom(doc)
+	api := brief.Worktree.Services[0]
+	if api.PID != 4242 || api.RunID != "api-run" {
+		t.Fatalf("running service = %+v, want pid and run_id", api)
+	}
+	worker := brief.Worktree.Services[1]
+	if worker.PID != 0 || worker.RunID != "" {
+		t.Fatalf("stopped service = %+v, want pid and run_id omitted", worker)
+	}
+}
+
 func TestBriefStatusKeepsOnlyRuntimeFacts(t *testing.T) {
 	doc := statusScopeFixture()
 	doc.Worktree.Services[0].HealthStatus = &state.Health{Status: "ok", Code: 200}
@@ -168,9 +189,7 @@ func TestBriefStatusKeepsOnlyRuntimeFacts(t *testing.T) {
 	text := string(raw)
 
 	for _, absent := range []string{
-		// The service row's own process facts stay in the full document. A
-		// port holder is a different fact and carries its own pid.
-		`"cmd"`, `"cwd"`, `"manifest_hash"`, `"last_exit"`, `"pid":4242`, `"log_path"`,
+		`"cmd"`, `"cwd"`, `"manifest_hash"`, `"last_exit"`, `"log_path"`,
 		`"git"`, `"changed"`, `"drafts"`, `"attn_path"`,
 	} {
 		if strings.Contains(text, absent) {
@@ -178,7 +197,8 @@ func TestBriefStatusKeepsOnlyRuntimeFacts(t *testing.T) {
 		}
 	}
 	for _, present := range []string{
-		`"name":"api"`, `"running":true`, `"port":3000`, `"port_actual":3001`,
+		`"name":"api"`, `"running":true`, `"pid":4242`, `"run_id":"api-run"`,
+		`"port":3000`, `"port_actual":3001`,
 		`"health":{"status":"ok","code":200}`, `"manifest_runtime_mismatch":true`,
 		`"code_changed_since_start":true`, `"code_changed_files":2`,
 		`"code_hint":"oberth restart --only api"`,
