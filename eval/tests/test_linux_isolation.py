@@ -377,6 +377,10 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             tempfile.tempdir = None
             try:
                 self.assertEqual(Path(tempfile.gettempdir()).resolve(), private_cwd.resolve())
+                # 0. Harness user must be able to read and hash the neutral oberth binary
+                # (<harness-user>:root 0511) while agent_user keeps execute-only access.
+                ident = agent_eval.build_identity(self.binary)
+                self.assertTrue(ident.get("sha256"), ident)
                 # 1. Full listener preflight as evalagent must succeed even when both
                 # the harness cwd and harness TMPDIR are 0700 runner-only directories.
                 out_dir = private_cwd / "out"
@@ -394,6 +398,11 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     for forbidden in (secret_file, env.actions_log, env.logs):
                         check = env.run(["test", "-r", str(forbidden)], cwd=env.home, shimmed=False)
                         self.assertNotEqual(check.returncode, 0, f"{self.user} could read {forbidden}")
+                    if self.binary.parent.resolve() == Path("/usr/local/libexec/rt-bin"):
+                        bin_read = env.run(["test", "-r", str(self.binary)], cwd=env.home, shimmed=False)
+                        self.assertNotEqual(bin_read.returncode, 0, f"{self.user} could read {self.binary}")
+                        rt_list = env.run(["ls", str(self.binary.parent)], cwd=env.home, shimmed=False)
+                        self.assertNotEqual(rt_list.returncode, 0, f"{self.user} could list {self.binary.parent}")
                     tamper = env.run(
                         ["sh", "-c", f'echo hacked >> "{env.shim_dir / "oberth"}"'],
                         cwd=env.home, shimmed=False,

@@ -276,8 +276,8 @@ jobs:
           printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
           sudo chmod 0440 /etc/sudoers.d/evalagent
           sudo visudo -cf /etc/sudoers.d/evalagent
-          sudo install -d -m 0755 /usr/local/libexec/rt-bin
-          sudo install -m 0711 bin/oberth /usr/local/libexec/rt-bin/oberth
+          sudo install -d -o "$(id -un)" -g root -m 0711 /usr/local/libexec/rt-bin
+          sudo install -o "$(id -un)" -g root -m 0511 bin/oberth /usr/local/libexec/rt-bin/oberth
           AGENT_EVAL_ISOLATION_USER=evalagent \
             OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
             PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
@@ -682,8 +682,9 @@ jobs:
 
           # Copy the engine binary and Codex catalog to neutral system paths so
           # evalagent can invoke them without traversing `source` or RUNNER_TEMP.
-          sudo install -d -m 0755 /usr/local/libexec/rt-bin /usr/local/share/codex-catalog
-          sudo install -m 0711 "$GITHUB_WORKSPACE/source/bin/oberth" /usr/local/libexec/rt-bin/oberth
+          sudo install -d -o "$(id -un)" -g root -m 0711 /usr/local/libexec/rt-bin
+          sudo install -d -m 0755 /usr/local/share/codex-catalog
+          sudo install -o "$(id -un)" -g root -m 0511 "$GITHUB_WORKSPACE/source/bin/oberth" /usr/local/libexec/rt-bin/oberth
           if [[ -f "$RUNNER_TEMP/agent-eval/models.json" ]]; then
             sudo install -m 0644 "$RUNNER_TEMP/agent-eval/models.json" /usr/local/share/codex-catalog/models.json
           fi
