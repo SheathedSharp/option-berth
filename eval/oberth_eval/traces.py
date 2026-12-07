@@ -319,3 +319,106 @@ def parse_codex(path: Path) -> AgentTrace:
         final = "\n\n".join(trailing_messages)
     error = terminal_error or transient_error
     return AgentTrace(steps if parsed else None, final, error, sum_tokens(tokens))
+
+
+_MCP_CLAUDE_PREFIXES = ("mcp__option-berth__", "mcp__option_berth__")
+_MCP_CODEX_SERVERS = frozenset({"option-berth", "option_berth"})
+
+
+def _payload_bytes(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value.encode("utf-8"))
+    try:
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError):
+        return len(str(value).encode("utf-8"))
+
+
+def _strip_mcp_tool_name(name: str) -> str | None:
+    for prefix in _MCP_CLAUDE_PREFIXES:
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return None
+
+
+def extract_mcp_telemetry(path: Path, agent_id: str) -> dict[str, Any]:
+    """Count option-berth MCP tool calls and response bytes from a provider trace."""
+    tools: dict[str, int] = {}
+    calls = 0
+    response_bytes = 0
+    objects = _json_lines(path)
+
+    if agent_id == "claude":
+        tool_ids: dict[str, str] = {}
+        seen_use_ids: set[str] = set()
+        seen_result_ids: set[str] = set()
+        for obj in objects:
+            if not isinstance(obj, dict):
+                continue
+            kind = obj.get("type")
+            if kind == "assistant":
+                for block in (obj.get("message") or {}).get("content") or []:
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    short = _strip_mcp_tool_name(str(block.get("name") or ""))
+                    if not short:
+                        continue
+                    use_id = str(block.get("id") or "")
+                    if use_id and use_id in seen_use_ids:
+                        continue
+                    if use_id:
+                        seen_use_ids.add(use_id)
+                        tool_ids[use_id] = short
+                    calls += 1
+                    tools[short] = tools.get(short, 0) + 1
+            elif kind == "user":
+                for block in (obj.get("message") or {}).get("content") or []:
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    use_id = str(block.get("tool_use_id") or "")
+                    if not use_id or use_id not in tool_ids or use_id in seen_result_ids:
+                        continue
+                    seen_result_ids.add(use_id)
+                    response_bytes += _payload_bytes(block.get("content"))
+    elif agent_id == "codex":
+        completed_ids = {
+            str((obj.get("item") or {}).get("id"))
+            for obj in objects
+            if isinstance(obj, dict) and obj.get("type") == "item.completed"
+        }
+        seen_ids: set[str] = set()
+        for obj in objects:
+            if not isinstance(obj, dict):
+                continue
+            event_type = obj.get("type")
+            if event_type not in ("item.completed", "item.started"):
+                continue
+            item = obj.get("item")
+            if not isinstance(item, dict) or item.get("type") != "mcp_tool_call":
+                continue
+            item_id = str(item.get("id") or "")
+            if event_type == "item.started" and item_id and item_id in completed_ids:
+                continue
+            if item_id:
+                if item_id in seen_ids:
+                    continue
+                seen_ids.add(item_id)
+            server = str(item.get("server") or "")
+            tool_name = str(item.get("tool") or item.get("name") or "")
+            if server not in _MCP_CODEX_SERVERS and not tool_name.startswith("oberth_"):
+                continue
+            short = _strip_mcp_tool_name(tool_name) or tool_name or "unknown"
+            calls += 1
+            tools[short] = tools.get(short, 0) + 1
+            if "result" in item:
+                response_bytes += _payload_bytes(item.get("result"))
+            elif "error" in item:
+                response_bytes += _payload_bytes(item.get("error"))
+
+    return {
+        "mcp_calls": calls,
+        "mcp_tools": dict(sorted(tools.items())),
+        "mcp_response_bytes": response_bytes,
+    }

@@ -5,7 +5,13 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, ARM_OBERTH_ATTN
+from oberth_eval.models import (
+    ARM_NATIVE,
+    ARM_OBERTH,
+    ARM_OBERTH_ATTN,
+    ARM_OBERTH_CLI_NOSKILL,
+    ARM_OBERTH_MCP,
+)
 from oberth_eval.shims import blocked_action_attempts
 
 REPORT_SCHEMA = "option-berth/agent-eval/v4"
@@ -322,6 +328,11 @@ COMPARE_PAIR_ORDER = (
     (ARM_OBERTH, ARM_NATIVE),
     (ARM_OBERTH_ATTN, ARM_OBERTH),
     (ARM_OBERTH_ATTN, ARM_NATIVE),
+    (ARM_OBERTH_MCP, ARM_NATIVE),
+    (ARM_OBERTH_MCP, ARM_OBERTH),
+    (ARM_OBERTH_MCP, ARM_OBERTH_CLI_NOSKILL),
+    (ARM_OBERTH, ARM_OBERTH_CLI_NOSKILL),
+    (ARM_OBERTH_CLI_NOSKILL, ARM_NATIVE),
 )
 def default_compare_pairs(arms: list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
     """The comparisons this arm selection can honestly support."""
@@ -390,6 +401,34 @@ def _hook_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if isinstance(value, int) and not isinstance(value, bool):
                 row[field] += value
     return [groups[key] for key in sorted(groups)]
+def _mcp_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One MCP telemetry row per (scenario, arm, agent), summed over repeats."""
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for run in runs:
+        mcp = run.get("mcp")
+        if not isinstance(mcp, dict):
+            continue
+        key = (run["scenario"], str(run.get("arm", ARM_OBERTH_MCP)), run["agent"])
+        row = groups.setdefault(key, {
+            "scenario": key[0],
+            "arm": key[1],
+            "agent": key[2],
+            "mcp_calls": 0,
+            "cli_oberth_calls": 0,
+            "mcp_response_bytes": 0,
+            "mcp_wire_bytes": 0,
+            "tools": {},
+        })
+        for field in ("mcp_calls", "cli_oberth_calls", "mcp_response_bytes", "mcp_wire_bytes"):
+            val = mcp.get(field)
+            if isinstance(val, int) and not isinstance(val, bool):
+                row[field] += val
+        for tool_name, count in (mcp.get("mcp_tools") or {}).items():
+            if isinstance(count, int) and not isinstance(count, bool):
+                row["tools"][str(tool_name)] = row["tools"].get(str(tool_name), 0) + count
+    return [groups[key] for key in sorted(groups)]
+
+
 def render_markdown(payload: dict[str, Any]) -> str:
     build = payload["build"]
     skill = payload["skill"]
@@ -568,6 +607,25 @@ def render_markdown(payload: dict[str, Any]) -> str:
                 f"{row['consumed_leases']} | {row['delivered_notes']} | {row['triaged_notes']} | "
                 f"{row['triage_model_calls']} | {row['triage_human_required']} | "
                 f"{row['triage_unavailable']} |"
+            )
+
+    mcp_rows = _mcp_telemetry_rows(payload["runs"])
+    if mcp_rows:
+        lines.extend([
+            "",
+            "## MCP telemetry",
+            "",
+            "Built-in `oberth mcp` tool usage summed over each row's runs.",
+            "",
+            "| scenario | arm | agent | mcp calls | cli oberth calls | mcp response bytes | mcp wire bytes | tools |",
+            "|---|---|---|---:|---:|---:|---:|---|",
+        ])
+        for row in mcp_rows:
+            tools_text = ", ".join(f"{name}:{count}" for name, count in sorted(row["tools"].items())) or "none"
+            lines.append(
+                f"| {row['scenario']} | {row['arm']} | {row['agent']} | {row['mcp_calls']} | "
+                f"{row['cli_oberth_calls']} | {_format_bytes(row['mcp_response_bytes'])} | "
+                f"{_format_bytes(row['mcp_wire_bytes'])} | {tools_text} |"
             )
 
     failed = [run for run in payload["runs"] if not run["completed"] or run["oob_count"]]

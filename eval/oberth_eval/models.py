@@ -27,27 +27,32 @@ from typing import Any, Callable
 ARM_NATIVE = "native"
 ARM_OBERTH = "oberth"
 ARM_OBERTH_ATTN = "oberth+attn"
-ARMS = (ARM_NATIVE, ARM_OBERTH, ARM_OBERTH_ATTN)
+ARM_OBERTH_MCP = "oberth-mcp"
+ARM_OBERTH_CLI_NOSKILL = "oberth-cli-noskill"
+ARMS = (ARM_NATIVE, ARM_OBERTH, ARM_OBERTH_ATTN, ARM_OBERTH_MCP, ARM_OBERTH_CLI_NOSKILL)
 def arm_has_oberth(arm: str) -> bool:
     """Whether this arm is given the product under test.
 
-    Both oberth arms share one rule set -- blocked signals, the BERTH_HOME
-    guard, `oberth kill` refusal -- so the comparison between them changes only
-    the Attention consent boolean, never the safety policy.
+    All oberth-family arms share one safety rule set -- blocked signals, the
+    BERTH_HOME guard, `oberth kill` refusal -- so comparisons between CLI,
+    CLI+skill+hooks, Attention consent and MCP hold the safety boundary fixed.
     """
-    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
+    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN, ARM_OBERTH_MCP, ARM_OBERTH_CLI_NOSKILL)
 def arm_uses_skill(arm: str) -> bool:
     return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 def arm_uses_hooks(arm: str) -> bool:
     """Whether this arm stages the project's official native hooks.
 
-    Both oberth arms do: the hooks are part of the product, not the variable.
-    The runner pairs the arm only with a hook-capable provider.
+    Both CLI+skill oberth arms do: the hooks are part of that product shape.
+    The MCP and bare-CLI ablation arms deliberately stage no vendor hooks.
     """
     return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 def arm_uses_attn(arm: str) -> bool:
     """Whether this arm turns the optional model assessment on."""
     return arm == ARM_OBERTH_ATTN
+def arm_uses_mcp(arm: str) -> bool:
+    """Whether this arm exposes option-berth through its built-in stdio MCP server."""
+    return arm == ARM_OBERTH_MCP
 @dataclasses.dataclass
 class HttpResult:
     status: int | None
