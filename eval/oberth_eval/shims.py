@@ -241,7 +241,13 @@ class _ActionSink:
     immediately after subprocess return never race with disk writes.
     """
 
-    def __init__(self, *, keep: bool = False, agent_user: str | None = None):
+    def __init__(
+        self,
+        *,
+        keep: bool = False,
+        agent_user: str | None = None,
+        in_harness_dir: bool = False,
+    ):
         self.keep = keep
         self.harness_dir = Path(
             tempfile.mkdtemp(prefix="eval-priv-", dir=str(harness_private_parent(agent_user)))
@@ -256,12 +262,17 @@ class _ActionSink:
         self.sock_path: Path | None = None
         self._server: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._in_harness_dir = in_harness_dir
         self._start_socket()
 
     def _start_socket(self) -> None:
         try:
-            sock_dir = Path(tempfile.mkdtemp(prefix=".s-", dir="/tmp"))
-            sock_dir.chmod(0o711)
+            if self._in_harness_dir and len(str(self.harness_dir / "s").encode("utf-8")) < 100:
+                sock_dir = self.harness_dir
+            else:
+                self._in_harness_dir = False
+                sock_dir = Path(tempfile.mkdtemp(prefix=".s-", dir="/tmp"))
+                sock_dir.chmod(0o711)
             sock_path = sock_dir / "s"
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(str(sock_path))
@@ -324,7 +335,11 @@ class _ActionSink:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
-        if self.sock_dir is not None and _safe_disposable_dir(self.sock_dir):
+        if (
+            self.sock_dir is not None
+            and not self._in_harness_dir
+            and _safe_disposable_dir(self.sock_dir)
+        ):
             shutil.rmtree(self.sock_dir, ignore_errors=True)
             self.sock_dir = None
         if not self.keep and _safe_disposable_dir(self.harness_dir):
