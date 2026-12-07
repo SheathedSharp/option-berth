@@ -262,6 +262,12 @@ type Artifact struct {
 // miss a second failed service while handling the first one.
 func ClassifyAll(f Facts) []Event {
 	services := append([]Service(nil), f.Services...)
+	declaredNames := map[string]bool{}
+	for _, s := range f.Services {
+		if s.Name != "" {
+			declaredNames[s.Name] = true
+		}
+	}
 	declaredRuns := map[string]bool{}
 	for _, s := range services {
 		if s.RunID != "" {
@@ -272,6 +278,21 @@ func ClassifyAll(f Facts) []Event {
 		}
 	}
 	for _, run := range f.Runs {
+		if !run.Running && run.LastExit != nil && declaredNames[run.Name] {
+			keep := false
+			for _, svc := range f.Services {
+				if svc.Name != run.Name {
+					continue
+				}
+				if svc.Running && svc.LastExit != nil && svc.LastExit.RunID == run.RunID {
+					keep = true
+				}
+				break
+			}
+			if !keep {
+				continue
+			}
+		}
 		if run.RunID != "" && !declaredRuns[run.RunID] {
 			run.RunOnly = true
 			services = append(services, run)
