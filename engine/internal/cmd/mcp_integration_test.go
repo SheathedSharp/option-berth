@@ -324,7 +324,7 @@ func (c *mcpClient) callTool(name string, args map[string]any, meta *mcp.CallToo
 	return res, body
 }
 
-func TestMCPEndToEndRealDaemonLifecycle(t *testing.T) {
+func TestMCPEndToEndRuntimeServiceLifecycle(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 required for throwaway HTTP fixture")
@@ -429,7 +429,7 @@ services:
 		t.Fatalf("tools count = %d err=%v", len(toolsList.Tools), err)
 	}
 
-	// 3. Subscribe to oberth://worktrees to verify live daemon push notifications.
+	// 3. Subscribe to oberth://worktrees to verify live runtime service push notifications.
 	subID := mc.sendReq("resources/subscribe", map[string]any{"uri": "oberth://worktrees"})
 	if subResp := mc.waitResponse(subID, 5*time.Second, nil); subResp.Error != nil {
 		t.Fatalf("subscribe error: %+v", subResp.Error)
