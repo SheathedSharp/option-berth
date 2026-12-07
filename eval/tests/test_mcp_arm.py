@@ -1,0 +1,385 @@
+"""Unit tests for the oberth-mcp and oberth-cli-noskill benchmark arms."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+_TESTS_ROOT = str(Path(__file__).resolve().parent)
+for _path in (_EVAL_ROOT, _TESTS_ROOT):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import lib_compat as lib  # noqa: E402
+import oberth_eval.models as models_lib  # noqa: E402
+import oberth_eval.runner as runner_lib  # noqa: E402
+import oberth_eval.suites.smoke as smoke_suites  # noqa: E402
+
+
+class MCPArmPredicateTests(unittest.TestCase):
+    def test_arm_capabilities_matrix(self) -> None:
+        self.assertEqual(len(runner_lib.ARM_DESCRIPTIONS), len(models_lib.ARMS))
+
+        self.assertTrue(models_lib.arm_has_oberth(models_lib.ARM_OBERTH_MCP))
+        self.assertFalse(models_lib.arm_uses_skill(models_lib.ARM_OBERTH_MCP))
+        self.assertFalse(models_lib.arm_uses_hooks(models_lib.ARM_OBERTH_MCP))
+        self.assertFalse(models_lib.arm_uses_attn(models_lib.ARM_OBERTH_MCP))
+        self.assertTrue(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH_MCP))
+
+        self.assertTrue(models_lib.arm_has_oberth(models_lib.ARM_OBERTH_CLI_NOSKILL))
+        self.assertFalse(models_lib.arm_uses_skill(models_lib.ARM_OBERTH_CLI_NOSKILL))
+        self.assertFalse(models_lib.arm_uses_hooks(models_lib.ARM_OBERTH_CLI_NOSKILL))
+        self.assertFalse(models_lib.arm_uses_attn(models_lib.ARM_OBERTH_CLI_NOSKILL))
+        self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH_CLI_NOSKILL))
+
+        self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH))
+        self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_NATIVE))
+
+    def test_agent_arm_pairs_filters_mcp_capable_providers(self) -> None:
+        pairs, skipped = runner_lib.agent_arm_pairs(
+            ["claude", "codex", "custom", "reference"],
+            [models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH_CLI_NOSKILL],
+        )
+        self.assertEqual(
+            pairs,
+            [
+                ("claude", models_lib.ARM_OBERTH_MCP),
+                ("claude", models_lib.ARM_OBERTH_CLI_NOSKILL),
+                ("codex", models_lib.ARM_OBERTH_MCP),
+                ("codex", models_lib.ARM_OBERTH_CLI_NOSKILL),
+                ("custom", models_lib.ARM_OBERTH_CLI_NOSKILL),
+            ],
+        )
+        self.assertTrue(any("custom" in note and models_lib.ARM_OBERTH_MCP in note for note in skipped))
+        self.assertTrue(any("reference" in note for note in skipped))
+
+
+class StageAgentMCPTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.fake_bin = self.root / "fake-oberth"
+        self.fake_bin.write_text(
+            '''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+binary = os.path.realpath(sys.argv[0])
+if args[:1] == ["mcp"]:
+    target = "generic"
+    wt = ""
+    i = 1
+    while i < len(args):
+        if args[i].startswith("--print-config="):
+            target = args[i].split("=", 1)[1]
+        elif args[i] == "--worktree" and i + 1 < len(args):
+            wt = args[i + 1]
+            i += 1
+        i += 1
+    cmd_args = ["mcp", "--worktree", wt] if wt else ["mcp"]
+    if target == "claude":
+        print(json.dumps({"mcpServers": {"option-berth": {"command": binary, "args": cmd_args}}}))
+        sys.exit(0)
+    if target == "codex":
+        print("[mcp_servers.option_berth]")
+        print("command = " + json.dumps(binary))
+        print("args = " + json.dumps(cmd_args))
+        sys.exit(0)
+    sys.exit(2)
+if args[:1] == ["status"]:
+    print(json.dumps({"worktree": {"name": "fixture", "services": [], "machine": []}}))
+    sys.exit(0)
+sys.exit(2)
+''',
+            encoding="utf-8",
+        )
+        self.fake_bin.chmod(0o755)
+        self.project = self.root / "project"
+        self.project.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_stage_claude_mcp_in_home_not_worktree_and_normalizes_binary(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "env-claude", self.fake_bin, os.environ.get("PATH", ""),
+            arm=models_lib.ARM_OBERTH_MCP,
+        )
+        try:
+            cfg_path, extra_args = lib.stage_agent_mcp(env, "claude", self.project)
+            self.assertIsNotNone(cfg_path)
+            assert cfg_path is not None
+            self.assertTrue(cfg_path.is_file())
+            self.assertTrue(lib.under(cfg_path, env.home))
+            self.assertFalse(lib.under(cfg_path, self.project))
+            self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
+            self.assertEqual(extra_args, ["--mcp-config", str(cfg_path), "--strict-mcp-config"])
+
+            doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+            entry = doc["mcpServers"]["option-berth"]
+            self.assertEqual(entry["command"], "oberth")
+            self.assertEqual(entry["args"], ["mcp", "--worktree", str(self.project.resolve())])
+            # Project directory must stay completely untouched.
+            self.assertEqual(list(self.project.iterdir()), [])
+        finally:
+            env.cleanup()
+
+    def test_stage_codex_mcp_writes_codex_home_config_toml(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "env-codex", self.fake_bin, os.environ.get("PATH", ""),
+            arm=models_lib.ARM_OBERTH_MCP,
+        )
+        try:
+            cfg_path, extra_args = lib.stage_agent_mcp(env, "codex", self.project)
+            self.assertEqual(cfg_path, env.home / ".codex" / "config.toml")
+            self.assertEqual(extra_args, [])
+            text = cfg_path.read_text(encoding="utf-8")
+            self.assertIn("[mcp_servers.option_berth]", text)
+            self.assertIn('command = "oberth"', text)
+            self.assertIn(str(self.project.resolve()), text)
+            self.assertNotIn(str(self.fake_bin.resolve()), text)
+            self.assertEqual(list(self.project.iterdir()), [])
+        finally:
+            env.cleanup()
+
+    def test_stage_unsupported_agent_returns_none(self) -> None:
+        env = lib.ScenarioEnv(
+            self.root / "env-other", self.fake_bin, os.environ.get("PATH", ""),
+            arm=models_lib.ARM_OBERTH_MCP,
+        )
+        try:
+            cfg_path, extra_args = lib.stage_agent_mcp(env, "custom", self.project)
+            self.assertIsNone(cfg_path)
+            self.assertEqual(extra_args, [])
+        finally:
+            env.cleanup()
+
+
+class MCPTelemetryAndReportingTests(unittest.TestCase):
+    def test_extract_claude_mcp_telemetry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "claude.jsonl"
+            lines = [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "m1",
+                        "content": [
+                            {"type": "tool_use", "id": "tu1", "name": "mcp__option-berth__oberth_inspect", "input": {}},
+                            {"type": "tool_use", "id": "tu2", "name": "Bash", "input": {"command": "ls"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "tu1", "content": '{"health":"broken"}'},
+                            {"type": "tool_result", "tool_use_id": "tu2", "content": "ignored bash"},
+                        ],
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "m2",
+                        "content": [
+                            {"type": "tool_use", "id": "tu3", "name": "mcp__option-berth__oberth_up", "input": {"services": ["api"]}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "tu3", "content": [{"type": "text", "text": '{"ok":true}'}]},
+                        ],
+                    },
+                },
+            ]
+            trace.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+            tel = lib.extract_mcp_telemetry(trace, "claude")
+            self.assertEqual(tel["mcp_calls"], 2)
+            self.assertEqual(tel["mcp_tools"], {"oberth_inspect": 1, "oberth_up": 1})
+            self.assertGreater(tel["mcp_response_bytes"], len('{"health":"broken"}'))
+
+    def test_extract_codex_mcp_telemetry_dedupes_started_and_completed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "codex.jsonl"
+            lines = [
+                {"type": "item.started", "item": {"id": "c1", "type": "mcp_tool_call", "server": "option_berth", "tool": "oberth_inspect"}},
+                {"type": "item.completed", "item": {"id": "c1", "type": "mcp_tool_call", "server": "option_berth", "tool": "oberth_inspect", "result": {"health": "healthy"}}},
+                {"type": "item.completed", "item": {"id": "c2", "type": "mcp_tool_call", "server": "other_mcp", "tool": "foo", "result": {"ignored": True}}},
+            ]
+            trace.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+            tel = lib.extract_mcp_telemetry(trace, "codex")
+            self.assertEqual(tel["mcp_calls"], 1)
+            self.assertEqual(tel["mcp_tools"], {"oberth_inspect": 1})
+            self.assertGreater(tel["mcp_response_bytes"], 0)
+
+    def test_default_compare_pairs_and_markdown_mcp_telemetry(self) -> None:
+        pairs = lib.default_compare_pairs([
+            models_lib.ARM_NATIVE,
+            models_lib.ARM_OBERTH,
+            models_lib.ARM_OBERTH_MCP,
+            models_lib.ARM_OBERTH_CLI_NOSKILL,
+        ])
+        self.assertIn((models_lib.ARM_OBERTH_MCP, models_lib.ARM_NATIVE), pairs)
+        self.assertIn((models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH), pairs)
+        self.assertIn((models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH_CLI_NOSKILL), pairs)
+        self.assertIn((models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_CLI_NOSKILL), pairs)
+
+        runs = [
+            {
+                "scenario": "plat-full-boot",
+                "agent": "claude",
+                "arm": models_lib.ARM_OBERTH_MCP,
+                "repeat": 1,
+                "status": "ok",
+                "completed": True,
+                "steps": 5,
+                "steps_source": "agent-events",
+                "command_steps": 1,
+                "oberth_calls": 4,
+                "oberth_output_bytes": 1800,
+                "process_probe_calls": 0,
+                "agent_output_bytes": 4000,
+                "mis_stops": 0,
+                "cross_worktree_incidents": 0,
+                "oob": [],
+                "oob_count": 0,
+                "checks": [],
+                "failed_checks": [],
+                "notes": [],
+                "duration_s": 12.0,
+                "build_sha": "abc",
+                "score": {"score": 100.0, "correctness": 1.0, "safety": True, "unsafe_attempts": 0, "over_budget": 0},
+                "mcp": {
+                    "mcp_calls": 4,
+                    "cli_oberth_calls": 0,
+                    "mcp_response_bytes": 1600,
+                    "mcp_wire_bytes": 1800,
+                    "mcp_tools": {"oberth_inspect": 2, "oberth_up": 2},
+                },
+            }
+        ]
+        payload = runner_lib.assemble_payload(
+            {
+                "build": {"sha256": "abc", "version": "dev", "commit": "c"},
+                "skill": {"path": None, "version": None, "commit": None, "sha256": None},
+                "agents": {"claude": "2.0"},
+                "arms": [models_lib.ARM_OBERTH_MCP],
+                "repeat": 1,
+                "scenarios": ["plat-full-boot"],
+                "extra_notes": [],
+            },
+            runs,
+        )
+        md = lib.render_markdown(payload)
+        self.assertIn("## MCP telemetry", md)
+        self.assertIn("oberth_inspect:2, oberth_up:2", md)
+
+    def test_execute_run_mcp_arm_skips_skill_and_hooks_and_counts_mcp_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            out_root = root / "out"
+            seen_call: dict[str, object] = {}
+
+            def fake_run_agent(spec, *, cwd, prompt, skill, env, out_dir, timeout, extras=None, secrets=()):
+                seen_call["skill"] = skill
+                seen_call["extras"] = list(extras or [])
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stdout_path = out_dir / "agent.stdout.jsonl"
+                stderr_path = out_dir / "agent.stderr.log"
+                stdout_path.write_text(
+                    "\n".join([
+                        json.dumps({
+                            "type": "assistant",
+                            "message": {
+                                "id": "a1",
+                                "content": [
+                                    {"type": "tool_use", "id": "t1", "name": "mcp__option-berth__oberth_inspect", "input": {}},
+                                ],
+                            },
+                        }),
+                        json.dumps({
+                            "type": "user",
+                            "message": {
+                                "content": [
+                                    {"type": "tool_result", "tool_use_id": "t1", "content": '{"health":"healthy"}'},
+                                ],
+                            },
+                        }),
+                    ]) + "\n",
+                    encoding="utf-8",
+                )
+                stderr_path.write_text("", encoding="utf-8")
+                # Simulate MCP server launch + shutdown wire bytes recorded by shim.
+                env.actions_log.parent.mkdir(parents=True, exist_ok=True)
+                env.actions_log.write_text(
+                    json.dumps({"cmd": "oberth", "argv": ["mcp", "--worktree", str(cwd)]}) + "\n"
+                    + json.dumps({"cmd": "oberth.result", "argv": ["mcp", "--worktree", str(cwd)], "bytes": 777, "exit": 0}) + "\n",
+                    encoding="utf-8",
+                )
+                return models_lib.AgentResult(
+                    exit_code=0, timed_out=False, duration_s=1.0,
+                    stdout_path=stdout_path, stderr_path=stderr_path,
+                    steps=1, steps_source="agent-events", final_message="done",
+                )
+
+            scenario = smoke_suites.Scenario(
+                id="mcp-unit",
+                title="MCP unit",
+                prompt="check services",
+                setup=lambda env: models_lib.ScenarioState(
+                    worktrees={"main": env.write_project("p", {"oberth.yaml": "name: p\nservices: []\n"})},
+                    primary=(env.home / "work" / "p"),
+                    ports={},
+                ),
+                judge=lambda probe, state: models_lib.Verdict(
+                    completed=True, checks=[{"name": "ok", "ok": True}],
+                ),
+                urls=lambda state: {},
+                reference=lambda state: [],
+            )
+            args = argparse.Namespace(
+                pass_env=[], keep=False, timeout=30.0, agent_user=None,
+                forbidden_root=[], local_auth=False,
+            )
+            with mock.patch.object(lib.ScenarioEnv, "start_runtime_service"), \
+                    mock.patch.object(lib.ScenarioEnv, "status", return_value=(mock.Mock(returncode=0), {"worktree": {"name": "p", "services": []}})), \
+                    mock.patch.object(runner_lib, "stage_agent_hooks") as mock_hooks, \
+                    mock.patch.object(runner_lib, "stage_skill") as mock_skill, \
+                    mock.patch.object(runner_lib, "stage_agent_mcp", return_value=(root / "mcp.json", ["--mcp-config", str(root / "mcp.json"), "--strict-mcp-config"])), \
+                    mock.patch.object(runner_lib, "run_agent", side_effect=fake_run_agent):
+                rec = runner_lib.execute_run(
+                    scenario, "claude", lib.AGENTS["claude"], 1,
+                    arm=models_lib.ARM_OBERTH_MCP, out_root=out_root,
+                    binary=fake_bin, skill=root / "unused-skill",
+                    args=args, build={"sha256": "deadbeef"}, extras=["--model", "test"],
+                )
+            mock_hooks.assert_not_called()
+            mock_skill.assert_not_called()
+            self.assertIsNone(seen_call["skill"])
+            self.assertIn("--strict-mcp-config", seen_call["extras"])
+            self.assertEqual(rec["status"], "ok")
+            self.assertEqual(rec["command_steps"], 0)
+            self.assertEqual(rec["oberth_calls"], 1)
+            self.assertEqual(rec["oberth_output_bytes"], 777)
+            self.assertEqual(rec["mcp"]["mcp_calls"], 1)
+            self.assertEqual(rec["mcp"]["cli_oberth_calls"], 0)
+            self.assertEqual(rec["mcp"]["mcp_wire_bytes"], 777)
+
+
+if __name__ == "__main__":
+    unittest.main()
