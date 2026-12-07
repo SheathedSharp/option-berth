@@ -23,6 +23,7 @@ from oberth_eval.sandbox import (  # noqa: E402
     filter_mask_dirs,
     filter_mask_files,
     linux_namespaces_available,
+    load_compiled_sandbox_init_path,
 )
 from oberth_eval.shims import _ActionSink  # noqa: E402
 
@@ -43,6 +44,39 @@ class SandboxHelperTests(unittest.TestCase):
             run_root=run_root,
         )
         self.assertEqual(kept, ())
+
+    def test_filter_mask_dirs_collapses_under_home_and_dedupes_nested(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw) / "runner_home"
+            nested = home / "work" / "option-berth" / "source"
+            nested.mkdir(parents=True)
+            run_root = Path(raw) / "ws"
+            run_root.mkdir()
+            kept = filter_mask_dirs(
+                (nested, home / "work"),
+                run_root=run_root,
+                collapse_root=home,
+                keep_visible=(run_root,),
+            )
+            self.assertEqual(kept, (home.resolve(),))
+
+    def test_filter_mask_dirs_skips_collapse_when_visible_tool_lives_under_home(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw) / "dev_home"
+            nested = home / "work" / "option-berth" / "source"
+            tool = home / ".local" / "bin" / "node"
+            nested.mkdir(parents=True)
+            tool.parent.mkdir(parents=True)
+            tool.write_text("#!/bin/sh\n", encoding="utf-8")
+            run_root = Path(raw) / "ws"
+            run_root.mkdir()
+            kept = filter_mask_dirs(
+                (nested,),
+                run_root=run_root,
+                collapse_root=home,
+                keep_visible=(run_root, tool),
+            )
+            self.assertEqual(kept, (nested.resolve(),))
 
     def test_filter_mask_files_skips_missing_and_under_run_root(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -105,14 +139,20 @@ class SandboxConstantsTests(unittest.TestCase):
         self.assertEqual(str(SANDBOX_SHIM_DIR), "/usr/local/libexec/bin")
         self.assertEqual(str(SANDBOX_SOCK_PATH), "/run/local-ipc/s")
 
-    def test_init_holder_script_has_no_harness_markers(self) -> None:
-        from oberth_eval.sandbox import _NS_EXEC_BOOTSTRAP, _ROOT_NS_SCRIPT
+    def test_sandbox_init_binary_override(self) -> None:
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(b"fake-init")
+            override = Path(tmp.name)
+        try:
+            with mock.patch.dict(os.environ, {"AGENT_EVAL_SANDBOX_INIT_BINARY": str(override)}):
+                self.assertEqual(load_compiled_sandbox_init_path(), override)
+        finally:
+            override.unlink(missing_ok=True)
 
-        compile(_ROOT_NS_SCRIPT, "<ns-holder>", "exec")
+    def test_ns_exec_bootstrap_compiles(self) -> None:
+        from oberth_eval.sandbox import _NS_EXEC_BOOTSTRAP
+
         compile(_NS_EXEC_BOOTSTRAP, "<ns-exec>", "exec")
-        lowered = _ROOT_NS_SCRIPT.lower()
-        for forbidden in ("oberth", "eval", "harness", "shim", "sandbox"):
-            self.assertNotIn(forbidden, lowered)
 
     def test_closed_sandbox_fails_closed_for_pid_operations(self) -> None:
         sandbox = LinuxNamespaceSandbox.__new__(LinuxNamespaceSandbox)
