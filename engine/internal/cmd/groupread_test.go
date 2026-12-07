@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,12 +9,82 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runs"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/runsreg"
 	"github.com/sheathedsharp/option-berth/engine/internal/servicefacts"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
 )
+
+func TestScanGroupsObservedPreservesDockerRunAttribution(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	dir := t.TempDir()
+	const port = 15432
+	if err := os.WriteFile(filepath.Join(dir, groups.ConfigName), []byte(`name: shop
+services:
+  - name: db
+    cmd: docker compose up db
+    port: 15432
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	chdir(t, dir)
+	runPID := os.Getpid()
+	if err := runs.Add(runs.Entry{
+		PID: runPID, Group: "shop", Name: "db", ID: "run-db",
+		Cmd: "docker compose up db", PortHint: port,
+	}); err != nil {
+		t.Fatalf("runs.Add: %v", err)
+	}
+	prevPorts := scanPorts
+	scanPorts = func() ([]ports.ListeningPort, string, error) {
+		return []ports.ListeningPort{{
+			Port:                    port,
+			PID:                     0,
+			Type:                    ports.PortTypeDocker,
+			BindAddress:             "127.0.0.1",
+			DockerContainer:         "shop_pg-db-1",
+			DockerComposeService:    "db",
+			DockerComposeProject:    "shop_pg",
+			DockerComposeWorkingDir: dir,
+		}}, "lsof", nil
+	}
+	t.Cleanup(func() { scanPorts = prevPorts })
+
+	got, gg, _, err := scanGroupsObservedWith(context.Background(), true)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("rows = %+v, want one docker listener", got)
+	}
+	if got[0].RunID != "run-db" || got[0].Tag != "db" || got[0].RunGroup != "shop" || got[0].RunRootPID != runPID {
+		t.Fatalf("run attribution = id %q group %q tag %q root %d", got[0].RunID, got[0].RunGroup, got[0].Tag, got[0].RunRootPID)
+	}
+	if len(gg) != 1 {
+		t.Fatalf("groups = %+v", gg)
+	}
+	db := serviceIn(gg[0], "db")
+	if db == nil || db.PortHolder != nil || !db.Running {
+		t.Fatalf("db = %+v, want running without port holder", db)
+	}
+	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
+		Group:       gg[0],
+		Ports:       state.FromListeningAll(got),
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if world.Services[0].State != runtimecore.ServiceReady || !world.Services[0].Ready || world.Services[0].PortHolder != nil {
+		t.Fatalf("service world = %+v, want ready", world.Services[0])
+	}
+	if world.Health != runtimecore.WorldHealthy {
+		t.Fatalf("health = %q, want healthy", world.Health)
+	}
+	if len(world.Diagnosis.Drifts) != 0 {
+		t.Fatalf("drifts = %+v, want none", world.Diagnosis.Drifts)
+	}
+}
 
 func TestDirectRunRegistryReportsNoPortWorker(t *testing.T) {
 	// This fixture registers the test runner itself. Keep it out of the

@@ -211,7 +211,16 @@ func scanGroupsObservedWith(ctx context.Context, noRuntimeService bool) ([]ports
 	// direct path must expose the same health fact as the runtime service snapshot;
 	// returning the pre-probe rows would silently drop it from status' ports.
 	for i := range resolved {
-		if i >= len(results) || resolved[i].Health == nil {
+		if i >= len(results) {
+			continue
+		}
+		if run := resolved[i].Run; run != nil {
+			results[i].RunID = run.ID
+			results[i].RunGroup = run.Group
+			results[i].Tag = run.Name
+			results[i].RunRootPID = run.RootPID
+		}
+		if resolved[i].Health == nil {
 			continue
 		}
 		h := resolved[i].Health
