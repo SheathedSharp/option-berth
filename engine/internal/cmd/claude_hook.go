@@ -368,6 +368,26 @@ func nativeHookAdapter(root string, spec nativeHookSpec) claudehook.Adapter {
 		go func() { _ = child.Wait() }()
 		return nil
 	}
+	a.AlreadyDelivered = func(_ context.Context, f claudehook.Feedback) bool {
+		var payload struct {
+			Events []struct {
+				Service string `json:"service"`
+			} `json:"events"`
+		}
+		if json.Unmarshal([]byte(f.Body), &payload) != nil {
+			return false
+		}
+		services := make([]string, 0, len(payload.Events))
+		for _, event := range payload.Events {
+			if event.Service != "" {
+				services = append(services, event.Service)
+			}
+		}
+		if len(services) == 0 {
+			return false
+		}
+		return attnengine.NoteStore{Home: paths.Dir()}.CoversDelivered(root, services)
+	}
 	return a
 }
 
