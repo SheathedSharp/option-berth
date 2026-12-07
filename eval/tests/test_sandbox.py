@@ -80,7 +80,7 @@ class SandboxHelperTests(unittest.TestCase):
 
 class ActionSinkHarnessDirTests(unittest.TestCase):
     def test_in_harness_dir_binds_socket_under_harness_not_host_tmp(self) -> None:
-        sink = _ActionSink(keep=True, agent_user=None, in_harness_dir=True)
+        sink = _ActionSink(keep=False, agent_user=None, in_harness_dir=True)
         try:
             self.assertIsNotNone(sink.sock_path)
             assert sink.sock_path is not None

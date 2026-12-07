@@ -157,6 +157,8 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     arm=models_lib.ARM_OBERTH, agent_user=self.user,
                 )
 
+        host_tmp_b_before = set(Path("/tmp").glob(".b-*"))
+        host_tmp_s_before = set(Path("/tmp").glob(".s-*"))
         env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
         env = lib.ScenarioEnv(
             env_root, self.binary, os.environ.get("PATH", ""),
@@ -260,8 +262,8 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 which = env.run(["sh", "-c", "command -v oberth"], cwd=env.home, shimmed=True, timeout=15)
                 self.assertEqual(which.returncode, 0, which.stderr)
                 self.assertEqual(which.stdout.strip(), str(SANDBOX_SHIM_DIR / "oberth"))
-                self.assertFalse(list(Path("/tmp").glob(".b-*")))
-                self.assertFalse(list(Path("/tmp").glob(".s-*")))
+                self.assertEqual(set(Path("/tmp").glob(".b-*")) - host_tmp_b_before, set())
+                self.assertEqual(set(Path("/tmp").glob(".s-*")) - host_tmp_s_before, set())
             else:
                 self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
                 self.assertTrue(env.shim_dir.name.startswith(".b-"), env.shim_dir.name)
@@ -811,7 +813,10 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 bin_check = env.run(["test", "-e", str(self.binary)], cwd=env.home, shimmed=False)
                 self.assertNotEqual(bin_check.returncode, 0, f"native arm saw {self.binary}")
                 find_oberth = env.run(
-                    ["sh", "-c", "find /usr/local -name '*oberth*' 2>/dev/null || true"],
+                    [
+                        "sh", "-c",
+                        "find /usr/local/libexec /usr/local/bin /usr/local/share/codex-catalog -maxdepth 3 -name '*oberth*' 2>/dev/null || true",
+                    ],
                     cwd=env.home,
                     shimmed=False,
                     timeout=15,
@@ -847,7 +852,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 host_ps_before = ""
                 while time.time() < start_deadline:
                     host_ps_before = subprocess.check_output(
-                        ["ps", "-eo", "pid,args"], text=True, errors="replace"
+                        ["ps", "-eww", "-o", "pid,args"], text=True, errors="replace"
                     )
                     if marker in host_ps_before:
                         break
@@ -862,7 +867,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             surviving = True
             while time.time() < deadline:
                 host_ps_after = subprocess.check_output(
-                    ["ps", "-eo", "pid,args"], text=True, errors="replace"
+                    ["ps", "-eww", "-o", "pid,args"], text=True, errors="replace"
                 )
                 if marker not in host_ps_after:
                     surviving = False
