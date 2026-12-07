@@ -1297,6 +1297,8 @@ class RunnerSmokeTest(unittest.TestCase):
         scenario = scenarios.SMOKE_SCENARIOS["missing-artifact"]
         env = mock.Mock()
         env.base_env.return_value = {}
+        env.sandbox = None
+        env._wrap_argv = lambda argv, proc_env, cwd=None: (argv, proc_env)
         state = lib.ScenarioState(worktrees={"main": Path("/tmp")}, primary=Path("/tmp"), ports={})
         with tempfile.TemporaryDirectory() as tmp:
             result = lib.run_reference(
@@ -1628,7 +1630,7 @@ sys.exit(2)
             arm=models_lib.ARM_NATIVE,
         )
         env.agent_user = "evalagent"
-        env._wrap_argv = lambda argv, proc_env: (argv, proc_env)  # type: ignore[method-assign]
+        env._wrap_argv = lambda argv, proc_env, cwd=None: (argv, proc_env)  # type: ignore[method-assign]
         proc = None
         try:
             proc = env.start_native_process(
@@ -2978,9 +2980,14 @@ class HardeningAndIsolationTests(unittest.TestCase):
         started_runtime_for: list[str] = []
 
         class DummyEnv:
-            def __init__(self, run_root, binary, path, *, pass_env=None, keep=False, arm=models_lib.ARM_OBERTH, agent_user=None):
+            def __init__(
+                self, run_root, binary, path, *,
+                pass_env=None, keep=False, arm=models_lib.ARM_OBERTH, agent_user=None,
+                forbidden_roots=(),
+            ):
                 self.arm = arm
                 self.agent_user = agent_user
+                self.sandbox = None
 
             def start_runtime_service(self):
                 started_runtime_for.append(self.arm)
@@ -3029,7 +3036,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             parsed_blocks.append(src)
         for required in (
             "evalagent",
-            "/usr/local/libexec/oberth/oberth",
+            "/usr/local/libexec/rt-bin/oberth",
             "retry_agent_errors",
             "OBERTH_HARNESS_ENTRY",
             "OBERTH_HARNESS_CONFIG",
@@ -3253,7 +3260,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 chowned.append(Path(path).resolve())
 
             with unittest.mock.patch.object(oberth_eval.env.ScenarioEnv, "ensure_agent_ownership", fake_chown), \
-                    unittest.mock.patch.object(oberth_eval.env, "_verify_agent_traversal"):
+                    unittest.mock.patch.object(oberth_eval.env, "_verify_agent_traversal"), \
+                    unittest.mock.patch.object(oberth_eval.env, "linux_namespaces_available", return_value=False):
                 env = lib.ScenarioEnv(
                     env_root, fake_bin, os.environ.get("PATH", ""),
                     arm=models_lib.ARM_OBERTH, agent_user="evalagent",

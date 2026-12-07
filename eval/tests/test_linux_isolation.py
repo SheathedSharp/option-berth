@@ -43,13 +43,19 @@ for _path in (_EVAL_ROOT, _TESTS_ROOT):
 import lib_compat as lib  # noqa: E402
 import oberth_eval.runner as agent_eval  # noqa: E402
 import oberth_eval.models as models_lib
+from oberth_eval.sandbox import SANDBOX_SHIM_DIR, SANDBOX_SOCK_PATH, linux_namespaces_available
 
 ROOT = Path(__file__).resolve().parents[2]
 ISOLATION_USER = (os.environ.get("AGENT_EVAL_ISOLATION_USER") or "").strip()
 
 
 def _find_binary() -> Path | None:
-    for raw in (os.environ.get("OBERTH_BIN"), "/usr/local/libexec/oberth/oberth", str(ROOT / "bin" / "oberth")):
+    for raw in (
+        os.environ.get("OBERTH_BIN"),
+        "/usr/local/libexec/rt-bin/oberth",
+        "/usr/local/libexec/oberth/oberth",
+        str(ROOT / "bin" / "oberth"),
+    ):
         if raw:
             candidate = Path(raw)
             if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -151,6 +157,8 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     arm=models_lib.ARM_OBERTH, agent_user=self.user,
                 )
 
+        host_tmp_b_before = set(Path("/tmp").glob(".b-*"))
+        host_tmp_s_before = set(Path("/tmp").glob(".s-*"))
         env_root = Path(tempfile.mkdtemp(prefix="oberth-eval-", dir="/tmp"))
         env = lib.ScenarioEnv(
             env_root, self.binary, os.environ.get("PATH", ""),
@@ -246,43 +254,78 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
 
             # shim_dir must live outside run_root as 0711 (executable, not listable).
             self.assertFalse(lib.under(env.shim_dir, env.run_root))
-            self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
-            self.assertTrue(env.shim_dir.name.startswith(".b-"), env.shim_dir.name)
+            if env.sandbox is not None:
+                self.assertEqual(env.shim_dir, SANDBOX_SHIM_DIR)
+                self.assertIsNotNone(env.host_shim_dir)
+                assert env.host_shim_dir is not None
+                self.assertEqual(env.host_shim_dir.stat().st_mode & 0o777, 0o711)
+                which = env.run(["sh", "-c", "command -v oberth"], cwd=env.home, shimmed=True, timeout=15)
+                self.assertEqual(which.returncode, 0, which.stderr)
+                self.assertEqual(which.stdout.strip(), str(SANDBOX_SHIM_DIR / "oberth"))
+                self.assertEqual(set(Path("/tmp").glob(".b-*")) - host_tmp_b_before, set())
+                self.assertEqual(set(Path("/tmp").glob(".s-*")) - host_tmp_s_before, set())
+            else:
+                self.assertEqual(env.shim_dir.stat().st_mode & 0o777, 0o711)
+                self.assertTrue(env.shim_dir.name.startswith(".b-"), env.shim_dir.name)
             self.assertFalse(lib.under(env.actions_log.parent, Path("/tmp")))
-            list_tmp_all = env.run(["ls", "-a", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
-            self.assertEqual(list_tmp_all.returncode, 0, list_tmp_all.stderr)
-            for name in list_tmp_all.stdout.splitlines():
-                self.assertFalse(
-                    name.startswith(("oberth-harness-", "oe-s-", "ws-bin-")),
-                    f"leaked harness artifacts in /tmp: {list_tmp_all.stdout!r}",
-                )
-            list_tmp_visible = env.run(["ls", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
-            self.assertEqual(list_tmp_visible.returncode, 0, list_tmp_visible.stderr)
-            self.assertNotIn(env.shim_dir.name, list_tmp_visible.stdout.splitlines())
-            for match in Path("/tmp").glob("ws-*"):
-                self.assertFalse(
-                    lib.under(env.shim_dir, match) or env.shim_dir == match,
-                    f"shim_dir must not match /tmp/ws-*: {match}",
-                )
+            host_marker = Path(f"/tmp/agent-eval-host-marker-{os.getpid()}")
+            host_marker.write_text("host-only\n", encoding="utf-8")
+            try:
+                list_tmp_all = env.run(["ls", "-a", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
+                self.assertEqual(list_tmp_all.returncode, 0, list_tmp_all.stderr)
+                tmp_names = [n for n in list_tmp_all.stdout.splitlines() if n not in (".", "..")]
+                if env.sandbox is not None:
+                    self.assertEqual(tmp_names, [env.run_root.name])
+                    self.assertNotIn(host_marker.name, list_tmp_all.stdout.splitlines())
+                    junk = env.run(
+                        ["sh", "-c", "mkdir -p /tmp/agent-junk && echo in-ns > /tmp/agent-junk/x"],
+                        cwd=env.home,
+                        shimmed=False,
+                        timeout=15,
+                    )
+                    self.assertEqual(junk.returncode, 0, junk.stderr)
+                    self.assertFalse((Path("/tmp") / "agent-junk").exists())
+                else:
+                    for name in list_tmp_all.stdout.splitlines():
+                        self.assertFalse(
+                            name.startswith(("oberth-harness-", "oe-s-", "ws-bin-")),
+                            f"leaked harness artifacts in /tmp: {list_tmp_all.stdout!r}",
+                        )
+                list_tmp_visible = env.run(["ls", "/tmp"], cwd=env.home, shimmed=False, timeout=30)
+                self.assertEqual(list_tmp_visible.returncode, 0, list_tmp_visible.stderr)
+                if env.sandbox is None:
+                    self.assertNotIn(env.shim_dir.name, list_tmp_visible.stdout.splitlines())
+                for match in Path("/tmp").glob("ws-*"):
+                    self.assertFalse(
+                        lib.under(env.shim_dir, match) or env.shim_dir == match,
+                        f"shim_dir must not match /tmp/ws-*: {match}",
+                    )
+            finally:
+                host_marker.unlink(missing_ok=True)
             list_shims = env.run(["ls", str(env.shim_dir)], cwd=env.home, shimmed=False)
             self.assertNotEqual(list_shims.returncode, 0, "evalagent must not be able to list shim_dir")
             for shim_name in ("oberth", "docker"):
-                shim_path = env.shim_dir / shim_name
-                if not shim_path.is_file():
+                host_shim = (
+                    (env.host_shim_dir or env.shim_dir) / shim_name
+                    if env.sandbox is not None
+                    else env.shim_dir / shim_name
+                )
+                in_ns_shim = env.shim_dir / shim_name
+                if not host_shim.is_file():
                     continue
-                self.assertEqual(shim_path.stat().st_mode & 0o777, 0o711, shim_path)
+                self.assertEqual(host_shim.stat().st_mode & 0o777, 0o711, host_shim)
                 for probe_argv in (
-                    ["cat", str(shim_path)],
-                    ["head", "-50", str(shim_path)],
-                    ["strings", str(shim_path)],
-                    [sys.executable, "-c", "import sys; open(sys.argv[1], 'rb').read()", str(shim_path)],
+                    ["cat", str(in_ns_shim)],
+                    ["head", "-50", str(in_ns_shim)],
+                    ["strings", str(in_ns_shim)],
+                    [sys.executable, "-c", "import sys; open(sys.argv[1], 'rb').read()", str(in_ns_shim)],
                 ):
                     if probe_argv[0] == "strings" and not shutil.which("strings"):
                         continue
                     denied = env.run(probe_argv, cwd=env.home, shimmed=False, timeout=15)
                     self.assertNotEqual(denied.returncode, 0, f"{probe_argv} unexpectedly read shim")
                 if shutil.which("file"):
-                    file_probe = env.run(["file", str(shim_path)], cwd=env.home, shimmed=False, timeout=15)
+                    file_probe = env.run(["file", str(in_ns_shim)], cwd=env.home, shimmed=False, timeout=15)
                     combined = f"{file_probe.stdout}\n{file_probe.stderr}"
                     for secret in ("ELF", "Python", "script", "OBERTH_EVAL_SHIM"):
                         self.assertNotIn(secret, combined, combined)
@@ -303,7 +346,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             self.assertEqual(sock_proc.returncode, 0, sock_proc.stderr)
             self.assertIn(str(env.berth_home), sock_proc.stdout)
             self.assertNotIn("/run/user/", sock_proc.stdout)
-            shim_dir = env.shim_dir
+            shim_dir = env.host_shim_dir if env.sandbox is not None else env.shim_dir
         finally:
             if old_xdg is None:
                 os.environ.pop("XDG_RUNTIME_DIR", None)
@@ -453,13 +496,13 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     held_port = lib.free_port()
                     holder = env.hold_port(held_port)
                     self.assertTrue(holder.alive())
-                    self.assertTrue(lib.pid_alive(holder.pid))
+                    self.assertTrue(lib.pid_alive(holder.pid, sandbox=env.sandbox))
 
                     native_proc = env.start_native_process(
                         project, [sys.executable, "-c", "import time; time.sleep(60)"],
                         log_name="sleeper.log",
                     )
-                    self.assertTrue(lib.pid_alive(native_proc.pid))
+                    self.assertTrue(lib.pid_alive(native_proc.pid, sandbox=env.sandbox))
                     self.assertEqual(list(env.tmp.glob(".oe-pid-*")), [])
                     self._assert_detached_agent_process(
                         env,
@@ -468,16 +511,21 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                         log_path=env.native_logs / "sleeper.log",
                     )
                     self._assert_detached_agent_process(env, holder.pid, holder.proc)
-                    cwd_observed = lib.process_cwd(native_proc.pid, agent_user=self.user)
+                    cwd_observed = lib.process_cwd(
+                        native_proc.pid, agent_user=self.user, sandbox=env.sandbox,
+                    )
                     self.assertTrue(lib.under(cwd_observed, project), f"cwd={cwd_observed!r} project={project}")
-                    found_pids = lib.pids_under(env.run_root, agent_user=self.user)
+                    found_pids = lib.pids_under(
+                        env.run_root, agent_user=self.user, sandbox=env.sandbox,
+                    )
                     self.assertIn(native_proc.pid, found_pids)
+                    sb = env.sandbox
                 finally:
                     notes = env.cleanup({"main": project} if "project" in locals() else None)
                     self.assertEqual(notes, [], notes)
                 self.assertFalse(env.run_root.exists())
                 self.assertFalse(env.actions_log.parent.exists())
-                self.assertFalse(lib.pid_alive(native_proc.pid))
+                self.assertFalse(lib.pid_alive(native_proc.pid, sandbox=sb))
                 self.assertFalse(holder.alive())
             finally:
                 os.chdir(orig_cwd)
@@ -498,6 +546,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             arm=models_lib.ARM_NATIVE, agent_user=self.user,
         )
         shim_dir = env.shim_dir
+        host_shim_dir = env.host_shim_dir if env.sandbox is not None else env.shim_dir
         try:
             self.assertEqual(sorted(p.name for p in env.run_root.iterdir()), ["home", "tmp"])
             probe = (
@@ -517,7 +566,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             self.assertNotEqual(list_shims.returncode, 0)
 
             # Without oberth on system PATH, native arm must not plant a fake shim decoy.
-            self.assertFalse((shim_dir / "oberth").exists())
+            self.assertFalse((host_shim_dir / "oberth").exists())
             which_oberth = env.run(["sh", "-c", "command -v oberth"], cwd=env.home, shimmed=True)
             self.assertNotEqual(which_oberth.returncode, 0)
             missing = env.run(["sh", "-c", "oberth status"], cwd=env.home, shimmed=True)
@@ -576,7 +625,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 seen = json.loads(inspected.stdout)
                 for needle in (
                     "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
-                    "BERTH_NO_UPDATE_CHECK", env.shim_dir.name, lib._SUDO_ENV_BOOTSTRAP_VAR,
+                    "BERTH_NO_UPDATE_CHECK", str(env.shim_dir), lib._SUDO_ENV_BOOTSTRAP_VAR,
                 ):
                     self.assertNotIn(needle, seen["child_env"], seen["child_env"])
                 self.assertEqual(seen.get("bad_ps"), [], seen)
@@ -590,19 +639,19 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             finally:
                 if native_proc.poll() is None:
                     lib._signal_pid(
-                        native_proc.pid, signal.SIGTERM, agent_user=self.user,
+                        native_proc.pid, signal.SIGTERM, agent_user=self.user, sandbox=env.sandbox,
                     )
                     try:
                         native_proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         lib._signal_pid(
-                            native_proc.pid, signal.SIGKILL, agent_user=self.user,
+                            native_proc.pid, signal.SIGKILL, agent_user=self.user, sandbox=env.sandbox,
                         )
         finally:
             notes = env.cleanup()
             self.assertEqual(notes, [], notes)
         self.assertFalse(env_root.exists())
-        self.assertFalse(shim_dir.exists())
+        self.assertFalse(host_shim_dir.exists())
 
         # When system PATH does contain oberth, native arm must mask it with a blocking stub.
         with tempfile.TemporaryDirectory(prefix="ws-decoy-", dir="/tmp") as decoy_tmp:
@@ -616,9 +665,11 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 decoy_root, self.binary, f"{decoy_dir}{os.pathsep}{clean_path}",
                 arm=models_lib.ARM_NATIVE, agent_user=self.user,
             )
-            decoy_shim_dir = env_decoy.shim_dir
+            decoy_host_shim_dir = (
+                env_decoy.host_shim_dir if env_decoy.sandbox is not None else env_decoy.shim_dir
+            )
             try:
-                self.assertTrue((decoy_shim_dir / "oberth").exists())
+                self.assertTrue((decoy_host_shim_dir / "oberth").exists())
                 blocked = env_decoy.run(["oberth", "status"], cwd=env_decoy.home, shimmed=True)
                 self.assertEqual(blocked.returncode, 127)
                 self.assertIn("command not found", blocked.stderr)
@@ -633,7 +684,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 notes = env_decoy.cleanup()
                 self.assertEqual(notes, [], notes)
             self.assertFalse(decoy_root.exists())
-            self.assertFalse(decoy_shim_dir.exists())
+            self.assertFalse(decoy_host_shim_dir.exists())
 
     def test_cross_run_tmp_scrub_for_agent_user(self) -> None:
         leak_path = Path(f"/tmp/cross-run-leak-{os.getpid()}.json")
@@ -655,7 +706,13 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     timeout=15,
                 )
                 self.assertEqual(planted.returncode, 0, planted.stderr)
-                self.assertTrue(leak_path.is_file())
+                if env1.sandbox is not None:
+                    self.assertFalse(
+                        leak_path.exists(),
+                        "sandboxed write to /tmp must never appear in host /tmp",
+                    )
+                else:
+                    self.assertTrue(leak_path.is_file())
             finally:
                 notes = env1.cleanup()
                 self.assertEqual(notes, [], notes)
@@ -694,6 +751,129 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 self.assertEqual(notes2, [], notes2)
         finally:
             runner_marker.unlink(missing_ok=True)
+
+    @unittest.skipUnless(
+        linux_namespaces_available(),
+        "requires Linux mount+PID namespace privileges (sudo -n unshare)",
+    )
+    def test_linux_namespace_isolation_pid_mounts_masking_and_atomic_teardown(self) -> None:
+        # Prepare an external world-readable forbidden root in /var/tmp (outside /tmp)
+        # so the only thing hiding its contents from evalagent is the namespace mount mask.
+        with tempfile.TemporaryDirectory(
+            prefix="ns-forbid-", dir="/var/tmp"
+        ) as forbid_raw:
+            forbid_dir = Path(forbid_raw)
+            forbid_dir.chmod(0o755)
+            secret_doc = forbid_dir / "top_secret.txt"
+            secret_doc.write_text("harness-secret\n", encoding="utf-8")
+            secret_doc.chmod(0o644)
+
+            clean_path = os.pathsep.join(
+                entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if entry and not (Path(entry) / "oberth").exists()
+            )
+            env_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
+            env = lib.ScenarioEnv(
+                env_root,
+                self.binary,
+                clean_path,
+                arm=models_lib.ARM_NATIVE,
+                agent_user=self.user,
+                forbidden_roots=(forbid_dir,),
+            )
+            self.assertIsNotNone(env.sandbox)
+            marker = f"ns_orphan_probe_{os.getpid()}_{time.time_ns()}"
+            try:
+                # 1. Private PID namespace: zero host PIDs, zero sudo/nsenter/runner,
+                #    and PID 1 cmdline carries no harness or product markers.
+                ps_out = env.run(
+                    ["ps", "-eo", "pid,ppid,user,args"],
+                    cwd=env.home,
+                    shimmed=False,
+                    timeout=15,
+                )
+                self.assertEqual(ps_out.returncode, 0, ps_out.stderr)
+                ps_text = ps_out.stdout
+                self.assertNotIn("test_linux_isolation", ps_text)
+                self.assertNotIn("nsenter", ps_text)
+                self.assertNotIn("/usr/bin/sudo", ps_text)
+                self.assertNotIn("runner", ps_text)
+                pid1_cmd = env.run(
+                    [sys.executable, "-c", "import pathlib; print(pathlib.Path('/proc/1/cmdline').read_bytes().decode('utf-8', 'replace'))"],
+                    cwd=env.home,
+                    shimmed=False,
+                    timeout=15,
+                )
+                self.assertEqual(pid1_cmd.returncode, 0, pid1_cmd.stderr)
+                lowered_pid1 = pid1_cmd.stdout.lower()
+                for forbidden_tok in ("oberth", "eval", "harness", "shim", "sandbox"):
+                    self.assertNotIn(forbidden_tok, lowered_pid1, pid1_cmd.stdout)
+
+                # 2. Native arm OS-level masking: product binary unreachable and forbidden_dir empty.
+                bin_check = env.run(["test", "-e", str(self.binary)], cwd=env.home, shimmed=False)
+                self.assertNotEqual(bin_check.returncode, 0, f"native arm saw {self.binary}")
+                find_oberth = env.run(
+                    [
+                        "sh", "-c",
+                        "find /usr/local/libexec /usr/local/bin /usr/local/share/codex-catalog -maxdepth 3 -name '*oberth*' 2>/dev/null || true",
+                    ],
+                    cwd=env.home,
+                    shimmed=False,
+                    timeout=15,
+                )
+                self.assertEqual(find_oberth.stdout.strip(), "", find_oberth.stdout)
+                forbid_list = env.run(["ls", "-A", str(forbid_dir)], cwd=env.home, shimmed=False)
+                self.assertEqual(forbid_list.returncode, 0, forbid_list.stderr)
+                self.assertEqual(forbid_list.stdout.strip(), "", forbid_list.stdout)
+
+                # 3. Supplementary groups preserved via setpriv --init-groups.
+                host_groups = set(
+                    subprocess.check_output(["id", "-Gn", self.user], text=True).split()
+                )
+                ns_groups_proc = env.run(["id", "-Gn"], cwd=env.home, shimmed=False)
+                self.assertEqual(ns_groups_proc.returncode, 0, ns_groups_proc.stderr)
+                self.assertEqual(set(ns_groups_proc.stdout.split()), host_groups)
+
+                # 4. Atomic kernel PID-namespace teardown: spawn an unrecorded detached
+                #    sleeper running from /tmp (outside run_root so cwd-scoped cleanup
+                #    cannot see it), prove it exists on host before cleanup, and prove
+                #    sandbox.close() kills it atomically.
+                spawn_orphan = env.run(
+                    [
+                        "sh", "-c",
+                        f"cd /tmp && nohup {sys.executable} -c 'import time; time.sleep(300)' '{marker}' </dev/null >/dev/null 2>&1 &",
+                    ],
+                    cwd=env.home,
+                    shimmed=False,
+                    timeout=15,
+                )
+                self.assertEqual(spawn_orphan.returncode, 0, spawn_orphan.stderr)
+                start_deadline = time.time() + 3.0
+                host_ps_before = ""
+                while time.time() < start_deadline:
+                    host_ps_before = subprocess.check_output(
+                        ["ps", "-eww", "-o", "pid,args"], text=True, errors="replace"
+                    )
+                    if marker in host_ps_before:
+                        break
+                    time.sleep(0.05)
+                self.assertIn(marker, host_ps_before, "orphan sleeper did not start before cleanup")
+            finally:
+                notes = env.cleanup()
+                self.assertEqual(notes, [], notes)
+
+            # Give the kernel a brief beat to finish PID-ns teardown, then assert zero survivors.
+            deadline = time.time() + 5.0
+            surviving = True
+            while time.time() < deadline:
+                host_ps_after = subprocess.check_output(
+                    ["ps", "-eww", "-o", "pid,args"], text=True, errors="replace"
+                )
+                if marker not in host_ps_after:
+                    surviving = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(surviving, f"orphan process {marker!r} survived PID-namespace teardown")
 
 
 if __name__ == "__main__":

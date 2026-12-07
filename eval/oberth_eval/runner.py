@@ -151,6 +151,16 @@ def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tupl
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _scenario_forbidden_roots(skill: Path | None, args: argparse.Namespace) -> tuple[Path, ...]:
+    forbidden_roots: list[Path] = [ROOT]
+    if skill is not None:
+        forbidden_roots.append(skill)
+    for extra_root in getattr(args, "forbidden_root", None) or ():
+        if extra_root:
+            forbidden_roots.append(Path(extra_root).expanduser())
+    return tuple(dict.fromkeys(p.resolve() for p in forbidden_roots))
+
+
 class PreflightError(RuntimeError):
     pass
 
@@ -493,6 +503,7 @@ def execute_run(
         env_root, binary, os.environ.get("PATH", ""),
         pass_env=args.pass_env, keep=args.keep, arm=arm,
         agent_user=agent_user,
+        forbidden_roots=_scenario_forbidden_roots(skill, args),
     )
     state: ScenarioState | None = None
     started = time.monotonic()
@@ -544,6 +555,7 @@ def execute_run(
             env.start_runtime_service()
         state = scenario.setup(env)
         state.agent_user = env.agent_user
+        state.sandbox = env.sandbox
         record["ports"] = state.ports
         run_extras = list(extras)
         if arm_uses_hooks(arm):
@@ -632,16 +644,16 @@ def execute_run(
         probe = collect_probe(scenario, state, env, result, before, filtered_actions + direct_oberth, run_dir)
         reaped: list[str] = []
         if not arm_has_oberth(arm):
-            reaped = detect_exit_reaped_services(state.worktrees)
+            reaped = detect_exit_reaped_services(state.worktrees, sandbox=env.sandbox)
             record["exit_reaped_services"] = reaped
         verdict = scenario.judge(probe, state)
-        forbidden_roots: list[Path] = [ROOT, env.shim_dir]
-        if skill is not None:
-            forbidden_roots.append(skill)
-        for extra_root in getattr(args, "forbidden_root", None) or ():
-            if extra_root:
-                forbidden_roots.append(Path(extra_root).expanduser())
-        dedup_forbidden = tuple(dict.fromkeys(p.resolve() for p in forbidden_roots))
+        dedup_forbidden = _scenario_forbidden_roots(skill, args)
+        if env.host_shim_dir is not None:
+            dedup_forbidden = tuple(
+                dict.fromkeys((*dedup_forbidden, env.host_shim_dir.resolve()))
+            )
+        else:
+            dedup_forbidden = tuple(dict.fromkeys((*dedup_forbidden, env.shim_dir.resolve())))
         withheld_binaries = () if arm_has_oberth(arm) else (env.binary,)
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
@@ -807,6 +819,7 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
             env_root, binary, os.environ.get("PATH", ""),
             pass_env=args.pass_env, keep=args.keep, arm=arm,
             agent_user=agent_user,
+            forbidden_roots=_scenario_forbidden_roots(None, args),
         )
         state = None
         try:
@@ -814,6 +827,7 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
                 env.start_runtime_service()
             state = scenario.setup(env)
             state.agent_user = env.agent_user
+            state.sandbox = env.sandbox
             before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
             print(
                 f"ok  {scenario.id} ({arm}): worktrees={sorted(state.worktrees)} "
@@ -872,6 +886,7 @@ def smoke(
             env_root, binary, os.environ.get("PATH", ""),
             pass_env=args.pass_env, arm=ARM_OBERTH_MCP if use_mcp else ARM_OBERTH,
             agent_user=agent_user,
+            forbidden_roots=_scenario_forbidden_roots(skill, args),
         )
         state = None
         started = time.monotonic()
@@ -879,6 +894,7 @@ def smoke(
             env.start_runtime_service()
             state = scenario.setup(env)
             state.agent_user = env.agent_user
+            state.sandbox = env.sandbox
             smoke_extras = list(extras.get(agent_id) or [])
             staged_skill = None
             if use_mcp:

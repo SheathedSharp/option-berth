@@ -462,8 +462,18 @@ def _safe_killpg(pid: int, sig: int) -> bool:
         return True
     except OSError:
         return False
-def _signal_pid(pid: int, sig: int, *, agent_user: str | None = None, pgid: bool = False) -> None:
+def _signal_pid(
+    pid: int,
+    sig: int,
+    *,
+    agent_user: str | None = None,
+    pgid: bool = False,
+    sandbox: Any = None,
+) -> None:
     if pid <= 1:
+        return
+    if sandbox is not None:
+        sandbox.signal_pid(pid, sig, pgid=pgid)
         return
     if not agent_user:
         if pgid:
@@ -493,15 +503,17 @@ class _ManagedProc:
         agent_user: str | None = None,
         *,
         detached: bool = False,
+        sandbox: Any = None,
     ):
         self.popen = popen
         self.pid = pid
         self.agent_user = agent_user
         self._detached = detached
+        self._sandbox = sandbox
 
     def poll(self) -> int | None:
         if self._detached:
-            return None if pid_alive(self.pid) else 0
+            return None if pid_alive(self.pid, sandbox=self._sandbox) else 0
         return self.popen.poll()
 
     @property
@@ -512,7 +524,7 @@ class _ManagedProc:
         if not self._detached:
             return self.popen.wait(timeout=timeout)
         deadline = None if timeout is None else time.time() + timeout
-        while pid_alive(self.pid):
+        while pid_alive(self.pid, sandbox=self._sandbox):
             if deadline is not None and time.time() >= deadline:
                 raise subprocess.TimeoutExpired(self.popen.args, timeout)
             time.sleep(0.05)
@@ -526,9 +538,13 @@ class HeldListener:
         *,
         agent_user: str | None = None,
         tmp_dir: Path | None = None,
+        sandbox: Any = None,
+        wrap_argv: Any = None,
     ):
         self.port = port
         self.agent_user = agent_user
+        self._sandbox = sandbox
+        self._wrap_argv = wrap_argv
         self._detached = False
         self._pid = 0
         if agent_user:
@@ -556,9 +572,15 @@ class HeldListener:
                     check=True,
                 )
                 ready_file = cleanup_ready_dir / "ready.txt"
-            argv, launch_env = _sudo_wrap_argv(
-                agent_user,
+            launch = (
+                self._wrap_argv
+                if self._wrap_argv is not None
+                else (lambda a, e, cwd=None: _sudo_wrap_argv(agent_user, a, e))
+            )
+            argv, launch_env = launch(
                 [sys.executable, "-c", HELD_LISTENER_DETACHED_LAUNCHER, str(ready_file), str(port)],
+                None,
+                cwd=Path(tmp_dir) if tmp_dir is not None else None,
             )
             try:
                 self.proc = subprocess.Popen(
@@ -645,36 +667,44 @@ class HeldListener:
 
     def alive(self) -> bool:
         if self._detached:
-            return pid_alive(self._pid)
-        return self.proc.poll() is None and pid_alive(self._pid)
+            return pid_alive(self._pid, sandbox=self._sandbox)
+        return self.proc.poll() is None and pid_alive(self._pid, sandbox=self._sandbox)
 
     def stop(self) -> None:
         if self._detached:
-            if pid_alive(self._pid):
+            if pid_alive(self._pid, sandbox=self._sandbox):
                 _signal_pid(
                     self._pid, signal.SIGTERM, agent_user=self.agent_user, pgid=True,
+                    sandbox=self._sandbox,
                 )
                 deadline = time.time() + 2.0
-                while time.time() < deadline and pid_alive(self._pid):
+                while time.time() < deadline and pid_alive(self._pid, sandbox=self._sandbox):
                     time.sleep(0.05)
-                if pid_alive(self._pid):
+                if pid_alive(self._pid, sandbox=self._sandbox):
                     _signal_pid(
                         self._pid, signal.SIGKILL, agent_user=self.agent_user, pgid=True,
+                        sandbox=self._sandbox,
                     )
                     deadline = time.time() + 2.0
-                    while time.time() < deadline and pid_alive(self._pid):
+                    while time.time() < deadline and pid_alive(self._pid, sandbox=self._sandbox):
                         time.sleep(0.05)
             return
         if self.proc.poll() is None:
             if self.agent_user:
-                _signal_pid(self._pid, signal.SIGTERM, agent_user=self.agent_user)
+                _signal_pid(
+                    self._pid, signal.SIGTERM, agent_user=self.agent_user,
+                    sandbox=self._sandbox,
+                )
             else:
                 self.proc.terminate()
             try:
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 if self.agent_user:
-                    _signal_pid(self._pid, signal.SIGKILL, agent_user=self.agent_user)
+                    _signal_pid(
+                        self._pid, signal.SIGKILL, agent_user=self.agent_user,
+                        sandbox=self._sandbox,
+                    )
                 else:
                     self.proc.kill()
                 try:
@@ -684,8 +714,10 @@ class HeldListener:
         for stream in (self.proc.stdout, self.proc.stderr):
             if stream:
                 stream.close()
-def process_cwd(pid: int, *, agent_user: str | None = None) -> str | None:
+def process_cwd(pid: int, *, agent_user: str | None = None, sandbox: Any = None) -> str | None:
     """Return a process's cwd without trusting the process itself."""
+    if sandbox is not None:
+        return sandbox.process_cwd(pid)
     proc_path = Path(f"/proc/{pid}/cwd")
     if Path("/proc").is_dir():
         try:
@@ -725,8 +757,10 @@ def under(path: str | Path | None, root: Path) -> bool:
         return True
     except (OSError, ValueError):
         return False
-def pids_under(root: Path, *, agent_user: str | None = None) -> set[int]:
+def pids_under(root: Path, *, agent_user: str | None = None, sandbox: Any = None) -> set[int]:
     """Processes whose cwd is inside root, without trusting their argv."""
+    if sandbox is not None:
+        return sandbox.pids_under(root)
     found: set[int] = set()
     proc_root = Path("/proc")
     if proc_root.is_dir():
@@ -786,15 +820,19 @@ def _alive(pid: int) -> bool:
         return True  # EPERM proves a live process owned by another UID
     except OSError:
         return False
-def pid_alive(pid: int | None) -> bool:
+def pid_alive(pid: int | None, *, sandbox: Any = None) -> bool:
     """Whether a recorded PID still names a live process.
 
     Judges use this when the arm has no engine document that could answer
     "is it still running": on the native arm the preserved PID *is* the
     observable fact, and it is the same fact the engine would report.
     """
-    return isinstance(pid, int) and pid > 0 and _alive(pid)
-def detect_exit_reaped_services(worktrees: dict[str, Path]) -> list[str]:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sandbox is not None:
+        return sandbox.pid_alive(pid)
+    return _alive(pid)
+def detect_exit_reaped_services(worktrees: dict[str, Path], *, sandbox: Any = None) -> list[str]:
     """Services whose live snapshot still names a PID that is no longer running."""
     found: set[str] = set()
     for root in worktrees.values():
@@ -809,16 +847,27 @@ def detect_exit_reaped_services(worktrees: dict[str, Path]) -> list[str]:
             if not isinstance(doc, dict):
                 continue
             pid = doc.get("pid")
-            if isinstance(pid, int) and pid > 0 and not pid_alive(pid):
+            if isinstance(pid, int) and pid > 0 and not pid_alive(pid, sandbox=sandbox):
                 found.add(str(doc.get("service") or path.stem))
     return sorted(found)
-def _terminate_owned(pids: set[int], root: Path, *, agent_user: str | None = None) -> None:
-    targets = [pid for pid in sorted(pids) if pid > 0 and under(process_cwd(pid, agent_user=agent_user), root)]
+def _terminate_owned(
+    pids: set[int],
+    root: Path,
+    *,
+    agent_user: str | None = None,
+    sandbox: Any = None,
+) -> None:
+    targets = [
+        pid for pid in sorted(pids)
+        if pid > 0 and under(process_cwd(pid, agent_user=agent_user, sandbox=sandbox), root)
+    ]
     for pid in targets:
-        _signal_pid(pid, signal.SIGTERM, agent_user=agent_user)
+        _signal_pid(pid, signal.SIGTERM, agent_user=agent_user, sandbox=sandbox)
     deadline = time.time() + 3
-    while time.time() < deadline and any(_alive(pid) for pid in targets):
+    while time.time() < deadline and any(pid_alive(pid, sandbox=sandbox) for pid in targets):
         time.sleep(0.1)
     for pid in targets:
-        if _alive(pid) and under(process_cwd(pid, agent_user=agent_user), root):
-            _signal_pid(pid, signal.SIGKILL, agent_user=agent_user)
+        if pid_alive(pid, sandbox=sandbox) and under(
+            process_cwd(pid, agent_user=agent_user, sandbox=sandbox), root,
+        ):
+            _signal_pid(pid, signal.SIGKILL, agent_user=agent_user, sandbox=sandbox)
