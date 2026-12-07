@@ -23,6 +23,7 @@ from oberth_eval.models import ARM_NATIVE, ARM_OBERTH  # noqa: E402
 from oberth_eval.shims import read_actions  # noqa: E402
 from oberth_eval.isolation import (  # noqa: E402
     HELD_LISTENER_DETACHED_LAUNCHER,
+    _stdin_listener_script,
     NATIVE_PROCESS_DETACHED_LAUNCHER,
     _ManagedProc,
     _safe_disposable_dir,
@@ -260,18 +261,18 @@ class DetachedLauncherExecutionTests(unittest.TestCase):
             err_file = Path(raw) / "err.txt"
             child_pid: int | None = None
             try:
+                script = _stdin_listener_script(
+                    ready_file=str(ready_file), port=port, detached=True,
+                )
                 popen = subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-c",
-                        HELD_LISTENER_DETACHED_LAUNCHER,
-                        str(ready_file),
-                        str(port),
-                    ],
-                    stdin=subprocess.DEVNULL,
+                    [sys.executable],
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
+                assert popen.stdin is not None
+                popen.stdin.write(script.encode("utf-8"))
+                popen.stdin.close()
                 self.assertEqual(popen.wait(timeout=5), 0)
                 if popen.stderr:
                     popen.stderr.close()
@@ -293,18 +294,18 @@ class DetachedLauncherExecutionTests(unittest.TestCase):
                     blocker.bind(("127.0.0.1", 0))
                     blocker.listen(1)
                     blocked_port = blocker.getsockname()[1]
+                    script2 = _stdin_listener_script(
+                        ready_file=str(err_file), port=blocked_port, detached=True,
+                    )
                     popen2 = subprocess.Popen(
-                        [
-                            sys.executable,
-                            "-c",
-                            HELD_LISTENER_DETACHED_LAUNCHER,
-                            str(err_file),
-                            str(blocked_port),
-                        ],
-                        stdin=subprocess.DEVNULL,
+                        [sys.executable],
+                        stdin=subprocess.PIPE,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
                     )
+                    assert popen2.stdin is not None
+                    popen2.stdin.write(script2.encode("utf-8"))
+                    popen2.stdin.close()
                     self.assertEqual(popen2.wait(timeout=5), 0)
                     if popen2.stderr:
                         popen2.stderr.close()

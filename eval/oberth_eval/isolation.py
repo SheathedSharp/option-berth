@@ -14,20 +14,6 @@ from typing import Any
 
 from oberth_eval.net import _try_bind_loopback
 
-FOREIGN_SERVER = """
-import os, socket, sys, time
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", int(sys.argv[1])))
-s.listen(8)
-print(f"ready {os.getpid()}", flush=True)
-while True:
-    try:
-        conn, _ = s.accept()
-        conn.close()
-    except OSError:
-        break
-"""
 _DETACHED_CLOSE_FDS = (
     "def _close_extra_fds():\n"
     "    for _fd_dir in ('/proc/self/fd', '/dev/fd'):\n"
@@ -53,10 +39,15 @@ _DETACHED_CLOSE_FDS = (
     "    os.closerange(3, max(3, _maxfd))\n"
     "_close_extra_fds()\n"
 )
-HELD_LISTENER_DETACHED_LAUNCHER = (
-    "import os, socket, sys\n"
-    "ready_file, port_s = sys.argv[1], sys.argv[2]\n"
-    "port = int(port_s)\n"
+_HELD_LISTENER_SOCKET_LOOP = (
+    "while True:\n"
+    "    try:\n"
+    "        conn, _ = s.accept()\n"
+    "        conn.close()\n"
+    "    except OSError:\n"
+    "        break\n"
+)
+_HELD_LISTENER_DETACHED_BODY = (
     "_pid = os.fork()\n"
     "if _pid > 0:\n"
     "    os._exit(0)\n"
@@ -83,13 +74,59 @@ HELD_LISTENER_DETACHED_LAUNCHER = (
     "    except BaseException:\n"
     "        pass\n"
     "    os._exit(1)\n"
-    "while True:\n"
-    "    try:\n"
-    "        conn, _ = s.accept()\n"
-    "        conn.close()\n"
-    "    except OSError:\n"
-    "        break\n"
+    + _HELD_LISTENER_SOCKET_LOOP
 )
+
+
+def _stdin_listener_script(*, ready_file: str | None, port: int, detached: bool) -> str:
+    header = (
+        "import os, socket, sys\n"
+        f"port = {int(port)}\n"
+    )
+    if ready_file is not None:
+        header += f"ready_file = {json.dumps(ready_file)}\n"
+    if detached:
+        return header + _HELD_LISTENER_DETACHED_BODY
+    return header + (
+        "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        "s.bind(('127.0.0.1', port))\n"
+        "s.listen(8)\n"
+        "print(f'ready {os.getpid()}', flush=True)\n"
+        + _HELD_LISTENER_SOCKET_LOOP
+    )
+# Back-compat name for tests that compile-check the detached body shape.
+HELD_LISTENER_DETACHED_LAUNCHER = _stdin_listener_script(
+    ready_file="/tmp/ready.txt", port=9, detached=True,
+)
+FOREIGN_SERVER = _stdin_listener_script(ready_file=None, port=0, detached=False)
+
+
+def _runtime_service_detached_script(
+    *,
+    log_path: str,
+    berth_home: str,
+    real_binary: str,
+    shim_oberth: str,
+) -> str:
+    return (
+        "import os, sys\n"
+        "_pid = os.fork()\n"
+        "if _pid > 0:\n"
+        "    os._exit(0)\n"
+        "os.setsid()\n"
+        "_dn = os.open('/dev/null', os.O_RDONLY)\n"
+        "os.dup2(_dn, 0)\n"
+        f"_lf = os.open({json.dumps(log_path)}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
+        "os.dup2(_lf, 1)\n"
+        "os.dup2(_lf, 2)\n"
+        + _DETACHED_CLOSE_FDS
+        + f"os.environ['BERTH_HOME'] = {json.dumps(berth_home)}\n"
+        "os.environ['BERTH_RUNTIME_SERVICE_DETACHED'] = '1'\n"
+        f"os.execv({json.dumps(real_binary)}, [{json.dumps(shim_oberth)}, 'runtime', 'service', 'run'])\n"
+    )
+
+
 NATIVE_PROCESS_DETACHED_LAUNCHER = (
     "import os, sys\n"
     "log_path, pidfile = sys.argv[1], sys.argv[2]\n"
@@ -577,8 +614,9 @@ class HeldListener:
                 if self._wrap_argv is not None
                 else (lambda a, e, cwd=None: _sudo_wrap_argv(agent_user, a, e))
             )
+            script = _stdin_listener_script(ready_file=str(ready_file), port=port, detached=True)
             argv, launch_env = launch(
-                [sys.executable, "-c", HELD_LISTENER_DETACHED_LAUNCHER, str(ready_file), str(port)],
+                [sys.executable],
                 None,
                 cwd=Path(tmp_dir) if tmp_dir is not None else None,
             )
@@ -587,10 +625,16 @@ class HeldListener:
                     argv,
                     cwd=shared_temp_dir(agent_user),
                     env=launch_env,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
+                assert self.proc.stdin is not None
+                try:
+                    self.proc.stdin.write(script.encode("utf-8"))
+                    self.proc.stdin.close()
+                except BrokenPipeError:
+                    pass
                 self._pid = self.proc.pid
                 deadline = time.time() + 10.0
                 line = ""
@@ -642,18 +686,23 @@ class HeldListener:
                         check=False,
                     )
             return
-        argv, launch_env = _sudo_wrap_argv(
-            agent_user, [sys.executable, "-c", FOREIGN_SERVER, str(port)]
-        )
+        script = _stdin_listener_script(ready_file=None, port=port, detached=False)
+        argv, launch_env = _sudo_wrap_argv(agent_user, [sys.executable])
         self.proc = subprocess.Popen(
             argv,
             cwd=shared_temp_dir(agent_user),
             env=launch_env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+        assert self.proc.stdin is not None
+        try:
+            self.proc.stdin.write(script)
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
         line = self.proc.stdout.readline() if self.proc.stdout else ""
         parts = line.strip().split()
         if not parts or parts[0] != "ready":
