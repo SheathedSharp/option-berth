@@ -120,9 +120,10 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 	// keeps a missing key from being able to reach status, up, down, restart
 	// or logs.
 	attention := attnengine.New(attnengine.Options{
-		Home:    paths.Dir(),
-		Logger:  logger,
-		Resolve: attnResolvedConsent,
+		Home:                     paths.Dir(),
+		Logger:                   logger,
+		Resolve:                  attnResolvedConsent,
+		HealthTriageSettleWindow: 4 * time.Second,
 	})
 	attention.Start(ctx)
 	defer attention.Stop()
