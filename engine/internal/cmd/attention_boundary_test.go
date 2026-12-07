@@ -49,7 +49,7 @@ func modulePath(t *testing.T) string {
 // neither may acquire a network client. This is the boundary that lets a
 // user run the whole engine with no key and no settings file at all.
 func TestRuntimeServiceAndScannerNeverImportTheModelClient(t *testing.T) {
-	for _, pkg := range []string{"../runtimesvc", "../runtimecore", "../scanner", "../groups", "../ports", "../servicefacts"} {
+	for _, pkg := range []string{"../runtimesvc", "../runtimecore", "../scanner", "../groups", "../ports", "../servicefacts", "../mcp"} {
 		t.Run(filepath.Base(pkg), func(t *testing.T) {
 			for _, dep := range dependencyClosure(t, pkg) {
 				if dep == "internal/attn/model" || strings.HasPrefix(dep, "internal/attn/model/") {
@@ -66,7 +66,7 @@ func TestRuntimeServiceAndScannerNeverImportTheModelClient(t *testing.T) {
 // keeps working while a package is being moved around.
 func TestControlPathCommandsNeverImportTheModelClient(t *testing.T) {
 	const jevImport = `"github.com/sheathedsharp/option-berth/engine/internal/attn/model"`
-	files := []string{"status.go", "up.go", "down.go", "restart.go", "logs.go", "start.go", "ops.go"}
+	files := []string{"status.go", "up.go", "down.go", "restart.go", "logs.go", "start.go", "ops.go", "mcp.go", "mcp_backend.go"}
 	fset := token.NewFileSet()
 	for _, name := range files {
 		file, err := parser.ParseFile(fset, name, nil, parser.ImportsOnly)
