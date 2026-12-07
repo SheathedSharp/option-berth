@@ -919,7 +919,14 @@ class ArmPairTests(unittest.TestCase):
 
     def test_the_native_control_variants_are_gone(self) -> None:
         self.assertEqual(
-            set(lib.ARMS), {models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN},
+            set(lib.ARMS),
+            {
+                models_lib.ARM_NATIVE,
+                models_lib.ARM_OBERTH,
+                models_lib.ARM_OBERTH_ATTN,
+                models_lib.ARM_OBERTH_MCP,
+                models_lib.ARM_OBERTH_CLI_NOSKILL,
+            },
         )
         for retired in ("oberth+hooks", "oberth-noskill"):
             self.assertNotIn(retired, lib.ARMS)

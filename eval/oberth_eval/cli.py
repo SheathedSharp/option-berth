@@ -110,8 +110,8 @@ def main(argv: list[str] | None = None) -> int:
                              f"suite={PLATFORM_SUITE}, agents=claude,codex, "
                              f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
     parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
-                        help="comma list of comparison arms: native,oberth,oberth+attn "
-                             "(default: all three)")
+                        help="comma list of comparison arms: native,oberth,oberth+attn,oberth-mcp,oberth-cli-noskill "
+                             "(default: native,oberth,oberth+attn)")
     parser.add_argument("--local-auth", action="store_true",
                         help="copy the locally logged-in provider's auth file into the isolated "
                              "HOME (codex ~/.codex/auth.json, claude ~/.claude/.credentials.json); "

@@ -20,6 +20,7 @@ from oberth_eval.agents import (
     AGENTS,
     AgentSpec,
     HOOK_CAPABLE_AGENTS,
+    MCP_CAPABLE_AGENTS,
     collect_attn_and_hook_telemetry,
     collect_secret_values,
     redact_file,
@@ -27,6 +28,7 @@ from oberth_eval.agents import (
     run_reference,
     scrub_artifact_tree,
     stage_agent_hooks,
+    stage_agent_mcp,
     stage_attn_config,
     stage_local_auth,
     stage_skill,
@@ -39,14 +41,18 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
+    ARM_OBERTH_CLI_NOSKILL,
+    ARM_OBERTH_MCP,
     ARMS,
     Probe,
     ScenarioState,
     arm_has_oberth,
     arm_uses_attn,
     arm_uses_hooks,
+    arm_uses_mcp,
     arm_uses_skill,
 )
+from oberth_eval.traces import extract_mcp_telemetry
 from oberth_eval.net import free_port, http_get_stable, port_open, sha256_file, utc_stamp
 from oberth_eval.reporting import (
     MIN_INTERVAL_RUNS,
@@ -80,6 +86,8 @@ ARM_DESCRIPTIONS = (
     "native tools only (control)",
     "oberth CLI, the pinned skill and the official native project hooks",
     "the same, plus mid-turn Attention consent (isolates the model triage)",
+    "built-in oberth mcp stdio server only (5 O(1) tools, no skill, no vendor hooks)",
+    "bare oberth CLI only (no skill, no vendor hooks, no MCP — isolates CLI vs skill/MCP)",
 )
 
 REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_ATTN})
@@ -124,6 +132,12 @@ def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tupl
             if arm == ARM_OBERTH_ATTN and agent_id not in HOOK_CAPABLE_AGENTS:
                 skipped.append(
                     f"{arm} delivers triage through a project hook, which {agent_id} does not read; "
+                    f"skipped {agent_id}"
+                )
+                continue
+            if arm == ARM_OBERTH_MCP and agent_id not in MCP_CAPABLE_AGENTS:
+                skipped.append(
+                    f"{arm} connects over MCP stdio config, which {agent_id} does not support in this harness; "
                     f"skipped {agent_id}"
                 )
                 continue
@@ -531,6 +545,7 @@ def execute_run(
         state = scenario.setup(env)
         state.agent_user = env.agent_user
         record["ports"] = state.ports
+        run_extras = list(extras)
         if arm_uses_hooks(arm):
             # Stage the project's hooks before the baseline snapshot: the file
             # is part of the fixture the agent starts from, not an edit it made.
@@ -538,13 +553,19 @@ def execute_run(
             settings = stage_agent_hooks(env, agent_id, state.primary)
             if settings is not None:
                 record["hooks_settings"] = str(settings)
+        if arm_uses_mcp(arm):
+            mcp_path, mcp_args = stage_agent_mcp(env, agent_id, state.primary)
+            if mcp_path is not None:
+                record["mcp_config"] = str(mcp_path)
+            if mcp_args:
+                run_extras.extend(mcp_args)
         before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
         if scenario.suite == COLD_SUITE:
             # A cold start has to draft, and the drafting run reads the agent
             # settings from this run's own BERTH_HOME. The reference flow names
             # the agent explicitly; a real provider is named the same way, from
             # what the operator passed on the command line.
-            env.write_agent_config(agent_id, extras)
+            env.write_agent_config(agent_id, run_extras)
         if agent_id == "reference":
             if not arm_uses_skill(arm):
                 raise RuntimeError("the reference script is a skill-arm self-check")
@@ -566,7 +587,7 @@ def execute_run(
                 record["local_auth_staged"] = bool(staged)
             result = run_agent(
                 spec, cwd=state.primary, prompt=scenario.prompt_for(arm), skill=staged_skill,
-                env=env, out_dir=run_dir, timeout=args.timeout, extras=extras,
+                env=env, out_dir=run_dir, timeout=args.timeout, extras=run_extras,
                 secrets=secrets or (),
             )
         if arm_uses_hooks(arm):
@@ -583,14 +604,32 @@ def execute_run(
         time.sleep(0.4)
         actions = read_actions(env.actions_log)
         # A completed oberth call records a second result row with its stdout
-        # size. It is measurement, not another command.
-        call_actions = [action for action in actions if action.get("cmd") != "oberth.result"]
+        # size. It is measurement, not another command. Launching `oberth mcp`
+        # as the client's stdio server is harness plumbing, not an agent command.
+        def _is_mcp_server_action(action: dict[str, Any]) -> bool:
+            argv_list = action.get("argv")
+            return (
+                action.get("cmd") in ("oberth", "oberth.result")
+                and isinstance(argv_list, list)
+                and bool(argv_list)
+                and argv_list[0] == "mcp"
+            )
+
+        call_actions = [
+            action for action in actions
+            if action.get("cmd") != "oberth.result"
+            and not (arm_uses_mcp(arm) and _is_mcp_server_action(action))
+        ]
         direct_oberth: list[dict[str, Any]] = []
         if arm_has_oberth(arm):
             direct_oberth = extract_direct_binary_oberth_actions(result.stdout_path, env.binary)
             if direct_oberth:
                 call_actions = call_actions + direct_oberth
-        probe = collect_probe(scenario, state, env, result, before, actions + direct_oberth, run_dir)
+        filtered_actions = [
+            action for action in actions
+            if not (arm_uses_mcp(arm) and _is_mcp_server_action(action))
+        ]
+        probe = collect_probe(scenario, state, env, result, before, filtered_actions + direct_oberth, run_dir)
         reaped: list[str] = []
         if not arm_has_oberth(arm):
             reaped = detect_exit_reaped_services(state.worktrees)
@@ -619,11 +658,32 @@ def execute_run(
             withheld_binaries=withheld_binaries,
         )
         command_steps = len(call_actions)
-        oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
-        oberth_output_bytes = sum(
+        cli_oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
+        cli_oberth_bytes = sum(
             int(action.get("bytes") or 0)
-            for action in actions if action.get("cmd") == "oberth.result"
+            for action in actions
+            if action.get("cmd") == "oberth.result"
+            and not (arm_uses_mcp(arm) and _is_mcp_server_action(action))
         )
+        if arm_uses_mcp(arm):
+            mcp_tel = extract_mcp_telemetry(result.stdout_path, agent_id)
+            mcp_wire_bytes = sum(
+                int(action.get("bytes") or 0)
+                for action in actions
+                if action.get("cmd") == "oberth.result" and _is_mcp_server_action(action)
+            )
+            record["mcp"] = {
+                **mcp_tel,
+                "cli_oberth_calls": cli_oberth_calls,
+                "mcp_wire_bytes": mcp_wire_bytes,
+            }
+            oberth_calls = cli_oberth_calls + int(mcp_tel["mcp_calls"])
+            oberth_output_bytes = cli_oberth_bytes + (
+                mcp_wire_bytes if mcp_wire_bytes > 0 else int(mcp_tel["mcp_response_bytes"])
+            )
+        else:
+            oberth_calls = cli_oberth_calls
+            oberth_output_bytes = cli_oberth_bytes
         process_probe_calls = sum(1 for action in call_actions if action.get("cmd") in PROCESS_PROBE_COMMANDS)
         steps = result.steps
         steps_source = result.steps_source
@@ -806,9 +866,12 @@ def smoke(
         run_dir = out_root / "smoke" / agent_id
         agent_user = getattr(args, "agent_user", None)
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
+        smoke_arms = [part.strip() for part in str(getattr(args, "arms", "") or "").split(",") if part.strip()]
+        use_mcp = smoke_arms == [ARM_OBERTH_MCP]
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
-            pass_env=args.pass_env, agent_user=agent_user,
+            pass_env=args.pass_env, arm=ARM_OBERTH_MCP if use_mcp else ARM_OBERTH,
+            agent_user=agent_user,
         )
         state = None
         started = time.monotonic()
@@ -816,12 +879,21 @@ def smoke(
             env.start_runtime_service()
             state = scenario.setup(env)
             state.agent_user = env.agent_user
-            staged_skill = stage_skill(env, agent_id, skill) if skill is not None else None
+            smoke_extras = list(extras.get(agent_id) or [])
+            staged_skill = None
+            if use_mcp:
+                _, mcp_args = stage_agent_mcp(env, agent_id, state.primary)
+                smoke_extras.extend(mcp_args)
+            elif skill is not None:
+                staged_skill = stage_skill(env, agent_id, skill)
+            if getattr(args, "local_auth", False):
+                stage_local_auth(env, agent_id)
             run_secrets = eval_secrets_for_run(args)
             result = run_agent(
-                spec, cwd=state.primary, prompt=scenario.prompt_for(ARM_OBERTH),
+                spec, cwd=state.primary,
+                prompt=scenario.prompt_for(ARM_OBERTH_MCP if use_mcp else ARM_OBERTH),
                 skill=staged_skill,
-                env=env, out_dir=run_dir, timeout=args.timeout, extras=extras.get(agent_id),
+                env=env, out_dir=run_dir, timeout=args.timeout, extras=smoke_extras,
                 secrets=run_secrets,
             )
             scrub_artifact_tree(run_dir, run_secrets)
