@@ -106,8 +106,10 @@ class SandboxConstantsTests(unittest.TestCase):
         self.assertEqual(str(SANDBOX_SOCK_PATH), "/run/local-ipc/s")
 
     def test_init_holder_script_has_no_harness_markers(self) -> None:
-        from oberth_eval.sandbox import _ROOT_NS_SCRIPT
+        from oberth_eval.sandbox import _NS_EXEC_BOOTSTRAP, _ROOT_NS_SCRIPT
 
+        compile(_ROOT_NS_SCRIPT, "<ns-holder>", "exec")
+        compile(_NS_EXEC_BOOTSTRAP, "<ns-exec>", "exec")
         lowered = _ROOT_NS_SCRIPT.lower()
         for forbidden in ("oberth", "eval", "harness", "shim", "sandbox"):
             self.assertNotIn(forbidden, lowered)

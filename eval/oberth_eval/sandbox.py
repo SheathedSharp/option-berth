@@ -101,7 +101,7 @@ if child > 0:
     sys.stdout.flush()
     term = False
     def _fwd(_signum, _frame):
-        nonlocal term
+        global term
         term = True
         try:
             os.kill(child, _signum)
@@ -122,6 +122,7 @@ if child > 0:
         time.sleep(0.05)
 if child == 0:
     os.close(r_fd)
+    os.umask(0o022)
     if libc.unshare(CLONE_NEWNS) != 0:
         _die(f"unshare mount failed errno={ctypes.get_errno()}")
     if libc.mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
@@ -142,6 +143,11 @@ if child == 0:
     except ValueError:
         under_tmp = False
     if under_tmp:
+        cur = stage_path
+        for part in rel.parts[:-1]:
+            cur = cur / part
+            cur.mkdir(exist_ok=True)
+            os.chmod(cur, 0o755)
         bind_target = stage_path / rel
         bind_target.mkdir(parents=True, exist_ok=True)
         if _mount("--bind", work_root, str(bind_target)) != 0:
@@ -178,7 +184,7 @@ if child == 0:
         os.close(dn)
     stop = False
     def _stop(_s, _f):
-        nonlocal stop
+        global stop
         stop = True
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -186,7 +192,7 @@ if child == 0:
         if stop:
             os._exit(0)
         try:
-            r, _, _ = select.select([0], [], [], 0.5)
+            r, _, _ = select.select([0], [], [], 0.1)
             if r and os.read(0, 1) == b"":
                 os._exit(0)
         except OSError:

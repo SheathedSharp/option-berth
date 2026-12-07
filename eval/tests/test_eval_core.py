@@ -3260,7 +3260,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 chowned.append(Path(path).resolve())
 
             with unittest.mock.patch.object(oberth_eval.env.ScenarioEnv, "ensure_agent_ownership", fake_chown), \
-                    unittest.mock.patch.object(oberth_eval.env, "_verify_agent_traversal"):
+                    unittest.mock.patch.object(oberth_eval.env, "_verify_agent_traversal"), \
+                    unittest.mock.patch.object(oberth_eval.env, "linux_namespaces_available", return_value=False):
                 env = lib.ScenarioEnv(
                     env_root, fake_bin, os.environ.get("PATH", ""),
                     arm=models_lib.ARM_OBERTH, agent_user="evalagent",

@@ -836,16 +836,22 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 spawn_orphan = env.run(
                     [
                         "sh", "-c",
-                        f"cd /tmp && nohup {sys.executable} -c 'import time; time.sleep(300)' '{marker}' >/dev/null 2>&1 &",
+                        f"cd /tmp && nohup {sys.executable} -c 'import time; time.sleep(300)' '{marker}' </dev/null >/dev/null 2>&1 &",
                     ],
                     cwd=env.home,
                     shimmed=False,
                     timeout=15,
                 )
                 self.assertEqual(spawn_orphan.returncode, 0, spawn_orphan.stderr)
-                host_ps_before = subprocess.check_output(
-                    ["ps", "-eo", "pid,args"], text=True, errors="replace"
-                )
+                start_deadline = time.time() + 3.0
+                host_ps_before = ""
+                while time.time() < start_deadline:
+                    host_ps_before = subprocess.check_output(
+                        ["ps", "-eo", "pid,args"], text=True, errors="replace"
+                    )
+                    if marker in host_ps_before:
+                        break
+                    time.sleep(0.05)
                 self.assertIn(marker, host_ps_before, "orphan sleeper did not start before cleanup")
             finally:
                 notes = env.cleanup()
