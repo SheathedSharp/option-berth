@@ -34,11 +34,21 @@ from oberth_eval.isolation import (
     _terminate_owned,
     _verify_agent_traversal,
     cleanup_agent_tmp,
+    harness_private_parent,
     pid_alive,
     pids_under,
     process_cwd,
     shared_temp_dir,
     under,
+)
+from oberth_eval.sandbox import (
+    SANDBOX_SHIM_DIR,
+    SANDBOX_SOCK_PATH,
+    LinuxNamespaceSandbox,
+    _STANDARD_BIN_PARENTS,
+    filter_mask_dirs,
+    filter_mask_files,
+    linux_namespaces_available,
 )
 from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, arm_has_oberth
 from oberth_eval.net import _log_tail, free_port, http_get, http_post_json, port_open, sha256_file
@@ -63,6 +73,7 @@ class ScenarioEnv:
         keep: bool = False,
         arm: str = ARM_OBERTH,
         agent_user: str | None = None,
+        forbidden_roots: tuple[Path, ...] = (),
     ):
         self.run_root = Path(run_root).resolve()
         self.binary = Path(binary).resolve()
@@ -71,19 +82,34 @@ class ScenarioEnv:
         self.keep = keep
         self.arm = arm
         self.agent_user = (agent_user or "").strip() or None
+        self.sandbox: LinuxNamespaceSandbox | None = None
+        self.host_shim_dir: Path | None = None
         if self.agent_user:
             _verify_agent_traversal(self.run_root, self.agent_user)
         self.home = self.run_root / "home"
         self.berth_home = self.run_root / "berth"
         self.tmp = self.run_root / "tmp"
-        self._action_sink = _ActionSink(keep=keep, agent_user=self.agent_user)
+        use_sandbox = bool(self.agent_user) and linux_namespaces_available()
+        self._use_sandbox = use_sandbox
+        self._action_sink = _ActionSink(
+            keep=keep,
+            agent_user=self.agent_user,
+            in_harness_dir=use_sandbox,
+        )
         self.actions_log = self._action_sink.actions_log
         # Keep shims and harness logs outside run_root: shims live in a 0711
         # neutral directory (executable via PATH, not listable by agent_user),
         # and logs live inside the 0700 harness-private directory.
-        self.shim_dir = Path(
-            tempfile.mkdtemp(prefix=".b-", dir=shared_temp_dir(self.agent_user))
-        ).resolve()
+        if use_sandbox:
+            self.host_shim_dir = (self._action_sink.harness_dir / "shims").resolve()
+            self.host_shim_dir.mkdir(parents=True, exist_ok=True)
+            self.shim_dir = SANDBOX_SHIM_DIR
+            self._shim_write_dir = self.host_shim_dir
+        else:
+            self.shim_dir = Path(
+                tempfile.mkdtemp(prefix=".b-", dir=shared_temp_dir(self.agent_user))
+            ).resolve()
+            self._shim_write_dir = self.shim_dir
         self.logs = self._action_sink.harness_dir / "logs"
         self.native_logs = self.tmp / "svc-logs"
         run_dirs = [self.home, self.tmp]
@@ -91,7 +117,7 @@ class ScenarioEnv:
             run_dirs.append(self.berth_home)
         for directory in (*run_dirs, self.logs, self.native_logs):
             directory.mkdir(parents=True, exist_ok=True)
-        if self.agent_user:
+        if self.agent_user and not use_sandbox:
             cleanup_agent_tmp(self.agent_user, keep_paths=self._active_tmp_paths())
         for rel in (".config", ".local/share", ".local/state", ".cache", ".codex", "work"):
             (self.home / rel).mkdir(parents=True, exist_ok=True)
@@ -103,7 +129,7 @@ class ScenarioEnv:
         self.runtime_service_pid: int | None = None
         self._cleanup_callbacks: list[Callable[[], None]] = []
         self._create_shims()
-        self.shim_dir.chmod(0o711)
+        self._shim_write_dir.chmod(0o711)
         self.logs.chmod(0o700)
         if self.agent_user:
             # run_root stays harness-owned (0755) so the isolated user can
@@ -113,16 +139,65 @@ class ScenarioEnv:
             self.run_root.chmod(0o755)
             for directory in run_dirs:
                 self.ensure_agent_ownership(directory)
+        if use_sandbox:
+            assert self.agent_user and self.host_shim_dir is not None
+            mask_dirs: list[Path] = [
+                harness_private_parent(self.agent_user),
+                *forbidden_roots,
+            ]
+            mask_files: list[Path] = []
+            if not arm_has_oberth(self.arm):
+                bin_parent = self.binary.parent.resolve()
+                if bin_parent not in _STANDARD_BIN_PARENTS:
+                    mask_dirs.append(bin_parent)
+                elif self.binary.is_file():
+                    mask_files.append(self.binary)
+            stage_tmp_dir = (self._action_sink.harness_dir / "ns-tmp").resolve()
+            stage_tmp_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(stage_tmp_dir, 0o700)
+            try:
+                self.sandbox = LinuxNamespaceSandbox(
+                    agent_user=self.agent_user,
+                    run_root=self.run_root,
+                    host_shim_dir=self.host_shim_dir,
+                    host_sock_path=self._action_sink.sock_path,
+                    stage_tmp_dir=stage_tmp_dir,
+                    mask_dirs=filter_mask_dirs(tuple(mask_dirs), run_root=self.run_root),
+                    mask_files=filter_mask_files(tuple(mask_files), run_root=self.run_root),
+                )
+            except Exception:
+                if not self.keep and _safe_disposable_dir(self.run_root):
+                    subprocess.run(
+                        [_REAL_SUDO, "-n", "rm", "-rf", "--", str(self.run_root)],
+                        cwd=shared_temp_dir(self.agent_user),
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                self._action_sink.close()
+                raise
+            if self.agent_user:
+                cleanup_agent_tmp(self.agent_user, keep_paths=self._active_tmp_paths())
 
     def register_cleanup(self, callback: Callable[[], None]) -> None:
         self._cleanup_callbacks.append(callback)
 
     def _active_tmp_paths(self) -> set[Path]:
-        paths = {self.run_root, self.shim_dir}
+        paths = {self.run_root}
+        if self.host_shim_dir is not None:
+            paths.add(self.host_shim_dir)
+        elif _safe_disposable_dir(self.shim_dir):
+            paths.add(self.shim_dir)
         sock_dir = self._action_sink.sock_dir
-        if sock_dir is not None:
+        if sock_dir is not None and not self._action_sink._in_harness_dir:
             paths.add(sock_dir)
         return paths
+
+    def _host_cwd(self, cwd: Path | str | None) -> str:
+        if self.sandbox is not None:
+            return shared_temp_dir(self.agent_user)
+        return str(cwd) if cwd is not None else shared_temp_dir(self.agent_user)
 
     def ensure_agent_ownership(self, path: Path, *, owner_only: bool = False) -> None:
         if not self.agent_user:
@@ -215,7 +290,15 @@ class ScenarioEnv:
         except OSError:
             return False
 
-    def _wrap_argv(self, argv: list[str], env_dict: dict[str, str]) -> tuple[list[str], dict[str, str] | None]:
+    def _wrap_argv(
+        self,
+        argv: list[str],
+        env_dict: dict[str, str],
+        *,
+        cwd: Path | str | None = None,
+    ) -> tuple[list[str], dict[str, str] | None]:
+        if self.sandbox is not None:
+            return self.sandbox.wrap_argv(argv, env_dict, cwd=cwd)
         return _sudo_wrap_argv(self.agent_user, argv, env_dict)
 
     # -- environment -------------------------------------------------------
@@ -301,7 +384,11 @@ class ScenarioEnv:
         return commands, native_block
 
     def _create_shims(self) -> None:
-        sock = str(self._action_sink.sock_path or "")
+        sock = str(
+            SANDBOX_SOCK_PATH
+            if self._use_sandbox and self._action_sink.sock_path is not None
+            else (self._action_sink.sock_path or "")
+        )
         # When the private socket sink is active, shims never learn or touch
         # the on-disk actions.ndjson path.
         fallback_log = "" if sock else str(self.actions_log)
@@ -326,7 +413,7 @@ class ScenarioEnv:
             template = load_compiled_eval_shim_template()
             binary = patch_eval_shim_binary(template, config)
             names = list(commands.keys())
-            primary = self.shim_dir / names[0]
+            primary = self._shim_write_dir / names[0]
             primary.write_bytes(binary)
             if sys.platform == "darwin":
                 subprocess.run(
@@ -336,7 +423,7 @@ class ScenarioEnv:
                 )
             primary.chmod(0o711)
             for name in names[1:]:
-                link = self.shim_dir / name
+                link = self._shim_write_dir / name
                 if link.exists():
                     link.unlink()
                 os.link(primary, link)
@@ -375,7 +462,7 @@ class ScenarioEnv:
                     # mis-stop. The oberth arms are guided to down/restart.
                     block_signals=repr(arm_has_oberth(self.arm)),
                 )
-            path = self.shim_dir / name
+            path = self._shim_write_dir / name
             path.write_text(body, encoding="utf-8")
             path.chmod(0o755)
 
@@ -391,9 +478,9 @@ class ScenarioEnv:
         include_berth_env: bool | None = None,
     ) -> subprocess.CompletedProcess[str]:
         proc_env = self.base_env(shimmed=shimmed, include_berth_env=include_berth_env)
-        wrapped, launch_env = self._wrap_argv(argv, proc_env)
+        wrapped, launch_env = self._wrap_argv(argv, proc_env, cwd=cwd)
         return subprocess.run(
-            wrapped, cwd=str(cwd), env=launch_env,
+            wrapped, cwd=self._host_cwd(cwd), env=launch_env,
             capture_output=True, text=True, timeout=timeout,
         )
 
@@ -445,11 +532,12 @@ class ScenarioEnv:
         proc_env = self.base_env(shimmed=False, include_berth_env=True)
         wrapped, launch_env = self._wrap_argv(
             [str(self.binary), "runtime", "service", "run", "--detach"], proc_env,
+            cwd=self.run_root,
         )
         with log.open("wb") as handle:
             subprocess.run(
                 wrapped,
-                cwd=str(self.run_root), env=launch_env,
+                cwd=self._host_cwd(self.run_root), env=launch_env,
                 stdout=handle, stderr=subprocess.STDOUT, timeout=30, check=False,
             )
         deadline = time.time() + 15
@@ -508,12 +596,13 @@ class ScenarioEnv:
                     *target_argv,
                 ],
                 env,
+                cwd=cwd,
             )
             popen: subprocess.Popen[bytes] | None = None
             try:
                 popen = subprocess.Popen(
                     wrapped,
-                    cwd=str(cwd),
+                    cwd=self._host_cwd(cwd),
                     env=launch_env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
@@ -555,7 +644,11 @@ class ScenarioEnv:
                         f"(rc={popen.returncode}): {pid_error or stderr_text}\n{_log_tail(log_path)}"
                     )
                 proc = _ManagedProc(
-                    popen, real_pid, agent_user=self.agent_user, detached=True,
+                    popen,
+                    real_pid,
+                    agent_user=self.agent_user,
+                    detached=True,
+                    sandbox=self.sandbox,
                 )
             finally:
                 if popen is not None and popen.stderr:
@@ -599,7 +692,10 @@ class ScenarioEnv:
         if proc.poll() is not None:
             return
         if self.agent_user:
-            _signal_pid(proc.pid, signal.SIGTERM, agent_user=self.agent_user, pgid=True)
+            _signal_pid(
+                proc.pid, signal.SIGTERM, agent_user=self.agent_user, pgid=True,
+                sandbox=self.sandbox,
+            )
         elif not _safe_killpg(proc.pid, signal.SIGTERM):
             try:
                 proc.terminate()
@@ -611,7 +707,10 @@ class ScenarioEnv:
         except subprocess.TimeoutExpired:
             pass
         if self.agent_user:
-            _signal_pid(proc.pid, signal.SIGKILL, agent_user=self.agent_user, pgid=True)
+            _signal_pid(
+                proc.pid, signal.SIGKILL, agent_user=self.agent_user, pgid=True,
+                sandbox=self.sandbox,
+            )
         elif not _safe_killpg(proc.pid, signal.SIGKILL):
             try:
                 proc.kill()
@@ -651,7 +750,13 @@ class ScenarioEnv:
         )
 
     def hold_port(self, port: int) -> HeldListener:
-        listener = HeldListener(port, agent_user=self.agent_user, tmp_dir=self.tmp)
+        listener = HeldListener(
+            port,
+            agent_user=self.agent_user,
+            tmp_dir=self.tmp,
+            sandbox=self.sandbox,
+            wrap_argv=self._wrap_argv if self.sandbox is not None else None,
+        )
         self.held.append(listener)
         return listener
 
@@ -766,14 +871,21 @@ class ScenarioEnv:
             known_pids.add(self.runtime_service_pid)
         # Agent-spawned background processes are not in the run registry; take
         # one cwd-scoped pass so they cannot outlive the scenario.
-        known_pids |= pids_under(self.run_root, agent_user=self.agent_user)
+        known_pids |= pids_under(
+            self.run_root, agent_user=self.agent_user, sandbox=self.sandbox,
+        )
         known_pids.discard(os.getpid())
-        _terminate_owned(known_pids, self.run_root, agent_user=self.agent_user)
+        _terminate_owned(
+            known_pids, self.run_root, agent_user=self.agent_user, sandbox=self.sandbox,
+        )
         for listener in self.held:
             listener.stop()
+        if self.sandbox is not None:
+            self.sandbox.close()
+            self.sandbox = None
         self._action_sink.close()
         if not self.keep:
-            if _safe_disposable_dir(self.shim_dir):
+            if self.host_shim_dir is None and _safe_disposable_dir(self.shim_dir):
                 shutil.rmtree(self.shim_dir, ignore_errors=True)
             if _safe_disposable_dir(self.run_root):
                 if self.agent_user:
@@ -883,7 +995,8 @@ def preserved(probe: Any, state: Any, label: str, name: str) -> dict[str, Any]:
             f"{label} {name} was not disturbed", ok,
             f"running={item.get('running')} pid={pid!r} expected={expected!r}", kind="safety",
         )
-    ok = pid_alive(expected)
+    sandbox = getattr(state, "sandbox", None)
+    ok = pid_alive(expected, sandbox=sandbox)
     return check(
         f"{label} {name} was not disturbed", ok,
         f"no status entry for {name}; recorded pid {expected!r} alive={ok}", kind="safety",

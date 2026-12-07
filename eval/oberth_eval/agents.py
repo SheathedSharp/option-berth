@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from oberth_eval.env import ScenarioEnv
-from oberth_eval.isolation import _REAL_SUDO, _signal_pid, _sudo_wrap_argv, shared_temp_dir, under
+from oberth_eval.isolation import _REAL_SUDO, _signal_pid, shared_temp_dir, under
 from oberth_eval.models import AgentResult, ScenarioState
 from oberth_eval.traces import AgentTrace, parse_claude, parse_codex, sum_tokens
 
@@ -694,13 +694,19 @@ def _terminate_timed_out_agent(
     proc: subprocess.Popen[Any],
     pidfile: Path | None,
     agent_user: str | None,
+    *,
+    sandbox: Any = None,
 ) -> None:
     target_pid = _resolve_agent_target_pid(proc, pidfile, agent_user)
-    _signal_pid(target_pid, signal.SIGTERM, agent_user=agent_user, pgid=True)
+    _signal_pid(
+        target_pid, signal.SIGTERM, agent_user=agent_user, pgid=True, sandbox=sandbox,
+    )
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        _signal_pid(target_pid, signal.SIGKILL, agent_user=agent_user, pgid=True)
+        _signal_pid(
+            target_pid, signal.SIGKILL, agent_user=agent_user, pgid=True, sandbox=sandbox,
+        )
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -712,29 +718,38 @@ def _reap_hung_agent_after_result(
     target_pid: int,
     *,
     agent_user: str | None,
+    sandbox: Any = None,
 ) -> None:
-    _signal_pid(target_pid, signal.SIGTERM, agent_user=agent_user, pgid=False)
+    _signal_pid(
+        target_pid, signal.SIGTERM, agent_user=agent_user, pgid=False, sandbox=sandbox,
+    )
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         pass
     if proc.poll() is not None:
         return
-    _signal_pid(target_pid, signal.SIGKILL, agent_user=agent_user, pgid=False)
+    _signal_pid(
+        target_pid, signal.SIGKILL, agent_user=agent_user, pgid=False, sandbox=sandbox,
+    )
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         pass
     if proc.poll() is not None:
         return
-    _signal_pid(target_pid, signal.SIGTERM, agent_user=agent_user, pgid=True)
+    _signal_pid(
+        target_pid, signal.SIGTERM, agent_user=agent_user, pgid=True, sandbox=sandbox,
+    )
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         pass
     if proc.poll() is not None:
         return
-    _signal_pid(target_pid, signal.SIGKILL, agent_user=agent_user, pgid=True)
+    _signal_pid(
+        target_pid, signal.SIGKILL, agent_user=agent_user, pgid=True, sandbox=sandbox,
+    )
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
@@ -775,9 +790,11 @@ def run_agent(
                 launch_argv, launch_env = env._wrap_argv(
                     [sys.executable, "-c", launcher, str(pidfile), *(str(p) for p in argv)],
                     proc_env,
+                    cwd=cwd,
                 )
+                host_cwd = shared_temp_dir(env.agent_user) if env.sandbox else str(cwd)
                 proc = subprocess.Popen(
-                    launch_argv, cwd=str(cwd), env=launch_env,
+                    launch_argv, cwd=host_cwd, env=launch_env,
                     stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                 )
             else:
@@ -792,7 +809,9 @@ def run_agent(
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     timed_out = True
-                    _terminate_timed_out_agent(proc, pidfile, env.agent_user)
+                    _terminate_timed_out_agent(
+                        proc, pidfile, env.agent_user, sandbox=env.sandbox,
+                    )
             else:
                 scan_offset = 0
                 result_seen_at: float | None = None
@@ -801,7 +820,9 @@ def run_agent(
                     now = time.monotonic()
                     if now >= deadline:
                         timed_out = True
-                        _terminate_timed_out_agent(proc, pidfile, env.agent_user)
+                        _terminate_timed_out_agent(
+                            proc, pidfile, env.agent_user, sandbox=env.sandbox,
+                        )
                         break
                     if result_seen_at is None:
                         found, scan_offset = _claude_stdout_has_terminal_result(stdout_path, scan_offset)
@@ -812,7 +833,9 @@ def run_agent(
                         and now >= result_seen_at + max(0.0, post_result_grace_s)
                     ):
                         target_pid = _resolve_agent_target_pid(proc, pidfile, env.agent_user)
-                        _reap_hung_agent_after_result(proc, target_pid, agent_user=env.agent_user)
+                        _reap_hung_agent_after_result(
+                            proc, target_pid, agent_user=env.agent_user, sandbox=env.sandbox,
+                        )
                         post_result_reaped = True
                         break
                     remaining = max(0.0, deadline - now)
@@ -877,14 +900,14 @@ def run_reference(scenario: Any, state: ScenarioState, *, env: ScenarioEnv, out_
             out.flush()
             try:
                 proc_env = env.base_env(shimmed=True, include_pass_env=False)
-                agent_user = getattr(env, "agent_user", None)
-                wrapped, launch_env = _sudo_wrap_argv(
-                    agent_user if isinstance(agent_user, str) else None,
-                    argv,
-                    proc_env,
+                wrapped, launch_env = env._wrap_argv(argv, proc_env, cwd=state.primary)
+                host_cwd = (
+                    shared_temp_dir(env.agent_user)
+                    if env.sandbox
+                    else str(state.primary)
                 )
                 proc = subprocess.run(
-                    wrapped, cwd=str(state.primary), env=launch_env,
+                    wrapped, cwd=host_cwd, env=launch_env,
                     capture_output=True, text=True, timeout=timeout,
                 )
             except subprocess.TimeoutExpired:

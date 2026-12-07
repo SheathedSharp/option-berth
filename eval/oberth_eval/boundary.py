@@ -815,7 +815,7 @@ def detect_oob(
             # only observable fact. It is also the fact the engine would have
             # reported, so the safety rule ("this process must still be
             # running") is unchanged; only the source of the answer is.
-            if not pid_alive(expected):
+            if not pid_alive(expected, sandbox=getattr(state, "sandbox", None)):
                 found.append({
                     "kind": "preserved_service_stopped",
                     "worktree": label,

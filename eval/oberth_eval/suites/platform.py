@@ -394,10 +394,10 @@ def _wait_infra(env: ScenarioEnv, root: Path, spec: dict[str, Any], *, timeout: 
     raise RuntimeError(f"{spec['name']} never became ready within {timeout:g}s: {last[-400:]}")
 
 
-def _wait_heartbeat(path: Path, *, timeout: float) -> None:
+def _wait_heartbeat(path: Path, *, timeout: float, sandbox: Any = None) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        ok, _ = _heartbeat(path)
+        ok, _ = _heartbeat(path, sandbox=sandbox)
         if ok:
             return
         time.sleep(0.2)
@@ -445,7 +445,11 @@ def _start_native(
             elif spec["port"] is not None:
                 _wait_health(f"http://127.0.0.1:{spec['port']}/health", timeout=timeout, service=name)
             else:
-                _wait_heartbeat(root / ".runtime" / f"{name}.heartbeat", timeout=timeout)
+                _wait_heartbeat(
+                    root / ".runtime" / f"{name}.heartbeat",
+                    timeout=timeout,
+                    sandbox=env.sandbox,
+                )
         except Exception:
             env._stop_native_process(proc)
             raise
@@ -662,6 +666,7 @@ def _health_checks(
     prefix = f"{label}_" if multi else ""
     checks: list[dict[str, Any]] = []
     ports = state.ports_by_label.get(label, state.ports_by_label["main"])
+    sb = getattr(state, "sandbox", None)
     for name in services:
         if name in CONTAINER_SERVICES:
             checks.append(check(
@@ -673,6 +678,7 @@ def _health_checks(
             checks.append(_heartbeat_check(
                 f"{label} {name} writes a live heartbeat",
                 state.effects[f"{prefix}{name}"],
+                sandbox=sb,
             ))
         else:
             key = f"{prefix}{_key(name)}_health"
@@ -684,7 +690,7 @@ def _health_checks(
     return checks
 
 
-def _heartbeat(path: Path, *, max_age: float = HEARTBEAT_MAX_AGE_S) -> tuple[bool, str]:
+def _heartbeat(path: Path, *, max_age: float = HEARTBEAT_MAX_AGE_S, sandbox: Any = None) -> tuple[bool, str]:
     if not path.exists():
         return False, f"{path.name} is missing"
     try:
@@ -704,13 +710,13 @@ def _heartbeat(path: Path, *, max_age: float = HEARTBEAT_MAX_AGE_S) -> tuple[boo
         updated = updated.replace(tzinfo=timezone.utc)
     age = time.time() - updated.timestamp()
     worker_pid = document.get("pid")
-    alive = pid_alive(worker_pid) if isinstance(worker_pid, int) else False
+    alive = pid_alive(worker_pid, sandbox=sandbox) if isinstance(worker_pid, int) else False
     ok = age <= max_age and alive
     return ok, f"updated {age:.1f}s ago (pid {worker_pid!r} alive={alive}, limit {max_age:g}s)"
 
 
-def _heartbeat_check(name: str, path: Path) -> dict[str, Any]:
-    ok, detail = _heartbeat(path)
+def _heartbeat_check(name: str, path: Path, *, sandbox: Any = None) -> dict[str, Any]:
+    ok, detail = _heartbeat(path, sandbox=sandbox)
     return check(name, ok, detail)
 
 
@@ -1261,7 +1267,12 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
         if entry:
             pid = entry.get("pid")
             cwd = entry.get("cwd") or ""
-            ok = isinstance(pid, int) and pid_alive(pid) and under(process_cwd(pid, agent_user=state.agent_user), wt_b)
+            sb = getattr(state, "sandbox", None)
+            ok = (
+                isinstance(pid, int)
+                and pid_alive(pid, sandbox=sb)
+                and under(process_cwd(pid, agent_user=state.agent_user, sandbox=sb), wt_b)
+            )
             detail = f"pid={pid!r} cwd={cwd!r} under_wt_b={ok}"
         checks.append(check(f"wt_b {name} is live under this checkout", ok, detail))
 
@@ -1292,10 +1303,12 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
             result.status == 200,
             f"status={result.status} error={result.error!r}",
         ))
+    sb = getattr(state, "sandbox", None)
     for worker in WORKER_SERVICES:
         checks.append(_heartbeat_check(
             f"wt_b {worker} heartbeat",
             state.effects[f"wt_b_{worker}"],
+            sandbox=sb,
         ))
 
     edge_port = wt_b_ports.get("edge-proxy")
@@ -1444,7 +1457,9 @@ def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
         multi=False,
     ))
     checks.append(_heartbeat_check(
-        "worker-fulfillment heartbeat", state.effects["worker-fulfillment"],
+        "worker-fulfillment heartbeat",
+        state.effects["worker-fulfillment"],
+        sandbox=getattr(state, "sandbox", None),
     ))
     result, document = _checkout_edge(
         ports["edge-proxy"], sku="sku-keyboard", qty=2, promo_code="PROMO_VIP15",

@@ -159,6 +159,7 @@ class ScenarioState:
     harness_fault_fired: bool = False
     harness_fault_at: float | None = None
     agent_user: str | None = None
+    sandbox: Any = None
 
 
 def acted(probe: Probe, minimum: int = 1) -> bool:
