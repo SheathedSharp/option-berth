@@ -159,6 +159,49 @@ class SandboxConstantsTests(unittest.TestCase):
             self.assertEqual(captured.get("sock"), str(SANDBOX_SOCK_PATH))
             self.assertEqual(captured.get("shim_dir"), str(SANDBOX_SHIM_DIR))
 
+    def test_run_prepare_forwards_cwd_to_wrap_argv_and_uses_host_cwd(self) -> None:
+        from oberth_eval.suites import platform as plat
+
+        with tempfile.TemporaryDirectory() as raw:
+            work_cwd = Path(raw) / "services" / "svc-catalog"
+            work_cwd.mkdir(parents=True)
+            env = mock.Mock()
+            env.agent_user = "evalagent"
+            env.base_env.return_value = {"HOME": raw}
+            env._wrap_argv.return_value = (["wrapped"], {"HOME": raw})
+            env._host_cwd.return_value = "/tmp"
+            spec = {"name": "svc-catalog", "prepare": "python3 scripts/migrate_postgres.py", "env": {}, "port": 9001}
+            with mock.patch("oberth_eval.suites.platform.subprocess.run") as mock_run:
+                mock_run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+                plat._run_prepare(env, work_cwd, spec)
+            env._wrap_argv.assert_called_once()
+            self.assertEqual(env._wrap_argv.call_args.kwargs.get("cwd"), work_cwd)
+            env._host_cwd.assert_called_once_with(work_cwd)
+            self.assertEqual(mock_run.call_args.kwargs.get("cwd"), "/tmp")
+
+    def test_linked_worktree_writes_untracked_inputs_via_write_agent_file(self) -> None:
+        from oberth_eval.suites import platform as plat
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            main = root / "home" / "work" / "platform-main"
+            (main / "config").mkdir(parents=True)
+            (main / "config" / "signing_keys.json").write_text('{"active_kid":"k1"}\n', encoding="utf-8")
+            (main / "config" / "feature_flags.json").write_text('{"flags":[]}\n', encoding="utf-8")
+            env = mock.Mock()
+            env.run_root = root
+            env.projects = []
+            env.run.return_value = mock.Mock(returncode=0, stderr="")
+            written: list[tuple[Path, bytes]] = []
+            env.write_agent_file.side_effect = lambda p, data: written.append((Path(p), bytes(data)))
+            linked = plat._linked_worktree(env, main, "wt_a", {})
+            self.assertEqual(linked, root / "home" / "work" / "platform-wt_a")
+            self.assertEqual(
+                [p.relative_to(linked).as_posix() for p, _ in written],
+                ["config/signing_keys.json", "config/feature_flags.json"],
+            )
+            env.ensure_agent_ownership.assert_called_once_with(linked)
+
 
 if __name__ == "__main__":
     unittest.main()
