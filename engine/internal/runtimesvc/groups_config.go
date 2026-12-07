@@ -196,8 +196,12 @@ func configAtPath(rt *HostContext, p string) (*groups.Config, error) {
 	if rt.Scanner == nil {
 		return nil, rpc.NewError(rpc.CodeNotFound, "no scanner is available to read "+p, "")
 	}
+	_, wasIndexed := rt.Scanner.ConfigAt(p)
 	if err := rt.Scanner.LoadConfig(p); err != nil {
 		return nil, configError(p, err)
+	}
+	if !wasIndexed {
+		republish(rt)
 	}
 	cfg, indexed := rt.Scanner.ConfigAt(p)
 	if !indexed {
