@@ -230,7 +230,7 @@ func summarizeProviderDelivery(home, provider, worktreeID string) (DeliveryView,
 		view.Sessions++
 		if lease.Consumed {
 			view.Consumed++
-		} else {
+		} else if !lease.Active || lease.Finished {
 			view.Unconsumed++
 		}
 		if lease.Active {
@@ -284,7 +284,11 @@ func publicLeaseReason(reason string) string {
 		"observer_start_failed", "observer_start_timeout", "observer_lost",
 		"observer_cancelled_or_lost", "observer_failed", "pure_edit",
 		"no_task_observation", "worktree_mismatch", "task_replaced",
-		"invalid_observer_lease":
+		"invalid_observer_lease",
+		"task_scoped", "task_stopped", "no_fresh_relevant_feedback",
+		"feedback_stale_or_permission_changed", "already_delivered_mid_turn",
+		"scope_required", "task_authorization_required", "readonly_task_authorization_required",
+		"attention_permission_required", "disabled", "no_key":
 		if !cut {
 			return base
 		}

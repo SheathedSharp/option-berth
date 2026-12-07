@@ -395,6 +395,18 @@ func TestAttnStatusQualityFlagPrintsLedgerInText(t *testing.T) {
 // The pipeline is the three-link summary under the verdict. Each shape and each
 // word is a fact the command already read: open notes, triage consent, and what
 // the project's hook leases actually carried.
+func TestAttnLoopNextSkipsAssessWhenNativeHookAlreadyObserving(t *testing.T) {
+	facts := attnLoopFacts{
+		inRepo:   true,
+		hooks:    claudehook.ProjectSettings{Present: true, Enabled: true},
+		delivery: claudehook.DeliveryView{Active: 1, Sessions: 1},
+	}
+	activity := model.ActivityMetric{State: "no_session"}
+	if got := attnLoopNext(facts, model.Resolved{Enabled: true}, activity); got != "" {
+		t.Fatalf("next = %q, want silence while a hook session is active", got)
+	}
+}
+
 func TestAttnLoopPipelineNamesEachLink(t *testing.T) {
 	noColor(t)
 	wired := attnLoopFacts{
