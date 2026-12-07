@@ -22,37 +22,55 @@ func TestMCPLifecycleInitializeAndPing(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ctx, serverIn, serverOut) }()
 
+	msgCh := make(chan mcp.Message, 8)
 	go func() {
-		writeReq(clientOut, 1, "initialize", map[string]any{
-			"protocolVersion": "2025-03-26",
-			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "test"},
-		})
-		writeNotif(clientOut, "notifications/initialized", map[string]any{})
-		writeReq(clientOut, 2, "ping", map[string]any{})
-		_ = clientOut.Close()
+		dec := json.NewDecoder(bufio.NewReader(clientIn))
+		for {
+			var msg mcp.Message
+			if err := dec.Decode(&msg); err != nil {
+				close(msgCh)
+				return
+			}
+			msgCh <- msg
+		}
 	}()
-
-	dec := json.NewDecoder(bufio.NewReader(clientIn))
-	var initResp mcp.Message
-	if err := dec.Decode(&initResp); err != nil {
-		t.Fatal(err)
+	nextMsg := func() mcp.Message {
+		t.Helper()
+		select {
+		case msg, ok := <-msgCh:
+			if !ok {
+				t.Fatal("server output closed unexpectedly")
+			}
+			return msg
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for server message")
+			return mcp.Message{}
+		}
 	}
-	if initResp.Error != nil {
-		t.Fatalf("init error: %+v", initResp.Error)
+
+	writeReq(clientOut, 1, "initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "test"},
+	})
+	initResp := nextMsg()
+	if initResp.Error != nil || string(initResp.ID) != "1" {
+		t.Fatalf("init resp = %+v", initResp)
 	}
 	if !strings.Contains(string(initResp.Result), `"listChanged":false`) {
 		t.Fatalf("want explicit listChanged:false in initialize capabilities, got %s", initResp.Result)
 	}
-	var pingResp mcp.Message
-	if err := dec.Decode(&pingResp); err != nil {
-		t.Fatal(err)
+	writeNotif(clientOut, "notifications/initialized", map[string]any{})
+	writeReq(clientOut, 2, "ping", map[string]any{})
+	pingResp := nextMsg()
+	if pingResp.Error != nil || string(pingResp.ID) != "2" {
+		t.Fatalf("ping resp = %+v", pingResp)
 	}
-	if pingResp.Error != nil {
-		t.Fatalf("ping error: %+v", pingResp.Error)
-	}
+	_ = clientOut.Close()
 	cancel()
-	<-errCh
+	if err := <-errCh; err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
 }
 
 func TestMCPPreInitRefusal(t *testing.T) {
@@ -179,36 +197,55 @@ func TestMCPStdioResilienceBlankAndOversizeLines(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ctx, serverIn, serverOut) }()
 
+	msgCh := make(chan mcp.Message, 8)
 	go func() {
-		_, _ = io.WriteString(clientOut, "\n   \n")
-		writeReq(clientOut, 1, "initialize", map[string]any{
-			"protocolVersion": mcp.ProtocolVersionLatest,
-			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "test"},
-		})
-		writeNotif(clientOut, "notifications/initialized", map[string]any{})
-		// Send an oversize >MaxMessageBytes line, then a valid ping on the same stream.
-		_, _ = io.WriteString(clientOut, `{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"`+strings.Repeat("x", 2048)+`"}}`+"\n")
-		writeReq(clientOut, 3, "ping", map[string]any{})
-		_ = clientOut.Close()
+		dec := json.NewDecoder(bufio.NewReader(clientIn))
+		for {
+			var msg mcp.Message
+			if err := dec.Decode(&msg); err != nil {
+				close(msgCh)
+				return
+			}
+			msgCh <- msg
+		}
 	}()
+	nextMsg := func() mcp.Message {
+		t.Helper()
+		select {
+		case msg, ok := <-msgCh:
+			if !ok {
+				t.Fatal("server output closed unexpectedly")
+			}
+			return msg
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for server message")
+			return mcp.Message{}
+		}
+	}
 
-	dec := json.NewDecoder(bufio.NewReader(clientIn))
-	var initResp mcp.Message
-	if err := dec.Decode(&initResp); err != nil || initResp.Error != nil || string(initResp.ID) != "1" {
-		t.Fatalf("init resp = %+v err=%v", initResp, err)
+	_, _ = io.WriteString(clientOut, "\n   \n")
+	writeReq(clientOut, 1, "initialize", map[string]any{
+		"protocolVersion": mcp.ProtocolVersionLatest,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "test"},
+	})
+	initResp := nextMsg()
+	if initResp.Error != nil || string(initResp.ID) != "1" {
+		t.Fatalf("init resp = %+v", initResp)
 	}
-	var oversizeResp mcp.Message
-	if err := dec.Decode(&oversizeResp); err != nil {
-		t.Fatalf("oversize decode: %v", err)
-	}
+	writeNotif(clientOut, "notifications/initialized", map[string]any{})
+	// Send an oversize >MaxMessageBytes line, then a valid ping on the same stream.
+	_, _ = io.WriteString(clientOut, `{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"`+strings.Repeat("x", 2048)+`"}}`+"\n")
+	oversizeResp := nextMsg()
 	if oversizeResp.Error == nil || oversizeResp.Error.Code != mcp.ErrInvalid {
 		t.Fatalf("want ErrInvalid for oversize line, got %+v", oversizeResp)
 	}
-	var pingResp mcp.Message
-	if err := dec.Decode(&pingResp); err != nil || pingResp.Error != nil || string(pingResp.ID) != "3" {
-		t.Fatalf("subsequent ping failed after oversize line: resp=%+v err=%v", pingResp, err)
+	writeReq(clientOut, 3, "ping", map[string]any{})
+	pingResp := nextMsg()
+	if pingResp.Error != nil || string(pingResp.ID) != "3" {
+		t.Fatalf("subsequent ping failed after oversize line: resp=%+v", pingResp)
 	}
+	_ = clientOut.Close()
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("Serve error: %v", err)
