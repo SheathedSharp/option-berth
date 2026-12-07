@@ -67,8 +67,12 @@ func groupRows(ctx context.Context) ([]ports.ListeningPort, []state.Group, error
 // that cannot degrade use groupRows and get the same rows, while status can
 // say why the port list is unknown.
 func groupRowsObserved(ctx context.Context) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
+	return groupRowsObservedWith(ctx, noRuntimeServiceFlag)
+}
+
+func groupRowsObservedWith(ctx context.Context, noRuntimeService bool) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
 	var runtimeServiceErr error
-	if !noRuntimeServiceFlag {
+	if !noRuntimeService {
 		if c, err := dialRuntimeService(ctx); err == nil {
 			defer c.Close()
 			var snap state.Snapshot
@@ -93,7 +97,7 @@ func groupRowsObserved(ctx context.Context) ([]ports.ListeningPort, []state.Grou
 			}
 		}
 	}
-	got, groups, obs, err := scanGroupsObserved(ctx)
+	got, groups, obs, err := scanGroupsObservedWith(ctx, noRuntimeService)
 	if err != nil {
 		if runtimeServiceErr == nil {
 			return nil, nil, obs, err
@@ -124,7 +128,11 @@ func scanGroups() ([]ports.ListeningPort, []state.Group, error) {
 // collector cannot produce a trustworthy table, the manifest and run registry
 // still describe what is declared and what was started; the ports are unknown.
 func scanGroupsObserved(ctx context.Context) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
-	history, historyErr := directRunHistory(ctx)
+	return scanGroupsObservedWith(ctx, noRuntimeServiceFlag)
+}
+
+func scanGroupsObservedWith(ctx context.Context, noRuntimeService bool) ([]ports.ListeningPort, []state.Group, *rpc.ObservationStatus, error) {
+	history, historyErr := directRunHistoryWith(ctx, noRuntimeService)
 	if historyErr != nil {
 		return nil, nil, nil, storageReadError(historyErr)
 	}
@@ -315,7 +323,11 @@ func (r directRunRegistry) ServiceFacts() servicefacts.Snapshot {
 }
 
 func directRunHistory(ctx context.Context) (directRunRegistry, error) {
-	exits, err := storedRunExits(ctx)
+	return directRunHistoryWith(ctx, noRuntimeServiceFlag)
+}
+
+func directRunHistoryWith(ctx context.Context, noRuntimeService bool) (directRunRegistry, error) {
+	exits, err := storedRunExitsWith(ctx, noRuntimeService)
 	if err != nil {
 		return directRunRegistry{}, err
 	}

@@ -52,38 +52,31 @@ func init() {
 
 func downRun(cmd *cobra.Command, args []string) error {
 	cmd.SilenceUsage = true
-	params, local, err := downParams(args)
+	manifestDir := ""
+	if strings.TrimSpace(downWorktreeFlag) == "" && strings.TrimSpace(downIdentityFlag) == "" && len(args) == 0 {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		manifestDir = wd
+	}
+	project := ""
+	if len(args) == 1 {
+		project = strings.TrimSpace(args[0])
+	}
+	res, err := execDown(cmd.Context(), downExecOpts{
+		WorktreeDir:     downWorktreeFlag,
+		Identity:        downIdentityFlag,
+		Project:         project,
+		ManifestDir:     manifestDir,
+		Force:           downForceFlag,
+		CaptureSnapshot: !downJSONFlag,
+	})
 	if err != nil {
 		return err
 	}
-
-	c, err := connectForWrite(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-
-	if err := requireStopConfigSupport(c, local); err != nil {
-		return err
-	}
-
-	rows, err := runtimeServiceList(cmd.Context(), c)
-	if err != nil {
-		return cliError(err)
-	}
-
-	var envelope rpc.KillEnvelope
-	if err := c.Call(cmd.Context(), "groups.kill", params, &envelope); err != nil {
-		return cliError(err)
-	}
+	envelope := res.Envelope
 	if downJSONFlag {
-		// The envelope is the explanation, the status is the gate. Printing the
-		// document and exiting 0 made a failed stop indistinguishable from a
-		// clean one to a caller that reads only the status, whose next step is
-		// to delete a worktree whose service is still running. The text path
-		// already answers non-zero through reportKill; this branch answers
-		// through the runtime service's own verdict, as `restart --json` does for the
-		// same envelope.
 		if err := printJSON(envelope); err != nil {
 			return err
 		}
@@ -92,7 +85,7 @@ func downRun(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	return reportDown(envelope, rows)
+	return reportDown(envelope, res.Snapshot)
 }
 
 // reportDown renders what groups.kill did: the per-process lines for whatever

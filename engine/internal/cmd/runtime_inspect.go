@@ -41,10 +41,14 @@ func runRuntimeInspect(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	world, err := runtimeInspectWorld(cmd.Context(), dir)
+	inspected, err := execInspect(cmd.Context(), inspectExecOpts{
+		WorktreeDir:      dir,
+		NoRuntimeService: noRuntimeServiceFlag,
+	})
 	if err != nil {
 		return err
 	}
+	world := inspected.World
 	if runtimeInspectJSONFlag {
 		return printJSON(world)
 	}
@@ -60,6 +64,11 @@ func runtimeInspectWorld(ctx context.Context, dir string) (runtimecore.World, er
 	if err != nil {
 		return runtimecore.World{}, err
 	}
+	return runtimeInspectWorldFromDoc(ctx, doc, noRuntimeServiceFlag)
+}
+
+// runtimeInspectWorldFromDoc reduces one status snapshot; loops join when allowed.
+func runtimeInspectWorldFromDoc(ctx context.Context, doc statusDocument, noRuntimeService bool) (runtimecore.World, error) {
 	firstErrors := runtimeInspectFirstErrors(doc)
 	return runtimecore.ReduceWorld(runtimecore.WorldInput{
 		ObservedAt:  time.Now().UTC().Format(time.RFC3339),
@@ -68,7 +77,7 @@ func runtimeInspectWorld(ctx context.Context, dir string) (runtimecore.World, er
 		Observation: doc.Observation,
 		Exits:       inspectExitEvidence(doc),
 		FirstErrors: firstErrors,
-		Loops:       runtimeInspectLoops(ctx, doc.Worktree.Name, doc.Scope.Root),
+		Loops:       runtimeInspectLoopsWith(ctx, doc.Worktree.Name, doc.Scope.Root, noRuntimeService),
 	}), nil
 }
 
@@ -76,7 +85,11 @@ func runtimeInspectWorld(ctx context.Context, dir string) (runtimecore.World, er
 // is up and announces the capability. A missing service, an older service or a
 // failed call all mean the same thing here: no loop evidence, not an error.
 func runtimeInspectLoops(ctx context.Context, group, root string) []runtimecore.LoopSignal {
-	client := dialOrNil(ctx)
+	return runtimeInspectLoopsWith(ctx, group, root, noRuntimeServiceFlag)
+}
+
+func runtimeInspectLoopsWith(ctx context.Context, group, root string, noRuntimeService bool) []runtimecore.LoopSignal {
+	client := dialOrNilWith(ctx, noRuntimeService)
 	if client == nil {
 		return nil
 	}

@@ -90,42 +90,71 @@ func init() {
 }
 
 func upRun(cmd *cobra.Command, args []string) error {
-	// Validate before resolving a project or issuing any mutating RPC.
 	mode, err := upWaitModeFromFlags(cmd.Flags().Changed("wait-timeout"), upWait, upWaitTimeout)
 	if err != nil {
 		return err
 	}
-	params, cfg, err := upParams(args)
+	project := ""
+	if len(args) == 1 {
+		project = strings.TrimSpace(args[0])
+	}
+	wd := ""
+	if project == "" {
+		var wdErr error
+		wd, wdErr = os.Getwd()
+		if wdErr != nil {
+			return fmt.Errorf("resolving the working directory: %w", wdErr)
+		}
+	}
+	upOpts := upExecOpts{
+		WorktreeDir:      wd,
+		Project:          project,
+		Only:             upOnly,
+		NoDeps:           upNoDeps,
+		Replace:          upReplace,
+		AllowOutsideHome: upAllowOutsideHome,
+		Wait:             mode.wait,
+		WaitTimeout:      mode.timeout,
+		WaitTimeoutSet:   mode.timeoutSet,
+		RequestProgress:  !upJSON,
+	}
+	if !upJSON {
+		upOpts.BeforeWait = func() {
+			fmt.Println(display.Dim("waiting for services to be ready…"))
+		}
+		upOpts.OnProgress = func(c rpc.GroupsStartChunk) {
+			printStartProgress(os.Stderr, c)
+		}
+		if !mode.wait {
+			upOpts.OnOutcome = printStartChunk
+		}
+	}
+	result, err := execUp(cmd.Context(), upOpts)
 	if err != nil {
 		return err
 	}
-
-	c, err := connectForWrite(cmd.Context())
-	if err != nil {
-		return err
+	if upJSON {
+		if err := printJSON(result.Document); err != nil {
+			return err
+		}
+	} else {
+		if mode.wait {
+			for _, chunk := range result.Document.Services {
+				printStartChunk(chunk)
+			}
+		}
+		printStartSummary(result.Document.GroupsStartEnd)
+		if result.Document.Next != "" {
+			fmt.Println(display.Dim("next: " + result.Document.Next))
+		}
 	}
-	defer c.Close()
-
-	if err := requireStartSupport(cmd.Context(), c, params, cfg); err != nil {
-		return err
+	if len(result.Document.Errors) > 0 {
+		if result.CleanupErr != nil {
+			return result.CleanupErr
+		}
+		return errSilent
 	}
-	// Progress is an enhancement: ask for in-flight chunks only from a runtime service
-	// that advertises them. An older runtime service ignores the field entirely; a CLI
-	// that cannot see the capability simply keeps the old stream. A --json
-	// invocation never asks: its one JSON value is the whole answer, and a
-	// diagnostic line on stderr would break the contract for callers that
-	// treat a failed command's stderr as the error shape.
-	params.Progress = !upJSON && hasCapability(c.Hello(), rpc.CapabilityStartPhases)
-
-	var start rpc.GroupsStartResult
-	stream, err := c.Stream(cmd.Context(), "groups.start", params, &start)
-	if err != nil {
-		return cliError(err)
-	}
-	defer stream.Close()
-
-	return consumeStartWithWait(cmd.Context(), c, stream, upJSON, mode.wait, mode.timeout,
-		mode.timeoutSet, params, cfg)
+	return result.CleanupErr
 }
 
 // requireStartSupport refuses a request the running runtime service cannot honour, before
@@ -196,29 +225,33 @@ func namesServices(only []string) bool {
 }
 
 func projectStartParams(args []string, only []string, allowOutsideHome bool) (rpc.GroupsStartParams, *groups.Config, error) {
+	if len(args) == 1 {
+		named := strings.TrimSpace(args[0])
+		return projectStartParamsIn("", named, only, allowOutsideHome)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return rpc.GroupsStartParams{}, nil, fmt.Errorf("resolving the working directory: %w", err)
+	}
+	return projectStartParamsIn(cwd, "", only, allowOutsideHome)
+}
+
+func projectStartParamsIn(dir string, project string, only []string, allowOutsideHome bool) (rpc.GroupsStartParams, *groups.Config, error) {
 	params := rpc.GroupsStartParams{
 		Only:             only,
 		AllowOutsideHome: allowOutsideHome,
 	}
-	// Services inherit this shell's environment: the toolchain they need is this
-	// machine's, and there is no other machine to be confused about.
 	params.Env = callerEnv()
-	if len(args) == 1 {
-		// A named project is resolved by the runtime service, which is the side that
-		// reads the file, so nothing here has to check it first.
-		named := strings.TrimSpace(args[0])
-		params.Name = &named
+	project = strings.TrimSpace(project)
+	if project != "" {
+		params.Name = &project
 		return params, nil, nil
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return params, nil, fmt.Errorf("resolving the working directory: %w", err)
-	}
 	index := groups.NewIndex()
-	index.Observe(cwd)
-	found := index.Nearest(cwd)
+	index.Observe(dir)
+	found := index.Nearest(dir)
 	if found == nil {
-		return params, nil, missingConfigError(index, cwd)
+		return params, nil, missingConfigError(index, dir)
 	}
 	params.ConfigPath = &found.Path
 	return params, found, nil
@@ -392,6 +425,17 @@ type startChunkStream interface {
 // go to progress (stderr in production) and are dropped here, so services[],
 // the readiness wait and the summary never treat them as services.
 func collectStartChunks(stream startChunkStream, progress io.Writer, wait, asJSON, streamPrintOutcomes bool) ([]rpc.GroupsStartChunk, rpc.GroupsStartEnd, error) {
+	var onProgress, onOutcome func(rpc.GroupsStartChunk)
+	if !asJSON {
+		onProgress = func(c rpc.GroupsStartChunk) { printStartProgress(progress, c) }
+	}
+	if streamPrintOutcomes {
+		onOutcome = printStartChunk
+	}
+	return collectStartChunksWith(stream, wait, onProgress, onOutcome)
+}
+
+func collectStartChunksWith(stream startChunkStream, wait bool, onProgress, onOutcome func(rpc.GroupsStartChunk)) ([]rpc.GroupsStartChunk, rpc.GroupsStartEnd, error) {
 	var outcomes []rpc.GroupsStartChunk
 	for payload := range stream.Chunks() {
 		var outcome rpc.GroupsStartChunk
@@ -399,22 +443,18 @@ func collectStartChunks(stream startChunkStream, progress io.Writer, wait, asJSO
 			continue
 		}
 		if isStartProgressChunk(outcome) {
-			// A runtime service may still send progress when a peer asked for it;
-			// this invocation's own contract decides whether it is shown.
-			if !asJSON {
-				printStartProgress(progress, outcome)
+			if onProgress != nil {
+				onProgress(outcome)
 			}
 			continue
 		}
 		normalizeStartChunk(&outcome)
 		if !wait {
-			// This invocation did not wait, so it cannot claim readiness.
-			// Say only what it knows: the runtime service reported a started process.
 			markStartChunkUnconfirmed(&outcome)
 		}
 		outcomes = append(outcomes, outcome)
-		if streamPrintOutcomes {
-			printStartChunk(outcome)
+		if onOutcome != nil {
+			onOutcome(outcome)
 		}
 	}
 	end := <-stream.End()

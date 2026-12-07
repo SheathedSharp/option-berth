@@ -186,7 +186,11 @@ func resolveRunForLogs(ctx context.Context, c *client.Client, target, selector s
 	if err != nil {
 		return rpc.RunRecord{}, nil, fmt.Errorf("resolving the working directory: %w", err)
 	}
-	group, _ := projectAt(wd)
+	return resolveRunForLogsIn(ctx, c, wd, target, selector)
+}
+
+func resolveRunForLogsIn(ctx context.Context, c *client.Client, dir, target, selector string) (rpc.RunRecord, []rpc.RunRecord, error) {
+	group, _ := projectAt(dir)
 	if group == "" {
 		return rpc.RunRecord{}, nil, failHint("not_found",
 			fmt.Sprintf("no project contains service %q", target),
@@ -199,6 +203,149 @@ func resolveRunForLogs(ctx context.Context, c *client.Client, target, selector s
 	}
 	rec, err := selectRunForLogs(records, group, target, selector)
 	return rec, records, err
+}
+
+// readRunLogDocument is the structured one-shot read behind execLogs and the CLI run path.
+func readRunLogDocument(rec rpc.RunRecord, records []rpc.RunRecord, firstError bool, lines int, stripANSI bool, maxBytes int) (logsDocument, error) {
+	if rec.LogPath == "" {
+		return logsDocument{}, failHint("not_found",
+			fmt.Sprintf("run %s has no log file", rec.ID),
+			fmt.Sprintf("the run did not go to a file; use `oberth logs %s` for its listener", rec.Name))
+	}
+	if rec.LogOffset == nil {
+		return logsDocument{}, failHint("not_found",
+			fmt.Sprintf("run %s has no log offset", rec.ID),
+			"restart the service once with this version to record where its log starts")
+	}
+	meta := logMetadataFromRunRecord(rec)
+	rng := runLogRange(rec, records)
+	if firstError {
+		raw, _, unknown, err := readRunLines(rec.LogPath, rng)
+		if err != nil {
+			return logsDocument{}, err
+		}
+		if stripANSI {
+			raw = stripANSILines(raw)
+		}
+		doc := logsDocument{
+			Source:          rec.LogPath,
+			Lines:           []string{},
+			RunStartUnknown: unknown,
+		}
+		applyLogMetadata(&doc, meta)
+		doc.RunStartUnknown = unknown
+		if match := findFirstError(raw); match != nil {
+			if stripANSI {
+				match.Text = display.StripANSI(match.Text)
+			}
+			doc.FirstError = match
+		} else {
+			doc.NoFirstError = true
+		}
+		return doc, nil
+	}
+	doc, err := readFileLogsFromWith(rec.LogPath, rng, lines, stripANSI)
+	if err != nil {
+		return logsDocument{}, err
+	}
+	applyLogMetadata(&doc, meta)
+	if maxBytes > 0 {
+		doc = capLogDocumentBytes(doc, maxBytes, stripANSI)
+	}
+	return doc, nil
+}
+
+func readFileLogsFromWith(path string, rng logRange, lines int, stripANSI bool) (logsDocument, error) {
+	all, _, unknown, err := readRunLines(path, rng)
+	if err != nil {
+		return logsDocument{}, err
+	}
+	if stripANSI {
+		all = stripANSILines(all)
+	} else {
+		all = visibleLogLines(all)
+	}
+	if lines <= 0 {
+		lines = 10
+	}
+	truncated := len(all) > lines
+	if truncated {
+		all = all[len(all)-lines:]
+	}
+	if all == nil {
+		all = []string{}
+	}
+	return logsDocument{
+		Source:          path,
+		Lines:           all,
+		Truncated:       truncated,
+		RunStartUnknown: unknown,
+	}, nil
+}
+
+func stripANSILines(lines []string) []string {
+	if len(lines) == 0 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = display.StripANSI(line)
+	}
+	return out
+}
+
+func capLogDocumentBytes(doc logsDocument, maxBytes int, stripANSI bool) logsDocument {
+	if maxBytes <= 0 || len(doc.Lines) == 0 {
+		return doc
+	}
+	fullBytes := 0
+	for i, line := range doc.Lines {
+		if i > 0 {
+			fullBytes++
+		}
+		fullBytes += len(line)
+	}
+	if fullBytes <= maxBytes {
+		return doc
+	}
+	total := 0
+	start := len(doc.Lines)
+	for i := len(doc.Lines) - 1; i >= 0; i-- {
+		need := len(doc.Lines[i])
+		if i < len(doc.Lines)-1 {
+			need++ // newline between lines in joined output budget
+		}
+		if total+need > maxBytes {
+			break
+		}
+		total += need
+		start = i
+	}
+	lines := doc.Lines[start:]
+	if len(lines) == 0 {
+		last := doc.Lines[len(doc.Lines)-1]
+		if stripANSI {
+			last = display.StripANSI(last)
+		}
+		lines = []string{truncateUTF8Bytes(last, maxBytes)}
+	}
+	doc.Lines = lines
+	doc.Truncated = true
+	return doc
+}
+
+func truncateUTF8Bytes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	b := []byte(s)
+	if len(b) <= max {
+		return s
+	}
+	for max > 0 && (b[max]&0xC0) == 0x80 {
+		max--
+	}
+	return string(b[:max])
 }
 
 // selectRunForLogs is the pure half of resolveRunForLogs: one service in one

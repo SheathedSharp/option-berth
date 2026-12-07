@@ -172,16 +172,20 @@ func statusRun(cmd *cobra.Command, args []string) error {
 	if statusWatchFlag {
 		return statusWatch(cmd, dir)
 	}
-	doc, err := buildStatusDocument(cmd.Context(), dir, !statusNoMarkFlag, statusOnlyFlag)
+	inspected, err := execInspect(cmd.Context(), inspectExecOpts{
+		WorktreeDir:      dir,
+		Only:             statusOnlyFlag,
+		Mark:             !statusNoMarkFlag,
+		NoRuntimeService: noRuntimeServiceFlag,
+		SkipWorld:        true,
+	})
 	if err != nil {
 		return err
 	}
-	if err := scopeStatusDocument(&doc, statusOnlyFlag); err != nil {
-		return err
-	}
+	doc := inspected.Status
 	if statusBriefFlag {
 		if statusJSONFlag {
-			return printJSON(briefStatusFrom(doc))
+			return printJSON(inspected.Brief)
 		}
 		printStatusBrief(doc)
 		return nil
@@ -247,7 +251,11 @@ func statusProject(dir string) (name, root string, err error) {
 // moved directory leaves behind. It reports whether a manifest existed to read;
 // a registration that fails is not worth failing the whole read over.
 func refreshConfigIndex(ctx context.Context, dir string) bool {
-	c := runtimeServiceClient(ctx)
+	return refreshConfigIndexWith(ctx, dir, noRuntimeServiceFlag)
+}
+
+func refreshConfigIndexWith(ctx context.Context, dir string, noRuntimeService bool) bool {
+	c := runtimeServiceClientWith(ctx, noRuntimeService)
 	if c == nil {
 		return false // no runtime_service: the direct-scan path is its own authority
 	}
@@ -280,6 +288,10 @@ func manifestAt(dir string) string {
 // mark is what `--no-mark` turns off: looking at the change without moving the
 // anchor the next run compares against.
 func buildStatusDocument(ctx context.Context, dir string, mark bool, only []string) (statusDocument, error) {
+	return buildStatusDocumentWith(ctx, dir, mark, only, noRuntimeServiceFlag)
+}
+
+func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []string, noRuntimeService bool) (statusDocument, error) {
 	name, root, err := statusProject(dir)
 	if err != nil {
 		return statusDocument{}, err
@@ -288,7 +300,7 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 	// One snapshot for everything the runtime service knows: the group row already
 	// carries the join between the manifest and reality (running, port_actual,
 	// last_exit), and its ports are the "actually listening" half.
-	pp, gg, obs, err := groupRowsObserved(ctx)
+	pp, gg, obs, err := groupRowsObservedWith(ctx, noRuntimeService)
 	if err != nil {
 		return statusDocument{}, err
 	}
@@ -304,8 +316,8 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 		// once (UPSTREAM), so a directory that was renamed or moved keeps its
 		// manifest here while the runtime service's index still points at the gone path.
 		// Reading the manifest once brings it into the index; then re-read.
-		if refreshConfigIndex(ctx, root) {
-			pp, gg, obs, err = groupRowsObserved(ctx)
+		if refreshConfigIndexWith(ctx, root, noRuntimeService) {
+			pp, gg, obs, err = groupRowsObservedWith(ctx, noRuntimeService)
 			if err != nil {
 				return statusDocument{}, err
 			}
@@ -320,7 +332,7 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 			// A stopped project with no listener may not have reached the runtime service's
 			// long-lived index yet. Read the manifest directly so the primary
 			// command works on a fresh worktree without a separate discovery step.
-			local, ok, readErr := localStatusGroup(ctx, root, name, pp, obs.Narrow())
+			local, ok, readErr := localStatusGroupWith(ctx, root, name, pp, obs.Narrow(), noRuntimeService)
 			if readErr != nil {
 				return statusDocument{}, storageReadError(readErr)
 			}
@@ -383,7 +395,7 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 		tree = &capped
 	}
 
-	exits, exitErr := statusExitsAll(ctx, name)
+	exits, exitErr := statusExitsAllWith(ctx, name, noRuntimeService)
 	if exitErr != nil {
 		return statusDocument{}, storageReadError(exitErr)
 	}
@@ -394,7 +406,7 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 		manifestMissing: missingManifest(*group),
 		Scope:           display.Scope{Kind: "worktree", Name: name, Root: root},
 		Worktree:        *group,
-		Runs:            statusRuns(ctx, name),
+		Runs:            statusRunsWith(ctx, name, noRuntimeService),
 		Ports:           ports,
 		allPorts:        allPorts,
 		Git:             tree,
@@ -638,6 +650,10 @@ func attnState(path string) *statusAttn {
 // normal scan path, joined to authoritative durable history through the owner
 // online or the same read-only database offline.
 func localStatusGroup(ctx context.Context, root, name string, pp []ports.ListeningPort, narrow bool) (*state.Group, bool, error) {
+	return localStatusGroupWith(ctx, root, name, pp, narrow, noRuntimeServiceFlag)
+}
+
+func localStatusGroupWith(ctx context.Context, root, name string, pp []ports.ListeningPort, narrow, noRuntimeService bool) (*state.Group, bool, error) {
 	index := groups.NewIndex()
 	index.Observe(root)
 	rows := make([]state.Port, 0, len(pp))
@@ -646,7 +662,7 @@ func localStatusGroup(ctx context.Context, root, name string, pp []ports.Listeni
 	}
 	// Include local run history: when the listener table is unavailable this
 	// is the only evidence that a declared service was started and is alive.
-	history, err := directRunHistory(ctx)
+	history, err := directRunHistoryWith(ctx, noRuntimeService)
 	if err != nil {
 		return nil, false, err
 	}
@@ -686,14 +702,18 @@ func publicObservation(obs *rpc.ObservationStatus) *rpc.ObservationStatus {
 // ledger", which is the right answer for a refusal about an unknown project and
 // the wrong one for a document that speaks for one checkout.
 func statusRuns(ctx context.Context, group string) []rpc.RunRecord {
+	return statusRunsWith(ctx, group, noRuntimeServiceFlag)
+}
+
+func statusRunsWith(ctx context.Context, group string, noRuntimeService bool) []rpc.RunRecord {
 	if group == "" {
 		return nil
 	}
-	c := runtimeServiceClient(ctx)
+	c := runtimeServiceClientWith(ctx, noRuntimeService)
 	if c != nil {
 		defer c.Close()
 	}
-	records, err := worktreeRuns(ctx, c, group)
+	records, err := worktreeRunsWith(ctx, c, group, noRuntimeService)
 	if err != nil {
 		return nil
 	}
@@ -722,7 +742,11 @@ func statusExitDisplay(rows []rpc.RunRecord) []rpc.RunRecord {
 	return rows
 }
 func statusExitsAll(ctx context.Context, group string) ([]rpc.RunRecord, error) {
-	rows, err := storedRunExits(ctx)
+	return statusExitsAllWith(ctx, group, noRuntimeServiceFlag)
+}
+
+func statusExitsAllWith(ctx context.Context, group string, noRuntimeService bool) ([]rpc.RunRecord, error) {
+	rows, err := storedRunExitsWith(ctx, noRuntimeService)
 	if err != nil {
 		return nil, err
 	}
