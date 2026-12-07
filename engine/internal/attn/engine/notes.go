@@ -422,47 +422,119 @@ func noteInScope(note Note, scope map[string]bool) bool {
 	return false
 }
 
+func truncateBriefRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+	return string(runes[:max-1]) + "…"
+}
+
+func briefRuneLen(s string) int { return len([]rune(s)) }
+
 // briefText renders a bounded, fact-only sentence for a mid-turn hook.
 func briefText(doc WorktreeNotes, notes []Note) string {
-	var b strings.Builder
+	const suffix = " Facts only; no service was changed."
 	health := string(doc.WorldHealth)
 	if health == "" {
 		health = "unknown"
 	}
-	fmt.Fprintf(&b, "Oberth Runtime attention: %d open note(s) in this worktree (health %s).", len(notes), health)
-	for i, note := range notes {
-		if i == 3 {
-			fmt.Fprintf(&b, " And %d more: `oberth attn notes`.", len(notes)-i)
+	header := fmt.Sprintf("Oberth Runtime attention: %d open note(s) in this worktree (health %s).", len(notes), health)
+
+	hasTriageSummary := false
+	for _, note := range notes {
+		if note.Triage != nil && note.Triage.Summary != "" {
+			hasTriageSummary = true
 			break
 		}
-		b.WriteString(" ")
+	}
+	firstErrLimit := 140
+	if hasTriageSummary || len(notes) > 1 {
+		firstErrLimit = 100
+	}
+	const assessmentLimit = 140
+
+	overflowCue := func(remaining int) string {
+		return fmt.Sprintf(" And %d more: `oberth attn notes`.", remaining)
+	}
+
+	renderNote := func(note Note, errLimit int) string {
+		var part strings.Builder
+		part.WriteString(" ")
 		if note.Service != "" {
-			b.WriteString(note.Service)
-			b.WriteString(" ")
+			part.WriteString(note.Service)
+			part.WriteString(" ")
 		}
-		b.WriteString(note.Summary)
-		if note.FirstError != "" {
-			b.WriteString(" (first error: ")
-			b.WriteString(note.FirstError)
-			b.WriteString(")")
+		part.WriteString(note.Summary)
+		if note.FirstError != "" && errLimit > 0 {
+			part.WriteString(" (first error: ")
+			part.WriteString(truncateBriefRunes(note.FirstError, errLimit))
+			part.WriteString(")")
 		}
 		if note.Command != "" {
-			b.WriteString(" Next: ")
-			b.WriteString(note.Command)
-			b.WriteString(".")
+			part.WriteString(" Next: ")
+			part.WriteString(note.Command)
+			part.WriteString(".")
 		}
 		if note.Triage != nil && note.Triage.Summary != "" {
-			b.WriteString(" Assessment: ")
-			b.WriteString(note.Triage.Summary)
-			b.WriteString(".")
+			part.WriteString(" Assessment: ")
+			part.WriteString(truncateBriefRunes(note.Triage.Summary, assessmentLimit))
+			part.WriteString(".")
+		}
+		return part.String()
+	}
+
+	var body strings.Builder
+	body.WriteString(header)
+	used := briefRuneLen(header)
+
+	for i := 0; i < len(notes) && i < 3; i++ {
+		suffixBudget := briefRuneLen(suffix)
+		reserve := suffixBudget
+		if i < len(notes)-1 {
+			reserve += briefRuneLen(overflowCue(len(notes) - (i + 1)))
+		}
+		chunk := renderNote(notes[i], firstErrLimit)
+		if used+briefRuneLen(chunk)+reserve > maxBriefRunes {
+			if i == 0 {
+				allowed := maxBriefRunes - used - reserve
+				if notes[0].FirstError != "" && notes[0].Triage != nil && notes[0].Triage.Summary != "" {
+					for _, shrunk := range []int{40, 0} {
+						candidate := renderNote(notes[0], shrunk)
+						if briefRuneLen(candidate) <= allowed {
+							chunk = candidate
+							break
+						}
+						chunk = candidate
+					}
+				}
+				if briefRuneLen(chunk) > allowed {
+					chunk = truncateBriefRunes(chunk, allowed)
+				}
+			} else {
+				body.WriteString(overflowCue(len(notes) - i))
+				break
+			}
+		}
+		body.WriteString(chunk)
+		used += briefRuneLen(chunk)
+		if i == 2 && len(notes) > 3 {
+			body.WriteString(overflowCue(len(notes) - 3))
+			break
 		}
 	}
-	b.WriteString(" Facts only; no service was changed.")
-	runes := []rune(b.String())
-	if len(runes) > maxBriefRunes {
-		return string(runes[:maxBriefRunes-1]) + "…"
+	body.WriteString(suffix)
+	out := body.String()
+	if briefRuneLen(out) > maxBriefRunes {
+		return truncateBriefRunes(out, maxBriefRunes)
 	}
-	return b.String()
+	return out
 }
 
 func (n Note) live() bool {
