@@ -186,6 +186,15 @@ func main() {
 		os.Exit(127)
 	}
 
+	if cmdName != "oberth" && cfg.Commands["oberth"] != "" && isSpawnedByOberth(cfg.Commands["oberth"]) {
+		argv := append([]string{real}, args...)
+		if err := syscall.Exec(real, argv, os.Environ()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(127)
+		}
+		return
+	}
+
 	internal := isInternalHook(cmdName, args)
 	if !internal {
 		record(cfg, map[string]any{
