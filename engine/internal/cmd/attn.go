@@ -468,6 +468,5 @@ func writeAttnOutput(writer io.Writer, result runner.Output) error {
 }
 
 func writeAttnValue(writer io.Writer, value any) error {
-	encoder := json.NewEncoder(writer)
-	return encoder.Encode(value)
+	return encodeJSON(writer, value)
 }

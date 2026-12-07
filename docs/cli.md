@@ -22,7 +22,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 ## Common rules
 
 - Commands work on the current directory (or an explicit path / project name). With no manifest, run oberth init first: a command that needs the manifest answers `not_found` with that step in the hint.
-- Default output is for humans; with plain `--json`, stdout holds exactly one JSON value. Explicit streaming commands emit one value per line, with errors written to stderr.
+- Default output is for humans; with plain `--json`, stdout holds exactly one JSON value (indented on a terminal, compact when piped). Explicit streaming commands emit one value per line, with errors written to stderr.
 - Following logs and other streaming commands use NDJSON: one JSON value per line.
 - Exit codes: 0 success, 1 run failure, 2 argument or option error, 130 interrupted by Ctrl-C.
 - The JSON error shape is {"error":{"code":"...","message":"...","hint":"..."}}.
