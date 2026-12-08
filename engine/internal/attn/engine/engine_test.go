@@ -1298,6 +1298,88 @@ func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) 
 	}
 }
 
+func TestTriageCacheReopenReusesWithoutSecondLLMCall(t *testing.T) {
+	calls := &atomic.Int32{}
+	validTriage := `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"cached triage"}`
+	server := triageServer(t, calls, func(int32) string { return validTriage })
+	t.Cleanup(server.Close)
+	clock := newFakeClock()
+	cacheTTL := time.Hour
+	engine, store := newTestEngine(t, Options{
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		TriageCacheTTL:                cacheTTL,
+		TransientTriageSettleWindow: 0,
+		Now:                           clock.now,
+		Workers:                       1,
+	})
+	engine.Start(context.Background())
+	engine.Observe(brokenWorld("rev-1"))
+	waitFor(t, "first triage", func() bool {
+		doc, err := store.Load(testRoot)
+		return err == nil && len(ActiveNotes(doc)) > 0 && ActiveNotes(doc)[0].Triage != nil
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+	engine.Observe(healthyWorld("rev-2"))
+	engine.Observe(brokenWorld("rev-3"))
+	waitFor(t, "cache reattach", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		for _, note := range ActiveNotes(doc) {
+			if note.ID == "cause:cause-api" && note.Triage != nil && note.Triage.Summary == "cached triage" {
+				return true
+			}
+		}
+		return false
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("calls after reopen = %d, want 1 (cache hit)", calls.Load())
+	}
+
+	world := brokenWorld("rev-4")
+	world.Diagnosis.RootCauses[0].FirstError = "different error line"
+	engine.Observe(world)
+	waitFor(t, "retriage after signature change", func() bool { return calls.Load() >= 2 })
+	clock.advance(2 * cacheTTL)
+	engine.Observe(brokenWorld("rev-5"))
+	waitFor(t, "retriage after ttl", func() bool { return calls.Load() >= 3 })
+}
+
+func TestTriageMinIntervalCoalescesDistinctFailures(t *testing.T) {
+	calls := &atomic.Int32{}
+	server := triageServer(t, calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"burst triage"}`
+	})
+	t.Cleanup(server.Close)
+	gap := 80 * time.Millisecond
+	engine, _ := newTestEngine(t, Options{
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		TriageMinInterval:           gap,
+		TransientTriageSettleWindow: 0,
+		Workers:                     1,
+	})
+	engine.Start(context.Background())
+	engine.Observe(brokenWorld("rev-a"))
+	waitFor(t, "first triage finished", func() bool { return calls.Load() == 1 })
+	w2 := brokenWorld("rev-b")
+	w2.Diagnosis.RootCauses = append(w2.Diagnosis.RootCauses, runtimecore.RootCause{
+		ID: "cause-db", Service: "db", Kind: runtimecore.DriftServiceCrashed,
+		Severity: runtimecore.SeverityCritical, Summary: "db crashed", Command: "oberth logs db --once",
+	})
+	engine.Observe(w2)
+	time.Sleep(15 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatalf("calls during cooldown = %d, want 1", calls.Load())
+	}
+	waitFor(t, "coalesced second triage", func() bool { return calls.Load() == 2 })
+	engine.Stop()
+}
+
 func TestBriefTextPreservesAssessmentWithinBudget(t *testing.T) {
 	longErr := strings.Repeat("e", 250)
 	assessment := "Read the failing health check output before changing the manifest."

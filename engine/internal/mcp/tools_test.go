@@ -297,6 +297,38 @@ func TestPiggybackAlertsOncePerRevision(t *testing.T) {
 	}
 }
 
+func TestPiggybackAlertsSurfaceTriageAssessmentOncePerEnrichment(t *testing.T) {
+	root := t.TempDir()
+	needs := 0.8
+	mb := &mockBackend{
+		inspectSnap: mcp.InspectSnapshot{World: runtimecore.World{Revision: "r1", Health: runtimecore.WorldBroken}},
+		liveNotes: attn.LiveNotesDocument{
+			WorldRevision: "wr1",
+			Notes: []attn.LiveNote{{
+				ID: "n1", Status: "open", Severity: "high", Summary: "boom", WorldRevision: "wr1",
+				Command: "oberth logs api --once",
+			}},
+		},
+	}
+	s := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: root})
+	ctx := context.Background()
+	if _, ok := structured(t, callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root}))["alerts"]; !ok {
+		t.Fatal("want initial alert")
+	}
+	mb.liveNotes.Notes[0].Triage = &attn.LiveNoteTriage{Summary: "inspect failing health", NeedsHuman: &needs}
+	res := callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root})
+	alerts, ok := structured(t, res)["alerts"].([]mcp.Alert)
+	if !ok || len(alerts) != 1 {
+		t.Fatalf("alerts after triage = %#v", res)
+	}
+	if alerts[0].Assessment != "inspect failing health" || alerts[0].Command != "oberth logs api --once" || !alerts[0].NeedsHuman {
+		t.Fatalf("alert = %+v", alerts[0])
+	}
+	if _, ok := structured(t, callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root}))["alerts"]; ok {
+		t.Fatal("want no duplicate after enriched delivery")
+	}
+}
+
 func TestPiggybackAlertsTruncateUTF8AndBoundTotal(t *testing.T) {
 	root := t.TempDir()
 	longSummary := strings.Repeat("错误", 400)   // 2400 bytes of multi-byte UTF-8

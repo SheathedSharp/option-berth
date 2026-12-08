@@ -259,10 +259,10 @@ python3 eval/run.py --execute --agents reference --suite platform \
 | role / agent | protocol / path | default model (variable fallback) |
 |---|---|---|
 | Claude Code | Anthropic Messages | `vars.AGENT_EVAL_CLAUDE_MODEL` / `deepseek-v4.1-flash` |
-| Codex | Responses SSE (direct) | `vars.AGENT_EVAL_CODEX_MODEL` / `gpt-6-luna` |
+| Codex | Responses SSE (direct) | `vars.AGENT_EVAL_CODEX_MODEL` / `deepseek-v4.1-flash` |
 | Attention triage (`oberth+attn`) | `vars.AGENT_EVAL_ATTN_PROTOCOL` / `decisions`, path `vars.AGENT_EVAL_ATTN_PATH` / `/v1/decisions`, mode `assist` | `vars.AGENT_EVAL_ATTN_MODEL` / `jev-latest` |
 
-For Claude Code, the workflow installs `@anthropic-ai/claude-code@2.1.334`, pins all Anthropic model aliases (`ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL`) to `CLAUDE_MODEL`, sets `ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES=effort,thinking`, `CLAUDE_CODE_AUTO_MODE_SERVER=0`, and `CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000`, leaves effort at Claude Code's default (`high`), and bounds single-turn API/stream waits (`API_TIMEOUT_MS=180000`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS=90000`) below `RUN_TIMEOUT`. For Codex, the workflow installs `@openai/codex@0.172.0`, reads `codex debug models` and patches the selected `CODEX_MODEL` entry in `codex-models.json` to `tool_mode="direct"` and `use_responses_lite=false` so Codex sends standard Responses function tools, and passes `--trust --dangerously-bypass-hook-trust` so Codex loads the staged `.codex/hooks.json`. The workflow passes explicit provider autonomy flags (`--permission-mode=bypassPermissions` for Claude Code, and `--sandbox danger-full-access` + `approval_policy="never"` + `--trust --dangerously-bypass-hook-trust` for Codex), which the harness itself never adds.
+For Claude Code, the workflow installs `@anthropic-ai/claude-code@2.1.334`, pins all Anthropic model aliases (`ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL`) to `CLAUDE_MODEL`, sets `ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES=effort,thinking`, `CLAUDE_CODE_AUTO_MODE_SERVER=0`, and `CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000`, leaves effort at Claude Code's default (`high`), and bounds single-turn API/stream waits (`API_TIMEOUT_MS=180000`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS=90000`) below `RUN_TIMEOUT`. For Codex, the workflow installs `@openai/codex@0.172.0`, reads `codex debug models` into `models.json`, and runs `python3 -m oberth_eval.codex_catalog` so the selected `CODEX_MODEL` uses direct Responses function tools: built-in slugs are patched to `tool_mode="direct"` and `use_responses_lite=false`, and custom OpenAI-protocol slugs missing from Codex's built-in catalog (for example `deepseek-v4.1-flash`) are synthesized from a template entry with `apply_patch_tool_type="function"`. `model_providers.gateway.wire_api` stays `"responses"`. The workflow passes `--trust --dangerously-bypass-hook-trust` so Codex loads the staged `.codex/hooks.json`. The workflow passes explicit provider autonomy flags (`--permission-mode=bypassPermissions` for Claude Code, and `--sandbox danger-full-access` + `approval_policy="never"` + `--trust --dangerously-bypass-hook-trust` for Codex), which the harness itself never adds.
 
 Workflow inputs:
 
@@ -271,10 +271,10 @@ Workflow inputs:
 | `agents` | `claude,codex` | comma list from `claude,codex` |
 | `suite` | `platform` | `platform` / `cold` / `all` |
 | `scenarios` | `all` | comma list of scenario IDs, or `all` |
-| `arms` | `native,oberth,oberth+attn` | `native`, `oberth`, `oberth+attn` |
+| `arms` | `native,oberth,oberth+attn` | `native`, `oberth`, `oberth+attn`, `oberth-mcp`, `oberth-cli-noskill` |
 | `repeat` | `2` | runs per `(scenario, agent, arm)` |
 | `claude_model` | empty (uses repo var / `deepseek-v4.1-flash`) | model for Claude Code |
-| `codex_model` | empty (uses repo var / `gpt-6-luna`) | model for Codex |
+| `codex_model` | empty (uses repo var / `deepseek-v4.1-flash`) | model for Codex via OpenAI Responses API |
 | `options` | `{}` | JSON tuning object (`compare` [default `auto`], `shard_minutes`, `per_run_seconds`, `budget_minutes`, `max_parallel`, `shard_timeout_minutes`, `run_timeout`, `max_consecutive_failures`, `resume_run`, `retry_agent_errors` [default `false`], `attn_model`, `attn_protocol`, `attn_path`, `attn_mode`, `attn_timeout_ms`; unknown keys rejected) |
 
 The workflow executes four jobs:
