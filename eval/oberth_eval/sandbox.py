@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -17,8 +18,13 @@ from oberth_eval.isolation import (
     _SUDO_ENV_BOOTSTRAP_VAR,
     _SUDO_ENV_OVERRIDE_KEYS,
     _SUDO_UNSET_ENV_KEYS,
+    harness_private_parent,
     under,
 )
+
+_SANDBOX_INIT_SRC = Path(__file__).resolve().parents[1] / "cmd" / "sandbox-init"
+_SANDBOX_INIT_LOCK = threading.Lock()
+_SANDBOX_INIT_PATH: Path | None = None
 
 SANDBOX_SHIM_DIR = Path("/usr/local/libexec/bin")
 SANDBOX_IPC_DIR = Path("/run/local-ipc")
@@ -50,161 +56,49 @@ _STANDARD_BIN_PARENTS = frozenset({
     Path("/opt/homebrew/bin"),
 })
 
-# Neutral init holder: zero product, tool-wrapper, or runner markers in /proc/1/cmdline.
-_ROOT_NS_SCRIPT = r"""
-import ctypes, json, os, select, signal, subprocess, sys, time
-from pathlib import Path
-libc = ctypes.CDLL(None, use_errno=True)
-libc.unshare.argtypes = [ctypes.c_int]
-libc.unshare.restype = ctypes.c_int
-libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
-libc.mount.restype = ctypes.c_int
-CLONE_NEWPID = 0x20000000
-CLONE_NEWNS = 0x00020000
-MS_REC = 16384
-MS_PRIVATE = 1 << 18
-def _mount(*args):
-    return subprocess.run(["mount", *args], check=False).returncode
-def _die(msg):
-    sys.stderr.write(msg + "\n")
-    sys.stderr.flush()
-    sys.exit(1)
-cfg = json.loads(sys.stdin.readline())
-stage_tmp = cfg["stage_tmp"]
-work_root = cfg["work_root"]
-bin_src = cfg["bin_src"]
-bin_dst = cfg["bin_dst"]
-sock_src = cfg.get("sock_src")
-ipc_dir = cfg["ipc_dir"]
-ro_dirs = cfg.get("ro_dirs", [])
-ro_files = cfg.get("ro_files", [])
-r_fd, w_fd = os.pipe()
-if libc.unshare(CLONE_NEWPID) != 0:
-    _die(f"unshare pid failed errno={ctypes.get_errno()}")
-child = os.fork()
-if child > 0:
-    os.close(w_fd)
-    try:
-        os.close(0)
-    except OSError:
-        pass
-    status = os.read(r_fd, 16)
-    os.close(r_fd)
-    if status != b"ok\n":
+def load_compiled_sandbox_init_path(agent_user: str | None = None) -> Path:
+    """Build or reuse a root-only sandbox namespace holder (neutral /proc/1/cmdline)."""
+    global _SANDBOX_INIT_PATH
+    override = (os.environ.get("AGENT_EVAL_SANDBOX_INIT_BINARY") or "").strip()
+    if override:
+        return Path(override)
+    with _SANDBOX_INIT_LOCK:
+        if _SANDBOX_INIT_PATH is not None and _SANDBOX_INIT_PATH.is_file():
+            return _SANDBOX_INIT_PATH
+        parent = harness_private_parent(agent_user)
+        parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(parent, 0o700)
+        out_path = parent / f".local-init-{os.getuid()}"
+        tmp_path = parent / f".local-init-{os.getuid()}.{os.getpid()}.tmp"
         try:
-            os.kill(child, signal.SIGKILL)
-        except OSError:
-            pass
-        os.waitpid(child, 0)
-        _die("init setup failed: " + repr(status))
-    sys.stdout.write(f"ready {child}\n")
-    sys.stdout.flush()
-    term = False
-    def _fwd(_signum, _frame):
-        global term
-        term = True
-        try:
-            os.kill(child, _signum)
-        except OSError:
-            pass
-    signal.signal(signal.SIGTERM, _fwd)
-    signal.signal(signal.SIGINT, _fwd)
-    while True:
-        pid, status = os.waitpid(child, os.WNOHANG)
-        if pid == child:
-            code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
-            sys.exit(code)
-        if term:
-            try:
-                os.kill(child, signal.SIGTERM)
-            except OSError:
-                pass
-        time.sleep(0.05)
-if child == 0:
-    os.close(r_fd)
-    os.umask(0o022)
-    if libc.unshare(CLONE_NEWNS) != 0:
-        _die(f"unshare mount failed errno={ctypes.get_errno()}")
-    if libc.mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
-        err = ctypes.get_errno()
-        if _mount("--make-rprivate", "/") != 0:
-            _die(f"make-rprivate failed errno={err}")
-    if _mount("-t", "proc", "proc", "/proc") != 0:
-        _die("proc mount failed")
-    stage_path = Path(stage_tmp)
-    stage_path.mkdir(parents=True, exist_ok=True)
-    os.chmod(stage_path, 0o700)
-    if _mount("-t", "tmpfs", "-o", "mode=1777,size=2g", "tmpfs", str(stage_path)) != 0:
-        _die("stage tmpfs failed")
-    rr = Path(work_root).resolve()
-    try:
-        rel = rr.relative_to(Path("/tmp").resolve())
-        under_tmp = True
-    except ValueError:
-        under_tmp = False
-    if under_tmp:
-        cur = stage_path
-        for part in rel.parts[:-1]:
-            cur = cur / part
-            cur.mkdir(exist_ok=True)
-            os.chmod(cur, 0o755)
-        bind_target = stage_path / rel
-        bind_target.mkdir(parents=True, exist_ok=True)
-        if _mount("--bind", work_root, str(bind_target)) != 0:
-            _die("work_root bind failed")
-    if _mount("--move", str(stage_path), "/tmp") != 0:
-        _die("tmp move failed")
-    Path(bin_dst).mkdir(parents=True, exist_ok=True)
-    if _mount("--bind", bin_src, bin_dst) != 0:
-        _die("bin bind failed")
-    if _mount("-o", "remount,ro,bind", bin_dst) != 0:
-        _die("bin ro remount failed")
-    if sock_src:
-        if _mount("-t", "tmpfs", "-o", "mode=0711,size=4m", "tmpfs", ipc_dir) != 0:
-            _die("ipc tmpfs failed")
-        sock_node = Path(ipc_dir) / "s"
-        sock_node.touch()
-        os.chmod(sock_node, 0o666)
-        if _mount("--bind", sock_src, str(sock_node)) != 0:
-            _die("sock bind failed")
-    for d in ro_dirs:
-        p = Path(d)
-        if p.is_dir():
-            _mount("-t", "tmpfs", "-o", "ro,mode=0555,size=4k", "tmpfs", str(p))
-    for f in ro_files:
-        p = Path(f)
-        if p.is_file():
-            _mount("--bind", "/dev/null", str(p))
-    os.write(w_fd, b"ok\n")
-    os.close(w_fd)
-    dn = os.open("/dev/null", os.O_RDWR)
-    os.dup2(dn, 1)
-    os.dup2(dn, 2)
-    if dn > 2:
-        os.close(dn)
-    stop = False
-    def _stop(_s, _f):
-        global stop
-        stop = True
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-    while True:
-        if stop:
-            os._exit(0)
-        try:
-            r, _, _ = select.select([0], [], [], 0.1)
-            if r and os.read(0, 1) == b"":
-                os._exit(0)
-        except OSError:
-            os._exit(0)
-        try:
-            while True:
-                cpid, _st = os.waitpid(-1, os.WNOHANG)
-                if cpid <= 0:
-                    break
-        except ChildProcessError:
-            pass
-"""
+            build = subprocess.run(
+                ["go", "build", "-C", str(_SANDBOX_INIT_SRC), "-o", str(tmp_path), "."],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if build.returncode != 0:
+                raise RuntimeError(
+                    "sandbox-init compile failed:\n" + (build.stderr or build.stdout or "")
+                )
+            os.chmod(tmp_path, 0o700)
+            os.replace(tmp_path, out_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        _SANDBOX_INIT_PATH = out_path
+        return out_path
+
+
+def _dedupe_nested_mask_dirs(paths: list[Path]) -> tuple[Path, ...]:
+    if not paths:
+        return ()
+    paths = sorted(set(paths), key=lambda p: (len(p.parts), str(p)))
+    kept: list[Path] = []
+    for candidate in paths:
+        if any(under(candidate, parent) and candidate != parent for parent in kept):
+            continue
+        kept.append(candidate)
+    return tuple(kept)
 
 
 @lru_cache(maxsize=1)
@@ -246,8 +140,32 @@ def filter_mask_dirs(
     candidates: tuple[Path, ...] | list[Path],
     *,
     run_root: Path,
+    collapse_root: Path | None = None,
+    keep_visible: tuple[Path, ...] = (),
 ) -> tuple[Path, ...]:
     """Drop unsafe or redundant mask mount targets."""
+    run_resolved = run_root.resolve()
+    collapse: Path | None = None
+    if collapse_root is not None:
+        try:
+            cr = collapse_root.resolve()
+        except OSError:
+            cr = None
+        if cr is not None and cr.is_dir() and not _mask_root_blocked(cr, run_resolved):
+            blocked = False
+            for vis in (*keep_visible, run_resolved):
+                if under(vis, cr) or vis == cr:
+                    blocked = True
+                    break
+                try:
+                    vr = vis.resolve()
+                except OSError:
+                    continue
+                if under(vr, cr) or vr == cr:
+                    blocked = True
+                    break
+            if not blocked:
+                collapse = cr
     out: list[Path] = []
     seen: set[Path] = set()
     for raw in candidates:
@@ -258,11 +176,13 @@ def filter_mask_dirs(
             resolved = path.resolve()
         except OSError:
             continue
-        if _mask_root_blocked(resolved, run_root.resolve()) or resolved in seen:
+        if collapse is not None and under(resolved, collapse):
+            resolved = collapse
+        if _mask_root_blocked(resolved, run_resolved) or resolved in seen:
             continue
         seen.add(resolved)
         out.append(resolved)
-    return tuple(out)
+    return _dedupe_nested_mask_dirs(out)
 
 
 def filter_mask_files(candidates: tuple[Path, ...] | list[Path], *, run_root: Path) -> tuple[Path, ...]:
@@ -337,8 +257,9 @@ class LinuxNamespaceSandbox:
             "ro_dirs": [str(p) for p in self.mask_dirs],
             "ro_files": [str(p) for p in self.mask_files],
         }
+        init_bin = load_compiled_sandbox_init_path(agent_user)
         self._outer = subprocess.Popen(
-            [_REAL_SUDO, "-n", sys.executable, "-c", _ROOT_NS_SCRIPT],
+            [_REAL_SUDO, "-n", str(init_bin)],
             cwd="/tmp",
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

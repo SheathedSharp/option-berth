@@ -328,3 +328,22 @@ func installPatchedShim(t *testing.T, template []byte, dir, name string, cfg shi
 	}
 	return dst
 }
+
+func TestParseProcStatPPid(t *testing.T) {
+	cases := []struct {
+		stat string
+		want int
+		ok   bool
+	}{
+		{"12345 (sleep) S 999 12345 0 ...", 999, true},
+		{"99 (name with space) R 1 99 0", 1, true},
+		{"1 (tricky) name) Z 0 1 0", 0, true},
+		{"bad stat", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseProcStatPPid(tc.stat)
+		if ok != tc.ok || (tc.ok && got != tc.want) {
+			t.Fatalf("parseProcStatPPid(%q) = %d,%v want %d,%v", tc.stat, got, ok, tc.want, tc.ok)
+		}
+	}
+}

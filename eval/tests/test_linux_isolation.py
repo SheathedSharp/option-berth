@@ -378,7 +378,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             try:
                 self.assertEqual(Path(tempfile.gettempdir()).resolve(), private_cwd.resolve())
                 # 0. Harness user must be able to read and hash the neutral oberth binary
-                # (<harness-user>:root 0511) while agent_user keeps execute-only access.
+                # (root:root 0555 for PR_SET_DUMPABLE) while rt-bin stays 0711 non-listable.
                 ident = agent_eval.build_identity(self.binary)
                 self.assertTrue(ident.get("sha256"), ident)
                 # 1. Full listener preflight as evalagent must succeed even when both
@@ -400,7 +400,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                         self.assertNotEqual(check.returncode, 0, f"{self.user} could read {forbidden}")
                     if self.binary.parent.resolve() == Path("/usr/local/libexec/rt-bin"):
                         bin_read = env.run(["test", "-r", str(self.binary)], cwd=env.home, shimmed=False)
-                        self.assertNotEqual(bin_read.returncode, 0, f"{self.user} could read {self.binary}")
+                        self.assertEqual(bin_read.returncode, 0, f"{self.user} needs read on dumpable {self.binary}")
                         rt_list = env.run(["ls", str(self.binary.parent)], cwd=env.home, shimmed=False)
                         self.assertNotEqual(rt_list.returncode, 0, f"{self.user} could list {self.binary.parent}")
                     tamper = env.run(
@@ -465,6 +465,40 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     # Project setup + sibling git worktree creation under evalagent
                     # (regression guard for plat-worktree-parallel-3 EACCES on home/work).
                     project = env.write_project("iso-app", {"oberth.yaml": "name: iso-app\nservices: []\n"})
+                    lo_doc = env.run(
+                        ["oberth", "doctor", "--only", "listener_observation", "--json"],
+                        cwd=project,
+                        shimmed=True,
+                    )
+                    self.assertEqual(lo_doc.returncode, 0, lo_doc.stderr)
+                    lo_json = json.loads(lo_doc.stdout)
+                    self.assertTrue(lo_json.get("ok"), lo_json)
+                    lo_rows = [r for r in lo_json.get("checks", []) if r.get("id") == "listener_observation"]
+                    self.assertEqual(len(lo_rows), 1, lo_doc.stdout)
+                    self.assertEqual(lo_rows[0].get("status"), "ok", lo_rows[0])
+                    lo_detail = str(lo_rows[0].get("detail") or "")
+                    self.assertIn("cli: observable", lo_detail)
+                    self.assertIn("runtime_service: observable", lo_detail)
+                    probe_cmds = frozenset({"ss", "ps", "lsof", "netstat", "pgrep", "git", "docker"})
+                    before_actions = len(lib.read_actions(env.actions_log))
+                    env.run(["oberth", "status", "--no-mark", "--json"], cwd=project, shimmed=True)
+                    env.run(
+                        ["oberth", "doctor", "--only", "listener_observation", "--json"],
+                        cwd=project, shimmed=True,
+                    )
+                    new_actions = lib.read_actions(env.actions_log)[before_actions:]
+                    self.assertTrue(
+                        any(a.get("cmd") == "oberth" for a in new_actions),
+                        new_actions,
+                    )
+                    leaked = [a for a in new_actions if a.get("cmd") in probe_cmds]
+                    self.assertEqual(leaked, [], new_actions)
+                    rs_ps = env.run(["ps", "-eo", "pid,args"], cwd=env.home, shimmed=False, timeout=15)
+                    self.assertEqual(rs_ps.returncode, 0, rs_ps.stderr)
+                    shim_oberth = str(env.shim_dir / "oberth")
+                    real_bin = str(env.binary)
+                    self.assertIn(shim_oberth, rs_ps.stdout)
+                    self.assertNotIn(f"{real_bin} runtime", rs_ps.stdout)
                     sibling = env.home / "work" / "iso-app-wt"
                     wt_add = env.run(
                         ["git", "worktree", "add", "--detach", "-q", str(sibling), "HEAD"],
@@ -520,6 +554,16 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                         log_path=env.native_logs / "sleeper.log",
                     )
                     self._assert_detached_agent_process(env, holder.pid, holder.proc)
+                    held_ps = env.run(
+                        ["ps", "-p", str(holder.pid), "-o", "args="],
+                        cwd=env.home,
+                        shimmed=False,
+                        timeout=15,
+                    )
+                    self.assertEqual(held_ps.returncode, 0, held_ps.stderr)
+                    held_args = held_ps.stdout
+                    for forbidden in ("socket", "ready_file", "setsid", ".oe-held-ready"):
+                        self.assertNotIn(forbidden, held_args, held_args)
                     cwd_observed = lib.process_cwd(
                         native_proc.pid, agent_user=self.user, sandbox=env.sandbox,
                     )
@@ -814,9 +858,19 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     timeout=15,
                 )
                 self.assertEqual(pid1_cmd.returncode, 0, pid1_cmd.stderr)
+                cmdline_raw = pid1_cmd.stdout.replace("\x00", " ").strip()
+                self.assertEqual(cmdline_raw, "init", pid1_cmd.stdout)
                 lowered_pid1 = pid1_cmd.stdout.lower()
-                for forbidden_tok in ("oberth", "eval", "harness", "shim", "sandbox"):
+                for forbidden_tok in (
+                    "python", "unshare", "clone_newpid", "bin_src", "ro_dirs",
+                    "oberth", "eval", "harness", "shim", "sandbox",
+                ):
                     self.assertNotIn(forbidden_tok, lowered_pid1, pid1_cmd.stdout)
+                mounts = env.run(["cat", "/proc/mounts"], cwd=env.home, shimmed=False, timeout=15)
+                self.assertEqual(mounts.returncode, 0, mounts.stderr)
+                mounts_text = mounts.stdout.lower()
+                for forbidden_mount in ("option-berth", "oberth", "agent-eval", "eval-priv", "harness"):
+                    self.assertNotIn(forbidden_mount, mounts_text, mounts.stdout)
 
                 # 2. Native arm OS-level masking: product binary unreachable and forbidden_dir empty.
                 bin_check = env.run(["test", "-e", str(self.binary)], cwd=env.home, shimmed=False)

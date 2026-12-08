@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import shutil
 import signal
@@ -18,7 +19,6 @@ from typing import Any
 
 from oberth_eval.git_diff import diff_tree, snapshot_tree
 from oberth_eval.isolation import (
-    FOREIGN_SERVER,
     HeldListener,
     NATIVE_PROCESS_DETACHED_LAUNCHER,
     _ManagedProc,
@@ -34,6 +34,7 @@ from oberth_eval.isolation import (
     _terminate_owned,
     _verify_agent_traversal,
     cleanup_agent_tmp,
+    _runtime_service_detached_script,
     harness_private_parent,
     pid_alive,
     pids_under,
@@ -155,6 +156,28 @@ class ScenarioEnv:
             stage_tmp_dir = (self._action_sink.harness_dir / "ns-tmp").resolve()
             stage_tmp_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(stage_tmp_dir, 0o700)
+            collapse_root: Path | None = None
+            keep_visible: tuple[Path, ...] = ()
+            caller_home = Path.home().resolve()
+            try:
+                agent_home = Path(pwd.getpwnam(self.agent_user).pw_dir).resolve()
+            except KeyError:
+                agent_home = caller_home
+            if caller_home != agent_home:
+                visible: list[Path] = [
+                    self.run_root.resolve(),
+                    self.binary.resolve(),
+                    Path(sys.executable),
+                    Path(sys.executable).resolve(),
+                ]
+                for tool in ("python3", "go", "node", "docker", "git", "claude", "codex"):
+                    found = shutil.which(tool, path=self.system_path)
+                    if found:
+                        tool_path = Path(found)
+                        visible.append(tool_path)
+                        visible.append(tool_path.resolve())
+                keep_visible = tuple(visible)
+                collapse_root = caller_home
             try:
                 self.sandbox = LinuxNamespaceSandbox(
                     agent_user=self.agent_user,
@@ -162,7 +185,12 @@ class ScenarioEnv:
                     host_shim_dir=self.host_shim_dir,
                     host_sock_path=self._action_sink.sock_path,
                     stage_tmp_dir=stage_tmp_dir,
-                    mask_dirs=filter_mask_dirs(tuple(mask_dirs), run_root=self.run_root),
+                    mask_dirs=filter_mask_dirs(
+                        tuple(mask_dirs),
+                        run_root=self.run_root,
+                        collapse_root=collapse_root,
+                        keep_visible=keep_visible,
+                    ),
                     mask_files=filter_mask_files(tuple(mask_files), run_root=self.run_root),
                 )
             except Exception:
@@ -530,16 +558,41 @@ class ScenarioEnv:
             self.ensure_agent_ownership(self.berth_home)
         log = self.logs / "runtime-service-start.log"
         proc_env = self.base_env(shimmed=False, include_berth_env=True)
-        wrapped, launch_env = self._wrap_argv(
-            [str(self.binary), "runtime", "service", "run", "--detach"], proc_env,
-            cwd=self.run_root,
-        )
-        with log.open("wb") as handle:
-            subprocess.run(
-                wrapped,
-                cwd=self._host_cwd(self.run_root), env=launch_env,
-                stdout=handle, stderr=subprocess.STDOUT, timeout=30, check=False,
+        svc_log = self.berth_home / "runtime-service.log"
+        if self.agent_user and arm_has_oberth(self.arm):
+            script = _runtime_service_detached_script(
+                log_path=str(svc_log),
+                berth_home=str(self.berth_home),
+                real_binary=str(self.binary),
+                shim_oberth=str(self.shim_dir / "oberth"),
             )
+            wrapped, launch_env = self._wrap_argv([sys.executable], proc_env, cwd=self.run_root)
+            popen = subprocess.Popen(
+                wrapped,
+                cwd=self._host_cwd(self.run_root),
+                env=launch_env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                out, _ = popen.communicate(input=script.encode("utf-8"), timeout=30)
+            except subprocess.TimeoutExpired:
+                popen.kill()
+                out, _ = popen.communicate(timeout=5)
+            with log.open("wb") as handle:
+                handle.write(out or b"")
+        else:
+            wrapped, launch_env = self._wrap_argv(
+                [str(self.binary), "runtime", "service", "run", "--detach"], proc_env,
+                cwd=self.run_root,
+            )
+            with log.open("wb") as handle:
+                subprocess.run(
+                    wrapped,
+                    cwd=self._host_cwd(self.run_root), env=launch_env,
+                    stdout=handle, stderr=subprocess.STDOUT, timeout=30, check=False,
+                )
         deadline = time.time() + 15
         last = ""
         while time.time() < deadline:
@@ -550,6 +603,10 @@ class ScenarioEnv:
             last = (proc.stderr or proc.stdout or "").strip()
             time.sleep(0.15)
         tail = log.read_text(errors="replace")[-3000:] if log.exists() else ""
+        if svc_log.exists():
+            svc_tail = svc_log.read_text(errors="replace")[-1500:]
+            if svc_tail:
+                tail = f"{tail}\n--- runtime-service.log ---\n{svc_tail}".strip()
         raise RuntimeError(f"runtime service did not start: {last}\n{tail}")
 
     def up(self, cwd: Path, *extra: str, timeout: float = 60) -> tuple[subprocess.CompletedProcess[str], Any]:

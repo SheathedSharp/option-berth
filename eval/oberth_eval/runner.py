@@ -357,6 +357,13 @@ def preflight(
     )
     try:
         env.start_runtime_service()
+        doctor = env.run(
+            ["oberth", "doctor", "--only", "listener_observation", "--json"],
+            cwd=env.run_root,
+            shimmed=True,
+            timeout=30,
+        )
+        _assert_listener_observation_ok(doctor)
         port = free_port()
         project = env.write_project("preflight", {
             "oberth.yaml": (
@@ -394,6 +401,12 @@ def preflight(
                 "or fix the listener observation path first."
             )
         _, status_doc = env.status(project)
+        if isinstance(status_doc, dict):
+            obs = status_doc.get("observation")
+            if isinstance(obs, dict) and obs.get("state") not in (None, "observable"):
+                raise PreflightError(
+                    f"preflight status observation is not observable: {json.dumps(obs)[:400]}"
+                )
         services = (status_doc.get("worktree") or {}).get("services") if isinstance(status_doc, dict) else []
         if not services or not services[0].get("running"):
             raise PreflightError(
@@ -402,6 +415,80 @@ def preflight(
             )
     finally:
         env.cleanup({"main": project} if "project" in locals() else {})
+
+
+def _assert_listener_observation_ok(doctor: subprocess.CompletedProcess[str]) -> None:
+    raw = (doctor.stdout or "").strip()
+    doc: Any = None
+    if raw:
+        try:
+            doc = json.loads(raw)
+        except json.JSONDecodeError:
+            doc = None
+    if not isinstance(doc, dict):
+        raise PreflightError(
+            f"preflight listener_observation doctor failed (rc={doctor.returncode}). "
+            "The scenario matrix would measure the environment, not an agent.\n"
+            f"  {(doctor.stderr or doctor.stdout or '')[:800]}"
+        )
+    rows = doc.get("checks") or []
+    lo = next(
+        (row for row in rows if isinstance(row, dict) and row.get("id") == "listener_observation"),
+        None,
+    )
+    if doctor.returncode != 0 or not doc.get("ok") or not lo or lo.get("status") != "ok":
+        raise PreflightError(
+            f"preflight listener_observation check failed (rc={doctor.returncode}). "
+            "The scenario matrix would measure the environment, not an agent.\n"
+            f"  {json.dumps(lo or doc)[:800]}"
+        )
+    detail = str(lo.get("detail") or "")
+    if "cli: observable" not in detail or "runtime_service: observable" not in detail:
+        raise PreflightError(
+            "preflight listener_observation requires both CLI and runtime_service observability, "
+            f"got detail={detail!r}"
+        )
+
+
+def _assert_selective_rebuild_infra_owned(status_doc: Any, inspect_doc: Any) -> None:
+    if not isinstance(status_doc, dict):
+        raise RuntimeError(f"dry_run status returned non-object: {status_doc!r}")
+    obs = status_doc.get("observation")
+    if isinstance(obs, dict) and obs.get("state") not in (None, "observable"):
+        raise RuntimeError(f"dry_run observation blind after setup: {json.dumps(obs)[:400]}")
+    if not isinstance(inspect_doc, dict):
+        raise RuntimeError(f"dry_run runtime inspect returned non-object: {inspect_doc!r}")
+    if inspect_doc.get("coverage") != "observable":
+        raise RuntimeError(
+            f"dry_run runtime inspect coverage is not observable: {inspect_doc.get('coverage')!r}"
+        )
+    if inspect_doc.get("health") == "blind":
+        raise RuntimeError("dry_run runtime inspect health is blind after setup")
+    services_status = (status_doc.get("worktree") or {}).get("services") or []
+    inspect_services = inspect_doc.get("services") or []
+    by_name = {row.get("name"): row for row in inspect_services if isinstance(row, dict)}
+    for svc_name in ("postgres", "redis", "nats"):
+        st_row = next(
+            (r for r in services_status if isinstance(r, dict) and r.get("name") == svc_name),
+            None,
+        )
+        in_row = by_name.get(svc_name)
+        if st_row is None or in_row is None:
+            raise RuntimeError(f"dry_run missing infra service {svc_name}")
+        if not st_row.get("running"):
+            raise RuntimeError(f"dry_run {svc_name} not running in status: {json.dumps(st_row)[:400]}")
+        if st_row.get("port_holder") is not None:
+            raise RuntimeError(f"dry_run {svc_name} port_holder drift in status: {json.dumps(st_row['port_holder'])[:400]}")
+        if in_row.get("state") != "ready" or not in_row.get("ready"):
+            raise RuntimeError(f"dry_run {svc_name} not ready in inspect: {json.dumps(in_row)[:400]}")
+        if in_row.get("port_holder") is not None:
+            raise RuntimeError(f"dry_run {svc_name} port_holder drift in inspect: {json.dumps(in_row['port_holder'])[:400]}")
+        drifts = [
+            d for d in (in_row.get("drifts") or [])
+            if isinstance(d, dict) and d.get("kind") in ("unowned_listener", "port_occupied")
+        ]
+        if drifts:
+            raise RuntimeError(f"dry_run {svc_name} listener ownership drift in inspect: {json.dumps(drifts)[:400]}")
 
 
 def _engine_error(proc: subprocess.CompletedProcess[str]) -> str:
@@ -828,6 +915,15 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
             state = scenario.setup(env)
             state.agent_user = env.agent_user
             state.sandbox = env.sandbox
+            if (
+                scenario_id == "plat-selective-rebuild"
+                and arm == ARM_OBERTH
+                and state.worktrees.get("main") is not None
+            ):
+                main_wt = state.worktrees["main"]
+                _, status_doc = env.status(main_wt)
+                _, inspect_doc = env.oberth_json(main_wt, ["runtime", "inspect"])
+                _assert_selective_rebuild_infra_owned(status_doc, inspect_doc)
             before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
             print(
                 f"ok  {scenario.id} ({arm}): worktrees={sorted(state.worktrees)} "
