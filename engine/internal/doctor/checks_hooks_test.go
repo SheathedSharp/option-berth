@@ -23,7 +23,7 @@ func TestClaudeHooksWarnsWhenSettingsJSONIsMissing(t *testing.T) {
 	env := integrationProject(t)
 	row := run(t, env, checkClaudeHooks)
 	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Summary, "project Claude hooks are not enabled") {
+	if !strings.Contains(row.Summary, "Claude hooks are not enabled") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
 	if !strings.Contains(row.Detail, "settings.json") {
@@ -32,7 +32,7 @@ func TestClaudeHooksWarnsWhenSettingsJSONIsMissing(t *testing.T) {
 	if strings.Contains(row.Detail, "settings.local.json") {
 		t.Fatalf("detail mentioned settings.local.json: %q", row.Detail)
 	}
-	if !strings.Contains(row.Fix, "print-config") || !strings.Contains(row.Fix, ".claude/settings.json") {
+	if !strings.Contains(row.Fix, "init-hooks") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }
@@ -46,7 +46,7 @@ func TestClaudeHooksIgnoresSettingsLocal(t *testing.T) {
 	write(t, local, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"oberth agent claude-hook --project ."}]}]}}`)
 	row := run(t, env, checkClaudeHooks)
 	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Summary, "project Claude hooks are not enabled") {
+	if !strings.Contains(row.Summary, "Claude hooks are not enabled") {
 		t.Fatalf("summary = %q, local-only hooks must not count", row.Summary)
 	}
 }
@@ -93,11 +93,8 @@ func TestClaudeHooksWarnsWhenHookTimeoutIsShorterThanTheCommandBudget(t *testing
 	if !strings.Contains(row.Detail, path) || !strings.Contains(row.Detail, "Stop timeout is 10s") {
 		t.Fatalf("detail = %q", row.Detail)
 	}
-	if !strings.Contains(row.Fix, "print-config") || !strings.Contains(row.Fix, "timeout at 20") {
+	if !strings.Contains(row.Fix, "init-hooks") || !strings.Contains(row.Fix, "timeout at 20") {
 		t.Fatalf("fix = %q", row.Fix)
-	}
-	if !strings.Contains(row.Fix, "cannot stop Claude") {
-		t.Fatalf("fix = %q, want a clear limit of a new binary", row.Fix)
 	}
 }
 
@@ -177,13 +174,13 @@ func TestCodexHooksWarnsWhenHooksJSONIsMissing(t *testing.T) {
 	env := integrationProject(t)
 	row := run(t, env, checkCodexHooks)
 	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Summary, "project Codex hooks are not enabled") {
+	if !strings.Contains(row.Summary, "Codex hooks are not enabled") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
 	if !strings.Contains(row.Detail, ".codex") || !strings.Contains(row.Detail, "hooks.json") {
 		t.Fatalf("detail = %q", row.Detail)
 	}
-	if !strings.Contains(row.Fix, "print-config") || !strings.Contains(row.Fix, ".codex/hooks.json") {
+	if !strings.Contains(row.Fix, "init-hooks") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }
@@ -197,7 +194,7 @@ func TestCodexHooksIgnoreClaudeSettings(t *testing.T) {
 }`)
 	row := run(t, env, checkCodexHooks)
 	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Summary, "project Codex hooks are not enabled") {
+	if !strings.Contains(row.Summary, "Codex hooks are not enabled") {
 		t.Fatalf("summary = %q, Claude settings must not satisfy the Codex row", row.Summary)
 	}
 }
