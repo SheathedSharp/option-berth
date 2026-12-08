@@ -185,6 +185,19 @@ Codex CLI 还需要一个空的 `<linked worktree>/.codex/` 目录（其中不�
 
 `BERTH_HOME/attention/codex/` 下只保存少量用户私有交付游标，不是另一份运行 registry。`oberth attn status` 同时检查 `.claude/settings.json` 与 `.codex/hooks.json`（在 JSON 中暴露 `codex_hooks`），并汇总两个宿主的交付租约。`oberth doctor --only codex_hooks` 只读检查项目可提交的 `.codex/hooks.json`（绝不读取用户全局 `~/.codex/hooks.json`，也不写入 hooks）；若显式 `timeout` 短于该事件预算（`UserPromptSubmit`、`PostToolUse`、`Stop` 为 `20` 秒，`Interrupt` 与 `SessionEnd` 为 `3` 秒），或 `--lease` 短于 20 秒 hook 命令预算，则发出警告；省略 `timeout` 时沿用 Codex 官方默认值，不按过短预算警告。在 linked git worktree 内还会读取主 checkout 的 `.codex/hooks.json`：若该文件启用 `codex-hook` 且带 `--allow-linked-worktrees`，并且 `<linked worktree>/.codex/` 存在，则判定为 ok；若该目录缺失则发出警告并提示 `mkdir -p`，不会自动创建；若 hooks 仅存在于 linked worktree 内则发出警告，并给出上文主 checkout 的 `print-config` 命令。
 
+## oberth mcp
+
+`oberth mcp` 通过 stdio Model Context Protocol 提供同一条 worktree → manifest → service → run → runtime-facts 事实链（stdout 仅输出按行分隔的 JSON-RPC，诊断信息只写 stderr）。它暴露五个固定工具（`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`）、只读资源（`oberth://worktrees`、`oberth://worktree/{id}/world`、`oberth://worktree/{id}/notes`）以及按会话去重的随路 Attention 告警。
+
+```sh
+oberth mcp [--worktree <path>] [--read-only]
+oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--read-only]
+```
+
+- `--read-only` 只暴露 `oberth_inspect` 与 `oberth_logs`，并拒绝一切写操作调用。
+- `--print-config` 只打印供审阅的客户端配置片段，不改写磁盘。如需为支持的编程助手直接安装全局或仓库级 hooks 与 MCP 配置，请使用 `oberth init-hooks`（见[基础设施](infrastructure.zh.md#基础设施命令)）。
+- 工作树解析按四级 fail-closed 顺序进行：显式 `worktree` 工具参数 → 服务器 `--worktree` 固定路径 → 单个 MCP `roots/list` 根目录 → 当前工作目录向上查找到的 `oberth.yaml` 所在目录（仅当 `roots/list` 为空时启用，且绝不回退到 `$HOME` 或 `/`）。存在多个 MCP 根目录且未显式传入 `worktree` 时返回 `invalid_params`。
+
 ## 显式原生续接
 
 `oberth agent plan <provider> --worktree /workspace/project --resume-file /absolute/session-file --json`

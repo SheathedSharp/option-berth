@@ -40,9 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-modify-path
 ```
 
-安装器不写 Git、不需要管理员权限。macOS / Linux 上它还会注册下面说的用户级常驻服务；
-`--no-service` 可以跳过。安装后可以运行 `oberth version` 与
-`oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks 与 `oberth mcp`（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -98,9 +96,8 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | 当前用户的 PATH（不改系统 PATH） |
 | 运行状态 | `%USERPROFILE%\.option-berth` |
 
-固定版本或不改 PATH：`.\install.ps1 -Version v3.0.0 -NoModifyPath`。
-Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；
-正在运行就先执行 `oberth runtime service stop`，再重新安装。
+固定版本、不动 PATH 或跳过 hooks：`.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks`。
+Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth init-hooks --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。
 
 ## 手动下载发布包
 
@@ -156,6 +153,7 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/uninstall.
 卸载器会：
 
 - 先注销用户级常驻服务并删除单元文件，避免 supervisor 去启动一个马上要被删掉的二进制；
+- 尽力运行 `oberth uninit-hooks --agent all --global`，只移除 oberth 自身的 hook 与 MCP 条目，不动无关的助手配置（`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` 可跳过）；
 - 再用 `oberth runtime service stop` 停掉仍在运行的进程；
 - 删除 `oberth`；
 - 删除安装器放在 `~/.local/share/option-berth` 的许可与构建清单；

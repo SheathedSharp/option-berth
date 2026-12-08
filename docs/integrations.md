@@ -11,12 +11,7 @@ schedule sessions, and often allocate their own ports; `oberth` answers what sta
 this code are in right now, why a failure failed, and stops the services it left behind when things
 end.
 
-Integration works by **the user calling the CLI in their own scripts**: where a tool offers setup /
-run / cleanup slots, paste the `oberth` commands into them; where it has no slots, use an outer
-wrapper or a note in `AGENTS.md`. The user creates these scripts and configuration themselves;
-option-berth does not install hooks, does not register an MCP, does not modify any tool's
-configuration, and provides only the explicit CLI handler described below; the interface remains the CLI and
-`--json`.
+Integration works across three clean layers. For coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`), `oberth init-hooks` idempotently wires global (or `--dir` repo-scoped) passive hooks and `oberth mcp` registration in one step — reversible at any time with `oberth uninit-hooks` without modifying unrelated settings, and staying silent in repos without `oberth.yaml`. For worktree orchestrators, call the explicit CLI commands below in your setup / run / cleanup slots, or use an outer wrapper or `AGENTS.md` note; the interface remains the same CLI, `--json`, and MCP chain of facts.
 
 
 Claude Code also has a built-in CLI lifecycle handler, enabled only through reviewed project settings. It needs no wrapper scripts and leaves native TTY, permissions and answers with Claude. See the [project hook contract](cli/handoff.md#native-claude-project-hooks); it is separate from the service teardown recipes below and never stops shared services at task end. Codex uses the same hook command shape but reads `.codex/hooks.json` on the checkout Codex runs in; linked git worktrees usually need hooks on the primary checkout with `--allow-linked-worktrees` and an empty `<linked-worktree>/.codex/` directory so Codex discovers them (see [Native Codex project hooks](cli/handoff.md#native-codex-project-hooks)).

@@ -40,9 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-modify-path
 ```
 
-The installer writes no Git state and needs no administrator rights. On macOS and Linux it also
-registers the user-level runtime service described below; `--no-service` skips that. After installing,
-run `oberth version` and `oberth doctor` to confirm.
+The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks and `oberth mcp` out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. After installing, run `oberth version` and `oberth doctor` to confirm.
 
 ### The runtime service unit
 
@@ -106,8 +104,8 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | The current user's PATH (the system PATH is never modified) |
 | Runtime state | `%USERPROFILE%\.option-berth` |
 
-Pin a version or leave PATH alone: `.\install.ps1 -Version v3.0.0 -NoModifyPath`.
-Before replacing files, the Windows installer checks whether `oberth` is running; if it is, it runs `oberth runtime service stop` first and then reinstalls.
+Pin a version, leave PATH alone, or skip hooks: `.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks`.
+Before replacing files, the Windows installer checks whether `oberth` is running; if it is, it runs `oberth runtime service stop` first and then reinstalls. After installation, it runs `oberth init-hooks --agent detected --global` best-effort unless `-NoHooks` or `BERTH_INSTALL_NO_HOOKS=1` is set.
 
 ## Download a release manually
 
@@ -166,6 +164,7 @@ The uninstaller:
 
 - Unregisters the user-level runtime service and deletes its unit file first, so the supervisor cannot
   start a binary that is about to be removed;
+- Runs `oberth uninit-hooks --agent all --global` best-effort to remove oberth's hook and MCP entries without touching unrelated agent settings (`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` skips this);
 - Stops what is still running with `oberth runtime service stop`, so no old process keeps running;
 - Removes `oberth`;
 - Removes the licenses and build manifest the installer placed in `~/.local/share/option-berth`;

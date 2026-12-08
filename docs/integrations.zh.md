@@ -8,10 +8,7 @@
 
 编排工具负责创建工作目录和调度会话，有时也会分配端口；`oberth` 负责记录各工作目录的服务归属、报告状态和失败原因，并按请求停止这些服务。两者配合使用，不要让两个工具分别启动同一个服务。
 
-接入方式是**用户在自己的脚本里调用 CLI**：工具提供 setup / run / cleanup 槽位的，把 `oberth`
-命令粘进去；没有槽位的，用外层 wrapper 或 `AGENTS.md` 说明。这些脚本和配置都由用户自己创建；
-option-berth 不安装 hooks、不注册 MCP、不修改任何工具的配置，只提供下述明确启用的 CLI 处理器；接口仍然是
-CLI 与 `--json`。
+接入分三层协同。面向编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`），`oberth init-hooks` 可一步幂等接入全局（或 `--dir` 仓库级）被动 hooks 与 `oberth mcp` 注册，随时可用 `oberth uninit-hooks` 干净移除、不动无关配置，且在没有 `oberth.yaml` 的无关仓库保持静默。面向 worktree 编排工具，在 setup / run / cleanup 槽位调用下方显式 CLI 命令，或用外层 wrapper 与 `AGENTS.md` 说明；所有入口共用同一套 CLI、`--json` 与 MCP 事实链。
 
 
 Claude Code 还可通过审阅后的项目设置启用内建 CLI 生命周期处理器，不需要包装脚本，原生终端、权限和答复仍由 Claude 负责。见[项目 hook 合同](cli/handoff.zh.md#原生-claude-项目-hooks)；它与下方服务销毁流程不同，不会在任务结束时停共享服务。Codex 使用相同的 hook 命令形态，但从 Codex 实际运行所在 checkout 的 `.codex/hooks.json` 读取配置；linked git worktree 通常需要把 hooks 写在主 checkout 并带上 `--allow-linked-worktrees`，还要有空的 `<linked worktree>/.codex/` 目录供 Codex 发现它们（见[原生 Codex 项目 hooks](cli/handoff.zh.md#原生-codex-项目-hooks)）。

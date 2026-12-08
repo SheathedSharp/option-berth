@@ -15,8 +15,8 @@
 | [运行事实](cli/facts.zh.md) | `status`、`logs`、`events`、`worktrees` |
 | [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`start`、`kill` |
 | [代码与声明](cli/declaration.zh.md) | `git`、`init`、清单边界与引用 |
-| [交接](cli/handoff.zh.md) | `workplace`、`attn`、`agent`、原生 Claude hooks、原生续接 |
-| [基础设施](cli/infrastructure.zh.md) | `doctor`、`runtime service`、`version`、协议 3、`feedback`、首屏 |
+| [交接](cli/handoff.zh.md) | `workplace`、`attn`、`agent`、`mcp`、原生 Claude/Codex hooks、原生续接 |
+| [基础设施](cli/infrastructure.zh.md) | `doctor`、`init-hooks`、`uninit-hooks`、`runtime service`、`version`、协议 3、`feedback`、首屏 |
 | [agent 读取的 JSON 字段](cli/json.zh.md) | `status`、`up`、`restart` 输出里 agent 据此判断的字段 |
 
 ## 共通规则
@@ -103,8 +103,8 @@ CLI 按 **agent 想做的事**分层，不按内部模块分：事实是「现�
 | 事实 | `status` · `logs` · `events` · `worktrees` | 当前项目的声明、实况与变化；本机见过的 checkout 身份 |
 | 操作 | `up` · `restart` · `down` · `start` · `kill` | 按清单起停，或明确点名一个低级进程入口 |
 | 代码与声明 | `git` · `init` | 只读代码上下文，以及这份 worktree 的清单 |
-| 交接 | `workplace` · `agent` · `attn` | 工作记录，把会话交给外部 coding agent；可选的模型评估（默认关闭） |
-| 基础设施 | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` | 后台采集器、安装配置、自检与可选的改进报告 |
+| 交接 | `workplace` · `agent` · `attn` · `mcp` | 工作记录，把会话交给外部 coding agent，stdio MCP 服务器，以及可选的模型评估（默认关闭） |
+| 基础设施 | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | 后台采集器、安装与助手 hooks 配置、自检与可选的改进报告 |
 
 `oberth --help` 末尾另有一节 **For agents**，给的是读法而不是命令：一次会话开头的三条读
 （`status --json --brief`、`up --wait --json`、`logs <service> --once --json --run current

@@ -15,8 +15,8 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 | [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees` |
 | [Operations](cli/operations.md) | `up`, `restart`, `down`, `start`, `kill` |
 | [Code and declaration](cli/declaration.md) | `git`, `init`, the manifest boundaries and references |
-| [Handoff](cli/handoff.md) | `workplace`, `attn`, `agent`, native Claude hooks, native continuation |
-| [Infrastructure](cli/infrastructure.md) | `doctor`, `runtime service`, `version`, protocol 3, `feedback`, the first screen |
+| [Handoff](cli/handoff.md) | `workplace`, `attn`, `agent`, `mcp`, native Claude/Codex hooks, native continuation |
+| [Infrastructure](cli/infrastructure.md) | `doctor`, `init-hooks`, `uninit-hooks`, `runtime service`, `version`, protocol 3, `feedback`, the first screen |
 | [Agent-facing JSON fields](cli/json.md) | The fields an agent branches on in `status`, `up` and `restart` output |
 
 ## Common rules
@@ -107,8 +107,8 @@ command's options.
 | Facts | `status` · `logs` · `events` · `worktrees` | The current project's declarations, runtime facts and changes; checkout identities this machine has seen |
 | Operations | `up` · `restart` · `down` · `start` · `kill` | Start and stop by manifest, or explicitly name a low-level process entry point |
 | Code and declaration | `git` · `init` | Read-only code context, and this worktree's manifest |
-| Handoff | `workplace` · `agent` · `attn` | Work records, handing the session to an external coding agent, and the optional model assessment (off by default) |
-| Infrastructure | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` | Background collector, install configuration, self-check and optional improvement reports |
+| Handoff | `workplace` · `agent` · `attn` · `mcp` | Work records, handing the session to an external coding agent, the stdio MCP server, and the optional model assessment (off by default) |
+| Infrastructure | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | Background collector, install and agent-hook configuration, self-check and optional improvement reports |
 
 `oberth --help` ends with a **For agents** section that gives a reading pattern, not commands: the
 three reads a session opens with (`status --json --brief`, `up --wait --json`,
