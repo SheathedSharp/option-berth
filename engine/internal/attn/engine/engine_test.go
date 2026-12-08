@@ -936,6 +936,25 @@ func healthFailingOnlyWorld(revision string) runtimecore.World {
 	}
 }
 
+func unownedListenerOnlyWorld(revision string) runtimecore.World {
+	return runtimecore.World{
+		Schema:   runtimecore.WorldSchema,
+		Revision: revision,
+		Worktree: runtimecore.WorldIdentity{Group: "repo", Root: testRoot, Branch: "feat/attention"},
+		Coverage: runtimecore.CoverageObservable,
+		Health:   runtimecore.WorldBroken,
+		Services: []runtimecore.ServiceRuntime{{Name: "nats", State: runtimecore.ServicePortConflict}},
+		Diagnosis: runtimecore.CausalDiagnosis{
+			Healthy: false,
+			RootCauses: []runtimecore.RootCause{{
+				ID: "unowned-nats", Service: "nats", Kind: runtimecore.DriftUnownedListener,
+				Severity: runtimecore.SeverityHigh, Summary: "port 21808 is held by an unowned listener",
+				Command: "oberth kill 21808 && oberth up --only nats --wait",
+			}},
+		},
+	}
+}
+
 func resolvedAt(url string, mode model.Mode) model.Resolved {
 	r := assistResolved(url)
 	r.Mode = string(mode)
@@ -1029,10 +1048,10 @@ func TestTransientHealthFailingRecoversBeforeSettleWindow(t *testing.T) {
 
 	const window = 80 * time.Millisecond
 	engine, _ := newTestEngine(t, Options{
-		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
-		HTTPClient:               server.Client(),
-		Workers:                  1,
-		HealthTriageSettleWindow: window,
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: window,
 	})
 	engine.Start(context.Background())
 	engine.Observe(healthFailingOnlyWorld("rev-sick"))
@@ -1040,6 +1059,116 @@ func TestTransientHealthFailingRecoversBeforeSettleWindow(t *testing.T) {
 	time.Sleep(window + 40*time.Millisecond)
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("provider calls = %d, want 0 after recovery within settle window", got)
+	}
+}
+
+func TestTransientUnownedListenerRecoversBeforeSettleWindow(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
+	defer server.Close()
+
+	const window = 80 * time.Millisecond
+	engine, _ := newTestEngine(t, Options{
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: window,
+	})
+	engine.Start(context.Background())
+	engine.Observe(unownedListenerOnlyWorld("rev-unowned"))
+	engine.Observe(healthyWorld("rev-owned"))
+	time.Sleep(window + 40*time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("provider calls = %d, want 0 after unowned listener cleared within settle window", got)
+	}
+}
+
+func TestPersistentUnownedListenerTriagesAfterSettleWithoutSecondObserve(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.8,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.15,"inspect_logs":0.85},"summary":"Confirm before stopping foreign listener on port 21808."}`
+	})
+	defer server.Close()
+
+	const window = 80 * time.Millisecond
+	engine, store := newTestEngine(t, Options{
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: window,
+	})
+	engine.Start(context.Background())
+	engine.Observe(unownedListenerOnlyWorld("rev-unowned"))
+	waitFor(t, "settled unowned listener triage", func() bool {
+		if calls.Load() != 1 {
+			return false
+		}
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		for _, note := range ActiveNotes(doc) {
+			if note.Triage == nil || note.Triage.Summary == "" || note.Triage.UnavailableReason != "" {
+				return false
+			}
+		}
+		return len(ActiveNotes(doc)) > 0
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1 without a second Observe", got)
+	}
+}
+
+func TestNonTransientFindingCancelsSettleTimerAndTriagesImmediately(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.8,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"inspect_logs":0.9,"continue_without_action":0.1},"summary":"Inspect crashed api log."}`
+	})
+	defer server.Close()
+
+	// Use a long settle window so the test only passes if the non-transient
+	// crash bypasses and cancels the settle timer immediately.
+	engine, store := newTestEngine(t, Options{
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: 10 * time.Second,
+	})
+	engine.Start(context.Background())
+	engine.Observe(unownedListenerOnlyWorld("rev-unowned"))
+
+	mixed := unownedListenerOnlyWorld("rev-mixed")
+	mixed.Services = append(mixed.Services, runtimecore.ServiceRuntime{Name: "api", State: runtimecore.ServiceCrashed})
+	mixed.Diagnosis.RootCauses = append(mixed.Diagnosis.RootCauses, runtimecore.RootCause{
+		ID: "cause-api", Service: "api", Kind: runtimecore.DriftServiceCrashed,
+		Severity: runtimecore.SeverityCritical, Summary: "crashed with exit code 1",
+		Command: "oberth logs api --once",
+	})
+	begin := time.Now()
+	engine.Observe(mixed)
+	waitFor(t, "immediate triage for mixed crash", func() bool {
+		if calls.Load() != 1 {
+			return false
+		}
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		for _, note := range ActiveNotes(doc) {
+			if note.Triage == nil || note.Triage.Summary == "" {
+				return false
+			}
+		}
+		return len(ActiveNotes(doc)) == 2
+	})
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Fatalf("mixed crash waited %s instead of bypassing 10s settle window", took)
+	}
+	engine.mu.Lock()
+	timersLeft := len(engine.timers)
+	engine.mu.Unlock()
+	if timersLeft != 0 {
+		t.Fatalf("settle timers left = %d, want 0 after immediate crash triage", timersLeft)
 	}
 }
 
@@ -1052,10 +1181,10 @@ func TestPersistentHealthFailingTriagesAfterSettleWithoutSecondObserve(t *testin
 
 	const window = 80 * time.Millisecond
 	engine, store := newTestEngine(t, Options{
-		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
-		HTTPClient:               server.Client(),
-		Workers:                  1,
-		HealthTriageSettleWindow: window,
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: window,
 	})
 	engine.Start(context.Background())
 	engine.Observe(healthFailingOnlyWorld("rev-health"))
@@ -1079,16 +1208,16 @@ func TestPersistentHealthFailingTriagesAfterSettleWithoutSecondObserve(t *testin
 	}
 }
 
-func TestStopCancelsPendingHealthSettleTimer(t *testing.T) {
+func TestStopCancelsPendingSettleTimer(t *testing.T) {
 	var calls atomic.Int32
 	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
 	defer server.Close()
 
 	engine, _ := newTestEngine(t, Options{
-		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
-		HTTPClient:               server.Client(),
-		Workers:                  1,
-		HealthTriageSettleWindow: 200 * time.Millisecond,
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: 200 * time.Millisecond,
 	})
 	// Observing before Start must not create an orphaned timer.
 	engine.Observe(healthFailingOnlyWorld("rev-before-start"))
@@ -1124,10 +1253,10 @@ func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) 
 
 	const window = 80 * time.Millisecond
 	engine, store := newTestEngine(t, Options{
-		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
-		HTTPClient:               server.Client(),
-		Workers:                  1,
-		HealthTriageSettleWindow: window,
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: window,
 	})
 	engine.Start(context.Background())
 	engine.Observe(healthFailingOnlyWorld("rev-1"))

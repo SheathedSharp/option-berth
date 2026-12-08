@@ -50,10 +50,11 @@ type Options struct {
 	Cooldown time.Duration
 	// Now is injected in tests; nil uses time.Now.
 	Now func() time.Time
-	// HealthTriageSettleWindow delays triage when health_failing is the only
-	// eligible finding, so a transient check failure can recover without an LLM
-	// call. Zero means no settle delay (unit tests stay instant).
-	HealthTriageSettleWindow time.Duration
+	// TransientTriageSettleWindow delays triage when every eligible finding is
+	// a transient state (health_failing or unowned_listener), so a brief check
+	// blip, restart handoff, or container attribution tick can clear without an
+	// LLM call. Zero means no settle delay (unit tests stay instant).
+	TransientTriageSettleWindow time.Duration
 }
 
 // Engine tracks one note document per worktree and optionally triages it.
@@ -205,7 +206,7 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 	}
 	root := doc.WorktreeRoot
 	if world.Coverage != "" && world.Coverage != runtimecore.CoverageObservable {
-		e.cancelHealthSettleTimer(root)
+		e.cancelSettleTimer(root)
 		return
 	}
 	now := e.now()
@@ -218,7 +219,7 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 		}
 	}
 	if !anyWants {
-		e.cancelHealthSettleTimer(root)
+		e.cancelSettleTimer(root)
 		return
 	}
 	if e.breakerOpen(now) {
@@ -236,42 +237,54 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 		}
 	}
 	if len(eligible) == 0 {
-		e.cancelHealthSettleTimer(root)
+		e.cancelSettleTimer(root)
 		return
 	}
 
 	job := triageJob{root: root, world: world, resolved: resolved}
 	job.scopeDigest = triageScopeDigest(active)
 
-	onlyHealth := true
-	var earliestHealth time.Time
+	onlyTransient := true
+	var earliestTransient time.Time
 	for _, note := range eligible {
-		if note.Kind != runtimecore.DriftHealthFailing {
-			onlyHealth = false
+		if !isTransientTriageNote(note) {
+			onlyTransient = false
 			break
 		}
 		seen, err := time.Parse(time.RFC3339Nano, note.FirstSeen)
 		if err != nil {
-			onlyHealth = false
+			onlyTransient = false
 			break
 		}
-		if earliestHealth.IsZero() || seen.Before(earliestHealth) {
-			earliestHealth = seen
+		if earliestTransient.IsZero() || seen.Before(earliestTransient) {
+			earliestTransient = seen
 		}
 	}
-	if !onlyHealth || e.opts.HealthTriageSettleWindow <= 0 {
-		e.cancelHealthSettleTimer(root)
+	if !onlyTransient || e.opts.TransientTriageSettleWindow <= 0 {
+		e.cancelSettleTimer(root)
 		e.enqueue(job)
 		return
 	}
 
-	elapsed := now.Sub(earliestHealth)
-	if elapsed >= e.opts.HealthTriageSettleWindow {
-		e.cancelHealthSettleTimer(root)
+	elapsed := now.Sub(earliestTransient)
+	if elapsed >= e.opts.TransientTriageSettleWindow {
+		e.cancelSettleTimer(root)
 		e.enqueue(job)
 		return
 	}
-	e.scheduleHealthSettleTimer(root, job, e.opts.HealthTriageSettleWindow-elapsed)
+	e.scheduleSettleTimer(root, job, e.opts.TransientTriageSettleWindow-elapsed)
+}
+
+func isTransientTriageNote(note Note) bool {
+	if note.Loop != nil {
+		return false
+	}
+	switch note.Kind {
+	case runtimecore.DriftHealthFailing, runtimecore.DriftUnownedListener:
+		return true
+	default:
+		return false
+	}
 }
 
 func isPureMechanicalStaleness(note Note) bool {
@@ -296,7 +309,7 @@ func noteEligibleForLLMTriage(note Note, now time.Time, mode string) bool {
 	return true
 }
 
-func (e *Engine) cancelHealthSettleTimer(root string) {
+func (e *Engine) cancelSettleTimer(root string) {
 	e.mu.Lock()
 	if entry, ok := e.timers[root]; ok {
 		delete(e.timers, root)
@@ -307,9 +320,9 @@ func (e *Engine) cancelHealthSettleTimer(root string) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) scheduleHealthSettleTimer(root string, job triageJob, after time.Duration) {
+func (e *Engine) scheduleSettleTimer(root string, job triageJob, after time.Duration) {
 	if after <= 0 {
-		e.cancelHealthSettleTimer(root)
+		e.cancelSettleTimer(root)
 		e.enqueue(job)
 		return
 	}
@@ -327,12 +340,12 @@ func (e *Engine) scheduleHealthSettleTimer(root string, job triageJob, after tim
 	}
 	entry := &settleEntry{job: job}
 	e.wg.Add(1)
-	entry.timer = time.AfterFunc(after, func() { e.fireHealthSettleTimer(root, entry) })
+	entry.timer = time.AfterFunc(after, func() { e.fireSettleTimer(root, entry) })
 	e.timers[root] = entry
 	e.mu.Unlock()
 }
 
-func (e *Engine) fireHealthSettleTimer(root string, entry *settleEntry) {
+func (e *Engine) fireSettleTimer(root string, entry *settleEntry) {
 	defer e.wg.Done()
 	e.mu.Lock()
 	if e.cancel == nil || e.timers[root] != entry {
