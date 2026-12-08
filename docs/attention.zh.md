@@ -71,7 +71,7 @@ oberth attn on
 
 ## 在 Claude Code 与 Codex 中途交付
 
-`oberth agent claude-hook` 响应 `PostToolUse`，与 `UserPromptSubmit`、`Stop`、`StopFailure` 和 `SessionEnd` 并列。`PostToolUse` 是任务中途那条路径：它不占交付租约，跳过任务边界的密钥派生和同意检查，在锁内读取这个工作树的提示文件，并输出 `hookSpecificOutput` 里至多 500 个字符的 `additionalContext`。每对 `(note, world_revision)` 只交付一次；处在 `OBERTH_CLAUDE_TASK_MODE=edit` 下或工作树没有提示文件时保持沉默。
+`oberth agent claude-hook` 响应 `PostToolUse`，与 `UserPromptSubmit`、`Stop`、`StopFailure` 和 `SessionEnd` 并列。`PostToolUse` 是任务中途那条路径：它不占交付租约，跳过任务边界的密钥派生和同意检查，在锁内读取这个工作树的提示文件，并输出 `hookSpecificOutput` 里至多 500 个字符的 `additionalContext`。每对 `(note, world_revision)` 只交付一次；处在 `OBERTH_CLAUDE_TASK_MODE=edit` 下或工作树没有提示文件时保持沉默。当 Runtime Service 已经纳管该工作树时，`UserPromptSubmit` 与 `Stop` 只记录轻量级的基于提示的交付租约，并直接读取已落盘的分诊提示，不再另起第二个独立评估进程。
 
 `oberth agent codex-hook` 通过 `.codex/hooks.json` 为 Codex 项目提供相同的 `PostToolUse` 中途交付，并用 `Interrupt` 替代 `StopFailure`、用 `OBERTH_CODEX_TASK_MODE=edit` 进入纯编辑模式。
 
@@ -79,7 +79,7 @@ oberth attn on
 
 ## 失败不代表可以越权继续
 
-缺密钥、拒绝请求、限流、网络故障、超时（含 HTTP 524 源站读超时）、答复格式错误或修订过期，都不会妨碍只读事实这条路径，助手可以说明缺少建议的原因，必要时直接问人。分诊跑在一个小的异步池上：两个 worker、按工作树合并、对过期修订做比较交换；连续三次传输失败后熔断 60 秒，之后每个冷却窗口最多放行一次半开探测，探测失败则按指数退避拉长冷却（最长八分钟），避免所有 worker 成批重试；hook 订阅观测器在单次会话内共用同一套熔断规则。修订已经变化的提示不会被更旧的答案覆盖。每次原生分诊还会往本地质量账本追加一条评估记录——成功时是状态，无法答复时是固定原因——因此 `oberth attn status --quality` 会把内置引擎和适配器评估按同一套账统计，并按固定原因码汇总 `unavailable_reasons`；这本账只留在本机。
+缺密钥、拒绝请求、限流、网络故障、超时（含 HTTP 524 源站读超时）、答复格式错误或修订过期，都不会妨碍只读事实这条路径，助手可以说明缺少建议的原因，必要时直接问人。分诊跑在一个小的异步池上：两个 worker、按工作树合并、按工作树最小分诊间隔与有界签名缓存（让短时抖动复用近期分诊结果而不再突发调用模型）、对过期修订做比较交换；连续三次传输失败后熔断 60 秒，之后每个冷却窗口最多放行一次半开探测，探测失败则按指数退避拉长冷却（最长八分钟），避免所有 worker 成批重试；hook 订阅观测器在单次会话内共用同一套熔断规则。修订已经变化的提示不会被更旧的答案覆盖。每次原生分诊还会往本地质量账本追加一条评估记录——成功时是状态，无法答复时是固定原因——因此 `oberth attn status --quality` 会把内置引擎和适配器评估按同一套账统计，并按固定原因码汇总 `unavailable_reasons`；这本账只留在本机。
 
 概率没有经过校准的保证，也不是安全承诺。事件连接只安排符合条件的事实读取，不是全局监听器，也不保证每个事件都调用模型。实现、固定原因码与质量记录见[适配器参考](agent/attn-adapter.md)。
 
