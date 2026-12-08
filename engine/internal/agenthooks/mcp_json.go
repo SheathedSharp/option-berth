@@ -29,6 +29,9 @@ func mcpEntriesEqual(a, b map[string]any) bool {
 }
 
 func jsonMCPConfigured(path string, binary string, worktree string) bool {
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
 	root, _, err := readJSONObject(path)
 	if err != nil {
 		return false
@@ -37,8 +40,14 @@ func jsonMCPConfigured(path string, binary string, worktree string) bool {
 	if servers == nil {
 		return false
 	}
+	cur, ok := servers[mcpServerKey].(map[string]any)
+	if !ok {
+		return false
+	}
+	if binary == "" {
+		return true
+	}
 	want := fixMcpEntry(binary, worktree)
-	cur, _ := servers[mcpServerKey].(map[string]any)
 	return mcpEntriesEqual(cur, want)
 }
 

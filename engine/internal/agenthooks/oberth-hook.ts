@@ -7,22 +7,40 @@ export interface OberthHookMeta {
   cwd?: string;
 }
 
+export interface OberthPostToolResult {
+  additionalContext?: string;
+  stdout: string;
+}
+
 export function recordPostToolWithOberth(
   host: "pi" | "omp",
   toolName: string,
+  toolInput?: Record<string, unknown>,
   meta: OberthHookMeta = {},
-) {
+): OberthPostToolResult {
   const payload = JSON.stringify({
     session_id: meta.sessionId,
     cwd: meta.cwd ?? process.cwd(),
     tool_name: toolName,
+    tool_input: toolInput ?? {},
     hook_event_name: "PostToolUse",
   });
-  spawnSync("oberth", ["hook", "post-tool", "--host", host], {
+  const proc = spawnSync("oberth", ["hook", "post-tool", "--host", host], {
     input: payload,
     encoding: "utf-8",
     windowsHide: true,
   });
+  const stdout = proc.stdout || "";
+  try {
+    const parsed = JSON.parse(stdout || "{}");
+    const ctx =
+      typeof parsed.additionalContext === "string" && parsed.additionalContext.trim() !== ""
+        ? parsed.additionalContext.trim()
+        : undefined;
+    return { additionalContext: ctx, stdout };
+  } catch {
+    return { stdout };
+  }
 }
 
 export interface OberthStopResult {
@@ -52,7 +70,9 @@ export function finishStopWithOberth(
   try {
     const parsed = JSON.parse(stdout || "{}");
     const followup =
-      typeof parsed.followup_message === "string" ? parsed.followup_message : undefined;
+      typeof parsed.followup_message === "string" && parsed.followup_message.trim() !== ""
+        ? parsed.followup_message.trim()
+        : undefined;
     return { followupMessage: followup, stdout };
   } catch {
     return { stdout };
@@ -86,10 +106,14 @@ function metaFor(ctx: any): OberthHookMeta {
   return { sessionId: sessionIdFor(ctx), cwd: cwdFor(ctx) };
 }
 
-function extensionHost(pi: any): "pi" | "omp" {
-  const cwd = process.cwd().replace(/\\/g, "/");
-  if (cwd.includes("/.omp/")) {
-    return "omp";
+function extensionHost(): "pi" | "omp" {
+  try {
+    const url = String(import.meta.url || "").replace(/\\/g, "/");
+    if (url.includes("/.omp/")) {
+      return "omp";
+    }
+  } catch {
+    // fallback below
   }
   return "pi";
 }
@@ -98,12 +122,25 @@ export default function (pi: any) {
   if (!pi || typeof pi.on !== "function") {
     return;
   }
-  const host = extensionHost(pi);
+  const host = extensionHost();
   let stopFollowupInFlight = false;
 
   pi.on("tool_result", async (event: any, ctx: any) => {
     const toolName = String(event?.toolName ?? "");
-    recordPostToolWithOberth(host, toolName, metaFor(ctx));
+    const input =
+      event && typeof event.input === "object" && event.input !== null
+        ? (event.input as Record<string, unknown>)
+        : {};
+    const res = recordPostToolWithOberth(host, toolName, input, metaFor(ctx));
+    if (res.additionalContext) {
+      if (typeof ctx?.ui?.notify === "function") {
+        ctx.ui.notify(res.additionalContext, "warning");
+      }
+      const existing = Array.isArray(event?.content) ? event.content : [];
+      return {
+        content: [...existing, { type: "text", text: res.additionalContext }],
+      };
+    }
   });
 
   pi.on("agent_end", async (_event: any, ctx: any) => {

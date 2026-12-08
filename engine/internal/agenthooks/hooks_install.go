@@ -4,18 +4,56 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
+func quoteHookBinary(binary string) string {
+	if !strings.ContainsAny(binary, " \t'\"") {
+		return binary
+	}
+	return "'" + strings.ReplaceAll(binary, "'", "'\"'\"'") + "'"
+}
+
 func isOberthHookCommand(cmd string) bool {
-	return strings.Contains(cmd, "oberth hook ") || strings.Contains(cmd, "oberth-hook.ts")
+	if strings.Contains(cmd, "oberth-hook.ts") {
+		return true
+	}
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	if !strings.Contains(trimmed, " hook post-tool") && !strings.Contains(trimmed, " hook stop") {
+		return false
+	}
+	first := firstShellToken(trimmed)
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(first, "\\", "/")))
+	return base == "oberth" || base == "oberth.exe"
+}
+
+func firstShellToken(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if s[0] == '\'' || s[0] == '"' {
+		q := s[0]
+		if end := strings.IndexByte(s[1:], q); end >= 0 {
+			return s[1 : 1+end]
+		}
+	}
+	if idx := strings.IndexAny(s, " \t"); idx >= 0 {
+		return s[:idx]
+	}
+	return s
 }
 
 func hookCommand(binary, sub, host string) string {
+	bin := quoteHookBinary(binary)
 	if host == "" {
-		return fmt.Sprintf("%s hook %s", binary, sub)
+		return fmt.Sprintf("%s hook %s", bin, sub)
 	}
-	return fmt.Sprintf("%s hook %s --host %s", binary, sub, host)
+	return fmt.Sprintf("%s hook %s --host %s", bin, sub, host)
 }
 
 func arrayHasCommand(arr []any, cmd string) bool {
@@ -43,6 +81,25 @@ func claudeArrayHasCommand(arr []any, cmd string) bool {
 		inner := asSlice(m["hooks"])
 		if arrayHasCommand(inner, cmd) {
 			return true
+		}
+	}
+	return false
+}
+
+func arrayHasAnyOberthHook(arr []any) bool {
+	for _, e := range arr {
+		m := asMap(e)
+		if m == nil {
+			continue
+		}
+		if isOberthHookCommand(asString(m["command"])) {
+			return true
+		}
+		for _, item := range asSlice(m["hooks"]) {
+			im := asMap(item)
+			if im != nil && isOberthHookCommand(asString(im["command"])) {
+				return true
+			}
 		}
 	}
 	return false
@@ -111,25 +168,27 @@ func installCursorGrokHooks(path, binary, host string) (bool, error) {
 		hooks = map[string]any{}
 		root["hooks"] = hooks
 	}
-	postCmd := hookCommand(binary, "post-tool", host)
-	stopCmd := hookCommand(binary, "stop", host)
-	for event, cmd := range map[string]string{
-		"postToolUse": postCmd,
-		"stop":        stopCmd,
-	} {
-		arr := asSlice(hooks[event])
+	specs := []struct {
+		event string
+		cmd   string
+	}{
+		{"postToolUse", hookCommand(binary, "post-tool", host)},
+		{"stop", hookCommand(binary, "stop", host)},
+	}
+	for _, spec := range specs {
+		arr := asSlice(hooks[spec.event])
 		if arr == nil {
 			arr = []any{}
 		}
-		if arrayHasCommand(arr, cmd) {
-			hooks[event] = arr
+		if arrayHasCommand(arr, spec.cmd) {
+			hooks[spec.event] = arr
 			continue
 		}
 		arr = append(arr, map[string]any{
-			"command":    cmd,
+			"command":    spec.cmd,
 			"failClosed": false,
 		})
-		hooks[event] = arr
+		hooks[spec.event] = arr
 		changed = true
 	}
 	if !changed {
@@ -199,7 +258,31 @@ func installHooksForAgent(agent AgentKind, path, binary string) (bool, error) {
 	}
 }
 
-func hooksConfiguredInFile(agent AgentKind, path string) bool {
+func hooksConfiguredInFile(agent AgentKind, path, binary string) bool {
+	raw, err := readFileString(path)
+	if err != nil {
+		return false
+	}
+	if binary == "" {
+		binary = "oberth"
+	}
+	switch agent {
+	case AgentPi, AgentOmp:
+		return piOmpIsOberthExtension(raw)
+	case AgentAgy:
+		return agyHooksConfigured(raw, binary)
+	case AgentCursor:
+		return cursorGrokHooksConfigured(raw, binary, "cursor")
+	case AgentGrok:
+		return cursorGrokHooksConfigured(raw, binary, "grok")
+	case AgentClaude, AgentCodex:
+		return claudeStyleHooksConfigured(raw, binary)
+	default:
+		return false
+	}
+}
+
+func hooksPresentForUninit(agent AgentKind, path string) bool {
 	raw, err := readFileString(path)
 	if err != nil {
 		return false
@@ -208,34 +291,86 @@ func hooksConfiguredInFile(agent AgentKind, path string) bool {
 	case AgentPi, AgentOmp:
 		return piOmpIsOberthExtension(raw)
 	case AgentAgy:
-		return agyHooksConfigured(raw)
+		root, ok := parseJSONMap(raw)
+		if !ok {
+			return false
+		}
+		spec := asMap(root["oberth"])
+		return spec != nil && (arrayHasAnyOberthHook(asSlice(spec["PostToolUse"])) || arrayHasAnyOberthHook(asSlice(spec["Stop"])))
+	case AgentCursor, AgentGrok:
+		root, ok := parseJSONMap(raw)
+		if !ok {
+			return false
+		}
+		hooks := asMap(root["hooks"])
+		return hooks != nil && (arrayHasAnyOberthHook(asSlice(hooks["postToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["stop"])))
+	case AgentClaude, AgentCodex:
+		root, ok := parseJSONMap(raw)
+		if !ok {
+			return false
+		}
+		hooks := asMap(root["hooks"])
+		return hooks != nil && (arrayHasAnyOberthHook(asSlice(hooks["PostToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["Stop"])))
 	default:
-		return strings.Contains(raw, "oberth hook post-tool")
+		return false
 	}
 }
 
-func agyHooksConfigured(raw string) bool {
+func parseJSONMap(raw string) (map[string]any, bool) {
 	trimmed := strings.TrimSpace(stripUTF8BOM(raw))
 	if trimmed == "" {
-		return false
+		return nil, false
 	}
 	var root map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &root); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &root); err != nil || root == nil {
+		return nil, false
+	}
+	return root, true
+}
+
+func claudeStyleHooksConfigured(raw, binary string) bool {
+	root, ok := parseJSONMap(raw)
+	if !ok {
+		return false
+	}
+	hooks := asMap(root["hooks"])
+	if hooks == nil {
+		return false
+	}
+	return claudeArrayHasCommand(asSlice(hooks["PostToolUse"]), hookCommand(binary, "post-tool", "")) &&
+		claudeArrayHasCommand(asSlice(hooks["Stop"]), hookCommand(binary, "stop", ""))
+}
+
+func cursorGrokHooksConfigured(raw, binary, host string) bool {
+	root, ok := parseJSONMap(raw)
+	if !ok {
+		return false
+	}
+	hooks := asMap(root["hooks"])
+	if hooks == nil {
+		return false
+	}
+	return arrayHasCommand(asSlice(hooks["postToolUse"]), hookCommand(binary, "post-tool", host)) &&
+		arrayHasCommand(asSlice(hooks["stop"]), hookCommand(binary, "stop", host))
+}
+
+func agyHooksConfigured(raw, binary string) bool {
+	root, ok := parseJSONMap(raw)
+	if !ok {
 		return false
 	}
 	spec := asMap(root["oberth"])
 	if spec == nil {
 		return false
 	}
-	post := asSlice(spec["PostToolUse"])
-	stop := asSlice(spec["Stop"])
-	return claudeArrayHasCommand(post, "oberth hook post-tool --host agy") ||
-		arrayHasCommand(stop, "oberth hook stop --host agy") ||
-		strings.Contains(raw, "oberth hook post-tool --host agy")
+	return claudeArrayHasCommand(asSlice(spec["PostToolUse"]), hookCommand(binary, "post-tool", "agy")) &&
+		arrayHasCommand(asSlice(spec["Stop"]), hookCommand(binary, "stop", "agy"))
 }
 
 func piOmpIsOberthExtension(raw string) bool {
-	return strings.Contains(raw, "oberth hook post-tool") || strings.Contains(raw, "oberth-hook.ts")
+	return strings.Contains(raw, "oberth hook post-tool") ||
+		strings.Contains(raw, "recordPostToolWithOberth") ||
+		strings.Contains(raw, "oberth-hook.ts")
 }
 
 func removeFromSimpleHookArray(arr []any) ([]any, bool) {
@@ -286,6 +421,12 @@ func removeFromClaudeEventArray(arr []any) ([]any, bool) {
 }
 
 func uninitClaudeStyleHooks(path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
 	root, _, err := readJSONObject(path)
 	if err != nil {
 		return false, err
@@ -317,6 +458,12 @@ func uninitClaudeStyleHooks(path string) (bool, error) {
 }
 
 func uninitCursorGrokHooks(path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
 	root, _, err := readJSONObject(path)
 	if err != nil {
 		return false, err
@@ -348,6 +495,12 @@ func uninitCursorGrokHooks(path string) (bool, error) {
 }
 
 func uninitAgyHooks(path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
 	root, _, err := readJSONObject(path)
 	if err != nil {
 		return false, err
@@ -362,9 +515,12 @@ func uninitAgyHooks(path string) (bool, error) {
 		if arr == nil {
 			continue
 		}
-		newArr, c := removeFromClaudeEventArray(arr)
+		var newArr []any
+		var c bool
 		if event == "Stop" {
 			newArr, c = removeFromSimpleHookArray(arr)
+		} else {
+			newArr, c = removeFromClaudeEventArray(arr)
 		}
 		if c {
 			changed = true

@@ -22,18 +22,18 @@ const (
 
 // NormalizedEvent is the cross-host hook stdin envelope.
 type NormalizedEvent struct {
-	SessionID       string
-	Cwd             string
-	HookEvent       string
-	ToolName        string
-	Command         string
-	StopHookActive  bool
-	LoopCount       int
-	Host            Host
-	Raw             map[string]any
+	SessionID      string
+	Cwd            string
+	HookEvent      string
+	ToolName       string
+	Command        string
+	StopHookActive bool
+	LoopCount      int
+	Host           Host
+	Raw            map[string]any
 }
 
-var oberthMCPTool = regexp.MustCompile(`(?i)mcp[_\-.].*option-berth|mcp__.*option-berth`)
+var oberthMCPTool = regexp.MustCompile(`(?i)(mcp[_\-.].*option[-_]berth|(^|[_\-.])oberth_(inspect|logs|up|restart|down)$)`)
 
 // NormalizeHookEvent parses stdin JSON from any supported host.
 func NormalizeHookEvent(raw []byte, fallbackCwd string) (NormalizedEvent, error) {
@@ -187,8 +187,18 @@ func IsOberthToolOrCommand(ev NormalizedEvent) bool {
 		return false
 	}
 	lower := strings.ToLower(cmd)
-	if strings.Contains(lower, "oberth status") || strings.Contains(lower, "oberth attn notes") {
-		return true
+	for _, verb := range []string{
+		"oberth status",
+		"oberth logs",
+		"oberth up",
+		"oberth restart",
+		"oberth down",
+		"oberth runtime inspect",
+		"oberth attn notes",
+	} {
+		if strings.Contains(lower, verb) {
+			return true
+		}
 	}
 	if strings.HasPrefix(filepath.Base(lower), "oberth") && strings.Contains(lower, " mcp") {
 		return true

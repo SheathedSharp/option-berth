@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // InitOptions configures idempotent hook and MCP installation.
@@ -21,14 +20,14 @@ type InitOptions struct {
 
 // InitResult reports one install operation.
 type InitResult struct {
-	Agent       string
-	Scope       Scope
-	Path        string
-	Changed     bool
-	HookPath    string
-	HookChanged bool
-	MCPPath     string
-	MCPChanged  bool
+	Agent       string `json:"agent"`
+	Scope       Scope  `json:"scope"`
+	Path        string `json:"path"`
+	Changed     bool   `json:"changed"`
+	HookPath    string `json:"hook_path,omitempty"`
+	HookChanged bool   `json:"hook_changed"`
+	MCPPath     string `json:"mcp_path,omitempty"`
+	MCPChanged  bool   `json:"mcp_changed"`
 }
 
 func installTSExtension(path string) (bool, error) {
@@ -72,7 +71,7 @@ func InitHooks(opts InitOptions) (InitResult, error) {
 
 	if !opts.MCPOnly {
 		if opts.DryRun {
-			need := !hooksConfiguredInFile(opts.Agent, hookPath)
+			need := !hooksConfiguredInFile(opts.Agent, hookPath, binary)
 			res.HookChanged = need
 			res.Changed = need
 		} else {
@@ -106,11 +105,11 @@ func InitHooks(opts InitOptions) (InitResult, error) {
 
 // UninitHooksResult reports removal from one agent.
 type UninitHooksResult struct {
-	Agent       string
-	HookChanged bool
-	MCPChanged  bool
-	HookPaths   []string
-	MCPPaths    []string
+	Agent       string   `json:"agent"`
+	HookChanged bool     `json:"hook_changed"`
+	MCPChanged  bool     `json:"mcp_changed"`
+	HookPaths   []string `json:"hook_paths,omitempty"`
+	MCPPaths    []string `json:"mcp_paths,omitempty"`
 }
 
 // UninitHooks removes only Oberth hook and MCP entries under baseDir.
@@ -121,7 +120,7 @@ func UninitHooks(agent AgentKind, baseDir string, dryRun bool) (UninitHooksResul
 			continue
 		}
 		if dryRun {
-			if hooksConfiguredInFile(agent, path) {
+			if hooksPresentForUninit(agent, path) {
 				res.HookChanged = true
 				res.HookPaths = append(res.HookPaths, path)
 			}
@@ -138,7 +137,7 @@ func UninitHooks(agent AgentKind, baseDir string, dryRun bool) (UninitHooksResul
 	}
 	for _, path := range mcpPathsForCleanup(agent, baseDir) {
 		if dryRun {
-			if mcpConfiguredAt(path, "oberth", "") || fileContainsOberthMCP(path) {
+			if mcpConfiguredAt(path, "", "") {
 				res.MCPChanged = true
 				res.MCPPaths = append(res.MCPPaths, path)
 			}
@@ -154,23 +153,4 @@ func UninitHooks(agent AgentKind, baseDir string, dryRun bool) (UninitHooksResul
 		}
 	}
 	return res, nil
-}
-
-func fileContainsOberthMCP(path string) bool {
-	raw, err := readFileString(path)
-	if err != nil {
-		return false
-	}
-	return containsOberthMCPSemantic(path, raw)
-}
-
-func containsOberthMCPSemantic(path, raw string) bool {
-	if len(path) > 5 && path[len(path)-5:] == ".toml" {
-		return stringsContainsTomlServer(raw)
-	}
-	return strings.Contains(raw, `"option-berth"`) || strings.Contains(raw, mcpServerKey)
-}
-
-func stringsContainsTomlServer(raw string) bool {
-	return strings.Contains(raw, "[mcp_servers."+mcpTomlServerKey+"]")
 }

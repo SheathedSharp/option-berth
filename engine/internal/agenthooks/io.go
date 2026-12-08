@@ -50,30 +50,32 @@ func writeAtomically(path string, content []byte, perm os.FileMode) error {
 }
 
 func readJSONObject(path string) (map[string]any, bool, error) {
-	var raw string
-	existed := false
-	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-		existed = true
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return nil, true, fmt.Errorf("read %s: %w", path, err)
+	st, err := os.Stat(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, false, err
 		}
-		raw = string(b)
-	} else if !os.IsNotExist(err) {
-		return nil, false, err
+		return map[string]any{}, false, nil
 	}
-	trimmed := strings.TrimSpace(stripUTF8BOM(raw))
+	if !st.Mode().IsRegular() {
+		return nil, true, fmt.Errorf("%s is not a regular file", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, true, fmt.Errorf("read %s: %w", path, err)
+	}
+	trimmed := strings.TrimSpace(stripUTF8BOM(string(b)))
 	if trimmed == "" {
-		return map[string]any{}, existed, nil
+		return map[string]any{}, true, nil
 	}
 	var root map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &root); err != nil {
-		return nil, existed, fmt.Errorf("invalid JSON at %s: %w", path, err)
+		return nil, true, fmt.Errorf("invalid JSON at %s: %w", path, err)
 	}
 	if root == nil {
 		root = map[string]any{}
 	}
-	return root, existed, nil
+	return root, true, nil
 }
 
 func writeJSONObject(path string, root map[string]any) error {

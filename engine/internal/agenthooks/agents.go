@@ -26,6 +26,17 @@ const (
 	ScopeRepo
 )
 
+func (s Scope) String() string {
+	if s == ScopeRepo {
+		return "repo"
+	}
+	return "global"
+}
+
+func (s Scope) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + s.String() + `"`), nil
+}
+
 // AllAgents is the supported agent set in a stable order.
 var AllAgents = []AgentKind{
 	AgentClaude, AgentCodex, AgentCursor, AgentGrok, AgentPi, AgentOmp, AgentAgy,

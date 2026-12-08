@@ -3,36 +3,34 @@ package agenthooks
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // AgentProbeInfo summarizes detection and Oberth wiring for one agent.
 type AgentProbeInfo struct {
-	Agent                 AgentKind
-	Slug                  string
-	DisplayName           string
-	DetectedGlobal        bool
-	DetectedRepo          bool
-	HookConfiguredGlobal  bool
-	HookConfiguredRepo    bool
-	MCPConfigured         bool
-	HookPathGlobal        string
-	HookPathRepo          string
-	MCPPathGlobal         string
-	MCPPathRepo           string
+	Agent                AgentKind `json:"-"`
+	Slug                 string    `json:"slug"`
+	DisplayName          string    `json:"display_name"`
+	DetectedGlobal       bool      `json:"detected_global"`
+	DetectedRepo         bool      `json:"detected_repo"`
+	HookConfiguredGlobal bool      `json:"hook_configured_global"`
+	HookConfiguredRepo   bool      `json:"hook_configured_repo"`
+	MCPConfigured        bool      `json:"mcp_configured"`
+	HookPathGlobal       string    `json:"hook_path_global"`
+	HookPathRepo         string    `json:"hook_path_repo,omitempty"`
+	MCPPathGlobal        string    `json:"mcp_path_global"`
+	MCPPathRepo          string    `json:"mcp_path_repo,omitempty"`
 }
 
 func agentDetected(baseDir string, agent AgentKind, scope Scope) bool {
+	if strings.TrimSpace(baseDir) == "" {
+		return false
+	}
 	if st, err := os.Stat(HookPath(agent, baseDir, scope)); err == nil && !st.IsDir() {
 		return true
 	}
-	mcp := MCPConfigPath(agent, baseDir, scope)
-	if st, err := os.Stat(mcp); err == nil && !st.IsDir() {
+	if st, err := os.Stat(MCPConfigPath(agent, baseDir, scope)); err == nil && !st.IsDir() {
 		return true
-	}
-	for _, rel := range agentMCPRelPaths(agent) {
-		if st, err := os.Stat(filepath.Join(baseDir, rel)); err == nil && !st.IsDir() {
-			return true
-		}
 	}
 	switch agent {
 	case AgentClaude:
@@ -44,13 +42,21 @@ func agentDetected(baseDir string, agent AgentKind, scope Scope) bool {
 	case AgentGrok:
 		return dirExists(filepath.Join(baseDir, ".grok"))
 	case AgentPi:
-		return dirExists(filepath.Join(baseDir, ".pi")) || dirExists(filepath.Join(baseDir, ".pi", "agent"))
+		if scope == ScopeGlobal {
+			return dirExists(filepath.Join(baseDir, ".pi", "agent")) || dirExists(filepath.Join(baseDir, ".pi"))
+		}
+		return dirExists(filepath.Join(baseDir, ".pi"))
 	case AgentOmp:
-		return dirExists(filepath.Join(baseDir, ".omp")) || dirExists(filepath.Join(baseDir, ".omp", "agent"))
+		if scope == ScopeGlobal {
+			return dirExists(filepath.Join(baseDir, ".omp", "agent")) || dirExists(filepath.Join(baseDir, ".omp"))
+		}
+		return dirExists(filepath.Join(baseDir, ".omp"))
 	case AgentAgy:
-		return dirExists(filepath.Join(baseDir, ".gemini", "config")) ||
-			dirExists(filepath.Join(baseDir, ".gemini", "antigravity")) ||
-			dirExists(filepath.Join(baseDir, ".agents"))
+		if scope == ScopeGlobal {
+			return dirExists(filepath.Join(baseDir, ".gemini", "config")) ||
+				dirExists(filepath.Join(baseDir, ".gemini", "antigravity"))
+		}
+		return dirExists(filepath.Join(baseDir, ".agents"))
 	}
 	return false
 }
@@ -60,11 +66,17 @@ func dirExists(path string) bool {
 	return err == nil && st.IsDir()
 }
 
-func hooksConfigured(baseDir string, agent AgentKind, scope Scope) bool {
-	return hooksConfiguredInFile(agent, HookPath(agent, baseDir, scope))
+func hooksConfigured(baseDir string, agent AgentKind, scope Scope, binary string) bool {
+	if strings.TrimSpace(baseDir) == "" {
+		return false
+	}
+	return hooksConfiguredInFile(agent, HookPath(agent, baseDir, scope), binary)
 }
 
 func mcpConfigured(baseDir string, agent AgentKind, scope Scope, binary string) bool {
+	if strings.TrimSpace(baseDir) == "" {
+		return false
+	}
 	for _, p := range mcpProbePaths(agent, baseDir, scope) {
 		if mcpConfiguredAt(p, binary, "") {
 			return true
@@ -76,10 +88,12 @@ func mcpConfigured(baseDir string, agent AgentKind, scope Scope, binary string) 
 func mcpProbePaths(agent AgentKind, baseDir string, scope Scope) []string {
 	primary := MCPConfigPath(agent, baseDir, scope)
 	out := []string{primary}
-	for _, rel := range agentMCPRelPaths(agent) {
-		p := filepath.Join(baseDir, rel)
-		if p != primary {
-			out = append(out, p)
+	if scope == ScopeGlobal && agent == AgentAgy {
+		for _, rel := range []string{".gemini/config/mcp_config.json", ".gemini/antigravity/mcp_config.json"} {
+			p := filepath.Join(baseDir, rel)
+			if p != primary {
+				out = append(out, p)
+			}
 		}
 	}
 	return out
@@ -92,20 +106,26 @@ func ProbeAgents(homeDir, repoDir, binary string) []AgentProbeInfo {
 	}
 	out := make([]AgentProbeInfo, 0, len(AllAgents))
 	for _, agent := range AllAgents {
+		hookRepo := ""
+		mcpRepo := ""
+		if strings.TrimSpace(repoDir) != "" {
+			hookRepo = HookPath(agent, repoDir, ScopeRepo)
+			mcpRepo = MCPConfigPath(agent, repoDir, ScopeRepo)
+		}
 		info := AgentProbeInfo{
-			Agent:          agent,
-			Slug:           agent.Slug(),
-			DisplayName:    agent.DisplayName(),
-			DetectedGlobal: agentDetected(homeDir, agent, ScopeGlobal),
-			DetectedRepo:   agentDetected(repoDir, agent, ScopeRepo),
-			HookConfiguredGlobal: hooksConfigured(homeDir, agent, ScopeGlobal),
-			HookConfiguredRepo:   hooksConfigured(repoDir, agent, ScopeRepo),
+			Agent:                agent,
+			Slug:                 agent.Slug(),
+			DisplayName:          agent.DisplayName(),
+			DetectedGlobal:       agentDetected(homeDir, agent, ScopeGlobal),
+			DetectedRepo:         agentDetected(repoDir, agent, ScopeRepo),
+			HookConfiguredGlobal: hooksConfigured(homeDir, agent, ScopeGlobal, binary),
+			HookConfiguredRepo:   hooksConfigured(repoDir, agent, ScopeRepo, binary),
 			MCPConfigured: mcpConfigured(homeDir, agent, ScopeGlobal, binary) ||
 				mcpConfigured(repoDir, agent, ScopeRepo, binary),
 			HookPathGlobal: HookPath(agent, homeDir, ScopeGlobal),
-			HookPathRepo:   HookPath(agent, repoDir, ScopeRepo),
+			HookPathRepo:   hookRepo,
 			MCPPathGlobal:  MCPConfigPath(agent, homeDir, ScopeGlobal),
-			MCPPathRepo:    MCPConfigPath(agent, repoDir, ScopeRepo),
+			MCPPathRepo:    mcpRepo,
 		}
 		out = append(out, info)
 	}
