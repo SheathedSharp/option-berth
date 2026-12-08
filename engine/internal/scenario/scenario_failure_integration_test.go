@@ -169,8 +169,13 @@ func TestFailureRecoveryMatrix(t *testing.T) {
 		t.Fatalf("remove log fixture: %v", err)
 	}
 	_, logErr, err := e.runCapture(b.Root, "logs", "exited", "--once", "--json")
-	if err == nil || !strings.Contains(string(logErr), `"code": "not_found"`) {
-		t.Fatalf("logs missing file = err %v, stderr %q; want not_found", err, logErr)
+	var logErrDoc struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err == nil || json.Unmarshal(logErr, &logErrDoc) != nil || logErrDoc.Error.Code != "not_found" {
+		t.Fatalf("logs missing file = err %v, stderr %q; want error.code=not_found", err, logErr)
 	}
 
 	// The runtime service may be down while a person is diagnosing the failure. Direct
