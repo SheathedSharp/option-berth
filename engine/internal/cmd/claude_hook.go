@@ -109,10 +109,10 @@ func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 		if len(taskServices) == 0 && len(ids) == 0 && !editOnly {
 			taskServices = autoScopeServices(root)
 		}
-		// PostToolUse, SessionEnd and StopFailure never need consent, identity, or
-		// the PBKDF2 configuration cursor; keep those paths lightweight.
+		// PostToolUse, SessionEnd, StopFailure and Interrupt never need consent,
+		// identity, or the PBKDF2 configuration cursor; keep those paths lightweight.
 		var a claudehook.Adapter
-		if in.Event == "PostToolUse" || in.Event == "SessionEnd" || in.Event == "StopFailure" {
+		if in.Event == "PostToolUse" || in.Event == "SessionEnd" || in.Event == "StopFailure" || in.Event == "Interrupt" {
 			a = claudehook.Adapter{
 				Provider: spec.Provider,
 				Home:     paths.Dir(),
@@ -265,15 +265,20 @@ func claudeAdapter(root string) claudehook.Adapter { return nativeHookAdapter(ro
 func nativeHookAdapter(root string, spec nativeHookSpec) claudehook.Adapter {
 	resolved := attnResolvedConsent()
 	client, clientErr := resolved.Client()
+	runtimeManaged := !noRuntimeServiceFlag && runtimeWorktreeRegistered(root)
 	// Keep only a slow, worktree/domain-separated configuration identity, never
 	// a fast credential hash. The fixed scope salt is public; this cursor is not
 	// a password verifier. Cost is bounded once per hook/observer startup.
 	var hash []byte
 	var identityErr error
-	if clientErr == nil {
+	if clientErr == nil && !runtimeManaged {
 		hash, identityErr = pbkdf2.Key(sha256.New, client.Endpoint+"\x00"+client.Model+"\x00"+client.APIKey, []byte("oberth/"+spec.Provider+"-config/v1\x00"+root), 600000, 32)
 	}
 	identity := hex.EncodeToString(hash)
+	if runtimeManaged {
+		sum := sha256.Sum256([]byte("oberth/" + spec.Provider + "-notes-backed\x00" + root))
+		identity = hex.EncodeToString(sum[:])
+	}
 	a := claudehook.Adapter{Provider: spec.Provider, Home: paths.Dir(), Root: root, Identity: identity}
 	a.Delivered = func(f claudehook.Feedback) {
 		runner.AppendDeliveryTelemetry(runner.TelemetryHome(), root, f.EventID, f.Revision)
@@ -368,6 +373,16 @@ func nativeHookAdapter(root string, spec nativeHookSpec) claudehook.Adapter {
 		go func() { _ = child.Wait() }()
 		return nil
 	}
+	a.NotesBacked = func() bool { return runtimeManaged }
+	a.StopFromNotes = func(_ context.Context, task model.TaskContext) (*claudehook.Feedback, bool) {
+		brief, ok := attnengine.NoteStore{Home: paths.Dir()}.TakeStopFeedbackFor(root, task.Services)
+		if !ok {
+			return nil, false
+		}
+		return &claudehook.Feedback{
+			EventID: brief.EventID, Revision: brief.Revision, Until: brief.Until, Body: brief.Body,
+		}, true
+	}
 	a.AlreadyDelivered = func(_ context.Context, f claudehook.Feedback) bool {
 		var payload struct {
 			Events []struct {
@@ -389,6 +404,13 @@ func nativeHookAdapter(root string, spec nativeHookSpec) claudehook.Adapter {
 		return attnengine.NoteStore{Home: paths.Dir()}.CoversDelivered(root, services)
 	}
 	return a
+}
+
+func runtimeWorktreeRegistered(root string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := claudeRuntimeStatus(ctx, root)
+	return err == nil
 }
 
 // Read only an already-running Runtime. No local scanner, code hashing, git

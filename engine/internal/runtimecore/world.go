@@ -230,7 +230,7 @@ func ReduceWorld(in WorldInput) World {
 	world.Health = worldHealth(services, world.Diagnosis, world.Coverage)
 	world.Diagnosis.Healthy = diagnosisHealthy(world.Health, world.Diagnosis, services, world.Coverage)
 	if world.Diagnosis.Summary == "" {
-		world.Diagnosis.Summary = diagnosisSummary(world.Health, world.Diagnosis, services)
+		world.Diagnosis.Summary = diagnosisSummary(world.Health, world.Diagnosis, services, world.Coverage)
 	}
 	world.Revision = revisionOf(in)
 	return world
@@ -375,6 +375,9 @@ func lifecycleState(sr ServiceRuntime, coverage string, loop *LoopSignal) Servic
 		}
 		if sr.Health != nil && sr.Health.Status == state.HealthFail {
 			return ServiceDegraded
+		}
+		if sr.Starting == nil && coverage != CoverageObservable && sr.PortDeclared != nil && sr.PortActual == nil {
+			return ServiceUnobserved
 		}
 		return ServiceStarting
 	}
@@ -1231,7 +1234,7 @@ func diagnosisHealthy(health WorldHealth, diagnosis CausalDiagnosis, services []
 	return health == WorldHealthy || health == WorldIdle
 }
 
-func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []ServiceRuntime) string {
+func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []ServiceRuntime, coverage string) string {
 	switch {
 	case len(diagnosis.RootCauses) > 0:
 		impacted := 0
@@ -1244,6 +1247,9 @@ func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []
 	case len(diagnosis.Loops) > 0:
 		return fmt.Sprintf("%d restart loop signal(s)", len(diagnosis.Loops))
 	case health == WorldBlind:
+		if coverage == CoveragePartial {
+			return "listener observation is partial; missing listeners are not proof of state"
+		}
 		return "listener observation is blind; absence from the table is not a fact"
 	case health == WorldHealthy:
 		return "all declared services are ready"
@@ -1258,7 +1264,7 @@ func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []
 
 func hasUnknownAbsence(services []ServiceRuntime) bool {
 	for _, sr := range services {
-		if sr.State == ServiceUnobserved && sr.LastExit == nil {
+		if sr.State == ServiceUnobserved && (sr.Running || sr.LastExit == nil) {
 			return true
 		}
 	}

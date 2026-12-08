@@ -569,3 +569,101 @@ func TestConsumeDoesNotSuppressHumanRequiredWhenAlreadyDelivered(t *testing.T) {
 		t.Fatalf("consume = %+v, want block for human_required", r)
 	}
 }
+
+func TestNotesBackedSubmitAndStopDeliversOnceWithoutSpawningObserver(t *testing.T) {
+	home := t.TempDir()
+	root := t.TempDir()
+	spawned := false
+	var delivered []Feedback
+	stopCalls := 0
+	a := Adapter{
+		Provider: "claude",
+		Home:     home,
+		Root:     root,
+		Identity: "notes-backed-id",
+		Task:     model.TaskContext{Task: Summary, Services: []string{"api"}, AuthorizedOptions: []string{"inspect_logs"}},
+		Consent:  func() error { return nil },
+		Prepare:  func(context.Context, model.TaskContext) (string, error) { return `{"health":"broken"}`, nil },
+		Spawn: func(string, string) error {
+			spawned = true
+			return errors.New("must not spawn observer when notes-backed")
+		},
+		NotesBacked: func() bool { return true },
+		StopFromNotes: func(_ context.Context, _ model.TaskContext) (*Feedback, bool) {
+			stopCalls++
+			if stopCalls > 1 {
+				return nil, false
+			}
+			return &Feedback{
+				EventID:  "cause:api",
+				Revision: "rev-1",
+				Until:    time.Now().Add(time.Minute).Format(time.RFC3339Nano),
+				Body:     `{"status":"continue","state_revision":"rev-1","events":[{"kind":"service_failed","service":"api"}]}`,
+			}, true
+		},
+		// Simulate NoteStore.CoversDelivered returning true after StopFromNotes marks delivered.
+		AlreadyDelivered: func(context.Context, Feedback) bool { return true },
+		Delivered:        func(f Feedback) { delivered = append(delivered, f) },
+	}
+	sub, err := a.Handle(context.Background(), Input{Event: "UserPromptSubmit", Session: "sess-1", Cwd: root})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if spawned {
+		t.Fatal("Spawn was called for NotesBacked lease")
+	}
+	if !strings.Contains(sub.Message, "observing") || !strings.Contains(sub.Message, "task_scoped") {
+		t.Fatalf("submit message = %q, want observing/task_scoped", sub.Message)
+	}
+	view, err := SummarizeDeliveryFor(home, "claude", model.WorktreeID(root))
+	if err != nil || view.Active != 1 || view.LastStatus != "observing" {
+		t.Fatalf("delivery view = %+v (err=%v), want 1 active observing lease", view, err)
+	}
+
+	stopResp, err := a.Handle(context.Background(), Input{Event: "Stop", Session: "sess-1", Cwd: root})
+	if err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if stopResp.Decision != "block" || !strings.Contains(stopResp.Reason, "service_failed") {
+		t.Fatalf("stopResp = %+v, want block with finding", stopResp)
+	}
+	if len(delivered) != 1 || delivered[0].EventID != "cause:api" {
+		t.Fatalf("delivered telemetry = %+v, want 1 event", delivered)
+	}
+}
+
+func TestNotesBackedStopRespectsConsentRevocation(t *testing.T) {
+	home := t.TempDir()
+	root := t.TempDir()
+	consented := true
+	a := Adapter{
+		Provider: "claude",
+		Home:     home,
+		Root:     root,
+		Identity: "notes-backed-id",
+		Task:     model.TaskContext{Task: Summary, Services: []string{"api"}, AuthorizedOptions: []string{"inspect_logs"}},
+		Consent: func() error {
+			if !consented {
+				return errors.New("disabled")
+			}
+			return nil
+		},
+		Prepare:     func(context.Context, model.TaskContext) (string, error) { return `{}`, nil },
+		NotesBacked: func() bool { return true },
+		StopFromNotes: func(context.Context, model.TaskContext) (*Feedback, bool) {
+			t.Fatal("StopFromNotes must not run when consent was revoked")
+			return nil, false
+		},
+	}
+	if _, err := a.Handle(context.Background(), Input{Event: "UserPromptSubmit", Session: "sess-revoke", Cwd: root}); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	consented = false
+	stopResp, err := a.Handle(context.Background(), Input{Event: "Stop", Session: "sess-revoke", Cwd: root})
+	if err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if stopResp.Decision != "" || !strings.Contains(stopResp.Message, "disabled") {
+		t.Fatalf("stopResp = %+v, want non-blocking disabled message", stopResp)
+	}
+}
