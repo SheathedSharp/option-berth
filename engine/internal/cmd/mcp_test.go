@@ -21,9 +21,12 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
-func TestMCPCommandHiddenAndUpdateNoticeDisabled(t *testing.T) {
-	if !mcpCmd.Hidden {
-		t.Fatal("oberth mcp must stay hidden until Phase 5 contract flip")
+func TestMCPCommandPublicAndUpdateNoticeDisabled(t *testing.T) {
+	if mcpCmd.Hidden {
+		t.Fatal("oberth mcp is a public handoff command")
+	}
+	if mcpCmd.GroupID != commandGroupHandoff {
+		t.Fatalf("mcp group = %q, want %q", mcpCmd.GroupID, commandGroupHandoff)
 	}
 	if noticeEligible(mcpCmd) {
 		t.Fatal("oberth mcp must never trigger background update probe or stderr notice")

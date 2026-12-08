@@ -135,7 +135,7 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		body := map[string]any{"scope": "worktrees", "worktrees": trees}
 		return toolOK(body), nil
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots())
+	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
 		return toolErr(err), nil
 	}
@@ -303,7 +303,7 @@ func (s *Server) toolLogs(ctx context.Context, params CallToolParams) (CallToolR
 	if maxBytes > 65536 {
 		maxBytes = 65536
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots())
+	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
 		return toolErr(err), nil
 	}
@@ -379,7 +379,7 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 	if err := validateWaitTimeout(args.WaitTimeout, wait); err != nil {
 		return toolErr(err), nil
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots())
+	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
 		return toolErr(err), nil
 	}
@@ -452,7 +452,7 @@ func (s *Server) toolRestart(ctx context.Context, params CallToolParams) (CallTo
 	if err := validateWaitTimeout(args.WaitTimeout, wait); err != nil {
 		return toolErr(err), nil
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots())
+	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
 		return toolErr(err), nil
 	}
@@ -545,7 +545,7 @@ func (s *Server) toolDown(ctx context.Context, params CallToolParams) (CallToolR
 	root := ""
 	if id == "" {
 		var err error
-		root, err = ResolveWorktree(wt, s.opts.PinnedWorktree, s.cachedRoots())
+		root, err = ResolveWorktree(wt, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 		if err != nil {
 			return toolErr(err), nil
 		}

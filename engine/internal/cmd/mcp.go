@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/buildinfo"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/spf13/cobra"
 )
@@ -22,9 +23,10 @@ var (
 )
 
 var mcpCmd = &cobra.Command{
-	Use:    "mcp",
-	Short:  "Serve option-berth over Model Context Protocol (stdio)",
-	Hidden: true,
+	Use:     "mcp",
+	Short:   "Serve option-berth over Model Context Protocol (stdio)",
+	GroupID: commandGroupHandoff,
+	Hidden:  false,
 	Long: "Start a stdio Model Context Protocol (MCP) server backed by the same runtime facts chain\n" +
 		"as the CLI: five fixed O(1) tools (oberth_inspect, oberth_logs, oberth_up, oberth_restart,\n" +
 		"oberth_down), read-only MCP resources with change notifications, and session-deduplicated\n" +
@@ -77,11 +79,12 @@ func mcpRun(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	srv := mcp.NewServer(mcp.Options{
-		Backend:        newCmdMCPBackend(noRuntimeServiceFlag),
-		PinnedWorktree: pinned,
-		ReadOnly:       mcpReadOnlyFlag,
-		Version:        buildinfo.VersionValue(),
-		ErrOut:         os.Stderr,
+		Backend:         newCmdMCPBackend(noRuntimeServiceFlag),
+		PinnedWorktree:  pinned,
+		DefaultWorktree: mcpDefaultWorktreeFromCWD(),
+		ReadOnly:        mcpReadOnlyFlag,
+		Version:         buildinfo.VersionValue(),
+		ErrOut:          os.Stderr,
 	})
 	err = srv.Serve(ctx, os.Stdin, os.Stdout)
 	if errors.Is(err, context.Canceled) {
@@ -100,6 +103,34 @@ func resolveMCPWorktreePin(raw string) (string, error) {
 		return "", usageError{fmt.Errorf("resolving --worktree %q: %w", raw, err)}
 	}
 	return abs, nil
+}
+
+func mcpDefaultWorktreeFromCWD() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	clean := filepath.Clean(cwd)
+	if clean == string(filepath.Separator) {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && clean == filepath.Clean(home) {
+		return ""
+	}
+	for dir := clean; ; {
+		for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+			if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Mode().IsRegular() {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
 }
 
 func executableOrDefault() string {

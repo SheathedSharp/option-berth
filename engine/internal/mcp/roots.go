@@ -30,8 +30,10 @@ func FileURIToPath(uri string) (string, bool) {
 	return filepath.Clean(p), true
 }
 
-// ResolveWorktree picks the checkout root using the fail-closed three-tier rule.
-func ResolveWorktree(explicit, pinned string, roots []string) (string, error) {
+// ResolveWorktree picks the checkout root using the fail-closed priority chain:
+// explicit parameter, pinned default, exactly one MCP root, then optional defaultWorktree
+// when there are zero MCP roots.
+func ResolveWorktree(explicit, pinned string, roots []string, defaultWorktree string) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
 		abs, err := filepath.Abs(filepath.Clean(explicit))
 		if err != nil {
@@ -60,6 +62,13 @@ func ResolveWorktree(explicit, pinned string, roots []string) (string, error) {
 	}
 	if len(valid) == 1 {
 		return valid[0], nil
+	}
+	if len(valid) == 0 && strings.TrimSpace(defaultWorktree) != "" {
+		abs, err := filepath.Abs(filepath.Clean(defaultWorktree))
+		if err != nil {
+			return "", &CodedError{Code: "invalid_params", Message: "default worktree path is invalid", Hint: "run oberth mcp from a directory that contains oberth.yaml"}
+		}
+		return abs, nil
 	}
 	msg := "worktree is ambiguous or missing"
 	hint := "pass absolute 'worktree' path, or call oberth_inspect(scope='worktrees') to list known checkouts"

@@ -28,26 +28,37 @@ func TestFileURIToPath(t *testing.T) {
 }
 
 func TestResolveWorktreeFailClosed(t *testing.T) {
-	if _, err := mcp.ResolveWorktree("", "", nil); err == nil {
+	if _, err := mcp.ResolveWorktree("", "", nil, ""); err == nil {
 		t.Fatal("want fail-closed with no roots")
 	}
-	if _, err := mcp.ResolveWorktree("", "", []string{"/a", "/b"}); err == nil {
+	if _, err := mcp.ResolveWorktree("", "", []string{"/a", "/b"}, ""); err == nil {
 		t.Fatal("want fail-closed with two roots")
 	}
-	got, err := mcp.ResolveWorktree("", "", []string{"/only/root"})
+	got, err := mcp.ResolveWorktree("", "", []string{"/only/root"}, "")
 	if err != nil || got != "/only/root" {
 		t.Fatalf("got %q err=%v", got, err)
+	}
+}
+
+func TestResolveWorktreeDefaultFromCWD(t *testing.T) {
+	fallback := t.TempDir()
+	got, err := mcp.ResolveWorktree("", "", nil, fallback)
+	if err != nil || got != fallback {
+		t.Fatalf("fallback: got %q err=%v", got, err)
+	}
+	if _, err := mcp.ResolveWorktree("", "", nil, ""); err == nil {
+		t.Fatal("want fail-closed with empty default")
 	}
 }
 
 func TestResolveWorktreeOverrides(t *testing.T) {
 	explicit := t.TempDir()
 	pinned := t.TempDir()
-	got, err := mcp.ResolveWorktree(explicit, pinned, []string{"/other"})
+	got, err := mcp.ResolveWorktree(explicit, pinned, []string{"/other"}, "")
 	if err != nil || got != explicit {
 		t.Fatalf("explicit: got %q err=%v", got, err)
 	}
-	got, err = mcp.ResolveWorktree("", pinned, []string{"/other"})
+	got, err = mcp.ResolveWorktree("", pinned, []string{"/other"}, "")
 	if err != nil || got != pinned {
 		t.Fatalf("pinned: got %q err=%v", got, err)
 	}
