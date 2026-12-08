@@ -376,7 +376,7 @@ func lifecycleState(sr ServiceRuntime, coverage string, loop *LoopSignal) Servic
 		if sr.Health != nil && sr.Health.Status == state.HealthFail {
 			return ServiceDegraded
 		}
-		if sr.Starting == nil && coverage != CoverageObservable && sr.PortHolder == nil {
+		if sr.Starting == nil && coverage != CoverageObservable && sr.PortDeclared != nil && sr.PortActual == nil {
 			return ServiceUnobserved
 		}
 		return ServiceStarting
@@ -1264,7 +1264,7 @@ func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []
 
 func hasUnknownAbsence(services []ServiceRuntime) bool {
 	for _, sr := range services {
-		if sr.State == ServiceUnobserved && sr.LastExit == nil {
+		if sr.State == ServiceUnobserved && (sr.Running || sr.LastExit == nil) {
 			return true
 		}
 	}

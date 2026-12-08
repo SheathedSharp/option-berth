@@ -199,8 +199,12 @@ func (e *Engine) Observe(world runtimecore.World) {
 			e.logger.Warn("attention notes unreadable; deriving fresh", "worktree", root, "error", loadErr)
 			previous = WorktreeNotes{WorktreeRoot: root}
 		}
+		now := e.now()
 		var changed bool
-		doc, changed = DeriveNotes(world, previous, e.now())
+		doc, changed = DeriveNotes(world, previous, now)
+		if e.reattachCachedTriage(root, &doc, now) {
+			changed = true
+		}
 		// A revision or health move is news even when the note set is identical,
 		// but only worth a write while something is live: a healthy worktree with
 		// no notes costs no disk at all.
@@ -213,11 +217,6 @@ func (e *Engine) Observe(world runtimecore.World) {
 	if lockErr != nil {
 		e.logger.Warn("attention notes not saved", "worktree", root, "error", lockErr)
 		return
-	}
-	if e.reattachCachedTriage(root, &doc) {
-		if err := e.store.withLock(root, func() error { return e.store.Save(doc) }); err != nil {
-			e.logger.Warn("attention cached triage not saved", "worktree", root, "error", err)
-		}
 	}
 	e.maybeTriage(world, doc)
 }
@@ -284,30 +283,27 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 			earliestTransient = seen
 		}
 	}
+	var delay time.Duration
 	if e.opts.TriageMinInterval > 0 {
 		e.mu.Lock()
 		last := e.lastTriageAt[root]
 		e.mu.Unlock()
 		if !last.IsZero() && now.Sub(last) < e.opts.TriageMinInterval {
-			remaining := e.opts.TriageMinInterval - now.Sub(last)
-			e.scheduleSettleTimer(root, job, remaining)
-			return
+			delay = e.opts.TriageMinInterval - now.Sub(last)
 		}
 	}
-
-	if !onlyTransient || e.opts.TransientTriageSettleWindow <= 0 {
+	if onlyTransient && e.opts.TransientTriageSettleWindow > 0 {
+		elapsed := now.Sub(earliestTransient)
+		if settleDelay := e.opts.TransientTriageSettleWindow - elapsed; settleDelay > delay {
+			delay = settleDelay
+		}
+	}
+	if delay <= 0 {
 		e.cancelSettleTimer(root)
 		e.enqueue(job)
 		return
 	}
-
-	elapsed := now.Sub(earliestTransient)
-	if elapsed >= e.opts.TransientTriageSettleWindow {
-		e.cancelSettleTimer(root)
-		e.enqueue(job)
-		return
-	}
-	e.scheduleSettleTimer(root, job, e.opts.TransientTriageSettleWindow-elapsed)
+	e.scheduleSettleTimer(root, job, delay)
 }
 
 func isTransientTriageNote(note Note) bool {
@@ -712,15 +708,31 @@ func (e *Engine) rememberTriageCache(root string, doc WorktreeNotes, resolved mo
 	}
 }
 
-func (e *Engine) reattachCachedTriage(root string, doc *WorktreeNotes) bool {
+func (e *Engine) reattachCachedTriage(root string, doc *WorktreeNotes, now time.Time) bool {
 	if e.opts.Resolve == nil || e.opts.TriageCacheTTL <= 0 {
+		return false
+	}
+	anyCandidate := false
+	for i := range doc.Notes {
+		note := &doc.Notes[i]
+		if note.Triage == nil && note.live() && noteWantsTriage(*note, now) {
+			anyCandidate = true
+			break
+		}
+	}
+	if !anyCandidate {
+		return false
+	}
+	e.mu.Lock()
+	hasEntries := len(e.triageCache) > 0
+	e.mu.Unlock()
+	if !hasEntries {
 		return false
 	}
 	resolved := e.opts.Resolve()
 	if !resolved.Enabled || resolved.Reason != "" {
 		return false
 	}
-	now := e.now()
 	changed := false
 	for i := range doc.Notes {
 		note := &doc.Notes[i]
@@ -731,8 +743,8 @@ func (e *Engine) reattachCachedTriage(root string, doc *WorktreeNotes) bool {
 		if !ok {
 			continue
 		}
-		copy := cached
-		note.Triage = &copy
+		copied := cached
+		note.Triage = &copied
 		if note.Status == NoteOpen {
 			note.Status = NoteTriaged
 		}
@@ -905,6 +917,9 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 		note.LastSeen = stamp
 		if NoteDeliverySignature(note) != NoteDeliverySignature(before) {
 			note.Triage = nil
+			if note.Status == NoteTriaged {
+				note.Status = NoteOpen
+			}
 			changed = true
 		} else if noteSignature(note) != noteSignature(before) {
 			changed = true

@@ -774,6 +774,36 @@ func TestReduceWorldPartialObservationDoesNotClaimStarting(t *testing.T) {
 	}
 }
 
+func TestReduceWorldPartialObservationWithHistoricalExitAndObservedListener(t *testing.T) {
+	portA, portB := 3000, 3001
+	healthOK := &state.Health{Status: state.HealthOK, Code: 200}
+	group := testGroup(
+		state.Service{
+			Name: "api", Running: true, RunID: strPointer("api-2"), PID: intPointer(200),
+			Port: intPointer(portA), HealthStatus: healthOK,
+			LastExit: &state.ServiceExit{RunID: "api-1", Reason: "crashed"},
+		},
+		state.Service{
+			Name: "web", Running: true, RunID: strPointer("web-1"), PID: intPointer(201),
+			Port: intPointer(portB), PortActual: intPointer(portB), Health: strPointer("/health"),
+		},
+	)
+	world := ReduceWorld(WorldInput{
+		Group:       group,
+		Observation: &state.Observation{State: state.ObservationPartial},
+		Ports:       []state.Port{{Port: portB, PID: 201, Run: &state.Run{ID: "web-1", Group: "shop", Name: "web"}}},
+	})
+	if world.Health != WorldBlind {
+		t.Fatalf("health = %q, want blind when running service with historical exit is unobserved", world.Health)
+	}
+	if got := serviceRuntimeByName(world.Services, "api").State; got != ServiceUnobserved {
+		t.Fatalf("api state = %q, want unobserved", got)
+	}
+	if got := serviceRuntimeByName(world.Services, "web").State; got != ServiceStarting {
+		t.Fatalf("web state = %q, want starting when listener was actually observed", got)
+	}
+}
+
 func serviceRuntimeByName(services []ServiceRuntime, name string) ServiceRuntime {
 	for _, sr := range services {
 		if sr.Name == name {
