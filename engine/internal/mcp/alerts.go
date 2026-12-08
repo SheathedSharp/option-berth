@@ -34,6 +34,9 @@ type Alert struct {
 	FirstError string `json:"first_error,omitempty"`
 	Safety     string `json:"safety,omitempty"`
 	Revision   string `json:"revision,omitempty"`
+	Command    string `json:"command,omitempty"`
+	Assessment string `json:"assessment,omitempty"`
+	NeedsHuman bool   `json:"needs_human,omitempty"`
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -67,7 +70,11 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 		if rev == "" {
 			rev = docRev
 		}
-		if prev, ok := bucket[note.ID]; ok && prev == rev {
+		dedupeKey := rev
+		if note.Triage != nil && strings.TrimSpace(note.Triage.Summary) != "" {
+			dedupeKey = rev + "\x00" + strings.TrimSpace(note.Triage.Summary)
+		}
+		if prev, ok := bucket[note.ID]; ok && prev == dedupeKey {
 			continue
 		}
 		sum := truncateUTF8(strings.TrimSpace(note.Summary), maxSingleAlertBytes)
@@ -75,10 +82,20 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 			continue
 		}
 		firstErr := truncateUTF8(strings.TrimSpace(note.FirstError), maxSingleErrBytes)
+		cmd := truncateUTF8(strings.TrimSpace(note.Command), 120)
+		assessment := ""
+		needsHuman := false
+		if note.Triage != nil {
+			assessment = truncateUTF8(strings.TrimSpace(note.Triage.Summary), 160)
+			if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+				needsHuman = true
+			}
+		}
 		if len(out) >= maxAlertsPerCall {
 			break
 		}
-		if summaryBytes+len(sum)+len(firstErr) > maxAlertSummaryBytes {
+		rowBytes := len(sum) + len(firstErr) + len(cmd) + len(assessment)
+		if summaryBytes+rowBytes > maxAlertSummaryBytes {
 			break
 		}
 		out = append(out, Alert{
@@ -89,9 +106,12 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 			FirstError: firstErr,
 			Safety:     note.Safety,
 			Revision:   rev,
+			Command:    cmd,
+			Assessment: assessment,
+			NeedsHuman: needsHuman,
 		})
-		summaryBytes += len(sum) + len(firstErr)
-		bucket[note.ID] = rev
+		summaryBytes += rowBytes
+		bucket[note.ID] = dedupeKey
 	}
 	if len(out) == 0 {
 		return nil
