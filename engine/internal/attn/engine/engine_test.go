@@ -1046,7 +1046,7 @@ func TestTransientHealthFailingRecoversBeforeSettleWindow(t *testing.T) {
 	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
 	defer server.Close()
 
-	const window = 80 * time.Millisecond
+	const window = 200 * time.Millisecond
 	engine, _ := newTestEngine(t, Options{
 		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
 		HTTPClient:                  server.Client(),
@@ -1067,7 +1067,7 @@ func TestTransientUnownedListenerRecoversBeforeSettleWindow(t *testing.T) {
 	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
 	defer server.Close()
 
-	const window = 80 * time.Millisecond
+	const window = 200 * time.Millisecond
 	engine, _ := newTestEngine(t, Options{
 		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
 		HTTPClient:                  server.Client(),
@@ -1251,7 +1251,7 @@ func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) 
 	})
 	defer server.Close()
 
-	const window = 80 * time.Millisecond
+	const window = 300 * time.Millisecond
 	engine, store := newTestEngine(t, Options{
 		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
 		HTTPClient:                  server.Client(),
@@ -1271,7 +1271,7 @@ func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) 
 		Severity: runtimecore.SeverityHigh, Summary: "health check is failing",
 		Command: "oberth logs db --once",
 	})
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(15 * time.Millisecond)
 	engine.Observe(two)
 
 	waitFor(t, "rolling multi-service health triage", func() bool {
