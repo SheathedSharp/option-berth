@@ -152,7 +152,7 @@ func StampServicePortRuns(pp []state.Port, groups []state.Group) {
 	owners := make(map[key]state.Service, len(pp))
 	for _, g := range groups {
 		for _, svc := range g.Services {
-			if svc.PortActual == nil || svc.RunID == nil || *svc.RunID == "" || svc.PID == nil {
+			if svc.PortActual == nil || svc.RunID == nil || *svc.RunID == "" || svc.PID == nil || svc.PortHolder != nil {
 				continue
 			}
 			owners[key{group: g.Name, port: *svc.PortActual}] = svc

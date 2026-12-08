@@ -143,6 +143,44 @@ func TestPreUpgradeSpecHashIsNotDrift(t *testing.T) {
 	}
 }
 
+func TestGroupsWithDockerPortDoesNotInventPortHolder(t *testing.T) {
+	index := NewIndex()
+	group := "shop"
+	port := 5432
+	runID := "run-db"
+	pid := 42
+	index.Add(&Config{Name: group, Dir: "/nonexistent/shop", Services: []Service{{Name: "db", Port: port}}})
+	reg := &snapshotRegistry{facts: servicefacts.Capture([]servicefacts.RunRecord{{
+		Key: servicefacts.Key{Group: group, Service: "db"},
+		Run: state.ServiceRun{ID: runID, PID: pid},
+	}}, nil)}
+	listeners := []state.Port{{Group: &group, Port: port, Type: state.TypeDocker, PID: 0}}
+	gg := GroupsWith(listeners, index, reg, false)
+	if svc := gg[0].Services[0]; svc.PortHolder != nil {
+		t.Fatalf("db = %+v, want no port holder", svc)
+	}
+	StampServicePortRuns(listeners, gg)
+	if listeners[0].Run == nil || listeners[0].Run.ID != runID {
+		t.Fatalf("docker row run = %+v, want %+v", listeners[0].Run, runID)
+	}
+}
+
+func TestStampServicePortRunsSkipsRowsWithPortHolder(t *testing.T) {
+	group, port, runID, pid := "shop", 15432, "run-1", 42
+	rows := []state.Port{{Group: &group, Port: port, Type: state.TypeDocker, PID: 0}}
+	holder := state.PortHolder{Port: port, Kind: state.PortHolderListener, Group: group}
+	services := []state.Group{{
+		Name: group,
+		Services: []state.Service{{
+			Name: "db", Running: true, PortActual: &port, RunID: &runID, PID: &pid, PortHolder: &holder,
+		}},
+	}}
+	StampServicePortRuns(rows, services)
+	if rows[0].Run != nil {
+		t.Fatalf("stamped run on a foreign port row: %+v", rows[0].Run)
+	}
+}
+
 func TestStampServicePortRunsJoinsADockerPortToItsService(t *testing.T) {
 	group, port, runID, pid := "shop", 15432, "run-1", 42
 	rows := []state.Port{

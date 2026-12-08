@@ -237,6 +237,72 @@ func TestSummarizeNamesAnUnownedListenerOnARunningService(t *testing.T) {
 	}
 }
 
+func TestSummarizeDockerListenerOwnership(t *testing.T) {
+	group, other := "repo@left", "repo@right"
+	key := Key{group, "db"}
+	live := state.ServiceRun{ID: "live", PID: 42}
+	dockerListener := func(port int) state.Port {
+		return state.Port{Group: &group, Port: port, Type: state.TypeDocker, PID: 0}
+	}
+	t.Run("managed run and same-group docker listener", func(t *testing.T) {
+		got := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {Run: &live}}, []state.Port{dockerListener(5432)})[0]
+		if !got.Running || got.Run == nil || got.Listener == nil || got.PortHolder != nil {
+			t.Fatalf("result = %+v, want running without port holder", got)
+		}
+		resolver := NewResolver(Snapshot{key: {Run: &live}}, []state.Port{dockerListener(5432)})
+		if allocations := testing.AllocsPerRun(100, func() {
+			_ = resolver.Resolve(Declaration{Key: key, Port: 5432})
+		}); allocations != 0 {
+			t.Fatalf("per-service allocations = %v, want zero", allocations)
+		}
+	})
+	t.Run("no managed run", func(t *testing.T) {
+		got := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {}}, []state.Port{dockerListener(5432)})[0]
+		if got.PortHolder == nil || got.PortHolder.Kind != state.PortHolderListener {
+			t.Fatalf("holder = %+v, want worktree_listener", got.PortHolder)
+		}
+	})
+	t.Run("docker listener owned by another run is not claimed", func(t *testing.T) {
+		old := dockerListener(5432)
+		old.Run = &state.Run{ID: "other", Name: "db", Group: group}
+		if listenerOwnedBy(&live, &old, group) {
+			t.Fatal("listenerOwnedBy claimed a docker listener owned by another run")
+		}
+		got := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {Run: &live}}, []state.Port{old})[0]
+		if got.Listener != nil {
+			t.Fatalf("listener = %+v, want nil for foreign generation", got.Listener)
+		}
+		current := dockerListener(5432)
+		current.Run = &state.Run{ID: live.ID, Name: "db", Group: group}
+		both := []state.Port{old, current}
+		picked := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {Run: &live}}, both)[0]
+		if picked.Listener != &both[1] || picked.PortHolder != nil {
+			t.Fatalf("picked = %+v, want live generation listener without port holder", picked)
+		}
+		occupied := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {}}, []state.Port{old})[0]
+		if occupied.PortHolder == nil || occupied.PortHolder.Kind != state.PortHolderPrevious || occupied.PortHolder.RunID != "other" {
+			t.Fatalf("occupied holder = %+v, want previous_run for other", occupied.PortHolder)
+		}
+	})
+	t.Run("native listener without run", func(t *testing.T) {
+		got := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {Run: &live}},
+			[]state.Port{{Group: &group, Port: 5432, Type: state.TypeUser, PID: 77}})[0]
+		if got.PortHolder == nil || got.PortHolder.Kind != state.PortHolderListener {
+			t.Fatalf("holder = %+v, want unowned native listener", got.PortHolder)
+		}
+	})
+	t.Run("foreign worktree docker listener", func(t *testing.T) {
+		got := Summarize([]Declaration{{Key: key, Port: 5432}}, Snapshot{key: {}},
+			[]state.Port{{Group: &other, Port: 5432, Type: state.TypeDocker, PID: 0}})[0]
+		if got.Listener != nil {
+			t.Fatalf("listener = %+v, want no attachment", got.Listener)
+		}
+		if got.PortHolder == nil {
+			t.Fatal("expected holder for occupied declared port")
+		}
+	})
+}
+
 func TestSummarizeScopedIndexMatchesExhaustiveJoin(t *testing.T) {
 	random := rand.New(rand.NewSource(2))
 	for iteration := 0; iteration < 100; iteration++ {

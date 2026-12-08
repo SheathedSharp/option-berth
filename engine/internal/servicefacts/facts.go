@@ -286,7 +286,7 @@ func (r Resolver) Resolve(declaration Declaration) Result {
 			Service: declaration.Key.Service,
 			RunID:   runID,
 		})
-	case out.Running && out.Listener != nil && !listenerOwnedBy(out.Run, out.Listener):
+	case out.Running && out.Listener != nil && !listenerOwnedBy(out.Run, out.Listener, declaration.Key.Group):
 		// Running because a listener answers, but not one this run owns: the
 		// row is running and the process behind it is named, so "running" is
 		// never read as "option-berth started it".
@@ -299,14 +299,22 @@ func (r Resolver) Resolve(declaration Declaration) Result {
 	return out
 }
 
-// listenerOwnedBy reports whether the listener's run is the registry-owned run
-// on this result. A listener with no run, or from another generation, is
-// evidence about the port but not proof that this service's run holds it.
-func listenerOwnedBy(run *state.ServiceRun, listener *state.Port) bool {
-	if run == nil || listener.Run == nil {
+// listenerOwnedBy reports whether the listener belongs to this service's managed
+// run. Docker host ports are held outside the compose CLI process tree, so a
+// same-worktree TypeDocker listener with no stamped run still counts as owned
+// when a live registry run exists. Unmanaged containers and foreign generations
+// stay unowned.
+func listenerOwnedBy(run *state.ServiceRun, listener *state.Port, group string) bool {
+	if run == nil {
 		return false
 	}
-	return listener.Run.ID == run.ID
+	if listener.Run != nil {
+		return listener.Run.ID == run.ID
+	}
+	if listener.Type == state.TypeDocker && listenerGroup(listener) == group {
+		return true
+	}
+	return false
 }
 
 // PortHolderQuery scopes a holder lookup to one failed service and the port its

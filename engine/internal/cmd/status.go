@@ -374,6 +374,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	// worktree or to none at all, and that holder is the fact that keeps a
 	// stopped-looking service from being started a second time.
 	allPorts := state.FromListeningAll(pp)
+	groups.StampServicePortRuns(allPorts, []state.Group{*group})
 	ports := make([]state.Port, 0, len(allPorts))
 	for _, p := range allPorts {
 		if p.Group != nil && *p.Group == name {
