@@ -733,6 +733,47 @@ func TestReduceWorldCyclicDependsOnWithHealthDegradedTerminates(t *testing.T) {
 	}
 }
 
+func TestReduceWorldPartialObservationDoesNotClaimStarting(t *testing.T) {
+	portA, portB := 3000, 3001
+	healthOK := &state.Health{Status: state.HealthOK, Code: 200}
+	group := testGroup(
+		state.Service{
+			Name: "api", Running: true, RunID: strPointer("api-1"), PID: intPointer(100),
+			Port: intPointer(portA), HealthStatus: healthOK,
+		},
+		state.Service{
+			Name: "web", Running: true, RunID: strPointer("web-1"), PID: intPointer(101),
+			Port: intPointer(portB), HealthStatus: healthOK,
+		},
+	)
+	world := ReduceWorld(WorldInput{
+		Group:       group,
+		Observation: &state.Observation{State: state.ObservationPartial},
+		Ports:       nil,
+	})
+	if world.Coverage != CoveragePartial {
+		t.Fatalf("coverage = %q, want partial", world.Coverage)
+	}
+	if world.Health == WorldStarting {
+		t.Fatalf("health = %q, must not claim starting when processes are running", world.Health)
+	}
+	if world.Health != WorldBlind {
+		t.Fatalf("health = %q, want blind when listeners are unobserved", world.Health)
+	}
+	for _, want := range []string{"api", "web"} {
+		sr := serviceRuntimeByName(world.Services, want)
+		if sr.State != ServiceUnobserved {
+			t.Fatalf("%s state = %q, want unobserved", want, sr.State)
+		}
+	}
+	if strings.Contains(world.Diagnosis.Summary, "still starting") {
+		t.Fatalf("summary = %q, must not claim services are still starting", world.Diagnosis.Summary)
+	}
+	if world.Diagnosis.Summary != "listener observation is partial; missing listeners are not proof of state" {
+		t.Fatalf("summary = %q, want partial observation wording", world.Diagnosis.Summary)
+	}
+}
+
 func serviceRuntimeByName(services []ServiceRuntime, name string) ServiceRuntime {
 	for _, sr := range services {
 		if sr.Name == name {
