@@ -374,7 +374,7 @@ body.landing-page .band-tint summary:focus-visible {
 
 .hero {
   position: relative;
-  padding-block: clamp(56px, 7vw, 96px) clamp(72px, 8vw, 112px);
+  padding-block: clamp(36px, 4.4vw, 56px) clamp(52px, 6.5vw, 84px);
   background:
     radial-gradient(ellipse 68% 42% at 50% -6%, rgba(224, 149, 119, 0.14), transparent 70%),
     var(--dark-bg);
@@ -388,17 +388,17 @@ body.landing-page .band-tint summary:focus-visible {
 }
 
 .hero-kicker {
-  font-size: 1rem;
+  font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--dark-accent);
-  margin-block-end: 14px;
+  margin-block-end: 12px;
 }
 
 .hero h1 {
   max-inline-size: 20ch;
   font-size: clamp(2.25rem, 1.35rem + 2.7vw, 3.875rem);
-  line-height: 1.09;
+  line-height: 1.08;
   letter-spacing: -0.034em;
   color: var(--dark-ink);
 }
@@ -409,11 +409,11 @@ body.landing-page .band-tint summary:focus-visible {
 }
 
 .hero-lede {
-  margin-block-start: 22px;
-  max-inline-size: 62ch;
-  font-size: clamp(1.03rem, 0.96rem + 0.25vw, 1.15rem);
-  line-height: 1.72;
-  color: var(--dark-ink-soft);
+  margin-block-start: 18px;
+  max-inline-size: 46rem;
+  font-size: clamp(1.0625rem, 0.98rem + 0.28vw, 1.22rem);
+  line-height: 1.55;
+  color: #c9ccd4;
 }
 
 .hero-actions {
@@ -447,7 +447,7 @@ body.landing-page .band-tint summary:focus-visible {
 .hero-window {
   width: 100%;
   max-inline-size: 940px;
-  margin-block-start: clamp(36px, 5vw, 56px);
+  margin-block-start: clamp(28px, 3.5vw, 38px);
   text-align: start;
   background: var(--dark-surface);
   border: 1px solid var(--dark-line);
