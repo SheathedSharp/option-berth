@@ -606,7 +606,7 @@ func TestStaleStatsDroppedAfterChangeOrFailure(t *testing.T) {
 	// Failure drops statsCache and advances statsGen so gen2 stays rejected even
 	// after Docker recovers to healthOK.
 	b.watcher.recordStats(gen2, stale)
-	b.watcher.recordFailure(errors.New("daemon down"))
+	b.watcher.recordFailure(errors.New("docker unavailable"))
 	b.watcher.recordStats(gen2, stale)
 	b.watcher.mu.Lock()
 	gotDuringDown := b.watcher.statsCache
