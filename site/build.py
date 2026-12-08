@@ -193,6 +193,7 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
         "tokens_without_num": progress(tok_native, "tokens") if tok_native is not None else "0",
         "tokens_max": ceiling(tok_max, "tokens"),
         "tokens_saved": _saved_pct(best_tok, tok_native) if (best_tok is not None and tok_native is not None) else "",
+        "tokens_saved_abs": _saved_pct(best_tok, tok_native).lstrip("-") if (best_tok is not None and tok_native is not None) else "",
         "cost_with": _cost((oberth.get("tokens") or {}).get("cost_p50_usd")),
         "cost_without": _cost((native.get("tokens") or {}).get("cost_p50_usd")),
         "scenarios_fewer": str(fewer),

@@ -397,23 +397,29 @@ body.landing-page .band-tint summary:focus-visible {
 
 .hero h1 {
   max-inline-size: 20ch;
-  font-size: clamp(2.25rem, 1.35rem + 2.7vw, 3.875rem);
+  font-size: clamp(2.05rem, 1.25rem + 2.6vw, 3.75rem);
   line-height: 1.08;
   letter-spacing: -0.034em;
   color: var(--dark-ink);
 }
 
 :lang(zh-CN) .hero h1 {
-  max-inline-size: 20ch;
-  word-break: keep-all;
+  max-inline-size: min(100%, 13.5em);
+  line-height: 1.16;
+  text-wrap: balance;
 }
 
 .hero-lede {
   margin-block-start: 18px;
-  max-inline-size: 46rem;
+  max-inline-size: 44rem;
   font-size: clamp(1.0625rem, 0.98rem + 0.28vw, 1.22rem);
   line-height: 1.55;
   color: #c9ccd4;
+  text-wrap: balance;
+}
+
+:lang(zh-CN) .hero-lede {
+  max-inline-size: 36rem;
 }
 
 .hero-actions {

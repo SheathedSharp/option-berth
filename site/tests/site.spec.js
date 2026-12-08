@@ -119,8 +119,8 @@ test('real static language navigation and product links', async ({page}) => {
   await expect(page.locator('.products a')).toHaveCount(2);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('h1')).toHaveText('Run a full local stack on every Git branch.');
-  await expect(page.locator('.hero-lede')).toContainText('oberth.yaml');
+  await expect(page.locator('h1')).toHaveText('Stop burning tokens on blind local debugging.');
+  await expect(page.locator('.hero-lede')).toContainText('71%');
   await expect(page.locator('.products a[href$="option-berth-skill"]')).toHaveCount(1);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
