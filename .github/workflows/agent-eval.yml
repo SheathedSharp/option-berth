@@ -29,7 +29,7 @@ on:
         default: all
         type: string
       arms:
-        description: Arms to run (native,oberth,oberth+attn). native is the no-product control.
+        description: Arms to run (native,oberth,oberth+attn,oberth-mcp,oberth-cli-noskill). native is the no-product control.
         required: true
         default: native,oberth,oberth+attn
         type: string
@@ -58,7 +58,7 @@ on:
         default: ''
         type: string
       codex_model:
-        description: Model for Codex via Responses API (empty uses repo var AGENT_EVAL_CODEX_MODEL or gpt-6-luna)
+        description: Model for Codex via OpenAI Responses API (empty uses repo var AGENT_EVAL_CODEX_MODEL or deepseek-v4.1-flash)
         required: false
         default: ''
         type: string
@@ -215,7 +215,7 @@ jobs:
           # One model per provider, resolved once. An empty dispatch input must
           # not reach a shard as an empty `--model`.
           merged["claude_model"] = text("INPUT_CLAUDE_MODEL") or text("VAR_CLAUDE_MODEL") or "deepseek-v4.1-flash"
-          merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "gpt-6-luna"
+          merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "deepseek-v4.1-flash"
 
           arms = [item.strip() for item in sys.argv[3].split(",") if item.strip()]
           # Every supported agent stages hooks, so the arm alone decides
@@ -645,24 +645,8 @@ jobs:
           # catalog for this run so Codex uses the same direct function tools
           # as the other agents; the gateway needs no Codex-specific branch.
           CODEX_HOME="$config_dir/codex-home" codex debug models > "$catalog"
-          python3 - "$catalog" "$CODEX_MODEL" <<'PY'
-          import json
-          import sys
-
-          path, model = sys.argv[1], sys.argv[2]
-          with open(path, encoding="utf-8") as handle:
-              catalog = json.load(handle)
-          for entry in catalog.get("models", []):
-              if entry.get("slug") == model:
-                  entry["tool_mode"] = "direct"
-                  entry["use_responses_lite"] = False
-                  break
-          else:
-              raise SystemExit(f"model {model!r} is not in the Codex model catalog")
-          with open(path, "w", encoding="utf-8") as handle:
-              json.dump(catalog, handle)
-          print(f"prepared {path} with direct tools for {model}")
-          PY
+          PYTHONPATH="$GITHUB_WORKSPACE/source/eval" python3 -m oberth_eval.codex_catalog \
+            --catalog "$catalog" --model "$CODEX_MODEL"
       - name: Isolate the agent under a low-privilege user
         shell: bash
         run: |
