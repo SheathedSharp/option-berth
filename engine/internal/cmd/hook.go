@@ -102,7 +102,7 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 	if err != nil {
 		return err
 	}
-	_, err = cmd.OutOrStdout().Write(out)
+	_, err = cmd.OutOrStdout().Write(append(out, '\n'))
 	return err
 }
 
@@ -137,12 +137,20 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	if err != nil {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
+	scopeServices := autoScopeServices(root)
+	scopeSet := make(map[string]bool, len(scopeServices))
+	for _, svc := range scopeServices {
+		scopeSet[svc] = true
+	}
 	var urgent []attnengine.Note
 	for _, note := range attnengine.ActiveNotes(doc) {
 		if !noteUndelivered(note, doc.WorldRevision) {
 			continue
 		}
 		if !stopNoteImportant(note) {
+			continue
+		}
+		if len(scopeSet) > 0 && note.Service != "" && !scopeSet[note.Service] {
 			continue
 		}
 		urgent = append(urgent, note)
@@ -158,6 +166,9 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 			services = append(services, note.Service)
 		}
 	}
+	if len(services) == 0 {
+		services = scopeServices
+	}
 	brief, ok := store.TakeMidTurnBriefFor(root, services)
 	if !ok || strings.TrimSpace(brief.Text) == "" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
@@ -166,7 +177,7 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	if err != nil {
 		return err
 	}
-	_, err = cmd.OutOrStdout().Write(out)
+	_, err = cmd.OutOrStdout().Write(append(out, '\n'))
 	return err
 }
 

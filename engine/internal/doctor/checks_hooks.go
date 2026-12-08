@@ -38,9 +38,8 @@ const (
 )
 
 // checkClaudeHooks reports whether the worktree's committable Claude settings
-// already include the option-berth hook command. It never reads
-// settings.local.json, never reads the user-global Claude config, and never
-// writes hook configuration.
+// or the user-global ~/.claude/settings.json already include an option-berth
+// hook command. It never reads settings.local.json and never writes files.
 func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 	if env.Project == "" {
 		return skip("no project directory", "")
@@ -72,7 +71,7 @@ func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 			looked = append(looked, path+" (no claude-hook)")
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home := strings.TrimSpace(env.Home); home != "" {
 		globalPath := filepath.Join(home, ".claude", "settings.json")
 		if text, err := readProjectSettingsJSON(globalPath); err == nil && settingsContainOberthClaudeHooks(text) {
 			return ok("global ~/.claude/settings.json enables oberth Claude hooks", globalPath)
@@ -86,8 +85,8 @@ func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 }
 
 // checkCodexHooks reports whether the worktree's committable Codex hooks file
-// already includes the option-berth hook command. It never reads the
-// user-global Codex hooks file and never writes hook configuration.
+// or the user-global ~/.codex/hooks.json already includes an option-berth hook
+// command. It never writes hook configuration.
 func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 	if env.Project == "" {
 		return skip("no project directory", "")
@@ -156,14 +155,21 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 				"configure "+primaryPath+" with `oberth agent codex-hook --project "+primaryRoot+
 					" --allow-linked-worktrees --print-config`, then merge the printed hooks into that file")
 		}
+		if home := strings.TrimSpace(env.Home); home != "" {
+			globalPath := filepath.Join(home, ".codex", "hooks.json")
+			if text, err := readProjectSettingsJSON(globalPath); err == nil && settingsContainOberthCodexHooks(text) {
+				return ok("global ~/.codex/hooks.json enables oberth Codex hooks", globalPath)
+			}
+			looked = append(looked, globalPath)
+		}
 		looked = append(looked, primaryPath)
 		return warn(
-			"this linked worktree has "+groups.ConfigName+" but project Codex hooks are not enabled on the primary checkout",
+			"this linked worktree has "+groups.ConfigName+" but Codex hooks are not enabled on the primary checkout or globally",
 			"looked at "+strings.Join(looked, ", "),
-			"merge the JSON from `oberth agent codex-hook --project "+primaryRoot+
-				" --allow-linked-worktrees --print-config` into "+primaryPath+"; do not rely on the user-global Codex hooks file, and do not install global hooks automatically")
+			"run `oberth init-hooks --agent codex --global`, or merge `oberth agent codex-hook --project "+primaryRoot+
+				" --allow-linked-worktrees --print-config` into "+primaryPath)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home := strings.TrimSpace(env.Home); home != "" {
 		globalPath := filepath.Join(home, ".codex", "hooks.json")
 		if text, err := readProjectSettingsJSON(globalPath); err == nil && settingsContainOberthCodexHooks(text) {
 			return ok("global ~/.codex/hooks.json enables oberth Codex hooks", globalPath)

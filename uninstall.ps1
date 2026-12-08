@@ -60,10 +60,25 @@ function Uninstall-Oberth {
 
     $skipUninit = $KeepHooks -or $env:BERTH_INSTALL_KEEP_HOOKS -eq '1'
     if ((Test-Path -LiteralPath $oberth -PathType Leaf) -and -not $skipUninit) {
-        $help = & $oberth uninit-hooks --help 2>$null
-        if ($LASTEXITCODE -eq 0 -and ($help -match 'uninit-hooks')) {
-            if (-not (& $oberth uninit-hooks --agent all --global)) {
-                Write-Warning 'hooks uninit-hooks failed (uninstall continues)'
+        $hasUninitHooks = $false
+        try {
+            $helpOut = (& $oberth uninit-hooks --help 2>$null) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and $helpOut -match 'uninit-hooks') {
+                $hasUninitHooks = $true
+            }
+        }
+        catch {
+            $hasUninitHooks = $false
+        }
+        if ($hasUninitHooks) {
+            try {
+                & $oberth uninit-hooks --agent all --global
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning 'hooks uninit-hooks failed (uninstall continues)'
+                }
+            }
+            catch {
+                Write-Warning "hooks uninit-hooks failed (uninstall continues): $($_.Exception.Message)"
             }
         }
     }

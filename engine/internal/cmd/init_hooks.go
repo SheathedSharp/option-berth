@@ -17,6 +17,7 @@ var (
 	initHooksAgent   string
 	initHooksGlobal  bool
 	initHooksDir     string
+	initHooksBinary  string
 	initHooksNoMCP   bool
 	initHooksMCPOnly bool
 	initHooksDryRun  bool
@@ -34,6 +35,7 @@ var initHooksCmd = &cobra.Command{
 	Use:     "init-hooks",
 	Short:   "Install Oberth hooks and MCP config for coding agents",
 	GroupID: commandGroupInfra,
+	Args:    cobra.NoArgs,
 	RunE:    runInitHooks,
 }
 
@@ -41,6 +43,7 @@ var uninitHooksCmd = &cobra.Command{
 	Use:     "uninit-hooks",
 	Short:   "Remove Oberth hooks and MCP config from coding agents",
 	GroupID: commandGroupInfra,
+	Args:    cobra.NoArgs,
 	RunE:    runUninitHooks,
 }
 
@@ -48,6 +51,7 @@ func init() {
 	initHooksCmd.Flags().StringVar(&initHooksAgent, "agent", "detected", "Agent: claude|codex|cursor|grok|pi|omp|agy|all|detected")
 	initHooksCmd.Flags().BoolVar(&initHooksGlobal, "global", true, "Install into the user home (default when --dir is omitted)")
 	initHooksCmd.Flags().StringVar(&initHooksDir, "dir", "", "Repository directory for repo-scoped install")
+	initHooksCmd.Flags().StringVar(&initHooksBinary, "binary", "oberth", "Oberth executable command written into hook/MCP configs")
 	initHooksCmd.Flags().BoolVar(&initHooksNoMCP, "no-mcp", false, "Install hooks only")
 	initHooksCmd.Flags().BoolVar(&initHooksMCPOnly, "mcp-only", false, "Install MCP only")
 	initHooksCmd.Flags().BoolVar(&initHooksDryRun, "dry-run", false, "Print what would change without writing")
@@ -69,27 +73,39 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	repoDir, _ := os.Getwd()
+	if strings.TrimSpace(initHooksDir) != "" {
+		if abs, err := filepath.Abs(initHooksDir); err == nil {
+			repoDir = abs
+		}
+	}
+	binary := strings.TrimSpace(initHooksBinary)
+	if binary == "" {
+		binary = "oberth"
+	}
+	asJSON := initHooksJSON || jsonMode
 	if initHooksStatus {
-		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, initHooksJSON)
-	}
-	agents, err := selectAgents(initHooksAgent, home, repoDir)
-	if err != nil {
-		return err
-	}
-	if len(agents) == 0 {
-		fmt.Fprintln(cmd.ErrOrStderr(), "No supported coding agents detected. Pass --agent <name> to install anyway.")
-		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, false)
+		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, binary, asJSON)
 	}
 	base, scope, err := resolveInitBase(initHooksDir, initHooksGlobal, home)
 	if err != nil {
 		return err
 	}
-	binary := executableOrDefault()
+	agents, err := selectAgents(initHooksAgent, home, repoDir, scope)
+	if err != nil {
+		return usageError{err}
+	}
+	if len(agents) == 0 {
+		if asJSON {
+			return writePrettyJSON(cmd.OutOrStdout(), []agenthooks.InitResult{})
+		}
+		fmt.Fprintln(cmd.ErrOrStderr(), "No supported coding agents detected. Pass --agent <name> to install anyway.")
+		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, binary, false)
+	}
 	worktree := ""
 	if scope == agenthooks.ScopeRepo {
 		worktree = base
 	}
-	var results []agenthooks.InitResult
+	results := make([]agenthooks.InitResult, 0, len(agents))
 	for _, agent := range agents {
 		res, err := agenthooks.InitHooks(agenthooks.InitOptions{
 			Agent: agent, BaseDir: base, Scope: scope, Binary: binary,
@@ -100,10 +116,8 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 		}
 		results = append(results, res)
 	}
-	if initHooksJSON {
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		return enc.Encode(results)
+	if asJSON {
+		return writePrettyJSON(cmd.OutOrStdout(), results)
 	}
 	for _, res := range results {
 		if !res.Changed {
@@ -126,15 +140,15 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	agents, err := selectAgents(uninitHooksAgent, home, "")
+	base, scope, err := resolveInitBase(uninitHooksDir, uninitHooksGlobal, home)
 	if err != nil {
 		return err
 	}
-	base, _, err := resolveInitBase(uninitHooksDir, uninitHooksGlobal, home)
+	agents, err := selectAgents(uninitHooksAgent, home, "", scope)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
-	var results []agenthooks.UninitHooksResult
+	results := make([]agenthooks.UninitHooksResult, 0)
 	for _, agent := range agents {
 		res, err := agenthooks.UninitHooks(agent, base, uninitHooksDryRun)
 		if err != nil {
@@ -144,10 +158,9 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 			results = append(results, res)
 		}
 	}
-	if uninitHooksJSON {
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		return enc.Encode(results)
+	asJSON := uninitHooksJSON || jsonMode
+	if asJSON {
+		return writePrettyJSON(cmd.OutOrStdout(), results)
 	}
 	for _, res := range results {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s: removed oberth hooks/mcp", res.Agent)
@@ -176,14 +189,18 @@ func resolveInitBase(dir string, global bool, home string) (string, agenthooks.S
 	return agenthooks.ResolveInstallBase(".", false, home)
 }
 
-func selectAgents(spec, home, repo string) ([]agenthooks.AgentKind, error) {
+func selectAgents(spec, home, repo string, scope agenthooks.Scope) ([]agenthooks.AgentKind, error) {
 	spec = strings.ToLower(strings.TrimSpace(spec))
 	switch spec {
 	case "", "detected":
 		var out []agenthooks.AgentKind
 		probes := agenthooks.ProbeAgents(home, repo, "oberth")
 		for _, p := range probes {
-			if p.DetectedGlobal || p.DetectedRepo {
+			if scope == agenthooks.ScopeGlobal {
+				if p.DetectedGlobal {
+					out = append(out, p.Agent)
+				}
+			} else if p.DetectedRepo || p.DetectedGlobal {
 				out = append(out, p.Agent)
 			}
 		}
@@ -199,12 +216,10 @@ func selectAgents(spec, home, repo string) ([]agenthooks.AgentKind, error) {
 	}
 }
 
-func printAgentProbe(w io.Writer, home, repo string, asJSON bool) error {
-	probes := agenthooks.ProbeAgents(home, repo, executableOrDefault())
+func printAgentProbe(w io.Writer, home, repo, binary string, asJSON bool) error {
+	probes := agenthooks.ProbeAgents(home, repo, binary)
 	if asJSON {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(probes)
+		return writePrettyJSON(w, probes)
 	}
 	fmt.Fprintln(w, display.Bold("Agent hooks / MCP status"))
 	for _, p := range probes {
@@ -213,6 +228,12 @@ func printAgentProbe(w io.Writer, home, repo string, asJSON bool) error {
 			p.HookConfiguredGlobal, p.HookConfiguredRepo, p.MCPConfigured)
 	}
 	return nil
+}
+
+func writePrettyJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 func scopeLabel(s agenthooks.Scope) string {

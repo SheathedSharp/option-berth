@@ -366,3 +366,18 @@ func TestSplitHookCommandReadsQuotedLease(t *testing.T) {
 		t.Fatalf("--lease= form = %v %v", lease, ok)
 	}
 }
+
+func TestClaudeAndCodexHooksOKWhenGlobalInitHooksInstalled(t *testing.T) {
+	env := integrationProject(t)
+	env.Home = t.TempDir()
+	write(t, filepath.Join(env.Home, ".claude", "settings.json"), `{
+  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "oberth hook post-tool", "timeout": 5}]}]}
+}`)
+	write(t, filepath.Join(env.Home, ".codex", "hooks.json"), `{
+  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "oberth hook post-tool", "timeout": 5}]}]}
+}`)
+	claudeRow := run(t, env, checkClaudeHooks)
+	wantStatus(t, claudeRow, StatusOK)
+	codexRow := run(t, env, checkCodexHooks)
+	wantStatus(t, codexRow, StatusOK)
+}

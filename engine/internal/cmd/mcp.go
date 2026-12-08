@@ -111,26 +111,26 @@ func mcpDefaultWorktreeFromCWD() string {
 		return ""
 	}
 	clean := filepath.Clean(cwd)
-	if clean == string(filepath.Separator) {
-		return ""
-	}
-	home, err := os.UserHomeDir()
-	if err == nil && clean == filepath.Clean(home) {
-		return ""
+	home, homeErr := os.UserHomeDir()
+	cleanHome := ""
+	if homeErr == nil {
+		cleanHome = filepath.Clean(home)
 	}
 	for dir := clean; ; {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		if cleanHome != "" && dir == cleanHome {
+			return ""
+		}
 		for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
 			if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Mode().IsRegular() {
 				return dir
 			}
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
 		dir = parent
 	}
-	return ""
 }
 
 func executableOrDefault() string {
