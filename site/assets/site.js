@@ -253,18 +253,21 @@
       button.addEventListener('click', () => {
         wt = Number(button.dataset.wt);
         render();
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
       });
     }
     for (const button of scenarioButtons) {
       button.addEventListener('click', () => {
         scenario = button.dataset.scenario;
         render();
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
       });
     }
     for (const button of viewButtons) {
       button.addEventListener('click', () => {
         view = button.dataset.view;
         render();
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
       });
     }
     render();
