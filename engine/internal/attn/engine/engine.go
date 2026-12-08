@@ -32,6 +32,7 @@ const (
 	triageQueueBound     = 16
 	retriageAfterFailure = 60 * time.Second
 	triageTaskSummary    = "Triage this worktree's runtime state for a coding agent."
+	triageCacheMax       = 256
 )
 
 // Options is everything the engine needs. Resolve is a callback rather than a
@@ -55,6 +56,12 @@ type Options struct {
 	// blip, restart handoff, or container attribution tick can clear without an
 	// LLM call. Zero means no settle delay (unit tests stay instant).
 	TransientTriageSettleWindow time.Duration
+	// TriageMinInterval is the minimum time between LLM triage calls for one
+	// worktree. Bursts coalesce into one delayed call. Zero disables (tests).
+	TriageMinInterval time.Duration
+	// TriageCacheTTL caches triage answers keyed by note delivery signature.
+	// Zero disables reuse (tests).
+	TriageCacheTTL time.Duration
 }
 
 // Engine tracks one note document per worktree and optionally triages it.
@@ -73,6 +80,9 @@ type Engine struct {
 	pending map[string]bool
 	timers  map[string]*settleEntry
 
+	triageCache  map[string]triageCacheEntry
+	lastTriageAt map[string]time.Time
+
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	started bool
@@ -83,6 +93,13 @@ type Engine struct {
 type settleEntry struct {
 	timer *time.Timer
 	job   triageJob
+}
+
+type triageCacheEntry struct {
+	result    TriageResult
+	expiresAt time.Time
+	mode      string
+	model     string
 }
 
 type triageJob struct {
@@ -113,9 +130,11 @@ func New(opts Options) *Engine {
 		store:   NoteStore{Home: opts.Home},
 		logger:  logger,
 		queue:   make(chan triageJob, triageQueueBound),
-		pending: map[string]bool{},
-		timers:  map[string]*settleEntry{},
-		breaker: model.NewCircuitBreaker(opts.Cooldown, breakerThreshold),
+		pending:      map[string]bool{},
+		timers:       map[string]*settleEntry{},
+		triageCache:  map[string]triageCacheEntry{},
+		lastTriageAt: map[string]time.Time{},
+		breaker:      model.NewCircuitBreaker(opts.Cooldown, breakerThreshold),
 	}
 }
 
@@ -195,6 +214,11 @@ func (e *Engine) Observe(world runtimecore.World) {
 		e.logger.Warn("attention notes not saved", "worktree", root, "error", lockErr)
 		return
 	}
+	if e.reattachCachedTriage(root, &doc) {
+		if err := e.store.withLock(root, func() error { return e.store.Save(doc) }); err != nil {
+			e.logger.Warn("attention cached triage not saved", "worktree", root, "error", err)
+		}
+	}
 	e.maybeTriage(world, doc)
 }
 
@@ -260,6 +284,17 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 			earliestTransient = seen
 		}
 	}
+	if e.opts.TriageMinInterval > 0 {
+		e.mu.Lock()
+		last := e.lastTriageAt[root]
+		e.mu.Unlock()
+		if !last.IsZero() && now.Sub(last) < e.opts.TriageMinInterval {
+			remaining := e.opts.TriageMinInterval - now.Sub(last)
+			e.scheduleSettleTimer(root, job, remaining)
+			return
+		}
+	}
+
 	if !onlyTransient || e.opts.TransientTriageSettleWindow <= 0 {
 		e.cancelSettleTimer(root)
 		e.enqueue(job)
@@ -463,6 +498,9 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 	if slot.Probe {
 		defer e.breaker.Release(slot)
 	}
+	e.mu.Lock()
+	e.lastTriageAt[job.root] = e.now()
+	e.mu.Unlock()
 	timeout := job.resolved.Timeout
 	if timeout <= 0 {
 		timeout = model.DefaultTimeout
@@ -611,10 +649,99 @@ func (e *Engine) attachTriage(job triageJob, result model.WorldTriageResult) {
 			return nil
 		}
 		doc.UpdatedAt = e.now().Format(time.RFC3339Nano)
+		e.rememberTriageCache(job.root, doc, job.resolved, e.now())
 		return e.store.Save(doc)
 	}); err != nil {
 		e.logger.Warn("attention triage not attached", "worktree", job.root, "error", err)
 	}
+}
+
+func triageCacheKey(root, signature string) string {
+	return root + "\x00" + signature
+}
+
+func (e *Engine) lookupTriageCache(root, signature string, resolved model.Resolved, now time.Time) (TriageResult, bool) {
+	if e.opts.TriageCacheTTL <= 0 {
+		return TriageResult{}, false
+	}
+	key := triageCacheKey(root, signature)
+	e.mu.Lock()
+	entry, ok := e.triageCache[key]
+	e.mu.Unlock()
+	if !ok || now.After(entry.expiresAt) {
+		return TriageResult{}, false
+	}
+	if entry.mode != string(resolved.Mode) || entry.model != resolved.Model {
+		return TriageResult{}, false
+	}
+	if entry.result.UnavailableReason != "" {
+		return TriageResult{}, false
+	}
+	return entry.result, true
+}
+
+func (e *Engine) rememberTriageCache(root string, doc WorktreeNotes, resolved model.Resolved, now time.Time) {
+	if e.opts.TriageCacheTTL <= 0 {
+		return
+	}
+	expires := now.Add(e.opts.TriageCacheTTL)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, entry := range e.triageCache {
+		if now.After(entry.expiresAt) {
+			delete(e.triageCache, key)
+		}
+	}
+	for _, note := range ActiveNotes(doc) {
+		if note.Triage == nil || note.Triage.UnavailableReason != "" {
+			continue
+		}
+		sig := NoteDeliverySignature(note)
+		key := triageCacheKey(root, sig)
+		cached := *note.Triage
+		e.triageCache[key] = triageCacheEntry{
+			result: cached, expiresAt: expires,
+			mode: string(resolved.Mode), model: resolved.Model,
+		}
+	}
+	for len(e.triageCache) > triageCacheMax {
+		for key := range e.triageCache {
+			delete(e.triageCache, key)
+			break
+		}
+	}
+}
+
+func (e *Engine) reattachCachedTriage(root string, doc *WorktreeNotes) bool {
+	if e.opts.Resolve == nil || e.opts.TriageCacheTTL <= 0 {
+		return false
+	}
+	resolved := e.opts.Resolve()
+	if !resolved.Enabled || resolved.Reason != "" {
+		return false
+	}
+	now := e.now()
+	changed := false
+	for i := range doc.Notes {
+		note := &doc.Notes[i]
+		if note.Triage != nil || !note.live() || !noteWantsTriage(*note, now) {
+			continue
+		}
+		cached, ok := e.lookupTriageCache(root, NoteDeliverySignature(*note), resolved, now)
+		if !ok {
+			continue
+		}
+		copy := cached
+		note.Triage = &copy
+		if note.Status == NoteOpen {
+			note.Status = NoteTriaged
+		}
+		changed = true
+	}
+	if changed {
+		doc.UpdatedAt = now.Format(time.RFC3339Nano)
+	}
+	return changed
 }
 
 // attachUnavailable records the fixed reason a triage could not run, so
@@ -776,7 +903,10 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 			changed = true
 		}
 		note.LastSeen = stamp
-		if noteSignature(note) != noteSignature(before) {
+		if NoteDeliverySignature(note) != NoteDeliverySignature(before) {
+			note.Triage = nil
+			changed = true
+		} else if noteSignature(note) != noteSignature(before) {
 			changed = true
 		}
 		merged = append(merged, note)

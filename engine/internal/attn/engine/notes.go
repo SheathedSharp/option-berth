@@ -649,3 +649,137 @@ func (s NoteStore) CoversDelivered(root string, services []string) bool {
 	}
 	return true
 }
+
+// StopHookFeedback is one bounded Stop-hook payload built from native notes.
+type StopHookFeedback struct {
+	EventID, Revision, Until, Body string
+}
+
+func noteEligibleForStopDelivery(note Note) bool {
+	switch note.Severity {
+	case runtimecore.SeverityCritical, runtimecore.SeverityHigh:
+		return true
+	}
+	if note.Triage != nil && note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+		return true
+	}
+	return false
+}
+
+func stopEventKind(note Note) attn.EventKind {
+	switch note.Kind {
+	case runtimecore.DriftPortOccupied, runtimecore.DriftUnownedListener:
+		return attn.EventPortOccupied
+	case runtimecore.DriftReadyTimeout:
+		return attn.EventReadyTimeout
+	case runtimecore.DriftRepeatedCrash:
+		return attn.EventRepeatedCrash
+	case runtimecore.DriftHealthFailing:
+		return attn.EventHealthFailed
+	default:
+		return attn.EventServiceFailed
+	}
+}
+
+func stopReason(note Note) string {
+	if note.Kind != "" {
+		return string(note.Kind)
+	}
+	if note.Loop != nil {
+		return string(note.Loop.Kind)
+	}
+	return "finding"
+}
+
+// TakeStopFeedbackFor returns one undelivered critical/high or needs-human
+// note for the task scope, marking it delivered like the mid-turn path.
+func (s NoteStore) TakeStopFeedbackFor(root string, services []string) (StopHookFeedback, bool) {
+	if _, err := os.Stat(NotesPath(s.Home, root)); err != nil {
+		return StopHookFeedback{}, false
+	}
+	scope := make(map[string]bool, len(services))
+	for _, service := range services {
+		scope[service] = true
+	}
+	var out StopHookFeedback
+	var ok bool
+	err := s.withLock(root, func() error {
+		doc, err := s.Load(root)
+		if err != nil || strings.TrimSpace(doc.WorldRevision) == "" {
+			return nil
+		}
+		active := ActiveNotes(doc)
+		var candidates []Note
+		for _, note := range active {
+			if !noteEligibleForStopDelivery(note) {
+				continue
+			}
+			sig := NoteDeliverySignature(note)
+			if note.DeliveredSig != "" && note.DeliveredSig == sig {
+				continue
+			}
+			if note.DeliveredSig == "" && note.DeliveredRev == doc.WorldRevision {
+				continue
+			}
+			if len(scope) > 0 && !noteInScope(note, scope) {
+				continue
+			}
+			candidates = append(candidates, note)
+		}
+		if len(candidates) == 0 {
+			return nil
+		}
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return severityRank(candidates[i].Severity) < severityRank(candidates[j].Severity)
+		})
+		chosen := candidates[0]
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		for i := range doc.Notes {
+			note := &doc.Notes[i]
+			if note.ID != chosen.ID || !note.live() {
+				continue
+			}
+			note.DeliveredRev = doc.WorldRevision
+			note.DeliveredSig = NoteDeliverySignature(*note)
+			note.DeliveredAt = now
+			if note.Status == NoteOpen || note.Status == NoteTriaged {
+				note.Status = NoteDelivered
+			}
+		}
+		doc.UpdatedAt = now
+		if err := s.Save(doc); err != nil {
+			return err
+		}
+		status := "continue"
+		if chosen.Triage != nil && chosen.Triage.NeedsHuman != nil && *chosen.Triage.NeedsHuman >= 0.5 {
+			status = "human_required"
+		}
+		type item struct {
+			Kind    attn.EventKind `json:"kind"`
+			Service string         `json:"service"`
+			Reason  string         `json:"reason,omitempty"`
+		}
+		body, err := json.Marshal(struct {
+			Status        string `json:"status"`
+			StateRevision string `json:"state_revision,omitempty"`
+			Events        []item `json:"events"`
+		}{
+			Status: status, StateRevision: doc.WorldRevision,
+			Events: []item{{Kind: stopEventKind(chosen), Service: chosen.Service, Reason: stopReason(chosen)}},
+		})
+		if err != nil || len(body) > 6000 {
+			return nil
+		}
+		out = StopHookFeedback{
+			EventID: chosen.ID, Revision: doc.WorldRevision,
+			Until:  time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
+			Body:   string(body),
+		}
+		ok = true
+		return nil
+	})
+	if err != nil || !ok {
+		return StopHookFeedback{}, false
+	}
+	return out, true
+}

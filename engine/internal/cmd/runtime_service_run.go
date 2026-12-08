@@ -124,6 +124,8 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 		Logger:                      logger,
 		Resolve:                     attnResolvedConsent,
 		TransientTriageSettleWindow: 4 * time.Second,
+		TriageMinInterval:           12 * time.Second,
+		TriageCacheTTL:              5 * time.Minute,
 	})
 	attention.Start(ctx)
 	defer attention.Stop()
