@@ -751,21 +751,46 @@ func (s NoteStore) TakeStopFeedbackFor(root string, services []string) (StopHook
 			return err
 		}
 		status := "continue"
-		if chosen.Triage != nil && chosen.Triage.NeedsHuman != nil && *chosen.Triage.NeedsHuman >= 0.5 {
+		needsHuman := chosen.Triage != nil && chosen.Triage.NeedsHuman != nil && *chosen.Triage.NeedsHuman >= 0.5
+		if needsHuman {
 			status = "human_required"
 		}
 		type item struct {
 			Kind    attn.EventKind `json:"kind"`
 			Service string         `json:"service"`
 			Reason  string         `json:"reason,omitempty"`
+			Summary string         `json:"summary,omitempty"`
+			Command string         `json:"command,omitempty"`
+		}
+		type decisionSummary struct {
+			NeedsHuman bool   `json:"needs_human,omitempty"`
+			NextOption string `json:"next_option,omitempty"`
+			Summary    string `json:"summary,omitempty"`
+		}
+		var decision *decisionSummary
+		if chosen.Triage != nil && chosen.Triage.UnavailableReason == "" {
+			decision = &decisionSummary{
+				NeedsHuman: needsHuman,
+				NextOption: chosen.Triage.NextOption,
+				Summary:    chosen.Triage.Summary,
+			}
 		}
 		body, err := json.Marshal(struct {
-			Status        string `json:"status"`
-			StateRevision string `json:"state_revision,omitempty"`
-			Events        []item `json:"events"`
+			Status        string           `json:"status"`
+			StateRevision string           `json:"state_revision,omitempty"`
+			Events        []item           `json:"events"`
+			Decision      *decisionSummary `json:"decision,omitempty"`
 		}{
-			Status: status, StateRevision: doc.WorldRevision,
-			Events: []item{{Kind: stopEventKind(chosen), Service: chosen.Service, Reason: stopReason(chosen)}},
+			Status:        status,
+			StateRevision: doc.WorldRevision,
+			Events: []item{{
+				Kind:    stopEventKind(chosen),
+				Service: chosen.Service,
+				Reason:  stopReason(chosen),
+				Summary: chosen.Summary,
+				Command: chosen.Command,
+			}},
+			Decision: decision,
 		})
 		if err != nil || len(body) > 6000 {
 			return nil

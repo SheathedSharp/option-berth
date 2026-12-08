@@ -109,10 +109,10 @@ func addNativeHooks(parent *cobra.Command, spec nativeHookSpec) {
 		if len(taskServices) == 0 && len(ids) == 0 && !editOnly {
 			taskServices = autoScopeServices(root)
 		}
-		// PostToolUse, SessionEnd and StopFailure never need consent, identity, or
-		// the PBKDF2 configuration cursor; keep those paths lightweight.
+		// PostToolUse, SessionEnd, StopFailure and Interrupt never need consent,
+		// identity, or the PBKDF2 configuration cursor; keep those paths lightweight.
 		var a claudehook.Adapter
-		if in.Event == "PostToolUse" || in.Event == "SessionEnd" || in.Event == "StopFailure" {
+		if in.Event == "PostToolUse" || in.Event == "SessionEnd" || in.Event == "StopFailure" || in.Event == "Interrupt" {
 			a = claudehook.Adapter{
 				Provider: spec.Provider,
 				Home:     paths.Dir(),
