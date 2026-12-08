@@ -42,7 +42,12 @@ func dockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 
 // dockerOutput is one `docker` call under CLITimeout, returning its stdout.
 func dockerOutput(args ...string) ([]byte, error) {
-	invocation, release := timedCommand(args...)
+	return dockerOutputContext(context.Background(), args...)
+}
+
+// dockerOutputContext is one `docker` call bounded by both ctx and CLITimeout.
+func dockerOutputContext(ctx context.Context, args ...string) ([]byte, error) {
+	callCtx, release := context.WithTimeout(ctx, CLITimeout)
 	defer release()
-	return invocation.Output()
+	return dockerCommand(callCtx, args...).Output()
 }

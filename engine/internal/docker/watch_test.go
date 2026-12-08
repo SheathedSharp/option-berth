@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -449,5 +450,336 @@ func TestParsePSFeedsEnrichment(t *testing.T) {
 	}
 	if pp[2].Type == ports.PortTypeDocker {
 		t.Errorf("port 3000 was enriched: %+v", pp[2])
+	}
+}
+
+// awaitHealthy waits for Run's initial refresh to finish and mark Docker healthy.
+func awaitHealthy(t *testing.T, watcher *Watcher) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if watcher.Healthy() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("watcher did not become healthy within 5s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestEnrichContextAttributesNewContainerWhileStatsInFlight proves the two core
+// startup race fixes together: a 1-second container stats sample never blocks
+// the fast `docker ps` loop, and EnrichContext waits briefly for the urgent
+// container-list refresh so a newly bound hidden-owner (PID=0) docker-proxy
+// port is attributed on the very first scan.
+func TestEnrichContextAttributesNewContainerWhileStatsInFlight(t *testing.T) {
+	watcher := NewWatcher(WatcherOptions{
+		Interval:   time.Hour,
+		UrgentWait: 250 * time.Millisecond,
+	})
+	watcher.lookPath = func(string) (string, error) { return "/usr/local/bin/docker", nil }
+
+	var mu sync.Mutex
+	listed := []container{web}
+	watcher.list = func(context.Context) ([]container, error) {
+		mu.Lock()
+		out := append([]container(nil), listed...)
+		mu.Unlock()
+		return out, nil
+	}
+
+	statsStarted := make(chan struct{}, 1)
+	releaseStats := make(chan struct{})
+	watcher.stats = func(running []container) map[string]*ContainerStats {
+		select {
+		case statsStarted <- struct{}{}:
+		default:
+		}
+		<-releaseStats
+		collected := map[string]*ContainerStats{}
+		for _, c := range running {
+			collected[c.name] = &ContainerStats{CPUPercent: 2.0, State: "running"}
+		}
+		return collected
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); watcher.Run(ctx) }()
+	defer func() {
+		select {
+		case <-releaseStats:
+		default:
+			close(releaseStats)
+		}
+		cancel()
+		<-done
+	}()
+
+	awaitHealthy(t, watcher)
+
+	// Seed initial container list and start a slow 1s-style stats sample.
+	pp0 := []ports.ListeningPort{{Port: 8080, Process: "docker-proxy"}}
+	watcher.EnrichContext(ctx, pp0)
+	requireAttributedTo(t, pp0[0], web)
+
+	_ = watcher.Stats()
+	select {
+	case <-statsStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stats worker never started")
+	}
+
+	// While stats is blocked, a new container binds port 21808 with hidden PID=0
+	// (Linux rootful docker-proxy seen by an unprivileged user).
+	nats := container{
+		name:              "platform-nats-1",
+		image:             "nats:2",
+		portMappings:      []portMapping{{hostPort: 21808, toPort: 4222}},
+		composeService:    "nats",
+		composeProject:    "platform",
+		composeWorkingDir: "/src/platform",
+	}
+	mu.Lock()
+	listed = []container{web, nats}
+	mu.Unlock()
+
+	pp1 := []ports.ListeningPort{
+		{Port: 8080, Process: "docker-proxy"},
+		{Port: 21808, PID: 0, Process: ""},
+	}
+	begin := time.Now()
+	watcher.EnrichContext(ctx, pp1)
+	if took := time.Since(begin); took >= 200*time.Millisecond {
+		t.Errorf("EnrichContext took %s while stats was blocked; want fast list refresh", took)
+	}
+	requireAttributedTo(t, pp1[1], nats)
+
+	// While the initial stats sample is still blocked, nothing is cached yet.
+	watcher.mu.Lock()
+	cachedBeforeRelease := watcher.statsCache
+	watcher.mu.Unlock()
+	if cachedBeforeRelease != nil {
+		t.Errorf("stats cache populated while stats call was blocked: %+v", cachedBeforeRelease)
+	}
+
+	// Once released, the stale pre-nats sample is discarded and the queued
+	// generation carrying both web and nats populates statsCache.
+	close(releaseStats)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		watcher.mu.Lock()
+		got := watcher.statsCache
+		watcher.mu.Unlock()
+		if got["platform-nats-1"] != nil && got["shop-web-1"] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fresh generation stats never populated: %+v", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestStaleStatsDroppedAfterChangeOrFailure proves an older stats sample cannot
+// overwrite statsCache after the container list changed, Docker failed, or
+// Docker disappeared — even if Docker later recovers.
+func TestStaleStatsDroppedAfterChangeOrFailure(t *testing.T) {
+	b := newBench(t)
+	gen1 := b.watcher.recordContainers([]container{web})
+	stale := statsEntries(map[string]*ContainerStats{
+		"shop-web-1": {CPUPercent: 1.0, State: "running"},
+	})
+
+	// Container list changes: gen1 is now stale.
+	db := container{name: "shop-db-1", portMappings: []portMapping{{hostPort: 5432, toPort: 5432}}}
+	gen2 := b.watcher.recordContainers([]container{web, db})
+	b.watcher.recordStats(gen1, stale)
+	b.watcher.mu.Lock()
+	gotAfterChange := b.watcher.statsCache
+	b.watcher.mu.Unlock()
+	if gotAfterChange != nil {
+		t.Fatalf("stale stats overwrote cache after container list change: %+v", gotAfterChange)
+	}
+
+	// Failure drops statsCache and advances statsGen so gen2 stays rejected even
+	// after Docker recovers to healthOK.
+	b.watcher.recordStats(gen2, stale)
+	b.watcher.recordFailure(errors.New("docker unavailable"))
+	b.watcher.recordStats(gen2, stale)
+	b.watcher.mu.Lock()
+	gotDuringDown := b.watcher.statsCache
+	b.watcher.mu.Unlock()
+	if gotDuringDown != nil {
+		t.Fatalf("stats resurrected during failure: %+v", gotDuringDown)
+	}
+	_ = b.watcher.recordContainers([]container{web, db})
+	b.watcher.recordStats(gen2, stale)
+	b.watcher.mu.Lock()
+	gotAfterRecovery := b.watcher.statsCache
+	b.watcher.mu.Unlock()
+	if gotAfterRecovery != nil {
+		t.Fatalf("pre-failure stats resurrected after recovery: %+v", gotAfterRecovery)
+	}
+
+	// Absent drops statsCache and advances statsGen.
+	gen3 := b.watcher.recordContainers([]container{web})
+	b.watcher.recordAbsent()
+	b.watcher.recordStats(gen3, stale)
+	b.watcher.mu.Lock()
+	gotAfterAbsent := b.watcher.statsCache
+	b.watcher.mu.Unlock()
+	if gotAfterAbsent != nil {
+		t.Fatalf("stats resurrected after docker absent: %+v", gotAfterAbsent)
+	}
+}
+
+// TestEnrichContextRetriesWhenNewPortArrivesMidRefresh proves that if a routine
+// `docker ps` was already in flight before a new container existed, EnrichContext
+// waits through that stale completion and catches the follow-up urgent refresh.
+func TestEnrichContextRetriesWhenNewPortArrivesMidRefresh(t *testing.T) {
+	watcher := NewWatcher(WatcherOptions{
+		Interval:   time.Hour,
+		UrgentWait: 500 * time.Millisecond,
+	})
+	watcher.lookPath = func(string) (string, error) { return "/usr/local/bin/docker", nil }
+
+	nats := container{
+		name:              "platform-nats-1",
+		image:             "nats:2",
+		portMappings:      []portMapping{{hostPort: 21808, toPort: 4222}},
+		composeService:    "nats",
+		composeProject:    "platform",
+		composeWorkingDir: "/src/platform",
+	}
+
+	var calls atomic.Int32
+	inFlightStarted := make(chan struct{})
+	releaseInFlight := make(chan struct{})
+	watcher.list = func(context.Context) ([]container, error) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			return []container{web}, nil
+		case 2:
+			close(inFlightStarted)
+			<-releaseInFlight
+			return []container{web}, nil // predates nats
+		default:
+			return []container{web, nats}, nil
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); watcher.Run(ctx) }()
+	defer func() {
+		select {
+		case <-releaseInFlight:
+		default:
+			close(releaseInFlight)
+		}
+		cancel()
+		<-done
+	}()
+
+	awaitHealthy(t, watcher)
+	watcher.EnrichContext(ctx, []ports.ListeningPort{{Port: 8080, Process: "docker-proxy"}})
+
+	// Trigger an unrelated in-flight refresh (e.g., from Stats()) that started
+	// before nats existed.
+	_ = watcher.Stats()
+	select {
+	case <-inFlightStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight refresh never started")
+	}
+
+	pp := []ports.ListeningPort{
+		{Port: 8080, Process: "docker-proxy"},
+		{Port: 21808, PID: 0, Process: ""},
+	}
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		close(releaseInFlight)
+	}()
+	watcher.EnrichContext(ctx, pp)
+	requireAttributedTo(t, pp[1], nats)
+}
+
+// TestNativeProcessPortNeverTriggersUrgentDockerRefresh proves that a newly
+// observed visible native process (such as node or python3) neither marks the
+// Docker watcher urgent nor incurs an EnrichContext wait.
+func TestNativeProcessPortNeverTriggersUrgentDockerRefresh(t *testing.T) {
+	b := newBench(t)
+	b.docker.answer([]container{web}, nil)
+	b.watcher.Enrich([]ports.ListeningPort{{Port: 8080, Process: "docker-proxy"}})
+	b.step()
+
+	b.clock.advance(100 * time.Millisecond)
+	b.watcher.Enrich([]ports.ListeningPort{
+		{Port: 8080, Process: "docker-proxy"},
+		{Port: 3001, PID: 4242, Process: "node", Command: "node server.mjs"},
+	})
+	if b.step() {
+		t.Fatal("new native node port triggered an unnecessary urgent docker ps")
+	}
+}
+
+// TestEnrichContextCapsWaitWhenDockerHangs proves EnrichContext obeys its
+// UrgentWait ceiling and ctx cancellation when `docker ps` stalls.
+func TestEnrichContextCapsWaitWhenDockerHangs(t *testing.T) {
+	watcher := NewWatcher(WatcherOptions{
+		Interval:   time.Hour,
+		UrgentWait: 60 * time.Millisecond,
+	})
+	watcher.lookPath = func(string) (string, error) { return "/usr/local/bin/docker", nil }
+	watcher.timeout = 2 * time.Second
+
+	var firstDone atomic.Bool
+	block := make(chan struct{})
+	watcher.list = func(ctx context.Context) ([]container, error) {
+		if firstDone.CompareAndSwap(false, true) {
+			return []container{web}, nil
+		}
+		select {
+		case <-block:
+			return []container{web}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); watcher.Run(ctx) }()
+	defer func() {
+		close(block)
+		cancel()
+		<-done
+	}()
+
+	// Prime healthOK with initial list.
+	awaitHealthy(t, watcher)
+	pp0 := []ports.ListeningPort{{Port: 8080, Process: "docker-proxy"}}
+	watcher.EnrichContext(ctx, pp0)
+	requireAttributedTo(t, pp0[0], web)
+
+	// New hidden-owner port arrives while docker ps hangs: must return near UrgentWait.
+	begin := time.Now()
+	pp1 := []ports.ListeningPort{{Port: 8080, Process: "docker-proxy"}, {Port: 25432, PID: 0}}
+	watcher.EnrichContext(ctx, pp1)
+	if took := time.Since(begin); took > 250*time.Millisecond {
+		t.Fatalf("EnrichContext waited %s on a hung docker ps; want <= 250ms (cap 60ms)", took)
+	}
+
+	// Cancelled caller context returns immediately without waiting UrgentWait.
+	cancelCtx, cancelReq := context.WithCancel(context.Background())
+	cancelReq()
+	beginCancel := time.Now()
+	watcher.EnrichContext(cancelCtx, []ports.ListeningPort{{Port: 25433, PID: 0}})
+	if took := time.Since(beginCancel); took > 40*time.Millisecond {
+		t.Fatalf("EnrichContext waited %s on a cancelled context", took)
 	}
 }

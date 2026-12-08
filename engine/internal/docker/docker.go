@@ -217,14 +217,18 @@ func AllContainerStats() map[string]*ContainerStats {
 // socket (Docker Desktop forwards through it only for some configurations) —
 // falls back to the `docker stats` CLI, which does the same sampling itself.
 func statsFor(containers []container) map[string]*ContainerStats {
+	return statsForContext(context.Background(), containers)
+}
+
+func statsForContext(ctx context.Context, containers []container) map[string]*ContainerStats {
 	sampled := make(map[string]*ContainerStats)
-	if len(containers) == 0 {
+	if len(containers) == 0 || ctx.Err() != nil {
 		return sampled
 	}
 	if !hasEngineSocket() {
-		return allContainerStatsCLI()
+		return allContainerStatsCLIContext(ctx)
 	}
-	for name, measured := range sampleViaAPI(containers) {
+	for name, measured := range sampleViaAPIContext(ctx, containers) {
 		sampled[name] = measured
 	}
 	return sampled
@@ -242,7 +246,7 @@ func hasEngineSocket() bool {
 
 // sampleViaAPI asks the Engine API about every container at once and returns
 // the ones that answered. A container whose request failed is simply absent.
-func sampleViaAPI(containers []container) map[string]*ContainerStats {
+func sampleViaAPIContext(ctx context.Context, containers []container) map[string]*ContainerStats {
 	type sample struct {
 		name     string
 		measured *ContainerStats
@@ -250,7 +254,7 @@ func sampleViaAPI(containers []container) map[string]*ContainerStats {
 	answered := make(chan sample, len(containers))
 	for _, running := range containers {
 		go func(name string) {
-			answered <- sample{name: name, measured: fetchContainerStatsAPI(name)}
+			answered <- sample{name: name, measured: fetchContainerStatsAPIContext(ctx, name)}
 		}(running.name)
 	}
 
@@ -272,11 +276,11 @@ const (
 	inspectRequestTimeout = 2 * time.Second
 )
 
-// fetchContainerStatsAPI samples one container over the Docker socket. A nil
-// result means the container did not answer, which the caller reports as an
-// absent row rather than as a container with zero usage.
-func fetchContainerStatsAPI(name string) *ContainerStats {
-	body, err := dockerAPIGet("/containers/"+name+"/stats?stream=false", statsRequestTimeout)
+// fetchContainerStatsAPIContext samples one container over the Docker socket. A
+// nil result means the container did not answer or ctx ended, which the caller
+// reports as an absent row rather than as a container with zero usage.
+func fetchContainerStatsAPIContext(ctx context.Context, name string) *ContainerStats {
+	body, err := dockerAPIGetContext(ctx, "/containers/"+name+"/stats?stream=false", statsRequestTimeout)
 	if err != nil {
 		return nil
 	}
@@ -288,7 +292,7 @@ func fetchContainerStatsAPI(name string) *ContainerStats {
 
 	// State and start time live on a different endpoint. Losing it costs the
 	// row its state and uptime, not its numbers, so the failure is not fatal.
-	described, err := dockerAPIGet("/containers/"+name+"/json", inspectRequestTimeout)
+	described, err := dockerAPIGetContext(ctx, "/containers/"+name+"/json", inspectRequestTimeout)
 	if err != nil {
 		return stats
 	}
@@ -301,18 +305,27 @@ func fetchContainerStatsAPI(name string) *ContainerStats {
 	return stats
 }
 
-// dockerAPIGet performs one HTTP/1.0 GET against the Docker socket and returns
-// the response body. The deadline covers the whole exchange, so a wedged Docker
-// cannot hold a caller past its timeout.
-func dockerAPIGet(endpoint string, timeout time.Duration) ([]byte, error) {
-	conn, err := net.Dial("unix", dockerSocket)
+// dockerAPIGetContext performs one HTTP/1.0 GET against the Docker socket and
+// returns the response body. Both ctx cancellation and the timeout abort an
+// in-flight read immediately so shutdown never waits out a 1s stats sample.
+func dockerAPIGetContext(ctx context.Context, endpoint string, timeout time.Duration) ([]byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(reqCtx, "unix", dockerSocket)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
+	if deadline, ok := reqCtx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return nil, err
+		}
 	}
+	stop := context.AfterFunc(reqCtx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stop()
 	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.0\r\nHost: localhost\r\n\r\n", endpoint); err != nil {
 		return nil, err
 	}
@@ -368,13 +381,13 @@ const inspectRowFormat = "{{.Name}}\t{{.State.Status}}\t{{.State.StartedAt}}"
 // allContainerStatsCLI samples every container through the `docker stats` CLI.
 // It is the fallback for Windows and for hosts where the Engine socket is not
 // reachable; the CLI does its own sampling, so one call covers them all.
-func allContainerStatsCLI() map[string]*ContainerStats {
-	table, err := dockerOutput("stats", "--no-stream", "--format", statsRowFormat)
+func allContainerStatsCLIContext(ctx context.Context) map[string]*ContainerStats {
+	table, err := dockerOutputContext(ctx, "stats", "--no-stream", "--format", statsRowFormat)
 	if err != nil {
 		return map[string]*ContainerStats{}
 	}
 	sampled := parseStatsTable(string(table))
-	applyInspect(sampled)
+	applyInspectContext(ctx, sampled)
 	return sampled
 }
 
@@ -417,15 +430,15 @@ func statsFromRow(cpuColumn, memoryColumn, pidsColumn string) *ContainerStats {
 // applyInspect fills in state and start time, which `docker stats` does not
 // report. A failed inspect leaves the numbers alone rather than dropping the
 // rows, so a container still shows its usage without its uptime.
-func applyInspect(sampled map[string]*ContainerStats) {
-	if len(sampled) == 0 {
+func applyInspectContext(ctx context.Context, sampled map[string]*ContainerStats) {
+	if len(sampled) == 0 || ctx.Err() != nil {
 		return
 	}
 	names := make([]string, 0, len(sampled))
 	for name := range sampled {
 		names = append(names, name)
 	}
-	described, err := dockerOutput(append([]string{"inspect", "--format", inspectRowFormat}, names...)...)
+	described, err := dockerOutputContext(ctx, append([]string{"inspect", "--format", inspectRowFormat}, names...)...)
 	if err != nil {
 		return
 	}
