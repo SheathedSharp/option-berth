@@ -1,0 +1,260 @@
+package cmd
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
+	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/paths"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/spf13/cobra"
+)
+
+var hookCmd = &cobra.Command{
+	Use:    "hook",
+	Hidden: true,
+	Short:  "Internal agent hook runner",
+}
+
+func init() {
+	rootCmd.AddCommand(hookCmd)
+	hookCmd.AddCommand(newHookPostToolCmd(), newHookStopCmd())
+}
+
+func newHookPostToolCmd() *cobra.Command {
+	var host string
+	var project string
+	cmd := &cobra.Command{
+		Use:   "post-tool",
+		Short: "Post-tool attention hook",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runHookPostTool(cmd, host, project)
+		},
+	}
+	cmd.Flags().StringVar(&host, "host", "", "Agent host (claude, codex, cursor, grok, pi, omp, agy)")
+	cmd.Flags().StringVar(&project, "project", "", "Worktree root (defaults to hook cwd)")
+	return cmd
+}
+
+func newHookStopCmd() *cobra.Command {
+	var host string
+	var project string
+	cmd := &cobra.Command{
+		Use:   "stop",
+		Short: "Stop attention hook",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runHookStop(cmd, host, project)
+		},
+	}
+	cmd.Flags().StringVar(&host, "host", "", "Agent host (claude, codex, cursor, grok, pi, omp, agy)")
+	cmd.Flags().StringVar(&project, "project", "", "Worktree root (defaults to hook cwd)")
+	return cmd
+}
+
+func hookEditMode() bool {
+	for _, key := range []string{"OBERTH_HOOK_MODE", "OBERTH_CLAUDE_TASK_MODE", "OBERTH_CODEX_TASK_MODE"} {
+		if strings.EqualFold(os.Getenv(key), "edit") {
+			return true
+		}
+	}
+	return false
+}
+
+func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
+	if hookEditMode() {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 1<<20))
+	if err != nil {
+		return err
+	}
+	ev, err := agenthooks.NormalizeHookEvent(raw, "")
+	if err != nil {
+		return err
+	}
+	host := resolveHookHost(hostFlag, ev)
+	if project == "" {
+		project = ev.Cwd
+	}
+	root, skip, err := hookWorktreeRoot(project)
+	if err != nil {
+		return err
+	}
+	if skip {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	if agenthooks.IsOberthToolOrCommand(ev) {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	store := attnengine.NoteStore{Home: paths.Dir()}
+	brief, ok := store.TakeMidTurnBriefFor(root, autoScopeServices(root))
+	if !ok || strings.TrimSpace(brief.Text) == "" {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	out, err := agenthooks.FormatPostTool(host, brief.Text)
+	if err != nil {
+		return err
+	}
+	_, err = cmd.OutOrStdout().Write(out)
+	return err
+}
+
+func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
+	if hookEditMode() {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 1<<20))
+	if err != nil {
+		return err
+	}
+	ev, err := agenthooks.NormalizeHookEvent(raw, "")
+	if err != nil {
+		return err
+	}
+	if ev.StopHookActive || ev.LoopCount > 0 {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	host := resolveHookHost(hostFlag, ev)
+	if project == "" {
+		project = ev.Cwd
+	}
+	root, skip, err := hookWorktreeRoot(project)
+	if err != nil {
+		return err
+	}
+	if skip {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	store := attnengine.NoteStore{Home: paths.Dir()}
+	doc, err := store.Load(root)
+	if err != nil {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	var urgent []attnengine.Note
+	for _, note := range attnengine.ActiveNotes(doc) {
+		if !noteUndelivered(note, doc.WorldRevision) {
+			continue
+		}
+		if !stopNoteImportant(note) {
+			continue
+		}
+		urgent = append(urgent, note)
+	}
+	if len(urgent) == 0 {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	services := make([]string, 0, len(urgent))
+	seen := map[string]bool{}
+	for _, note := range urgent {
+		if note.Service != "" && !seen[note.Service] {
+			seen[note.Service] = true
+			services = append(services, note.Service)
+		}
+	}
+	brief, ok := store.TakeMidTurnBriefFor(root, services)
+	if !ok || strings.TrimSpace(brief.Text) == "" {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{})
+	}
+	out, err := agenthooks.FormatStop(host, brief.Text)
+	if err != nil {
+		return err
+	}
+	_, err = cmd.OutOrStdout().Write(out)
+	return err
+}
+
+func resolveHookHost(flag string, ev agenthooks.NormalizedEvent) agenthooks.Host {
+	if flag = strings.TrimSpace(flag); flag != "" {
+		if kind, err := agenthooks.ParseAgentKind(flag); err == nil {
+			return hostFromAgentKind(kind)
+		}
+	}
+	if ev.Host != "" {
+		return ev.Host
+	}
+	return agenthooks.HostClaude
+}
+
+func hostFromAgentKind(k agenthooks.AgentKind) agenthooks.Host {
+	switch k {
+	case agenthooks.AgentCodex:
+		return agenthooks.HostCodex
+	case agenthooks.AgentCursor:
+		return agenthooks.HostCursor
+	case agenthooks.AgentGrok:
+		return agenthooks.HostGrok
+	case agenthooks.AgentPi:
+		return agenthooks.HostPi
+	case agenthooks.AgentOmp:
+		return agenthooks.HostOmp
+	case agenthooks.AgentAgy:
+		return agenthooks.HostAgy
+	default:
+		return agenthooks.HostClaude
+	}
+}
+
+func hookWorktreeRoot(start string) (root string, skip bool, err error) {
+	start = strings.TrimSpace(start)
+	if start == "" {
+		return "", true, nil
+	}
+	root, err = resolveWorktree(start)
+	if err != nil {
+		return "", true, nil
+	}
+	hasManifest := manifestInTree(root)
+	notesExist := notesExistForRoot(root)
+	if !hasManifest && !notesExist {
+		return "", true, nil
+	}
+	return root, false, nil
+}
+
+func manifestInTree(root string) bool {
+	for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+		if st, err := os.Stat(filepath.Join(root, name)); err == nil && st.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func notesExistForRoot(root string) bool {
+	path := attnengine.NotesPath(paths.Dir(), root)
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func noteUndelivered(note attnengine.Note, worldRev string) bool {
+	sig := attnengine.NoteDeliverySignature(note)
+	if note.DeliveredSig != "" && note.DeliveredSig == sig {
+		return false
+	}
+	if note.DeliveredSig == "" && note.DeliveredRev == worldRev {
+		return false
+	}
+	return true
+}
+
+func stopNoteImportant(note attnengine.Note) bool {
+	if note.Severity == runtimecore.SeverityCritical || note.Severity == runtimecore.SeverityHigh {
+		return true
+	}
+	if note.Triage != nil && note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+		return true
+	}
+	return false
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	return enc.Encode(v)
+}
