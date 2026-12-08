@@ -898,3 +898,298 @@ func TestTakeMidTurnBriefForMarksOnlyScopedNotesAndDeduplicatesConcurrently(t *t
 		t.Fatalf("concurrent mid-turn deliveries = %d, want 1", got)
 	}
 }
+
+func staleOnlyWorld(revision string) runtimecore.World {
+	return runtimecore.World{
+		Schema:   runtimecore.WorldSchema,
+		Revision: revision,
+		Worktree: runtimecore.WorldIdentity{Group: "repo", Root: testRoot, Branch: "feat/attention"},
+		Coverage: runtimecore.CoverageObservable,
+		Health:   runtimecore.WorldBroken,
+		Services: []runtimecore.ServiceRuntime{{
+			Name: "web", State: runtimecore.ServiceReady,
+			Drifts: []runtimecore.Drift{{
+				Kind: runtimecore.DriftCodeStale, Severity: runtimecore.SeverityWarning,
+				Summary: "code changed since this run started", Command: "oberth restart --only web",
+			}},
+		}},
+		Diagnosis: runtimecore.CausalDiagnosis{Healthy: false, Summary: "stale code"},
+	}
+}
+
+func healthFailingOnlyWorld(revision string) runtimecore.World {
+	return runtimecore.World{
+		Schema:   runtimecore.WorldSchema,
+		Revision: revision,
+		Worktree: runtimecore.WorldIdentity{Group: "repo", Root: testRoot, Branch: "feat/attention"},
+		Coverage: runtimecore.CoverageObservable,
+		Health:   runtimecore.WorldBroken,
+		Services: []runtimecore.ServiceRuntime{{Name: "api", State: runtimecore.ServiceReady}},
+		Diagnosis: runtimecore.CausalDiagnosis{
+			Healthy: false,
+			RootCauses: []runtimecore.RootCause{{
+				ID: "health-api", Service: "api", Kind: runtimecore.DriftHealthFailing,
+				Severity: runtimecore.SeverityHigh, Summary: "health check is failing",
+				Command: "oberth logs api --once",
+			}},
+		},
+	}
+}
+
+func resolvedAt(url string, mode model.Mode) model.Resolved {
+	r := assistResolved(url)
+	r.Mode = string(mode)
+	return r
+}
+
+func TestObserveDerivesNotesButSkipsTriageOnBlindOrPartialCoverage(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
+	defer server.Close()
+
+	for _, coverage := range []string{runtimecore.CoverageBlind, runtimecore.CoveragePartial} {
+		coverage := coverage
+		t.Run(coverage, func(t *testing.T) {
+			calls.Store(0)
+			engine, store := newTestEngine(t, Options{
+				Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+				HTTPClient: server.Client(),
+				Workers:    1,
+			})
+			engine.Start(context.Background())
+			world := brokenWorld("rev-" + coverage)
+			world.Coverage = coverage
+			engine.Observe(world)
+			doc, err := store.Load(testRoot)
+			if err != nil || len(ActiveNotes(doc)) == 0 {
+				t.Fatalf("notes were not derived under %s coverage: err=%v doc=%+v", coverage, err, doc)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if got := calls.Load(); got != 0 {
+				t.Fatalf("provider calls = %d, want 0 for %s coverage", got, coverage)
+			}
+		})
+	}
+}
+
+func TestPureMechanicalStalenessSkipsLLMTriageUnlessReconcile(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.1,"urgency":0.5,"next_option":"restart_service","confidence":0.9,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.1,"restart_service":0.8},"summary":"Restart web."}`
+	})
+	defer server.Close()
+
+	for _, mode := range []model.Mode{model.ModeAssist, model.ModeStrict} {
+		mode := mode
+		t.Run(string(mode), func(t *testing.T) {
+			calls.Store(0)
+			engine, _ := newTestEngine(t, Options{
+				Resolve:    func() model.Resolved { return resolvedAt(server.URL, mode) },
+				HTTPClient: server.Client(),
+				Workers:    1,
+			})
+			engine.Start(context.Background())
+			engine.Observe(staleOnlyWorld("rev-" + string(mode)))
+			time.Sleep(50 * time.Millisecond)
+			if got := calls.Load(); got != 0 {
+				t.Fatalf("provider calls = %d, want 0 for pure staleness in %s", got, mode)
+			}
+		})
+	}
+
+	calls.Store(0)
+	engine, store := newTestEngine(t, Options{
+		Resolve:    func() model.Resolved { return resolvedAt(server.URL, model.ModeReconcile) },
+		HTTPClient: server.Client(),
+		Workers:    1,
+	})
+	engine.Start(context.Background())
+	engine.Observe(staleOnlyWorld("rev-reconcile"))
+	waitFor(t, "reconcile triage", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		for _, note := range ActiveNotes(doc) {
+			if note.Triage == nil {
+				return false
+			}
+		}
+		return true
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1 in reconcile mode", got)
+	}
+}
+
+func TestTransientHealthFailingRecoversBeforeSettleWindow(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
+	defer server.Close()
+
+	const window = 80 * time.Millisecond
+	engine, _ := newTestEngine(t, Options{
+		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:               server.Client(),
+		Workers:                  1,
+		HealthTriageSettleWindow: window,
+	})
+	engine.Start(context.Background())
+	engine.Observe(healthFailingOnlyWorld("rev-sick"))
+	engine.Observe(healthyWorld("rev-ok"))
+	time.Sleep(window + 40*time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("provider calls = %d, want 0 after recovery within settle window", got)
+	}
+}
+
+func TestPersistentHealthFailingTriagesAfterSettleWithoutSecondObserve(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.9},"summary":"Inspect health log output."}`
+	})
+	defer server.Close()
+
+	const window = 80 * time.Millisecond
+	engine, store := newTestEngine(t, Options{
+		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:               server.Client(),
+		Workers:                  1,
+		HealthTriageSettleWindow: window,
+	})
+	engine.Start(context.Background())
+	engine.Observe(healthFailingOnlyWorld("rev-health"))
+	waitFor(t, "settled health triage", func() bool {
+		if calls.Load() != 1 {
+			return false
+		}
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		for _, note := range ActiveNotes(doc) {
+			if note.Triage == nil || note.Triage.Summary == "" || note.Triage.UnavailableReason != "" {
+				return false
+			}
+		}
+		return len(ActiveNotes(doc)) > 0
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1 without a second Observe", got)
+	}
+}
+
+func TestStopCancelsPendingHealthSettleTimer(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
+	defer server.Close()
+
+	engine, _ := newTestEngine(t, Options{
+		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:               server.Client(),
+		Workers:                  1,
+		HealthTriageSettleWindow: 200 * time.Millisecond,
+	})
+	// Observing before Start must not create an orphaned timer.
+	engine.Observe(healthFailingOnlyWorld("rev-before-start"))
+	engine.mu.Lock()
+	beforeStart := len(engine.timers)
+	engine.mu.Unlock()
+	if beforeStart != 0 {
+		t.Fatalf("timers before Start = %d, want 0", beforeStart)
+	}
+
+	engine.Start(context.Background())
+	engine.Observe(healthFailingOnlyWorld("rev-stop"))
+	engine.Stop()
+	// Observing after Stop must not arm a new timer.
+	engine.Observe(healthFailingOnlyWorld("rev-after-stop"))
+	time.Sleep(250 * time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("provider calls = %d after Stop with pending settle timer", got)
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if len(engine.timers) != 0 {
+		t.Fatalf("timers still present: %d", len(engine.timers))
+	}
+}
+
+func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.9},"summary":"Both infra health checks are failing."}`
+	})
+	defer server.Close()
+
+	const window = 80 * time.Millisecond
+	engine, store := newTestEngine(t, Options{
+		Resolve:                  func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:               server.Client(),
+		Workers:                  1,
+		HealthTriageSettleWindow: window,
+	})
+	engine.Start(context.Background())
+	engine.Observe(healthFailingOnlyWorld("rev-1"))
+
+	// A second health_failing service joins before the first settle deadline.
+	// The coalesced timer must carry the updated scopeDigest instead of dropping
+	// triage as stale when it fires.
+	two := healthFailingOnlyWorld("rev-2")
+	two.Services = append(two.Services, runtimecore.ServiceRuntime{Name: "db", State: runtimecore.ServiceDegraded})
+	two.Diagnosis.RootCauses = append(two.Diagnosis.RootCauses, runtimecore.RootCause{
+		ID: "health-db", Service: "db", Kind: runtimecore.DriftHealthFailing,
+		Severity: runtimecore.SeverityHigh, Summary: "health check is failing",
+		Command: "oberth logs db --once",
+	})
+	time.Sleep(20 * time.Millisecond)
+	engine.Observe(two)
+
+	waitFor(t, "rolling multi-service health triage", func() bool {
+		if calls.Load() != 1 {
+			return false
+		}
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		active := ActiveNotes(doc)
+		if len(active) != 2 {
+			return false
+		}
+		for _, note := range active {
+			if note.Triage == nil || note.Triage.Summary == "" {
+				return false
+			}
+		}
+		return true
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1", got)
+	}
+}
+
+func TestBriefTextPreservesAssessmentWithinBudget(t *testing.T) {
+	longErr := strings.Repeat("e", 250)
+	assessment := "Read the failing health check output before changing the manifest."
+	doc := WorktreeNotes{WorldHealth: runtimecore.WorldBroken}
+	notes := []Note{
+		{
+			Service: "api", Summary: "health check is failing", FirstError: longErr,
+			Command: "oberth logs api --once",
+			Triage:  &TriageResult{Summary: assessment},
+		},
+		{Service: "web", Summary: "code changed since this run started", Command: "oberth restart --only web"},
+		{Service: "worker", Summary: "4 crashes in 10m", Command: "oberth logs worker --once"},
+	}
+	text := briefText(doc, notes)
+	if briefRuneLen(text) > maxBriefRunes {
+		t.Fatalf("brief is %d runes, want <= %d", briefRuneLen(text), maxBriefRunes)
+	}
+	if !strings.Contains(text, "Assessment: "+assessment) {
+		t.Fatalf("assessment missing or truncated: %q", text)
+	}
+	if !strings.Contains(text, "Facts only; no service was changed.") {
+		t.Fatalf("suffix missing: %q", text)
+	}
+}

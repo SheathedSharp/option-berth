@@ -50,6 +50,10 @@ type Options struct {
 	Cooldown time.Duration
 	// Now is injected in tests; nil uses time.Now.
 	Now func() time.Time
+	// HealthTriageSettleWindow delays triage when health_failing is the only
+	// eligible finding, so a transient check failure can recover without an LLM
+	// call. Zero means no settle delay (unit tests stay instant).
+	HealthTriageSettleWindow time.Duration
 }
 
 // Engine tracks one note document per worktree and optionally triages it.
@@ -66,12 +70,18 @@ type Engine struct {
 	queue   chan triageJob
 	mu      sync.Mutex
 	pending map[string]bool
+	timers  map[string]*settleEntry
 
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	started bool
 
 	breaker *model.CircuitBreaker
+}
+
+type settleEntry struct {
+	timer *time.Timer
+	job   triageJob
 }
 
 type triageJob struct {
@@ -103,6 +113,7 @@ func New(opts Options) *Engine {
 		logger:  logger,
 		queue:   make(chan triageJob, triageQueueBound),
 		pending: map[string]bool{},
+		timers:  map[string]*settleEntry{},
 		breaker: model.NewCircuitBreaker(opts.Cooldown, breakerThreshold),
 	}
 }
@@ -132,6 +143,12 @@ func (e *Engine) Start(ctx context.Context) {
 // stops the engine holds no goroutine after it returns.
 func (e *Engine) Stop() {
 	e.mu.Lock()
+	for root, entry := range e.timers {
+		delete(e.timers, root)
+		if entry.timer.Stop() {
+			e.wg.Done()
+		}
+	}
 	cancel := e.cancel
 	e.cancel = nil
 	e.started = false
@@ -186,23 +203,177 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 	if e.opts.Resolve == nil {
 		return
 	}
+	root := doc.WorktreeRoot
+	if world.Coverage != "" && world.Coverage != runtimecore.CoverageObservable {
+		e.cancelHealthSettleTimer(root)
+		return
+	}
 	now := e.now()
-	wanted := false
-	for _, note := range ActiveNotes(doc) {
+	active := ActiveNotes(doc)
+	anyWants := false
+	for _, note := range active {
 		if noteWantsTriage(note, now) {
-			wanted = true
+			anyWants = true
 			break
 		}
 	}
-	if !wanted || e.breakerOpen(now) {
+	if !anyWants {
+		e.cancelHealthSettleTimer(root)
+		return
+	}
+	if e.breakerOpen(now) {
 		return
 	}
 	resolved := e.opts.Resolve()
 	if !resolved.Enabled || resolved.Reason != "" {
 		return
 	}
-	job := triageJob{root: doc.WorktreeRoot, world: world, resolved: resolved}
-	job.scopeDigest = triageScopeDigest(ActiveNotes(doc))
+
+	var eligible []Note
+	for _, note := range active {
+		if noteEligibleForLLMTriage(note, now, resolved.Mode) {
+			eligible = append(eligible, note)
+		}
+	}
+	if len(eligible) == 0 {
+		e.cancelHealthSettleTimer(root)
+		return
+	}
+
+	job := triageJob{root: root, world: world, resolved: resolved}
+	job.scopeDigest = triageScopeDigest(active)
+
+	onlyHealth := true
+	var earliestHealth time.Time
+	for _, note := range eligible {
+		if note.Kind != runtimecore.DriftHealthFailing {
+			onlyHealth = false
+			break
+		}
+		seen, err := time.Parse(time.RFC3339Nano, note.FirstSeen)
+		if err != nil {
+			onlyHealth = false
+			break
+		}
+		if earliestHealth.IsZero() || seen.Before(earliestHealth) {
+			earliestHealth = seen
+		}
+	}
+	if !onlyHealth || e.opts.HealthTriageSettleWindow <= 0 {
+		e.cancelHealthSettleTimer(root)
+		e.enqueue(job)
+		return
+	}
+
+	elapsed := now.Sub(earliestHealth)
+	if elapsed >= e.opts.HealthTriageSettleWindow {
+		e.cancelHealthSettleTimer(root)
+		e.enqueue(job)
+		return
+	}
+	e.scheduleHealthSettleTimer(root, job, e.opts.HealthTriageSettleWindow-elapsed)
+}
+
+func isPureMechanicalStaleness(note Note) bool {
+	if note.Loop != nil {
+		return false
+	}
+	switch note.Kind {
+	case runtimecore.DriftCodeStale, runtimecore.DriftBinaryStale, runtimecore.DriftManifestStale:
+		return true
+	default:
+		return false
+	}
+}
+
+func noteEligibleForLLMTriage(note Note, now time.Time, mode string) bool {
+	if !noteWantsTriage(note, now) {
+		return false
+	}
+	if isPureMechanicalStaleness(note) && mode != string(model.ModeReconcile) {
+		return false
+	}
+	return true
+}
+
+func (e *Engine) cancelHealthSettleTimer(root string) {
+	e.mu.Lock()
+	if entry, ok := e.timers[root]; ok {
+		delete(e.timers, root)
+		if entry.timer.Stop() {
+			e.wg.Done()
+		}
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) scheduleHealthSettleTimer(root string, job triageJob, after time.Duration) {
+	if after <= 0 {
+		e.cancelHealthSettleTimer(root)
+		e.enqueue(job)
+		return
+	}
+	e.mu.Lock()
+	if e.cancel == nil {
+		e.mu.Unlock()
+		return
+	}
+	if existing, exists := e.timers[root]; exists {
+		// Keep the original deadline so rolling updates cannot starve triage,
+		// while refreshing the job snapshot and scopeDigest to the latest world.
+		existing.job = job
+		e.mu.Unlock()
+		return
+	}
+	entry := &settleEntry{job: job}
+	e.wg.Add(1)
+	entry.timer = time.AfterFunc(after, func() { e.fireHealthSettleTimer(root, entry) })
+	e.timers[root] = entry
+	e.mu.Unlock()
+}
+
+func (e *Engine) fireHealthSettleTimer(root string, entry *settleEntry) {
+	defer e.wg.Done()
+	e.mu.Lock()
+	if e.cancel == nil || e.timers[root] != entry {
+		e.mu.Unlock()
+		return
+	}
+	job := entry.job
+	delete(e.timers, root)
+	now := e.now()
+	open := e.breakerOpen(now)
+	e.mu.Unlock()
+	if open {
+		return
+	}
+	if e.opts.Resolve == nil {
+		return
+	}
+	resolved := e.opts.Resolve()
+	if !resolved.Enabled || resolved.Reason != "" {
+		return
+	}
+	job.resolved = resolved
+
+	doc, err := e.store.Load(root)
+	if err != nil {
+		return
+	}
+	active := ActiveNotes(doc)
+	if triageScopeDigest(active) != job.scopeDigest {
+		return
+	}
+	still := false
+	for _, note := range active {
+		if noteEligibleForLLMTriage(note, now, resolved.Mode) {
+			still = true
+			break
+		}
+	}
+	if !still {
+		return
+	}
 	e.enqueue(job)
 }
 

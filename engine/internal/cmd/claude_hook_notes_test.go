@@ -8,6 +8,7 @@ package cmd
 // name repeated on the command line.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -15,11 +16,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
+	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/claudehook"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/spf13/cobra"
 )
 
 // hookWorld is one broken world for the project directory a test owns.
@@ -403,6 +407,79 @@ services:
 	}
 	if doc.Source != "derived" {
 		t.Fatalf("source = %q, want derived: %s", doc.Source, out)
+	}
+}
+
+// SessionEnd and StopFailure route through addNativeHooks' lightweight adapter
+// branch; they must close an active lease via the CLI command without consent,
+// PBKDF2 identity derivation, or Attention configuration.
+func TestClaudeHookSessionEndAndStopFailureCloseLeaseViaCommand(t *testing.T) {
+	for _, event := range []string{"SessionEnd", "StopFailure"} {
+		t.Run(event, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("BERTH_HOME", home)
+			t.Setenv("BERTH_ATTN", "")
+			root := groups.Canonical(t.TempDir())
+			initGit(t, root)
+			session := "sess-" + strings.ToLower(event)
+			key := claudehook.Key(root, session)
+			dir := filepath.Join(home, "attention", "claude", key)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lease := claudehook.Lease{
+				WorktreeID: model.WorktreeID(root),
+				Consent:    "synthetic",
+				Generation: "gen-1",
+				Expires:    time.Now().Add(time.Minute),
+				Active:     true,
+				Status:     "observing",
+			}
+			body, err := json.Marshal(lease)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "lease.json"), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			payload, err := json.Marshal(map[string]any{
+				"hook_event_name": event,
+				"session_id":      session,
+				"cwd":             root,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := &cobra.Command{Use: "agent"}
+			addClaudeHooks(parent)
+			var outBuf bytes.Buffer
+			parent.SetIn(bytes.NewReader(payload))
+			parent.SetOut(&outBuf)
+			parent.SetErr(&bytes.Buffer{})
+			parent.SetArgs([]string{"claude-hook", "--project", root})
+			if err := parent.Execute(); err != nil {
+				t.Fatalf("claude-hook %s failed: %v", event, err)
+			}
+			var resp claudehook.Response
+			if err := json.Unmarshal(outBuf.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response %q: %v", outBuf.String(), err)
+			}
+			if !strings.Contains(resp.Message, "stopped") {
+				t.Fatalf("unexpected response: %+v", resp)
+			}
+			var stopped claudehook.Lease
+			stoppedBody, err := os.ReadFile(filepath.Join(dir, "lease.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(stoppedBody, &stopped); err != nil {
+				t.Fatal(err)
+			}
+			if stopped.Active || stopped.Status != "stopped" || !stopped.Consumed {
+				t.Fatalf("lease not closed: %+v", stopped)
+			}
+		})
 	}
 }
 
