@@ -4,21 +4,21 @@
 
 [English](README.md) | 中文
 
-按 Git 工作树里声明的配置启动本地服务，再说清它现在是什么状态：哪个目录的进程在跑、端口有没有监听、健康检查是否通过、为什么退出、下一步能做什么。命令名是 `oberth`。
+同时打开两个 Git 分支跑一整套本地服务，或者把一个工作树交给编程助手并行开发，环境很快就会失控。不同工作树的端口互相撞车，一个上游进程退出引发五个下游健康检查连环飘红，甚至某个服务悄悄跑着三次修改前的旧代码，而人和助手只能在几个终端里翻日志、猜端口。
 
-适合同时跑 API、后台任务或多个分支的本地项目，也适合由编程助手驱动的开发流程。它不是操作系统沙箱、生产调度器，也不是整机进程清理工具；没有声明的服务，它不会去接管。
+`oberth` 为每个 Git 工作树提供独立的本地运行层。你把当前分支需要的服务写进 `oberth.yaml`，`oberth` 负责按依赖顺序启停、隔离端口分配、持续观测进程与健康状态，并把级联故障收敛成唯一根因。人和编程助手调用同一套命令，读到的永远是同一份经过验证的运行时事实。
 
-## 安装后先跑通一个服务
+## 几分钟跑通一套服务
 
-macOS / Linux：
+在 macOS 或 Linux 上安装 `oberth` 二进制：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh
 ```
 
-Windows 安装、手动下载、校验、固定版本和协议切换见[安装说明](docs/install.zh.md)。完整的服务生命周期以 macOS 和 Linux 为准；Windows 构建通过不等于同等验收。
+Windows PowerShell 安装、手动下载归档、SHA256 校验、版本固定与卸载步骤见[安装说明](docs/install.zh.md)。完整的服务生命周期验收覆盖 macOS 与 Linux，Windows 提供原生构建与冒烟验证。
 
-[快速开始](docs/quickstart.zh.md)只需要 Python 3 标准库，不用模型账号，也不用 Docker。在已审阅 `oberth.yaml` 的项目里：
+如果想只用 Python 3 标准库走通完整示例，直接跟着[快速开始](docs/quickstart.zh.md)操作。在任何已经审阅 `oberth.yaml` 的项目目录里，日常开发只需要四条命令：
 
 ```sh
 oberth up --wait
@@ -27,49 +27,47 @@ oberth logs api --once
 oberth down
 ```
 
-`up --wait` 在配置的就绪条件满足后返回。`status` 把进程、监听和应用健康分开看，“看不见”就报未知，不会说成“没在运行”。`down` 只停当前工作树，不动整台机器。示例服务名是 `api`，换成自己的名字即可；完整边界见[产品说明](docs/product.zh.md)。
+`oberth up --wait` 按依赖顺序启动声明的服务，并在就绪条件真正满足后返回。`oberth status` 将进程存活、端口监听与应用健康三项事实分开呈现，观测不到时直接标明 `unknown`。`oberth logs api --once` 一步定位该服务的日志与首条报错，`oberth down` 则精准停止当前工作树所属的服务。把示例中的 `api` 换成你清单里的服务名即可，完整模型与职责边界见[产品说明](docs/product.zh.md)。
 
-## 读 Runtime World
+## 把级联故障收敛成一个根因
 
-`oberth runtime inspect` 把一个工作树当前的事实收敛成一份文档，`schema` 固定为 `oberth.runtime.world/v1`，`revision` 由内容决定且不含时钟：
+当认证或数据库服务异常退出时，下游 API 和网关往往同时报错。`oberth runtime inspect` 会把当前工作树的全部运行事实整理成一份 `oberth.runtime.world/v1` 文档，并生成基于内容的确定性版本号：
 
 ```sh
 oberth runtime inspect --json
 ```
 
-`coverage` 说明这次观察看到了多少——`observable`、`partial` 还是 `blind`；`health` 给出整棵工作树的结论。每个服务带 `state`（`ready`、`crash_loop`、`port_conflict`、`blocked_by_dep` 等），以及 `blocked_by`、`drifts` 和 `first_error`。出问题时 `diagnosis` 说明原因：`root_causes` 连同证据，相关的 `drifts` 与 `loops`，以及按 `safety` 排序的 `next_actions`——`read_only`、`local_restart` 或 `human_decision`。`oberth status` 与 `status --brief` 以新增字段的形式带上同一份 `diagnosis`，原有读取方不受影响。
+这份快照会明确标出观测覆盖度 `coverage`（`observable`、`partial` 或 `blind`）、工作树整体 `health`，以及每个服务的 `state`（如 `ready`、`crash_loop`、`port_conflict`、`blocked_by_dep`）、`drifts` 与脱敏后的 `first_error`。一旦出现故障，`diagnosis` 会把下游噪音合并，直接给出带证据的 `root_causes`，以及按安全等级排序的 `next_actions`（`read_only`、`local_restart` 或 `human_decision`）。`oberth status` 与 `oberth status --brief` 内嵌同一份 `diagnosis` 字段，脚本和编程助手共享同一契约。
 
-## 需要时才开的 Attention
+## 用 Attention 及时发现运行漂移
 
-Attention Notes 是确定性的，随时可用：`oberth attn notes` 从 Runtime World 派生出这些提示，以仅本人可读的权限存进 `BERTH_HOME`，不需要密钥、网络或任何授权。
+在你专心改代码或跑测试时，`oberth attn notes` 会基于 Runtime World 在本地持续派生当前工作树的运行提示，并以仅本人可读的权限保存在 `BERTH_HOME` 下，全程本地运行，无需密钥或联网：
 
 ```sh
 oberth attn notes
 oberth attn on
 ```
 
-`oberth attn on` 是另一件事：叠加模型分诊，模式为 `strict`、`assist` 或 `reconcile`。`reconcile` 只能把一条带重启的提示标成「可自动处理」，不会去杀不是它启动的进程，也不会改清单。授权规则和哪些信息会离开本机，见 [Attention](docs/attention.zh.md)。
+如果希望叠加模型分诊，或者在编程助手会话中途自动收到关键告警，可以显式执行 `oberth attn on`，按需选择 `strict`、`assist` 或 `reconcile` 模式。即使在 `reconcile` 模式下，可自动恢复的范围也严格限定在当前工作树归属的声明服务内。授权机制与外发边界详见 [Attention 说明](docs/attention.zh.md)。
 
-## 接下来做什么
+## 延伸阅读
 
-| 任务 | 入口 |
+| 场景 | 文档 |
 | --- | --- |
-| 同时运行两个分支 | [多工作树](docs/worktrees.zh.md) |
-| 后台为什么不在、空闲退出或要切版本 | [Runtime Service](docs/runtime-service.zh.md) |
-| 启动失败、端口冲突、观察受限 | [常见问题](docs/troubleshooting.zh.md) |
-| 接入编排工具或编程助手 | [工具接入](docs/integrations.zh.md)、[独立 skill](https://github.com/SheathedSharp/option-berth-skill) |
-| 了解模型建议、提示与授权 | [Attention](docs/attention.zh.md) |
-| 留下结构化交接信息 | [工作记录](docs/workplace.zh.md) |
-| 查参数、JSON、RPC、配置字段 | [接口参考](docs/cli.zh.md) |
+| 同时并行运行多个 Git 分支 | [多工作树指南](docs/worktrees.zh.md) |
+| 了解后台 Runtime Service 的生命周期 | [Runtime Service](docs/runtime-service.zh.md) |
+| 排查启动失败、端口冲突或观测受限 | [常见问题](docs/troubleshooting.zh.md) |
+| 接入 Claude Code、Codex、Cursor 或 Conductor | [工具接入](docs/integrations.zh.md)、[编程助手 skill](https://github.com/SheathedSharp/option-berth-skill) |
+| 配置 Attention 分诊策略与钩子 | [Attention](docs/attention.zh.md) |
+| 在会话之间留下结构化交接记录 | [工作记录](docs/workplace.zh.md) |
+| 查阅命令参数、JSON 字段、RPC 与清单规范 | [接口参考](docs/cli.zh.md) |
 
-完整阅读路径见[文档导航](docs/index.zh.md)。组件之间只在协议版本匹配时通信。
+更多专题请浏览[文档总览](docs/index.zh.md)，或访问[产品官网](https://oberth.zayju.de/)。
 
 ## 参与开发
 
-从[开发指南](docs/agent/develop.md)进入，再读[架构](docs/agent/architecture.md)和[验证范围](docs/agent/validation.md)。修改前先遵守 [AGENTS.md](AGENTS.md)；测试不要碰你日常的后台和真实项目数据，旧提交上的绿色结果也不能代表当前版本。
-
-发布要求由[发布流程](docs/agent/releasing.md)维护，本地编译通过不代表可以发布。
+提交代码前请先阅读 [AGENTS.md](AGENTS.md) 与[开发指南](docs/agent/develop.md)，再对照[架构边界](docs/agent/architecture.md)和[验证范围](docs/agent/validation.md)运行对应检查。所有测试都在隔离的临时 `HOME` 与 `BERTH_HOME` 目录中执行，不会影响你的日常服务状态。版本发布与打包流程以[发布流程](docs/agent/releasing.md)为准。
 
 ## 许可与来源
 
-项目贡献适用 [MIT](LICENSE)。第三方组件各自保留声明，见[归属与源码清单](third_party/README.md) 与[源码归档说明](docs/third-party.zh.md)。归档用于核查和开发，不改变 Go 的依赖解析。这里出现的外部工具名称只说明兼容性，不代表背书。
+本项目代码基于 [MIT 许可](LICENSE)开源。内置及第三方组件的原始许可与说明见 [third_party/README.md](third_party/README.md) 与[第三方源码说明](docs/third-party.zh.md)。文中提及的外部工具名称仅用于说明兼容性。

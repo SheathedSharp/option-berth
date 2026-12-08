@@ -25,7 +25,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory site/dist
 
 ## 产品页的版式
 
-产品页是一块 **Precision Harbor 2.0** 仪器面板：1180px 单栏、深黑曜石底色（`#0a0c10`）、镜面细线表面与 1px 分区栏线，首屏铺工程蓝图网格，陶土色 `#e09577` 只做索引、强调和主操作。没有 bento 格子，也没有整块反白纸片；首屏把价值陈述与内联 SVG 的 `Worktree ↔ Oberth ↔ Agent` 拓扑舞台及四位一体 Runtime World 卡片并排呈现（纯 CSS 脉冲动效，在 `prefers-reduced-motion: reduce` 下关闭，零外部资产且遵守 `style-src 'self'` 严格 CSP）。Measured Proof 用同一深色底上的水平对比条（oberth 陶土、native 石板灰），数字来自 `site/data/eval.json`。章节用 `01`–`07` 的陶土索引标记，标题与正文靠字号和留白分层，元数据用等宽大写小标签。
+产品页采用深浅交替的叙事章节版式：首屏、交互式运行工作台与收尾采用深黑曜石底色（`#0b0c0e`），叙事拆解、真实评测、Attention 说明、命令与安装采用画廊白（`#ffffff`）和浅灰（`#f5f5f7`）交替展开，用整幅底色切换代替硬边框与编号标签，陶土色（深底 `#e09577`、浅底 `#a84b34`）作为唯一品牌强调色。首屏把核心陈述与 `main` / `feat/billing` 双工作树真实运行时终端窗口居中呈现，让读者一眼看懂分支隔离、无端口 worker 观察与级联根因收敛；Measured Proof 在浅底上用三张核心指标卡（内嵌按最大值归一的水平对比条）配合完整对照表展示来自 `site/data/eval.json` 的真实实测数据；常见问题采用非互斥 `<details>` 折叠面板，在支持浏览器中按 `prefers-reduced-motion: no-preference` 渐进启用展开过渡，全程零外部资产且遵守严格 CSP。
 
 页面只有一处真交互：**Runtime and Attention Workbench**。它把两个 worktree（`main` /
 `feat/billing`）和四种故障状态（`healthy` / `cascade` / `port` / `drift`）放在同一块面板里，
