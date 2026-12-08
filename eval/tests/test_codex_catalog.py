@@ -31,6 +31,9 @@ def _sample_catalog() -> dict:
                 "display_name": "GPT-6 Luna",
                 "tool_mode": "code",
                 "use_responses_lite": True,
+                "default_service_tier": "priority",
+                "support_verbosity": True,
+                "experimental_supported_tools": ["clock"],
                 "upgrade": {"to": "gpt-6"},
                 "availability_nux": {"title": "nux"},
             },
@@ -66,6 +69,20 @@ class PrepareCatalogTests(unittest.TestCase):
         self.assertEqual(synth["apply_patch_tool_type"], "function")
         self.assertTrue(synth["supported_in_api"])
         self.assertFalse(synth["supports_search_tool"])
+        self.assertFalse(synth["support_verbosity"])
+        self.assertEqual(synth["experimental_supported_tools"], [])
+        self.assertNotIn("default_service_tier", synth)
+        self.assertNotIn("upgrade", synth)
+        self.assertNotIn("availability_nux", synth)
+
+    def test_synthesize_strips_provider_specific_fields_from_fallback_template(self):
+        catalog = {"models": [_sample_catalog()["models"][1]]}
+        updated, mode = codex_catalog.prepare_codex_catalog(catalog, "deepseek-v4.1-flash")
+        self.assertEqual(mode, "synthesized")
+        synth = updated["models"][-1]
+        self.assertFalse(synth["support_verbosity"])
+        self.assertEqual(synth["experimental_supported_tools"], [])
+        self.assertNotIn("default_service_tier", synth)
         self.assertNotIn("upgrade", synth)
         self.assertNotIn("availability_nux", synth)
 
@@ -129,7 +146,21 @@ class CliRoundtripTests(unittest.TestCase):
             loaded = json.loads(path.read_text(encoding="utf-8"))
             slugs = [entry["slug"] for entry in loaded["models"]]
             self.assertIn("deepseek-v4.1-flash", slugs)
-            self.assertFalse(list(Path(raw).glob("models.json.*.tmp")))
+            self.assertFalse(list(Path(raw).glob("*.tmp")))
+
+    def test_cli_returns_exit_2_on_invalid_json_or_missing_file(self):
+        with tempfile.TemporaryDirectory() as raw:
+            bad = Path(raw) / "broken.json"
+            bad.write_text("{not json", encoding="utf-8")
+            self.assertEqual(
+                codex_catalog.main(["--catalog", str(bad), "--model", "deepseek-v4.1-flash"]),
+                2,
+            )
+            missing = Path(raw) / "missing.json"
+            self.assertEqual(
+                codex_catalog.main(["--catalog", str(missing), "--model", "deepseek-v4.1-flash"]),
+                2,
+            )
 
 
 class GatewayCustomModelTests(unittest.TestCase):

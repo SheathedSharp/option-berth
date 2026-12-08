@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,9 @@ def prepare_codex_catalog(catalog: dict[str, Any], model: str) -> tuple[dict[str
     entry["apply_patch_tool_type"] = "function"
     entry["supported_in_api"] = True
     entry["supports_search_tool"] = False
+    entry["support_verbosity"] = False
+    entry["experimental_supported_tools"] = []
+    entry.pop("default_service_tier", None)
     entry.pop("upgrade", None)
     entry.pop("availability_nux", None)
     models.append(entry)
@@ -67,14 +71,23 @@ def prepare_codex_catalog(catalog: dict[str, Any], model: str) -> tuple[dict[str
 
 def write_catalog_atomically(path: Path, catalog: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp_path: Path | None = None
     try:
-        with tmp.open("w", encoding="utf-8") as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
             json.dump(catalog, handle)
             handle.write("\n")
-        os.replace(tmp, path)
+        os.replace(tmp_path, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,14 +104,10 @@ def main(argv: list[str] | None = None) -> int:
     catalog_path = Path(args.catalog)
     try:
         name = _validate_model(args.model)
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-    with catalog_path.open(encoding="utf-8") as handle:
-        catalog = json.load(handle)
-    try:
+        with catalog_path.open(encoding="utf-8") as handle:
+            catalog = json.load(handle)
         updated, mode = prepare_codex_catalog(catalog, name)
-    except ValueError as exc:
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     write_catalog_atomically(catalog_path, updated)
