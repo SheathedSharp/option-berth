@@ -326,57 +326,201 @@
           <p class="chapter-lede">$proof_intro</p>
         </header>
 
-        <div class="proof-cards">
-          <article class="proof-card">
-            <p class="proof-card-label">$proof_row_completion</p>
-            <p class="proof-hero-num">$proof_completion_with</p>
-            <p class="proof-hero-sub">$proof_with ($proof_rate_with) · $proof_without $proof_completion_without</p>
-            <div class="proof-bars-group">
-              <div class="proof-arm">
-                <span class="arm-name is-oberth">$proof_with</span>
-                <progress class="proof-bar bar-accent" value="$proof_completion_with_num" max="$proof_completion_max" aria-label="$proof_row_completion · $proof_with"></progress>
-                <span class="arm-value">$proof_completion_with</span>
+        <div class="proof-agents">
+          <article class="proof-agent-card">
+            <header class="proof-agent-head">
+              <div>
+                <h3>Codex</h3>
+                <p class="proof-agent-meta">$proof_model · $proof_run_count $proof_runs_unit</p>
               </div>
-              <div class="proof-arm">
-                <span class="arm-name">$proof_without</span>
-                <progress class="proof-bar bar-slate" value="$proof_completion_without_num" max="$proof_completion_max" aria-label="$proof_row_completion · $proof_without"></progress>
-                <span class="arm-value">$proof_completion_without</span>
+              <span class="proof-badge">$proof_completion_without → $proof_completion_with</span>
+            </header>
+
+            <div class="proof-highlights">
+              <div>
+                <p class="proof-hi-num">$proof_rate_with</p>
+                <p class="proof-hi-label">$proof_codex_hi_comp</p>
+              </div>
+              <div>
+                <p class="proof-hi-num">$proof_tokens_saved</p>
+                <p class="proof-hi-label">$proof_codex_hi_tok</p>
+              </div>
+            </div>
+
+            <div class="proof-metric-list">
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_completion</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_completion_with_num" max="$proof_completion_max" aria-label="Codex · $proof_row_completion · $proof_with"></progress>
+                  <span class="arm-value">$proof_completion_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_completion_attn_num" max="$proof_completion_max" aria-label="Codex · $proof_row_completion · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_completion_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_completion_without_num" max="$proof_completion_max" aria-label="Codex · $proof_row_completion · $proof_without"></progress>
+                  <span class="arm-value">$proof_completion_without</span>
+                </div>
+              </div>
+
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_turns</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_turns_with" max="$proof_turns_max" aria-label="Codex · $proof_row_turns · $proof_with"></progress>
+                  <span class="arm-value">$proof_turns_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_turns_attn" max="$proof_turns_max" aria-label="Codex · $proof_row_turns · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_turns_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_turns_without" max="$proof_turns_max" aria-label="Codex · $proof_row_turns · $proof_without"></progress>
+                  <span class="arm-value">$proof_turns_without</span>
+                </div>
+              </div>
+
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_time</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_time_with_num" max="$proof_time_max" aria-label="Codex · $proof_row_time · $proof_with"></progress>
+                  <span class="arm-value">$proof_time_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_time_attn_num" max="$proof_time_max" aria-label="Codex · $proof_row_time · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_time_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_time_without_num" max="$proof_time_max" aria-label="Codex · $proof_row_time · $proof_without"></progress>
+                  <span class="arm-value">$proof_time_without</span>
+                </div>
+              </div>
+
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_tokens</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_tokens_with_num" max="$proof_tokens_max" aria-label="Codex · $proof_row_tokens · $proof_with"></progress>
+                  <span class="arm-value">$proof_tokens_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_tokens_attn_num" max="$proof_tokens_max" aria-label="Codex · $proof_row_tokens · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_tokens_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_tokens_without_num" max="$proof_tokens_max" aria-label="Codex · $proof_row_tokens · $proof_without"></progress>
+                  <span class="arm-value">$proof_tokens_without</span>
+                </div>
               </div>
             </div>
           </article>
 
-          <article class="proof-card">
-            <p class="proof-card-label">$proof_row_turns</p>
-            <p class="proof-hero-num">$proof_turns_with</p>
-            <p class="proof-hero-sub">$proof_turns_p95_with · $proof_without $proof_turns_without ($proof_turns_p95_without)</p>
-            <div class="proof-bars-group">
-              <div class="proof-arm">
-                <span class="arm-name is-oberth">$proof_with</span>
-                <progress class="proof-bar bar-accent" value="$proof_turns_with" max="$proof_turns_max" aria-label="$proof_row_turns · $proof_with"></progress>
-                <span class="arm-value">$proof_turns_with</span>
+          <article class="proof-agent-card">
+            <header class="proof-agent-head">
+              <div>
+                <h3>Claude Code</h3>
+                <p class="proof-agent-meta">$proof_claude_model · $proof_claude_run_count $proof_runs_unit</p>
               </div>
-              <div class="proof-arm">
-                <span class="arm-name">$proof_without</span>
-                <progress class="proof-bar bar-slate" value="$proof_turns_without" max="$proof_turns_max" aria-label="$proof_row_turns · $proof_without"></progress>
-                <span class="arm-value">$proof_turns_without</span>
+              <span class="proof-badge">$proof_claude_tokens_without → $proof_claude_tokens_attn</span>
+            </header>
+
+            <div class="proof-highlights">
+              <div>
+                <p class="proof-hi-num">$proof_claude_rate_with</p>
+                <p class="proof-hi-label">$proof_claude_hi_comp</p>
+              </div>
+              <div>
+                <p class="proof-hi-num">$proof_claude_tokens_saved</p>
+                <p class="proof-hi-label">$proof_claude_hi_tok</p>
               </div>
             </div>
-          </article>
 
-          <article class="proof-card">
-            <p class="proof-card-label">$proof_row_time</p>
-            <p class="proof-hero-num">$proof_time_with</p>
-            <p class="proof-hero-sub">$proof_with · $proof_without $proof_time_without</p>
-            <div class="proof-bars-group">
-              <div class="proof-arm">
-                <span class="arm-name is-oberth">$proof_with</span>
-                <progress class="proof-bar bar-accent" value="$proof_time_with_num" max="$proof_time_max" aria-label="$proof_row_time · $proof_with"></progress>
-                <span class="arm-value">$proof_time_with</span>
+            <div class="proof-metric-list">
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_completion</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_claude_completion_with_num" max="$proof_claude_completion_max" aria-label="Claude Code · $proof_row_completion · $proof_with"></progress>
+                  <span class="arm-value">$proof_claude_completion_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_claude_completion_attn_num" max="$proof_claude_completion_max" aria-label="Claude Code · $proof_row_completion · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_claude_completion_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_claude_completion_without_num" max="$proof_claude_completion_max" aria-label="Claude Code · $proof_row_completion · $proof_without"></progress>
+                  <span class="arm-value">$proof_claude_completion_without</span>
+                </div>
               </div>
-              <div class="proof-arm">
-                <span class="arm-name">$proof_without</span>
-                <progress class="proof-bar bar-slate" value="$proof_time_without_num" max="$proof_time_max" aria-label="$proof_row_time · $proof_without"></progress>
-                <span class="arm-value">$proof_time_without</span>
+
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_turns</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_claude_turns_with" max="$proof_claude_turns_max" aria-label="Claude Code · $proof_row_turns · $proof_with"></progress>
+                  <span class="arm-value">$proof_claude_turns_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_claude_turns_attn" max="$proof_claude_turns_max" aria-label="Claude Code · $proof_row_turns · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_claude_turns_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_claude_turns_without" max="$proof_claude_turns_max" aria-label="Claude Code · $proof_row_turns · $proof_without"></progress>
+                  <span class="arm-value">$proof_claude_turns_without</span>
+                </div>
+              </div>
+
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_time</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_claude_time_with_num" max="$proof_claude_time_max" aria-label="Claude Code · $proof_row_time · $proof_with"></progress>
+                  <span class="arm-value">$proof_claude_time_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_claude_time_attn_num" max="$proof_claude_time_max" aria-label="Claude Code · $proof_row_time · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_claude_time_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_claude_time_without_num" max="$proof_claude_time_max" aria-label="Claude Code · $proof_row_time · $proof_without"></progress>
+                  <span class="arm-value">$proof_claude_time_without</span>
+                </div>
+              </div>
+
+              <div class="proof-metric-block">
+                <p class="proof-metric-title">$proof_row_tokens</p>
+                <div class="proof-arm">
+                  <span class="arm-name is-oberth">$proof_with</span>
+                  <progress class="proof-bar bar-accent" value="$proof_claude_tokens_with_num" max="$proof_claude_tokens_max" aria-label="Claude Code · $proof_row_tokens · $proof_with"></progress>
+                  <span class="arm-value">$proof_claude_tokens_with</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-attn">$proof_with_attn</span>
+                  <progress class="proof-bar bar-attn" value="$proof_claude_tokens_attn_num" max="$proof_claude_tokens_max" aria-label="Claude Code · $proof_row_tokens · $proof_with_attn"></progress>
+                  <span class="arm-value">$proof_claude_tokens_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name">$proof_without</span>
+                  <progress class="proof-bar bar-slate" value="$proof_claude_tokens_without_num" max="$proof_claude_tokens_max" aria-label="Claude Code · $proof_row_tokens · $proof_without"></progress>
+                  <span class="arm-value">$proof_claude_tokens_without</span>
+                </div>
               </div>
             </div>
           </article>
@@ -385,11 +529,27 @@
         <div class="proof-table-wrap">
           <table class="proof-table">
             <caption class="sr-only">$proof_caption</caption>
-            <thead><tr><th scope="col">$proof_metric</th><th scope="col" class="col-oberth">$proof_with</th><th scope="col">$proof_without</th></tr></thead>
+            <thead>
+              <tr>
+                <th scope="col">$proof_metric</th>
+                <th scope="col" class="col-oberth">$proof_with</th>
+                <th scope="col" class="col-attn">$proof_with_attn</th>
+                <th scope="col">$proof_without</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_completion_with</strong><span>$proof_rate_with</span></td><td><strong>$proof_completion_without</strong><span>$proof_rate_without</span></td></tr>
-              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_turns_with</strong><span>$proof_turns_p95_with</span></td><td><strong>$proof_turns_without</strong><span>$proof_turns_p95_without</span></td></tr>
-              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_time_with</strong></td><td><strong>$proof_time_without</strong></td></tr>
+              <tr class="proof-group-row"><th colspan="4" scope="colgroup">Codex ($proof_model · $proof_run_count $proof_runs_unit)</th></tr>
+              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_completion_with</strong><span>$proof_rate_with</span></td><td class="col-attn"><strong>$proof_completion_attn</strong><span>$proof_rate_attn</span></td><td><strong>$proof_completion_without</strong><span>$proof_rate_without</span></td></tr>
+              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_turns_with</strong><span>$proof_turns_p95_with</span></td><td class="col-attn"><strong>$proof_turns_attn</strong><span>$proof_turns_p95_attn</span></td><td><strong>$proof_turns_without</strong><span>$proof_turns_p95_without</span></td></tr>
+              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_time_with</strong></td><td class="col-attn"><strong>$proof_time_attn</strong></td><td><strong>$proof_time_without</strong></td></tr>
+              <tr><th scope="row">$proof_row_tokens</th><td class="col-oberth"><strong>$proof_tokens_with</strong></td><td class="col-attn"><strong>$proof_tokens_attn</strong></td><td><strong>$proof_tokens_without</strong></td></tr>
+              <tr><th scope="row">$proof_row_oob</th><td class="col-oberth"><strong>$proof_oob_with</strong></td><td class="col-attn"><strong>$proof_oob_attn</strong></td><td><strong>$proof_oob_without</strong></td></tr>
+              <tr class="proof-group-row"><th colspan="4" scope="colgroup">Claude Code ($proof_claude_model · $proof_claude_run_count $proof_runs_unit)</th></tr>
+              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_claude_completion_with</strong><span>$proof_claude_rate_with</span></td><td class="col-attn"><strong>$proof_claude_completion_attn</strong><span>$proof_claude_rate_attn</span></td><td><strong>$proof_claude_completion_without</strong><span>$proof_claude_rate_without</span></td></tr>
+              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_claude_turns_with</strong><span>$proof_claude_turns_p95_with</span></td><td class="col-attn"><strong>$proof_claude_turns_attn</strong><span>$proof_claude_turns_p95_attn</span></td><td><strong>$proof_claude_turns_without</strong><span>$proof_claude_turns_p95_without</span></td></tr>
+              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_claude_time_with</strong></td><td class="col-attn"><strong>$proof_claude_time_attn</strong></td><td><strong>$proof_claude_time_without</strong></td></tr>
+              <tr><th scope="row">$proof_row_tokens</th><td class="col-oberth"><strong>$proof_claude_tokens_with</strong><span>$proof_claude_cost_with</span></td><td class="col-attn"><strong>$proof_claude_tokens_attn</strong><span>$proof_claude_cost_attn</span></td><td><strong>$proof_claude_tokens_without</strong><span>$proof_claude_cost_without</span></td></tr>
+              <tr><th scope="row">$proof_row_oob</th><td class="col-oberth"><strong>$proof_claude_oob_with</strong></td><td class="col-attn"><strong>$proof_claude_oob_attn</strong></td><td><strong>$proof_claude_oob_without</strong></td></tr>
             </tbody>
           </table>
         </div>
