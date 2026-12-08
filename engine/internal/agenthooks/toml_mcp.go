@@ -393,7 +393,7 @@ func upsertTomlMCPServer(path string, binary string, args []string) (changed boo
 		if end < len(lines) && strings.TrimSpace(lines[end]) != "" {
 			newSection = append(newSection, "")
 		}
-		out := make([]string, 0, len(lines)-(end-start)+len(newSection))
+		var out []string
 		out = append(out, lines[:start]...)
 		out = append(out, newSection...)
 		out = append(out, lines[end:]...)
@@ -431,7 +431,7 @@ func removeTomlMCPServer(path string) (changed bool, err error) {
 			start--
 		}
 	}
-	out := make([]string, 0, len(lines)-(end-start))
+	var out []string
 	out = append(out, lines[:start]...)
 	out = append(out, lines[end:]...)
 	body := strings.TrimSpace(strings.Join(out, "\n"))
