@@ -117,11 +117,20 @@ test('real static language navigation and product links', async ({page}) => {
   await expect(page.locator('.products a')).toHaveCount(2);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('h1')).toHaveText('A deterministic runtime engine for multi-worktree development');
+  await expect(page.locator('h1')).toHaveText('An isolated runtime for every Git worktree.');
   await expect(page.locator('.hero-lede')).toContainText('Runtime World');
   await expect(page.locator('.products a[href$="option-berth-skill"]')).toHaveCount(1);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+});
+
+test('common questions allow opening multiple answers independently', async ({page}) => {
+  await page.goto('./');
+  const items = page.locator('.faq-list details');
+  await expect(items.nth(0)).toHaveAttribute('open', '');
+  await items.nth(1).locator('summary').click();
+  await expect(items.nth(0)).toHaveAttribute('open', '');
+  await expect(items.nth(1)).toHaveAttribute('open', '');
 });
 
 test('the workbench switches worktrees, fault states and output views', async ({page}) => {
