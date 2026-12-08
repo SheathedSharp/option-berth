@@ -8,6 +8,21 @@ import (
 	"strings"
 )
 
+// LiveNoteTriage is the persisted triage recommendation on a note, without
+// importing the attention engine package.
+type LiveNoteTriage struct {
+	Mode                  string   `json:"mode,omitempty"`
+	Model                 string   `json:"model,omitempty"`
+	TaskRelevant          *float64 `json:"task_relevant,omitempty"`
+	NeedsHuman            *float64 `json:"needs_human,omitempty"`
+	Urgency               *float64 `json:"urgency,omitempty"`
+	NextOption            string   `json:"next_option,omitempty"`
+	Confidence            *float64 `json:"confidence,omitempty"`
+	Summary               string   `json:"summary,omitempty"`
+	UnavailableReason     string   `json:"unavailable_reason,omitempty"`
+	AutoReconcileEligible bool     `json:"auto_reconcile_eligible,omitempty"`
+}
+
 // LiveNote is one attention note row the Runtime Service persists on disk.
 type LiveNote struct {
 	ID            string   `json:"id"`
@@ -22,6 +37,7 @@ type LiveNote struct {
 	Command       string   `json:"command,omitempty"`
 	Safety        string   `json:"safety,omitempty"`
 	LastSeen      string   `json:"last_seen,omitempty"`
+	Triage        *LiveNoteTriage `json:"triage,omitempty"`
 }
 
 // LiveNotesDocument is the owner-only notes file for one worktree.
