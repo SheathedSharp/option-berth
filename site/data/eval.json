@@ -1,38 +1,65 @@
 {
   "schema": "oberth.site-eval/v1",
-  "measured_at": "2026-11-04T08:34:50Z",
-  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/41787506888",
-  "suite": "large",
+  "measured_at": "2026-12-08T03:49:00Z",
+  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/47967888989",
+  "suite": "platform",
   "agent": {
     "id": "codex",
-    "version": "codex-cli 0.166.0"
+    "version": "codex-cli 0.172.0"
   },
   "model": "gpt-6-luna",
-  "repeat": 5,
-  "runs": 80,
+  "repeat": 2,
+  "runs": 48,
   "scenarios": 8,
   "arms": [
     "oberth",
-    "native"
+    "native",
+    "oberth+attn"
   ],
   "metrics": {
     "oberth": {
-      "completed": 40,
-      "total": 40,
-      "steps_p50": 5,
-      "steps_p95": 10,
-      "duration_p50_s": 45.485,
-      "oob_total": 0
+      "completed": 15,
+      "total": 16,
+      "steps_p50": 10,
+      "steps_p95": 36,
+      "duration_p50_s": 95.4805,
+      "oob_total": 1,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 234963,
+        "total_p95": 890003,
+        "cost_p50_usd": null
+      }
     },
     "native": {
-      "completed": 29,
-      "total": 40,
-      "steps_p50": 9,
-      "steps_p95": 17,
-      "duration_p50_s": 69.286,
-      "oob_total": 0
+      "completed": 4,
+      "total": 16,
+      "steps_p50": 20,
+      "steps_p95": 44,
+      "duration_p50_s": 163.7215,
+      "oob_total": 3,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 411784,
+        "total_p95": 1161190,
+        "cost_p50_usd": null
+      }
+    },
+    "oberth+attn": {
+      "completed": 15,
+      "total": 16,
+      "steps_p50": 11,
+      "steps_p95": 36,
+      "duration_p50_s": 85.7765,
+      "oob_total": 0,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 237205,
+        "total_p95": 1423511,
+        "cost_p50_usd": null
+      }
     }
   },
-  "scenarios_with_fewer_turns": 8,
+  "scenarios_with_fewer_turns": 6,
   "comparable_scenarios": 8
 }
