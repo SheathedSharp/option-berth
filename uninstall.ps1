@@ -20,7 +20,8 @@ param(
     [string]$Dir = $env:BERTH_INSTALL_DIR,
     [string]$DataDir = $env:BERTH_INSTALL_DATA_DIR,
     [switch]$KeepPath,
-    [switch]$PurgeState
+    [switch]$PurgeState,
+    [switch]$KeepHooks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,16 @@ function Uninstall-Oberth {
             }
         }
         Start-Sleep -Milliseconds 300
+    }
+
+    $skipUninit = $KeepHooks -or $env:BERTH_INSTALL_KEEP_HOOKS -eq '1'
+    if ((Test-Path -LiteralPath $oberth -PathType Leaf) -and -not $skipUninit) {
+        $help = & $oberth uninit-hooks --help 2>$null
+        if ($LASTEXITCODE -eq 0 -and ($help -match 'uninit-hooks')) {
+            if (-not (& $oberth uninit-hooks --agent all --global)) {
+                Write-Warning 'hooks uninit-hooks failed (uninstall continues)'
+            }
+        }
     }
 
     $running = @(Get-Process -Name 'oberth' -ErrorAction SilentlyContinue)

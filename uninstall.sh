@@ -14,6 +14,7 @@
 #   --data-dir DIR   notices directory (default: ${XDG_DATA_HOME:-$HOME/.local/share}/option-berth)
 #   --keep-path      leave shell startup files untouched
 #   --purge-state    also remove ~/.option-berth (or $BERTH_HOME)
+#   --keep-hooks     do not run oberth uninit-hooks before removing the binary
 set -eu
 
 DIR="${BERTH_INSTALL_DIR:-$HOME/.local/bin}"
@@ -21,6 +22,7 @@ DATA_DIR="${BERTH_INSTALL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/option-
 STATE_DIR="${BERTH_HOME:-$HOME/.option-berth}"
 KEEP_PATH=0
 PURGE_STATE=0
+KEEP_HOOKS=${BERTH_INSTALL_KEEP_HOOKS:-0}
 
 # Where install.sh registered the runtime service. macOS and Linux each have one
 # location; any other platform has none, and the removal step is skipped.
@@ -76,6 +78,10 @@ while [ $# -gt 0 ]; do
 		PURGE_STATE=1
 		shift
 		;;
+	--keep-hooks)
+		KEEP_HOOKS=1
+		shift
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -119,6 +125,16 @@ remove_service() {
 }
 
 remove_service
+
+supports_uninit_hooks() {
+	"$DIR/oberth" uninit-hooks --help 2>/dev/null | grep -q -- 'uninit-hooks'
+}
+
+if [ -x "$DIR/oberth" ] && [ "$KEEP_HOOKS" != 1 ] && supports_uninit_hooks; then
+	if ! "$DIR/oberth" uninit-hooks --agent all --global; then
+		echo "hooks      uninit-hooks failed (uninstall continues)" >&2
+	fi
+fi
 
 if [ -x "$DIR/oberth" ]; then
 	# A retired CLI must never be silently treated as an absent new host.

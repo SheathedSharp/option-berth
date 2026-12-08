@@ -27,6 +27,7 @@
 #   --version TAG      install a pinned release instead of the latest
 #   --no-modify-path   leave shell startup files alone
 #   --no-service       do not register the user-level runtime service
+#   --no-hooks         do not run oberth init-hooks after install
 #
 # Environment:
 #   BERTH_INSTALL_MIRRORS  space-separated GitHub proxy prefixes, tried after the
@@ -36,6 +37,7 @@
 #   BERTH_INSTALL_DIR      same as --dir
 #   BERTH_INSTALL_QUIET=1  no progress bar
 #   BERTH_INSTALL_NO_SERVICE=1  same as --no-service
+#   BERTH_INSTALL_NO_HOOKS=1     same as --no-hooks
 set -eu
 
 REPO="${BERTH_INSTALL_REPO:-SheathedSharp/option-berth}"
@@ -52,6 +54,7 @@ DIR="${BERTH_INSTALL_DIR:-$HOME/.local/bin}"
 DATA_DIR="${BERTH_INSTALL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/option-berth}"
 MODIFY_PATH=1
 NO_SERVICE=0
+NO_HOOKS=${BERTH_INSTALL_NO_HOOKS:-0}
 CHECKSUM=""
 
 if [ -t 2 ] && [ "${BERTH_INSTALL_QUIET:-0}" != 1 ]; then
@@ -103,6 +106,10 @@ while [ $# -gt 0 ]; do
 		;;
 	--no-service)
 		NO_SERVICE=1
+		shift
+		;;
+	--no-hooks)
+		NO_HOOKS=1
 		shift
 		;;
 	-h | --help)
@@ -584,6 +591,10 @@ supports_persistent() {
 	"$DIR/oberth" runtime service run --help 2>/dev/null | grep -q -- '--persistent'
 }
 
+supports_init_hooks() {
+	"$DIR/oberth" init-hooks --help 2>/dev/null | grep -q -- 'detected'
+}
+
 build_sources
 resolve_version
 
@@ -641,6 +652,16 @@ fi
 
 echo
 "$DIR/oberth" version || fail "installed $DIR/oberth, but it did not run"
+
+if [ "$NO_HOOKS" = 1 ]; then
+	echo "hooks      skipped (--no-hooks)"
+elif supports_init_hooks; then
+	if ! "$DIR/oberth" init-hooks --agent detected --global; then
+		echo "hooks      init-hooks failed (installation still succeeded); run \`$DIR/oberth init-hooks --agent detected --global\`" >&2
+	fi
+else
+	echo "hooks      not run: this release predates init-hooks; upgrade and rerun, or pass --no-hooks" >&2
+fi
 
 # The unit starts the runtime service on its own, so this process's own listener
 # observation decides whether it is registered at all: a blind machine would get a

@@ -23,7 +23,8 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 param(
     [string]$Version = $env:BERTH_INSTALL_VERSION,
     [string]$Dir = $env:BERTH_INSTALL_DIR,
-    [switch]$NoModifyPath
+    [switch]$NoModifyPath,
+    [switch]$NoHooks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -252,6 +253,19 @@ function Install-Oberth {
     if ($LASTEXITCODE -ne 0) {
         throw "installed $installed, but it did not run"
     }
+
+  $skipHooks = $NoHooks -or $env:BERTH_INSTALL_NO_HOOKS -eq '1'
+  if ($skipHooks) {
+    Write-Host 'hooks      skipped (-NoHooks)'
+  }
+  elseif ((& $installed init-hooks --help 2>$null) -match 'detected') {
+    if (-not (& $installed init-hooks --agent detected --global)) {
+      Write-Warning "hooks init-hooks failed (installation still succeeded); run ``$installed init-hooks --agent detected --global``"
+    }
+  }
+  else {
+    Write-Warning 'hooks not run: this release predates init-hooks; upgrade and rerun, or pass -NoHooks'
+  }
 }
 
 try {
