@@ -476,7 +476,7 @@ func (l *Loop) enrichScannedContext(ctx context.Context, include Include, pp []p
 	// keeps using the raw collector, because seeing this process's own
 	// listener is exactly what it tests.
 	pp = withoutOwnListeners(pp)
-	l.docker.Enrich(pp)
+	l.docker.EnrichContext(ctx, pp)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
