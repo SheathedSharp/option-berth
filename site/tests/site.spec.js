@@ -104,12 +104,14 @@ test('install copy buttons reveal the command and confirm the copy', async ({pag
 test('measured proof is present in both locales', async ({page}) => {
   await page.goto('./');
   await expect(page.locator('#proof-title')).toBeVisible();
-  await expect(page.locator('.proof-table')).toContainText('40/40');
-  await expect(page.locator('.proof-table')).toContainText('29/40');
-  await expect(page.locator('.proof-bar')).toHaveCount(6);
+  await expect(page.locator('.proof-table')).toContainText('15/16');
+  await expect(page.locator('.proof-table')).toContainText('4/16');
+  await expect(page.locator('.proof-table')).toContainText('16/16');
+  await expect(page.locator('.proof-bar')).toHaveCount(24);
   await page.locator('.lang').click();
-  await expect(page.locator('#proof-title')).toContainText('Measured across 80 agent runs');
-  await expect(page.locator('.proof-table')).toContainText('40/40');
+  await expect(page.locator('#proof-title')).toContainText('Measured across 96 real agent runs');
+  await expect(page.locator('.proof-table')).toContainText('15/16');
+  await expect(page.locator('.proof-table')).toContainText('16/16');
 });
 
 test('real static language navigation and product links', async ({page}) => {
@@ -117,8 +119,8 @@ test('real static language navigation and product links', async ({page}) => {
   await expect(page.locator('.products a')).toHaveCount(2);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('h1')).toHaveText('An isolated runtime for every Git worktree.');
-  await expect(page.locator('.hero-lede')).toContainText('Runtime World');
+  await expect(page.locator('h1')).toHaveText('Stop burning tokens on blind local debugging.');
+  await expect(page.locator('.hero-lede')).toContainText('71%');
   await expect(page.locator('.products a[href$="option-berth-skill"]')).toHaveCount(1);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
@@ -153,7 +155,7 @@ test('the workbench switches worktrees, fault states and output views', async ({
   const cascade = billing.locator('[data-scenario-panel="cascade"]');
   await expect(cascade).toBeVisible();
   await expect(cascade).toContainText('auth');
-  await expect(cascade).toContainText('first_error');
+  await expect(cascade).toContainText('postgres:5432');
   await expect(page.locator('[data-scenario="cascade"]')).toHaveAttribute('aria-pressed', 'true');
 
   await page.locator('[data-scenario="port"]').click();

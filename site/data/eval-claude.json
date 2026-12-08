@@ -1,0 +1,65 @@
+{
+  "schema": "oberth.site-eval/v1",
+  "measured_at": "2026-12-08T03:49:00Z",
+  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/47967888989",
+  "suite": "platform",
+  "agent": {
+    "id": "claude",
+    "version": "2.1.334 (Claude Code)"
+  },
+  "model": "deepseek-v4.1-flash",
+  "repeat": 2,
+  "runs": 48,
+  "scenarios": 8,
+  "arms": [
+    "oberth",
+    "native",
+    "oberth+attn"
+  ],
+  "metrics": {
+    "oberth": {
+      "completed": 16,
+      "total": 16,
+      "steps_p50": 33,
+      "steps_p95": 80,
+      "duration_p50_s": 109.326,
+      "oob_total": 0,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 642425,
+        "total_p95": 3065760,
+        "cost_p50_usd": 3.7691800000000004
+      }
+    },
+    "native": {
+      "completed": 15,
+      "total": 16,
+      "steps_p50": 56,
+      "steps_p95": 69,
+      "duration_p50_s": 188.2145,
+      "oob_total": 1,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 1952791,
+        "total_p95": 4106927,
+        "cost_p50_usd": 10.486977500000002
+      }
+    },
+    "oberth+attn": {
+      "completed": 15,
+      "total": 16,
+      "steps_p50": 30,
+      "steps_p95": 76,
+      "duration_p50_s": 102.428,
+      "oob_total": 1,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 568400,
+        "total_p95": 4319985,
+        "cost_p50_usd": 3.2924324999999994
+      }
+    }
+  },
+  "scenarios_with_fewer_turns": 7,
+  "comparable_scenarios": 8
+}

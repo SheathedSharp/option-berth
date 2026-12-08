@@ -374,7 +374,7 @@ body.landing-page .band-tint summary:focus-visible {
 
 .hero {
   position: relative;
-  padding-block: clamp(56px, 7vw, 96px) clamp(72px, 8vw, 112px);
+  padding-block: clamp(36px, 4.4vw, 56px) clamp(52px, 6.5vw, 84px);
   background:
     radial-gradient(ellipse 68% 42% at 50% -6%, rgba(224, 149, 119, 0.14), transparent 70%),
     var(--dark-bg);
@@ -388,32 +388,38 @@ body.landing-page .band-tint summary:focus-visible {
 }
 
 .hero-kicker {
-  font-size: 1rem;
+  font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--dark-accent);
-  margin-block-end: 14px;
+  margin-block-end: 12px;
 }
 
 .hero h1 {
   max-inline-size: 20ch;
-  font-size: clamp(2.25rem, 1.35rem + 2.8vw, 4.125rem);
-  line-height: 1.07;
-  letter-spacing: -0.036em;
+  font-size: clamp(2.05rem, 1.25rem + 2.6vw, 3.75rem);
+  line-height: 1.08;
+  letter-spacing: -0.034em;
   color: var(--dark-ink);
 }
 
 :lang(zh-CN) .hero h1 {
-  max-inline-size: 18ch;
-  word-break: keep-all;
+  max-inline-size: min(100%, 13.5em);
+  line-height: 1.16;
+  text-wrap: balance;
 }
 
 .hero-lede {
-  margin-block-start: 20px;
-  max-inline-size: 56ch;
-  font-size: clamp(1.0625rem, 0.96rem + 0.35vw, 1.25rem);
-  line-height: 1.58;
-  color: var(--dark-ink-soft);
+  margin-block-start: 18px;
+  max-inline-size: 44rem;
+  font-size: clamp(1.0625rem, 0.98rem + 0.28vw, 1.22rem);
+  line-height: 1.55;
+  color: #c9ccd4;
+  text-wrap: balance;
+}
+
+:lang(zh-CN) .hero-lede {
+  max-inline-size: 36rem;
 }
 
 .hero-actions {
@@ -447,7 +453,7 @@ body.landing-page .band-tint summary:focus-visible {
 .hero-window {
   width: 100%;
   max-inline-size: 940px;
-  margin-block-start: clamp(36px, 5vw, 56px);
+  margin-block-start: clamp(28px, 3.5vw, 38px);
   text-align: start;
   background: var(--dark-surface);
   border: 1px solid var(--dark-line);
@@ -947,35 +953,70 @@ body.landing-page .band-tint summary:focus-visible {
   color: var(--dark-muted);
 }
 
-/* ---------- Measured Proof (Apple Soft Gray) ---------- */
+/* ---------- Measured Proof (Apple Soft Gray · Dual-Agent 3-Arm) ---------- */
 
-.proof-cards {
+.proof-agents {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
 }
 
-.proof-card {
+.proof-agent-card {
   display: flex;
   flex-direction: column;
   min-inline-size: 0;
   background: var(--light-card);
   border-radius: var(--radius-lg);
-  padding: clamp(24px, 3vw, 32px);
+  padding: clamp(24px, 3vw, 34px);
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.04),
     0 12px 32px rgba(0, 0, 0, 0.04);
 }
 
-.proof-card-label {
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--light-ink-soft);
+.proof-agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-block-end: 18px;
+  border-bottom: 1px solid var(--light-line);
 }
 
-.proof-hero-num {
-  margin-block-start: 10px;
-  font-size: clamp(2.5rem, 1.8rem + 1.8vw, 3.5rem);
+.proof-agent-head h3 {
+  font-size: clamp(1.3rem, 1.1rem + 0.45vw, 1.55rem);
+  line-height: 1.18;
+  color: var(--light-ink);
+}
+
+.proof-agent-meta {
+  margin-block-start: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  color: var(--light-muted);
+}
+
+.proof-badge {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(168, 75, 52, 0.10);
+  color: var(--light-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.proof-highlights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding-block: 20px;
+  border-bottom: 1px solid var(--light-line);
+}
+
+.proof-hi-num {
+  font-size: clamp(2rem, 1.45rem + 1.4vw, 2.75rem);
   font-weight: 600;
   letter-spacing: -0.04em;
   line-height: 1.05;
@@ -983,23 +1024,33 @@ body.landing-page .band-tint summary:focus-visible {
   color: var(--light-ink);
 }
 
-.proof-hero-sub {
-  margin-block-start: 8px;
-  font-size: 0.875rem;
+.proof-hi-label {
+  margin-block-start: 6px;
+  font-size: 0.84rem;
+  line-height: 1.45;
   color: var(--light-muted);
-  font-variant-numeric: tabular-nums;
 }
 
-.proof-bars-group {
-  margin-block-start: auto;
-  padding-block-start: 24px;
+.proof-metric-list {
+  margin-block-start: 20px;
   display: grid;
-  gap: 12px;
+  gap: 18px;
+}
+
+.proof-metric-block {
+  display: grid;
+  gap: 7px;
+}
+
+.proof-metric-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--light-ink);
 }
 
 .proof-arm {
   display: grid;
-  grid-template-columns: minmax(70px, auto) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(112px, auto) minmax(0, 1fr) minmax(44px, auto);
   align-items: center;
   gap: 10px;
   font-size: 0.8125rem;
@@ -1012,6 +1063,11 @@ body.landing-page .band-tint summary:focus-visible {
 }
 
 .arm-name.is-oberth {
+  color: var(--light-accent);
+  font-weight: 600;
+}
+
+.arm-name.is-attn {
   color: var(--light-ink);
   font-weight: 600;
 }
@@ -1027,7 +1083,7 @@ body.landing-page .band-tint summary:focus-visible {
   appearance: none;
   -webkit-appearance: none;
   width: 100%;
-  height: 10px;
+  height: 9px;
   border: 0;
   border-radius: var(--radius-pill);
   background: rgba(29, 29, 31, 0.08);
@@ -1049,13 +1105,23 @@ body.landing-page .band-tint summary:focus-visible {
   border-radius: var(--radius-pill);
 }
 
+.proof-bar.bar-attn::-webkit-progress-value {
+  background: var(--light-ink);
+  border-radius: var(--radius-pill);
+}
+
+.proof-bar.bar-attn::-moz-progress-bar {
+  background: var(--light-ink);
+  border-radius: var(--radius-pill);
+}
+
 .proof-bar.bar-slate::-webkit-progress-value {
-  background: #8e8e93;
+  background: #a1a1a6;
   border-radius: var(--radius-pill);
 }
 
 .proof-bar.bar-slate::-moz-progress-bar {
-  background: #8e8e93;
+  background: #a1a1a6;
   border-radius: var(--radius-pill);
 }
 
@@ -1077,7 +1143,7 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-table th,
 .proof-table td {
-  padding: 16px 24px;
+  padding: 14px 20px;
   text-align: start;
   border-bottom: 1px solid var(--light-line);
 }
@@ -1097,6 +1163,19 @@ body.landing-page .band-tint summary:focus-visible {
   color: var(--light-accent);
 }
 
+.proof-table thead th.col-attn {
+  color: var(--light-ink);
+}
+
+.proof-table .proof-group-row th {
+  background: rgba(29, 29, 31, 0.035);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--light-ink-soft);
+  padding-block: 10px;
+}
+
 .proof-table tbody th {
   font-size: 0.9375rem;
   font-weight: 500;
@@ -1105,7 +1184,7 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-table td strong {
   font-family: var(--font-mono);
-  font-size: 1rem;
+  font-size: 0.95rem;
   font-weight: 600;
   color: var(--light-ink);
 }
@@ -1115,8 +1194,8 @@ body.landing-page .band-tint summary:focus-visible {
 }
 
 .proof-table td span {
-  margin-inline-start: 10px;
-  font-size: 0.875rem;
+  margin-inline-start: 8px;
+  font-size: 0.84rem;
   color: var(--light-muted);
 }
 
@@ -1799,7 +1878,7 @@ body.landing-page .band-tint summary:focus-visible {
     grid-column: span 12;
   }
 
-  .proof-cards {
+  .proof-agents {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1873,10 +1952,20 @@ body.landing-page .band-tint summary:focus-visible {
     gap: 4px;
   }
 
+  .proof-highlights {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .proof-arm {
+    grid-template-columns: minmax(98px, auto) minmax(0, 1fr) minmax(40px, auto);
+    gap: 8px;
+    font-size: 0.78rem;
+  }
+
   .proof-table th,
   .proof-table td {
-    padding: 12px 12px;
-    font-size: 0.875rem;
+    padding: 11px 10px;
+    font-size: 0.8125rem;
   }
 
   .proof-table td span {

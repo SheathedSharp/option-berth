@@ -23,8 +23,10 @@ if not SITE.endswith("/"):
     SITE += "/"
 ASSETS = ("icon.svg", "mark.svg", "mark-dark.svg", "boot.js", "gsap.min.js", "site.css", "site.js", "guide.css", "guide.js")
 SNAPSHOT = ROOT / "data" / "eval.json"
+CLAUDE_SNAPSHOT = ROOT / "data" / "eval-claude.json"
 SNAPSHOT_SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
+ATTENTION_ARM = "oberth+attn"
 GUIDE = ROOT / "guide"
 GUIDE_TEMPLATE = Template((ROOT / "templates" / "guide.html").read_text())
 CHAPTER_TEMPLATE = Template((ROOT / "templates" / "guide-chapter.html").read_text())
@@ -87,9 +89,34 @@ def load_snapshot(path: Path = SNAPSHOT) -> dict:
     return snapshot
 
 
-def snapshot_values(snapshot: dict) -> dict[str, str]:
+def _tokens(value: object) -> str:
+    n = _number(value, "tokens")
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.0f}K"
+    return str(int(round(n)))
+
+
+def _cost(value: object) -> str:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ""
+    return f"${float(value):.2f}"
+
+
+def _saved_pct(better: object, baseline: object) -> str:
+    b = _number(baseline, "baseline")
+    if b <= 0:
+        return ""
+    v = _number(better, "value")
+    delta = round((b - v) / b * 100)
+    return f"-{delta}%" if delta > 0 else f"{-delta}%"
+
+
+def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
     metrics = snapshot["metrics"]
     oberth, native = metrics["oberth"], metrics["native"]
+    attn = metrics.get(ATTENTION_ARM)
     measured = datetime.fromisoformat(str(snapshot["measured_at"]).replace("Z", "+00:00"))
     scenarios = int(_number(snapshot.get("scenarios"), "scenarios"))
     comparable = int(_number(snapshot.get("comparable_scenarios"), "comparable_scenarios"))
@@ -104,7 +131,7 @@ def snapshot_values(snapshot: dict) -> dict[str, str]:
         total = _number(arm["total"], "total")
         if total <= 0:
             raise ValueError("measured data: an arm has no runs")
-        return _percent(100 * _number(arm["completed"], "completed") / total)
+        return _percent(round(100 * _number(arm["completed"], "completed") / total, 1))
 
     def seconds(value: object) -> str:
         return f"{_number(value, 'duration'):.0f}s"
@@ -117,38 +144,80 @@ def snapshot_values(snapshot: dict) -> dict[str, str]:
         """A <progress> max attribute is always positive."""
         return str(max(1, int(round(_number(value, name)))))
 
-    completion_max = max(int(oberth["completed"]), int(native["completed"]))
-    turns_max = max(_number(oberth["steps_p50"], "steps_p50"), _number(native["steps_p50"], "steps_p50"))
-    time_max = max(_number(oberth["duration_p50_s"], "duration_p50_s"), _number(native["duration_p50_s"], "duration_p50_s"))
+    active_arms = [oberth, native] + ([attn] if attn else [])
+    completion_max = max(int(a["completed"]) for a in active_arms)
+    turns_max = max(_number(a["steps_p50"], "steps_p50") for a in active_arms)
+    time_max = max(_number(a["duration_p50_s"], "duration_p50_s") for a in active_arms)
 
-    return {
-        "proof_run_count": str(int(_number(snapshot.get("runs"), "runs"))),
-        "proof_scenario_count": str(scenarios),
-        "proof_repeat": str(int(_number(snapshot.get("repeat"), "repeat"))),
-        "proof_completion_with": completion(oberth),
-        "proof_completion_without": completion(native),
-        "proof_completion_with_num": progress(oberth["completed"], "completed"),
-        "proof_completion_without_num": progress(native["completed"], "completed"),
-        "proof_completion_max": str(max(1, completion_max)),
-        "proof_rate_with": rate(oberth),
-        "proof_rate_without": rate(native),
-        "proof_turns_with": f"{_number(oberth['steps_p50'], 'steps_p50'):g}",
-        "proof_turns_without": f"{_number(native['steps_p50'], 'steps_p50'):g}",
-        "proof_turns_max": ceiling(turns_max, "steps_p50"),
-        "proof_turns_p95_with": f"P95 {_number(oberth['steps_p95'], 'steps_p95'):g}",
-        "proof_turns_p95_without": f"P95 {_number(native['steps_p95'], 'steps_p95'):g}",
-        "proof_time_with": seconds(oberth["duration_p50_s"]),
-        "proof_time_without": seconds(native["duration_p50_s"]),
-        "proof_time_with_num": progress(oberth["duration_p50_s"], "duration_p50_s"),
-        "proof_time_without_num": progress(native["duration_p50_s"], "duration_p50_s"),
-        "proof_time_max": ceiling(time_max, "duration_p50_s"),
-        "proof_scenarios_fewer": str(fewer),
-        "proof_comparable_scenarios": str(comparable),
-        "proof_oob_with": str(int(_number(oberth["oob_total"], "oob_total"))),
-        "proof_oob_without": str(int(_number(native["oob_total"], "oob_total"))),
-        "proof_measured_date": measured.date().isoformat(),
-        "proof_run_url": str(snapshot["run_url"]),
+    def tok_num(arm: dict | None) -> float | None:
+        if not arm:
+            return None
+        tok = arm.get("tokens")
+        if isinstance(tok, dict) and isinstance(tok.get("total_p50"), (int, float)):
+            return float(tok["total_p50"])
+        return None
+
+    tok_oberth = tok_num(oberth)
+    tok_native = tok_num(native)
+    tok_attn = tok_num(attn)
+    tok_values = [v for v in (tok_oberth, tok_native, tok_attn) if v is not None]
+    tok_max = max(tok_values) if tok_values else 1.0
+
+    best_tok = min([v for v in (tok_oberth, tok_attn) if v is not None], default=None)
+    raw = {
+        "run_count": str(int(_number(snapshot.get("runs"), "runs"))),
+        "scenario_count": str(scenarios),
+        "repeat": str(int(_number(snapshot.get("repeat"), "repeat"))),
+        "model": str(snapshot.get("model") or ""),
+        "agent_id": str((snapshot.get("agent") or {}).get("id") or ""),
+        "completion_with": completion(oberth),
+        "completion_without": completion(native),
+        "completion_with_num": progress(oberth["completed"], "completed"),
+        "completion_without_num": progress(native["completed"], "completed"),
+        "completion_max": str(max(1, completion_max)),
+        "rate_with": rate(oberth),
+        "rate_without": rate(native),
+        "turns_with": f"{_number(oberth['steps_p50'], 'steps_p50'):g}",
+        "turns_without": f"{_number(native['steps_p50'], 'steps_p50'):g}",
+        "turns_max": ceiling(turns_max, "steps_p50"),
+        "turns_p95_with": f"P95 {_number(oberth['steps_p95'], 'steps_p95'):g}",
+        "turns_p95_without": f"P95 {_number(native['steps_p95'], 'steps_p95'):g}",
+        "time_with": seconds(oberth["duration_p50_s"]),
+        "time_without": seconds(native["duration_p50_s"]),
+        "time_with_num": progress(oberth["duration_p50_s"], "duration_p50_s"),
+        "time_without_num": progress(native["duration_p50_s"], "duration_p50_s"),
+        "time_max": ceiling(time_max, "duration_p50_s"),
+        "tokens_with": _tokens(tok_oberth) if tok_oberth is not None else "",
+        "tokens_without": _tokens(tok_native) if tok_native is not None else "",
+        "tokens_with_num": progress(tok_oberth, "tokens") if tok_oberth is not None else "0",
+        "tokens_without_num": progress(tok_native, "tokens") if tok_native is not None else "0",
+        "tokens_max": ceiling(tok_max, "tokens"),
+        "tokens_saved": _saved_pct(best_tok, tok_native) if (best_tok is not None and tok_native is not None) else "",
+        "tokens_saved_abs": _saved_pct(best_tok, tok_native).lstrip("-") if (best_tok is not None and tok_native is not None) else "",
+        "cost_with": _cost((oberth.get("tokens") or {}).get("cost_p50_usd")),
+        "cost_without": _cost((native.get("tokens") or {}).get("cost_p50_usd")),
+        "scenarios_fewer": str(fewer),
+        "comparable_scenarios": str(comparable),
+        "oob_with": str(int(_number(oberth["oob_total"], "oob_total"))),
+        "oob_without": str(int(_number(native["oob_total"], "oob_total"))),
+        "measured_date": measured.date().isoformat(),
+        "run_url": str(snapshot["run_url"]),
     }
+    if attn:
+        raw.update({
+            "completion_attn": completion(attn),
+            "completion_attn_num": progress(attn["completed"], "completed"),
+            "rate_attn": rate(attn),
+            "turns_attn": f"{_number(attn['steps_p50'], 'steps_p50'):g}",
+            "turns_p95_attn": f"P95 {_number(attn['steps_p95'], 'steps_p95'):g}",
+            "time_attn": seconds(attn["duration_p50_s"]),
+            "time_attn_num": progress(attn["duration_p50_s"], "duration_p50_s"),
+            "tokens_attn": _tokens(tok_attn) if tok_attn is not None else "",
+            "tokens_attn_num": progress(tok_attn, "tokens") if tok_attn is not None else "0",
+            "cost_attn": _cost((attn.get("tokens") or {}).get("cost_p50_usd")),
+            "oob_attn": str(int(_number(attn["oob_total"], "oob_total"))),
+        })
+    return {f"{prefix}{k}": v for k, v in raw.items()}
 
 
 def _rel(from_url: str, to_url: str) -> str:
@@ -967,7 +1036,14 @@ def build() -> Path:
     locales = json.loads((ROOT / "locales.json").read_text())
     if set(locales) != {"zh-CN", "en"} or set(locales["zh-CN"]) != set(locales["en"]):
         raise ValueError("Both locales must provide the same complete content")
-    measured = snapshot_values(load_snapshot())
+    codex_snapshot = load_snapshot(SNAPSHOT)
+    claude_snapshot = load_snapshot(CLAUDE_SNAPSHOT)
+    measured = snapshot_values(codex_snapshot, "proof_")
+    measured.update(snapshot_values(claude_snapshot, "proof_claude_"))
+    measured["proof_total_runs"] = str(
+        int(_number(codex_snapshot.get("runs"), "runs"))
+        + int(_number(claude_snapshot.get("runs"), "runs"))
+    )
     versions = _asset_versions()
     for name in ASSETS:
         source = ROOT / "assets" / name
