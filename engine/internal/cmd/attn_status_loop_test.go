@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/claudehook"
@@ -513,5 +514,34 @@ func TestAttnStatusPrintsTheLoopPipelineUnderTheVerdict(t *testing.T) {
 		!strings.Contains(link, "Notes") || !strings.Contains(link, "Triage") ||
 		!strings.Contains(link, "Hooks") {
 		t.Fatalf("line under the verdict = %q, want the three-link pipeline", link)
+	}
+}
+
+func TestAttnStatusReportsGlobalInitHooksWired(t *testing.T) {
+	home := t.TempDir()
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	project := t.TempDir()
+	initFakeCheckout(t, project)
+	checkout, inRepo := groups.Locate(project)
+	if !inRepo {
+		t.Fatal("expected a fake checkout")
+	}
+	project = checkout.Root
+	writeEnabledAttnSettings(t, home)
+	if _, err := agenthooks.InitHooks(agenthooks.InitOptions{
+		Agent: agenthooks.AgentClaude, BaseDir: userHome, Scope: agenthooks.ScopeGlobal, Binary: "oberth",
+	}); err != nil {
+		t.Fatalf("init-hooks: %v", err)
+	}
+	out := attnStatusText(t, home, project)
+	if !strings.Contains(out, "oberth init-hooks enabled (claude)") {
+		t.Fatalf("missing init-hooks line in:\n%s", out)
+	}
+	if !strings.Contains(out, "Hooks wired") {
+		t.Fatalf("expected Hooks wired in:\n%s", out)
+	}
+	if strings.Contains(out, "print-config") {
+		t.Fatalf("must not suggest print-config when init-hooks is wired:\n%s", out)
 	}
 }

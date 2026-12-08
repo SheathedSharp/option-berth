@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/runner"
@@ -23,16 +25,16 @@ type attnLoopFacts struct {
 	root          string
 	hooks         claudehook.ProjectSettings
 	codexHooks    claudehook.ProjectSettings
+	agentHooks    []string
 	delivery      claudehook.DeliveryView
 	artifact      attn.Glance
 	observedAfter bool
 }
 
-// hooksWired is true when either host's committable project hook file enables
-// an oberth hook. The two hosts are alternatives, not a requirement to wire
-// both: a person who only works in Codex is still wired.
+// hooksWired is true when either host's committable project hook file or an
+// `oberth init-hooks` global/repo installation enables oberth hooks.
 func (f attnLoopFacts) hooksWired() bool {
-	return f.hooks.Enabled || f.codexHooks.Enabled
+	return f.hooks.Enabled || f.codexHooks.Enabled || len(f.agentHooks) > 0
 }
 
 func collectAttnLoopFacts(project string, activity model.ActivityMetric) attnLoopFacts {
@@ -48,6 +50,13 @@ func collectAttnLoopFacts(project string, activity model.ActivityMetric) attnLoo
 	}
 	if hooks, err := claudehook.InspectCodexProjectHooks(facts.root); err == nil {
 		facts.codexHooks = hooks
+	}
+	if userHome, err := os.UserHomeDir(); err == nil {
+		for _, p := range agenthooks.ProbeAgents(userHome, facts.root, "oberth") {
+			if p.HookConfiguredGlobal || p.HookConfiguredRepo {
+				facts.agentHooks = append(facts.agentHooks, p.Slug)
+			}
+		}
 	}
 	home := runner.TelemetryHome()
 	if delivery, err := claudehook.SummarizeAllDeliveries(home, model.WorktreeID(facts.root)); err == nil {
@@ -66,6 +75,9 @@ func applyAttnLoopJSON(state map[string]any, facts attnLoopFacts) {
 	}
 	state["hooks"] = facts.hooks
 	state["codex_hooks"] = facts.codexHooks
+	if len(facts.agentHooks) > 0 {
+		state["agent_hooks"] = facts.agentHooks
+	}
 	state["delivery"] = facts.delivery
 	artifact := map[string]any{"present": facts.artifact.Present}
 	if facts.artifact.Present {
@@ -87,6 +99,8 @@ func writeAttnLoopText(b *strings.Builder, facts attnLoopFacts) {
 	switch {
 	case facts.hooks.Enabled:
 		b.WriteString("  hooks     project .claude/settings.json enables oberth claude-hook\n")
+	case len(facts.agentHooks) > 0:
+		b.WriteString("  hooks     oberth init-hooks enabled (" + strings.Join(facts.agentHooks, ", ") + ")\n")
 	case facts.hooks.Present:
 		b.WriteString("  hooks     project .claude/settings.json does not enable oberth claude-hook\n")
 	default:
@@ -135,7 +149,7 @@ func attnLoopNext(facts attnLoopFacts, consent model.Resolved, activity model.Ac
 		return model.ReasonHint(consent.Reason)
 	}
 	if facts.inRepo && !facts.hooksWired() {
-		return "merge the JSON from `oberth agent claude-hook --project <worktree> --print-config` into the project's .claude/settings.json, or `oberth agent codex-hook --project <worktree> --print-config` into .codex/hooks.json; this command does not write either file"
+		return "run `oberth init-hooks --agent detected --global`, or merge the JSON from `oberth agent claude-hook --project <worktree> --print-config` into .claude/settings.json / `oberth agent codex-hook --project <worktree> --print-config` into .codex/hooks.json; this command does not write hook files"
 	}
 	if facts.delivery.Unconsumed > 0 {
 		return "hook findings were not delivered into the current agent turn; model calls alone do not mean Attention helped"
