@@ -177,7 +177,17 @@ func New(opts Options) *Server {
 	server.loop.SetPublisher(server.publish)
 	server.host = server.buildHostContext(opts)
 	server.loop.SetRuns(server.host.RunRegistry)
+	server.loop.SetBackgroundWatch(server.hasActiveManagedRuns)
 	return server
+}
+
+func (s *Server) hasActiveManagedRuns() bool {
+	reg := s.host.Runs()
+	countable, ok := reg.(interface{ ActiveCount() int })
+	if !ok {
+		return false
+	}
+	return countable.ActiveCount() > 0
 }
 
 // withServerDefaults fills in whatever a caller left empty, so no later step of

@@ -125,7 +125,7 @@ The public timing behavior belongs to [the CLI contract](../cli/handoff.md).
 
 Do not add a second events process for the same follow session.
 
-The feed only schedules fact reads. `Auto` still validates the exact artifact and authorized task context, calls a provider only for an eligible uncached assessment, and re-reads facts after model/cache return.
+The feed only schedules fact reads. `Auto` still validates the exact artifact and authorized task context, calls a provider only for an eligible uncached assessment, and re-reads facts after model/cache return. The native engine uses the same decisions vocabulary through `Client.EvaluateWorld` (whole-world, backward compatible) and `Client.EvaluateNote` (one targeted finding with focused service names and manifest `depends_on` edges only — never raw paths).
 
 The optional model packages must remain outside the dependency closure of runtime service/scanner/control packages.
 

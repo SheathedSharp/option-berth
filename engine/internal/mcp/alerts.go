@@ -27,16 +27,63 @@ func newAlertSession() *alertSession {
 
 // Alert is a compact live-note piggyback row.
 type Alert struct {
-	ID         string `json:"id"`
-	Severity   string `json:"severity"`
-	Summary    string `json:"summary"`
-	Service    string `json:"service,omitempty"`
-	FirstError string `json:"first_error,omitempty"`
-	Safety     string `json:"safety,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Command    string `json:"command,omitempty"`
-	Assessment string `json:"assessment,omitempty"`
-	NeedsHuman bool   `json:"needs_human,omitempty"`
+	ID                    string   `json:"id"`
+	Severity              string   `json:"severity"`
+	Summary               string   `json:"summary"`
+	Service               string   `json:"service,omitempty"`
+	FirstError            string   `json:"first_error,omitempty"`
+	Safety                string   `json:"safety,omitempty"`
+	Revision              string   `json:"revision,omitempty"`
+	Command               string   `json:"command,omitempty"`
+	Assessment            string   `json:"assessment,omitempty"`
+	NeedsHuman            bool     `json:"needs_human,omitempty"`
+	Impacted              []string `json:"impacted,omitempty"`
+	NextOption            string   `json:"next_option,omitempty"`
+	AutoReconcileEligible bool     `json:"auto_reconcile_eligible,omitempty"`
+	Urgency               *float64 `json:"urgency,omitempty"`
+	TaskRelevant          *float64 `json:"task_relevant,omitempty"`
+}
+
+func deferMCPAlert(note attn.LiveNote) bool {
+	if note.Triage == nil || note.Triage.UnavailableReason != "" {
+		return false
+	}
+	if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
+		return false
+	}
+	if note.Severity == "critical" {
+		return false
+	}
+	if note.Safety == "human_decision" {
+		return false
+	}
+	if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+		return false
+	}
+	if note.Triage.AutoReconcileEligible {
+		return false
+	}
+	return true
+}
+
+func mcpAlertDedupeKey(rev string, note attn.LiveNote) string {
+	var parts []string
+	parts = append(parts, rev)
+	if note.Triage != nil && note.Triage.UnavailableReason == "" && note.Triage.Mode != "strict" {
+		if note.Triage.NextOption != "" {
+			parts = append(parts, "next:"+note.Triage.NextOption)
+		}
+		if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+			parts = append(parts, "human")
+		}
+		if note.Triage.AutoReconcileEligible {
+			parts = append(parts, "reconcile")
+		}
+		if note.Triage.Summary != "" {
+			parts = append(parts, "sum:"+note.Triage.Summary)
+		}
+	}
+	return strings.Join(parts, "\x00")
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -66,14 +113,14 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 	var out []Alert
 	var summaryBytes int
 	for _, note := range doc.Notes {
+		if deferMCPAlert(note) {
+			continue
+		}
 		rev := strings.TrimSpace(note.WorldRevision)
 		if rev == "" {
 			rev = docRev
 		}
-		dedupeKey := rev
-		if note.Triage != nil && strings.TrimSpace(note.Triage.Summary) != "" {
-			dedupeKey = rev + "\x00" + strings.TrimSpace(note.Triage.Summary)
-		}
+		dedupeKey := mcpAlertDedupeKey(rev, note)
 		if prev, ok := bucket[note.ID]; ok && prev == dedupeKey {
 			continue
 		}
@@ -84,31 +131,45 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 		firstErr := truncateUTF8(strings.TrimSpace(note.FirstError), maxSingleErrBytes)
 		cmd := truncateUTF8(strings.TrimSpace(note.Command), 120)
 		assessment := ""
-		needsHuman := false
-		if note.Triage != nil {
-			assessment = truncateUTF8(strings.TrimSpace(note.Triage.Summary), 160)
+		needsHuman := note.Safety == "human_decision"
+		var nextOption string
+		reconcile := false
+		var urgency, taskRelevant *float64
+		if note.Triage != nil && note.Triage.UnavailableReason == "" {
 			if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
 				needsHuman = true
+			}
+			urgency = note.Triage.Urgency
+			taskRelevant = note.Triage.TaskRelevant
+			if note.Triage.Mode != "strict" {
+				assessment = truncateUTF8(strings.TrimSpace(note.Triage.Summary), 160)
+				nextOption = strings.TrimSpace(note.Triage.NextOption)
+				reconcile = note.Triage.AutoReconcileEligible
 			}
 		}
 		if len(out) >= maxAlertsPerCall {
 			break
 		}
-		rowBytes := len(sum) + len(firstErr) + len(cmd) + len(assessment)
+		rowBytes := len(sum) + len(firstErr) + len(cmd) + len(assessment) + len(nextOption)
 		if summaryBytes+rowBytes > maxAlertSummaryBytes {
 			break
 		}
 		out = append(out, Alert{
-			ID:         note.ID,
-			Severity:   note.Severity,
-			Summary:    sum,
-			Service:    note.Service,
-			FirstError: firstErr,
-			Safety:     note.Safety,
-			Revision:   rev,
-			Command:    cmd,
-			Assessment: assessment,
-			NeedsHuman: needsHuman,
+			ID:                    note.ID,
+			Severity:              note.Severity,
+			Summary:               sum,
+			Service:               note.Service,
+			FirstError:            firstErr,
+			Safety:                note.Safety,
+			Revision:              rev,
+			Command:               cmd,
+			Assessment:            assessment,
+			NeedsHuman:            needsHuman,
+			Impacted:              append([]string(nil), note.Impacted...),
+			NextOption:            nextOption,
+			AutoReconcileEligible: reconcile,
+			Urgency:               urgency,
+			TaskRelevant:          taskRelevant,
 		})
 		summaryBytes += rowBytes
 		bucket[note.ID] = dedupeKey

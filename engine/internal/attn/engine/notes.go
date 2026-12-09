@@ -108,8 +108,16 @@ type Note struct {
 	// DeliveredSig fingerprints the substantive finding content last injected.
 	// It is what keeps an unrelated world revision from re-delivering the
 	// same note.
-	DeliveredSig string        `json:"delivered_sig,omitempty"`
-	Triage       *TriageResult `json:"triage,omitempty"`
+	DeliveredSig string `json:"delivered_sig,omitempty"`
+	// DeliveredTriageSig fingerprints actionable triage last injected.
+	DeliveredTriageSig string        `json:"delivered_triage_sig,omitempty"`
+	Triage             *TriageResult `json:"triage,omitempty"`
+}
+
+// WorktreeFocus names services the agent recently touched in this worktree.
+type WorktreeFocus struct {
+	Services  []string `json:"services,omitempty"`
+	UpdatedAt string   `json:"updated_at,omitempty"`
 }
 
 // WorktreeNotes is the whole document for one worktree.
@@ -121,8 +129,17 @@ type WorktreeNotes struct {
 	WorldRevision string                  `json:"world_revision,omitempty"`
 	WorldHealth   runtimecore.WorldHealth `json:"world_health,omitempty"`
 	UpdatedAt     string                  `json:"updated_at,omitempty"`
+	Focus         *WorktreeFocus          `json:"focus,omitempty"`
 	Notes         []Note                  `json:"notes,omitempty"`
 }
+
+const (
+	FocusTTL              = 15 * time.Minute
+	maxFocusServices      = 6
+	focusTouchInterval    = 60 * time.Second
+	minBriefFirstError    = 80
+	preferBriefFirstError = 140
+)
 
 // MidTurnBrief is one bounded, non-blocking finding for a native hook.
 type MidTurnBrief struct {
@@ -248,9 +265,7 @@ func (s NoteStore) MarkDelivered(root, revision string, at time.Time) error {
 			if !note.live() || note.DeliveredRev == revision {
 				continue
 			}
-			note.DeliveredRev = revision
-			note.DeliveredSig = NoteDeliverySignature(*note)
-			note.DeliveredAt = at.UTC().Format(time.RFC3339Nano)
+			stampDelivery(note, revision, at.UTC().Format(time.RFC3339Nano))
 			if note.Status == NoteOpen || note.Status == NoteTriaged {
 				note.Status = NoteDelivered
 			}
@@ -362,11 +377,10 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 		}
 		var fresh []Note
 		for _, note := range ActiveNotes(doc) {
-			sig := NoteDeliverySignature(note)
-			if note.DeliveredSig != "" && note.DeliveredSig == sig {
+			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
-			if note.DeliveredSig == "" && note.DeliveredRev == doc.WorldRevision {
+			if ShouldDeferMidTurn(note) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
@@ -387,9 +401,7 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 			if !deliveredIDs[note.ID] || !note.live() {
 				continue
 			}
-			note.DeliveredRev = doc.WorldRevision
-			note.DeliveredSig = NoteDeliverySignature(*note)
-			note.DeliveredAt = now
+			stampDelivery(note, doc.WorldRevision, now)
 			if note.Status == NoteOpen || note.Status == NoteTriaged {
 				note.Status = NoteDelivered
 			}
@@ -445,26 +457,44 @@ func briefText(doc WorktreeNotes, notes []Note) string {
 	if health == "" {
 		health = "unknown"
 	}
-	header := fmt.Sprintf("Oberth Runtime attention: %d open note(s) in this worktree (health %s).", len(notes), health)
-
-	hasTriageSummary := false
-	for _, note := range notes {
-		if note.Triage != nil && note.Triage.Summary != "" {
-			hasTriageSummary = true
-			break
-		}
-	}
-	firstErrLimit := 140
-	if hasTriageSummary || len(notes) > 1 {
-		firstErrLimit = 100
-	}
-	const assessmentLimit = 140
+	header := fmt.Sprintf("Oberth attention: %d open (health %s).", len(notes), health)
 
 	overflowCue := func(remaining int) string {
 		return fmt.Sprintf(" And %d more: `oberth attn notes`.", remaining)
 	}
 
-	renderNote := func(note Note, errLimit int) string {
+	appendTriageTags := func(part *strings.Builder, note Note) {
+		if note.Safety == runtimecore.SafetyHumanDecision ||
+			(note.Triage != nil && note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5) {
+			part.WriteString(" [HUMAN_DECISION]")
+		}
+		if note.Triage != nil && note.Triage.AutoReconcileEligible {
+			part.WriteString(" [reconcile-eligible]")
+		}
+	}
+
+	appendTriageAdvice := func(part *strings.Builder, note Note, assessLimit int) {
+		if note.Triage == nil || note.Triage.UnavailableReason != "" ||
+			note.Triage.Mode == string(model.ModeStrict) {
+			return
+		}
+		if note.Triage.NextOption != "" {
+			part.WriteString(" Triage: ")
+			part.WriteString(note.Triage.NextOption)
+			if note.Triage.Urgency != nil && *note.Triage.Urgency >= 0.7 {
+				part.WriteString(fmt.Sprintf(" (urgency %.2f)", *note.Triage.Urgency))
+			}
+			part.WriteString(".")
+		}
+		if assessLimit <= 0 || note.Triage.Summary == "" {
+			return
+		}
+		part.WriteString(" Assessment: ")
+		part.WriteString(truncateBriefRunes(note.Triage.Summary, assessLimit))
+		part.WriteString(".")
+	}
+
+	renderNote := func(note Note, errLimit, assessLimit int) string {
 		var part strings.Builder
 		part.WriteString(" ")
 		if note.Service != "" {
@@ -472,6 +502,8 @@ func briefText(doc WorktreeNotes, notes []Note) string {
 			part.WriteString(" ")
 		}
 		part.WriteString(note.Summary)
+		part.WriteString(impactedBrief(note))
+		appendTriageTags(&part, note)
 		if note.FirstError != "" && errLimit > 0 {
 			part.WriteString(" (first error: ")
 			part.WriteString(truncateBriefRunes(note.FirstError, errLimit))
@@ -482,11 +514,7 @@ func briefText(doc WorktreeNotes, notes []Note) string {
 			part.WriteString(note.Command)
 			part.WriteString(".")
 		}
-		if note.Triage != nil && note.Triage.Summary != "" {
-			part.WriteString(" Assessment: ")
-			part.WriteString(truncateBriefRunes(note.Triage.Summary, assessmentLimit))
-			part.WriteString(".")
-		}
+		appendTriageAdvice(&part, note, assessLimit)
 		return part.String()
 	}
 
@@ -500,18 +528,28 @@ func briefText(doc WorktreeNotes, notes []Note) string {
 		if i < len(notes)-1 {
 			reserve += briefRuneLen(overflowCue(len(notes) - (i + 1)))
 		}
-		chunk := renderNote(notes[i], firstErrLimit)
+		errLimit := preferBriefFirstError
+		if len(notes) > 1 {
+			errLimit = 100
+		}
+		chunk := renderNote(notes[i], errLimit, 120)
 		if used+briefRuneLen(chunk)+reserve > maxBriefRunes {
 			if i == 0 {
 				allowed := maxBriefRunes - used - reserve
-				if notes[0].FirstError != "" && notes[0].Triage != nil && notes[0].Triage.Summary != "" {
-					for _, shrunk := range []int{40, 0} {
-						candidate := renderNote(notes[0], shrunk)
-						if briefRuneLen(candidate) <= allowed {
-							chunk = candidate
-							break
-						}
-						chunk = candidate
+				// Trim Assessment before shrinking FirstError, and never drop
+				// FirstError below minBriefFirstError when it is present.
+				for _, pair := range [][2]int{
+					{preferBriefFirstError, 120},
+					{100, 120},
+					{100, 80},
+					{minBriefFirstError, 80},
+					{minBriefFirstError, 40},
+					{minBriefFirstError, 0},
+				} {
+					candidate := renderNote(notes[0], pair[0], pair[1])
+					chunk = candidate
+					if briefRuneLen(candidate) <= allowed {
+						break
 					}
 				}
 				if briefRuneLen(chunk) > allowed {
@@ -656,14 +694,7 @@ type StopHookFeedback struct {
 }
 
 func noteEligibleForStopDelivery(note Note) bool {
-	switch note.Severity {
-	case runtimecore.SeverityCritical, runtimecore.SeverityHigh:
-		return true
-	}
-	if note.Triage != nil && note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
-		return true
-	}
-	return false
+	return NoteEligibleForStopDelivery(note)
 }
 
 func stopEventKind(note Note) attn.EventKind {
@@ -714,11 +745,7 @@ func (s NoteStore) TakeStopFeedbackFor(root string, services []string) (StopHook
 			if !noteEligibleForStopDelivery(note) {
 				continue
 			}
-			sig := NoteDeliverySignature(note)
-			if note.DeliveredSig != "" && note.DeliveredSig == sig {
-				continue
-			}
-			if note.DeliveredSig == "" && note.DeliveredRev == doc.WorldRevision {
+			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
@@ -739,9 +766,7 @@ func (s NoteStore) TakeStopFeedbackFor(root string, services []string) (StopHook
 			if note.ID != chosen.ID || !note.live() {
 				continue
 			}
-			note.DeliveredRev = doc.WorldRevision
-			note.DeliveredSig = NoteDeliverySignature(*note)
-			note.DeliveredAt = now
+			stampDelivery(note, doc.WorldRevision, now)
 			if note.Status == NoteOpen || note.Status == NoteTriaged {
 				note.Status = NoteDelivered
 			}
@@ -797,8 +822,8 @@ func (s NoteStore) TakeStopFeedbackFor(root string, services []string) (StopHook
 		}
 		out = StopHookFeedback{
 			EventID: chosen.ID, Revision: doc.WorldRevision,
-			Until:  time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
-			Body:   string(body),
+			Until: time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
+			Body:  string(body),
 		}
 		ok = true
 		return nil

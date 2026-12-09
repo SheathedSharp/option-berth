@@ -199,6 +199,11 @@ type Options struct {
 
 	// Now overrides the clock for tests.
 	Now func() time.Time
+
+	// BackgroundWatch is true while a managed run is active or a partial
+	// projection still needs a follow-up full scan. It keeps the loop ticking
+	// at MaxInterval without treating the work as subscribed.
+	BackgroundWatch func() bool
 }
 
 // Loop is the scan goroutine plus the cached snapshot that RPC reads are
@@ -272,7 +277,9 @@ type Loop struct {
 
 	mu   sync.Mutex
 	subs int
-	snap state.Snapshot
+	// fullScanNeeded requests one full OS scan after a partial runtime refresh.
+	fullScanNeeded bool
+	snap           state.Snapshot
 	// lastPorts is the OS half of the last scan, before attribution. Republish
 	// re-attributes it instead of scanning the machine again, which is what
 	// makes a rename or an `oberth.yaml` write cost microseconds.
@@ -539,6 +546,27 @@ func (l *Loop) SetDemand(d Demand) {
 	l.opts.Demand = d
 }
 
+// SetBackgroundWatch installs the optional active-run watcher after construction.
+func (l *Loop) SetBackgroundWatch(fn func() bool) {
+	if fn == nil {
+		return
+	}
+	l.opts.BackgroundWatch = fn
+}
+
+func (l *Loop) backgroundWatchActive() bool {
+	l.mu.Lock()
+	needed := l.fullScanNeeded
+	l.mu.Unlock()
+	if needed {
+		return true
+	}
+	if l.opts.BackgroundWatch != nil && l.opts.BackgroundWatch() {
+		return true
+	}
+	return false
+}
+
 // SetPublisher installs the publish callback after the loop is built.
 func (l *Loop) SetPublisher(p Publisher) {
 	if p == nil {
@@ -683,6 +711,9 @@ func (l *Loop) waitForDemand(ctx context.Context) (include Include, scanNow, fin
 	subscribers, wanted := l.opts.Demand()
 	if subscribers > 0 {
 		return wanted, true, false
+	}
+	if l.backgroundWatchActive() {
+		return Include{}, true, false
 	}
 	// Parked: no scanning and no timer, so an idle runtime service costs nothing.
 	select {
@@ -1130,6 +1161,9 @@ func (l *Loop) storeCommitted(prev state.Snapshot, rows []state.Port, groupRows 
 	l.committedSeq = c.seq
 	l.refreshObserved = c.refresh
 	l.refreshAttempted = max(l.refreshAttempted, c.refresh)
+	if c.refresh >= l.refreshRequested {
+		l.fullScanNeeded = false
+	}
 	if c.collect.Stats {
 		l.statsScanSeq = c.seq
 	}
