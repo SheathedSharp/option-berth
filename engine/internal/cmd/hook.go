@@ -14,7 +14,6 @@ import (
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
-	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/spf13/cobra"
 )
@@ -95,6 +94,7 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	ensureHookWorktreeObserved(cmd.Context(), root)
+	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocus(root, touchedFocusServices(root, ev), time.Now())
 	if agenthooks.IsOberthToolOrCommand(ev) {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
@@ -150,10 +150,10 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	}
 	var urgent []attnengine.Note
 	for _, note := range attnengine.ActiveNotes(doc) {
-		if !noteUndelivered(note, doc.WorldRevision) {
+		if !attnengine.NoteNeedsDelivery(note, doc.WorldRevision) {
 			continue
 		}
-		if !stopNoteImportant(note) {
+		if !attnengine.NoteEligibleForStopDelivery(note) {
 			continue
 		}
 		if len(scopeSet) > 0 && note.Service != "" && !scopeSet[note.Service] {
@@ -191,7 +191,7 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 // Runtime Service on the first hook event. It never autostarts and never
 // returns an error to the host.
 func ensureHookWorktreeObserved(ctx context.Context, root string) {
-	if noRuntimeServiceFlag || !manifestInTree(root) || notesExistForRoot(root) {
+	if noRuntimeServiceFlag || !manifestInTree(root) || notesObservedForRoot(root) {
 		return
 	}
 	if ctx == nil {
@@ -306,27 +306,6 @@ func notesExistForRoot(root string) bool {
 	path := attnengine.NotesPath(paths.Dir(), root)
 	st, err := os.Stat(path)
 	return err == nil && st.Mode().IsRegular()
-}
-
-func noteUndelivered(note attnengine.Note, worldRev string) bool {
-	sig := attnengine.NoteDeliverySignature(note)
-	if note.DeliveredSig != "" && note.DeliveredSig == sig {
-		return false
-	}
-	if note.DeliveredSig == "" && note.DeliveredRev == worldRev {
-		return false
-	}
-	return true
-}
-
-func stopNoteImportant(note attnengine.Note) bool {
-	if note.Severity == runtimecore.SeverityCritical || note.Severity == runtimecore.SeverityHigh {
-		return true
-	}
-	if note.Triage != nil && note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
-		return true
-	}
-	return false
 }
 
 func writeJSON(w io.Writer, v any) error {

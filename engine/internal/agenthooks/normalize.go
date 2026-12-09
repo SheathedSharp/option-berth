@@ -27,6 +27,7 @@ type NormalizedEvent struct {
 	HookEvent      string
 	ToolName       string
 	Command        string
+	FilePaths      []string
 	StopHookActive bool
 	LoopCount      int
 	Host           Host
@@ -72,8 +73,37 @@ func NormalizeHookEvent(raw []byte, fallbackCwd string) (NormalizedEvent, error)
 	}
 	ev.StopHookActive = firstBool(root, "stop_hook_active", "stopHookActive")
 	ev.LoopCount = int(firstNumber(root, "loop_count", "loopCount"))
+	ev.FilePaths = filePathsFromEvent(root)
 	ev.Host = DetectHost(root, ev)
 	return ev, nil
+}
+
+func filePathsFromEvent(root map[string]any) []string {
+	input := toolInput(root)
+	if input == nil {
+		return nil
+	}
+	var paths []string
+	addPath := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			paths = append(paths, s)
+		}
+	}
+	for _, key := range []string{
+		"file_path", "path", "filePath", "target_file", "TargetFile", "filename", "file",
+		"directory", "dir",
+	} {
+		addPath(firstString(input, key))
+	}
+	for _, key := range []string{"paths", "files"} {
+		for _, item := range asSlice(input[key]) {
+			if s, ok := item.(string); ok {
+				addPath(s)
+			}
+		}
+	}
+	return paths
 }
 
 func firstWorkspacePath(root map[string]any) string {
