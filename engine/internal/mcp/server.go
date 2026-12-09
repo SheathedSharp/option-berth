@@ -18,6 +18,7 @@ const defaultMaxMessageBytes = 4 << 20
 type Options struct {
 	Backend          Backend
 	PinnedWorktree   string
+	DefaultWorktree  string
 	ReadOnly         bool
 	Version          string
 	ErrOut           io.Writer

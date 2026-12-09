@@ -225,6 +225,19 @@ automatically; manual setups use `mkdir -p <linked-worktree>/.codex`.
 
 Only small owner-private delivery cursors live under `BERTH_HOME/attention/codex/`; they are not another runtime registry. `oberth attn status` inspects both `.claude/settings.json` and `.codex/hooks.json` (exposing `codex_hooks` in JSON) and aggregates delivery leases across both hosts. `oberth doctor --only codex_hooks` runs a read-only check of the project's committable `.codex/hooks.json` (never reading user-global `~/.codex/hooks.json` and never writing hooks), warning if an explicit `timeout` is shorter than the event budget (`20` seconds for `UserPromptSubmit`, `PostToolUse`, and `Stop`; `3` seconds for `Interrupt` and `SessionEnd`) or if `--lease` is shorter than the 20-second hook command budget; omitting `timeout` keeps Codex's official default and is not warned as a short budget. Inside a linked git worktree it also reads the primary checkout's `.codex/hooks.json`: when that file enables `codex-hook` with `--allow-linked-worktrees` and `<linked-worktree>/.codex/` exists, the row is ok; when that directory is missing, the row warns with a `mkdir -p` hint and does not create it; when hooks exist only under the linked worktree, the row warns and names the primary-checkout `print-config` command above.
 
+## oberth mcp
+
+`oberth mcp` serves the same worktree → manifest → service → run → runtime-facts chain over stdio Model Context Protocol (newline-delimited JSON-RPC on stdout; diagnostics on stderr only). It exposes five fixed tools (`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`), read-only resources (`oberth://worktrees`, `oberth://worktree/{id}/world`, `oberth://worktree/{id}/notes`), and session-deduplicated piggybacked Attention alerts.
+
+```sh
+oberth mcp [--worktree <path>] [--read-only]
+oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--read-only]
+```
+
+- `--read-only` exposes only `oberth_inspect` and `oberth_logs` and refuses mutation calls.
+- `--print-config` prints a reviewable client snippet without modifying disk. To install global or repo-scoped hooks and MCP config directly for supported agents, use `oberth init-hooks` (see [Infrastructure](infrastructure.md#infrastructure-commands)).
+- Worktree resolution is fail-closed in four tiers: explicit `worktree` tool argument → `--worktree` server pin → single MCP `roots/list` root → current working directory ancestor containing `oberth.yaml` (only when `roots/list` is empty, and never `$HOME` or `/`). Multiple MCP roots without an explicit `worktree` return `invalid_params`.
+
 ## Explicit native continuation
 
 `oberth agent plan <provider> --worktree /workspace/project --resume-file /absolute/session-file --json`

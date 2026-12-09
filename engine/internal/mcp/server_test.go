@@ -151,40 +151,73 @@ func TestMCPCancelledAbortTool(t *testing.T) {
 	srv := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = srv.Serve(ctx, serverIn, serverOut) }()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		defer serverOut.Close()
+		_ = srv.Serve(ctx, serverIn, serverOut)
+	}()
+
+	msgCh := make(chan mcp.Message, 8)
+	go func() {
+		dec := json.NewDecoder(bufio.NewReader(clientIn))
+		for {
+			var msg mcp.Message
+			if err := dec.Decode(&msg); err != nil {
+				close(msgCh)
+				return
+			}
+			msgCh <- msg
+		}
+	}()
 
 	writeReq(clientOut, 1, "initialize", map[string]any{
 		"protocolVersion": mcp.ProtocolVersionLatest,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "test"},
 	})
+	select {
+	case <-msgCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initialize response")
+	}
 	writeNotif(clientOut, "notifications/initialized", map[string]any{})
-
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		writeNotif(clientOut, "notifications/cancelled", map[string]any{"requestId": json.RawMessage(`2`)})
-	}()
 	writeReq(clientOut, 2, "tools/call", map[string]any{
 		"name":      "oberth_up",
 		"arguments": map[string]any{},
 	})
-	_ = clientOut.Close()
-	dec := json.NewDecoder(bufio.NewReader(clientIn))
-	_ = dec.Decode(&mcp.Message{}) // initialize response
+
+	waitStart := time.Now()
+	for mb.upCalls.Load() == 0 {
+		if time.Since(waitStart) > 2*time.Second {
+			t.Fatal("timed out waiting for oberth_up to enter backend")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	writeNotif(clientOut, "notifications/cancelled", map[string]any{"requestId": json.RawMessage(`2`)})
+
 	deadline := time.After(2 * time.Second)
-	for {
+	gotCancelResp := false
+	for !gotCancelResp {
 		select {
 		case <-deadline:
-			return
-		default:
+			t.Fatal("timed out waiting for cancelled tool response")
+		case msg, ok := <-msgCh:
+			if !ok {
+				gotCancelResp = true
+				break
+			}
+			if string(msg.ID) == "2" {
+				gotCancelResp = true
+			}
 		}
-		var msg mcp.Message
-		if err := dec.Decode(&msg); err != nil {
-			return
-		}
-		if string(msg.ID) == "2" {
-			return
-		}
+	}
+	_ = clientOut.Close()
+	cancel()
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not shut down after cancel")
 	}
 }
 

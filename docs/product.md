@@ -58,7 +58,7 @@ The triage runs in one of three modes. `strict` keeps it to facts and evidence. 
 
 ## Agents and interfaces
 
-The CLI's human output and JSON describe the same state. Coding assistants learn the operating rules from the [separate skill](https://github.com/SheathedSharp/option-berth-skill); orchestrators call explicit setup/run/cleanup commands as described in [integrations](integrations.md). oberth does not install their hooks, register MCP integrations or edit their settings.
+The CLI's human output, JSON, and the built-in stdio MCP server (`oberth mcp`) describe the same runtime state. Coding assistants learn the operating rules from the [separate skill](https://github.com/SheathedSharp/option-berth-skill); orchestrators call explicit setup/run/cleanup commands as described in [integrations](integrations.md). `oberth init-hooks` wires passive runtime hooks and MCP registration for detected coding agents (reversible with `oberth uninit-hooks`), without touching unrelated settings or bypassing manifest confirmation.
 
 External agent sessions remain the external provider's responsibility: login, model, approvals, tool execution and restoration are not reimplemented here. Messages use exact arguments or native terminal input, not hidden shell interpolation. Oberth never auto-approves, weakens provider permissions or restores another worktree's last session. Available providers are reported by `agent list --json`, not promised from a static list.
 

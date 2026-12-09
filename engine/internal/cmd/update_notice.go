@@ -56,6 +56,11 @@ func noticeEligible(cmd *cobra.Command) bool {
 	if versionFlag || jsonMode || cmd.Name() == "claude-hook" || cmd.Name() == "claude-observe" || cmd.Name() == "mcp" {
 		return false
 	}
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Name() == "hook" {
+			return false
+		}
+	}
 	if cmd == rootCmd || (cmd == versionCmd && versionCheckFlag) {
 		return false
 	}
