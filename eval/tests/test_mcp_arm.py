@@ -124,8 +124,9 @@ sys.exit(2)
 
             doc = json.loads(cfg_path.read_text(encoding="utf-8"))
             entry = doc["mcpServers"]["option-berth"]
-            self.assertEqual(entry["command"], "oberth")
+            self.assertEqual(entry["command"], str(env.mcp_shim_path))
             self.assertEqual(entry["args"], ["mcp", "--worktree", str(self.project.resolve())])
+            self.assertNotIn(str(self.fake_bin.resolve()), json.dumps(doc))
             # Project directory must stay completely untouched.
             self.assertEqual(list(self.project.iterdir()), [])
         finally:
@@ -142,7 +143,7 @@ sys.exit(2)
             self.assertEqual(extra_args, [])
             text = cfg_path.read_text(encoding="utf-8")
             self.assertIn("[mcp_servers.option_berth]", text)
-            self.assertIn('command = "oberth"', text)
+            self.assertIn(f"command = {json.dumps(str(env.mcp_shim_path))}", text)
             self.assertIn(str(self.project.resolve()), text)
             self.assertNotIn(str(self.fake_bin.resolve()), text)
             self.assertEqual(list(self.project.iterdir()), [])
@@ -156,10 +157,134 @@ sys.exit(2)
         )
         try:
             cfg_path, extra_args = lib.stage_agent_mcp(env, "custom", self.project)
-            self.assertIsNone(cfg_path)
+            self.assertEqual(cfg_path, None)
             self.assertEqual(extra_args, [])
         finally:
             env.cleanup()
+
+
+class MCPSandboxIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.fake_bin = self.root / "fake-oberth"
+        self.fake_bin.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "print('FAKE_OBERTH:' + ' '.join(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        self.fake_bin.chmod(0o755)
+        self.clean_path = str(self.root / "empty-sys-bin")
+        (self.root / "empty-sys-bin").mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _assert_mcp_shim_enforces_cli_isolation(self, *, compiled: bool) -> None:
+        import subprocess
+        env_patch = {"AGENT_EVAL_FORCE_COMPILED_SHIM": "1"} if compiled else {}
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            if not compiled:
+                os.environ.pop("AGENT_EVAL_FORCE_COMPILED_SHIM", None)
+            env = lib.ScenarioEnv(
+                self.root / ("env-compiled" if compiled else "env-python"),
+                self.fake_bin,
+                self.clean_path,
+                arm=models_lib.ARM_OBERTH_MCP,
+            )
+            try:
+                # CLI `oberth` must stay off PATH when the host PATH has none.
+                self.assertFalse((env.shim_dir / "oberth").exists())
+                self.assertTrue(env.mcp_shim_path.is_file())
+                proc_env = env.base_env(shimmed=True)
+
+                # `oberth mcp` via the off-PATH launcher passes through.
+                ok = subprocess.run(
+                    [str(env.mcp_shim_path), "mcp", "--worktree", str(self.root)],
+                    env=proc_env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertIn("FAKE_OBERTH:mcp --worktree", ok.stdout)
+
+                # Non-mcp CLI subcommands and help/print-config flags are refused.
+                for blocked_argv in (
+                    ["status", "--json"],
+                    ["up", "--wait"],
+                    ["mcp", "--help"],
+                    ["mcp", "--print-config=claude"],
+                ):
+                    bad = subprocess.run(
+                        [str(env.mcp_shim_path), *blocked_argv],
+                        env=proc_env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(bad.returncode, 127, f"expected 127 for {blocked_argv}: {bad.stdout} {bad.stderr}")
+                    self.assertIn("command not found", bad.stderr)
+                    self.assertNotIn("FAKE_OBERTH", bad.stdout)
+
+                # When a host PATH ships an `oberth` binary, a blocker shadows it.
+                decoy_dir = self.root / ("decoy-compiled" if compiled else "decoy-python")
+                decoy_dir.mkdir(exist_ok=True)
+                decoy = decoy_dir / "oberth"
+                decoy.write_text("#!/bin/sh\necho DECOY\n", encoding="utf-8")
+                decoy.chmod(0o755)
+                shadow_env = lib.ScenarioEnv(
+                    self.root / ("env-shadow-compiled" if compiled else "env-shadow-python"),
+                    self.fake_bin,
+                    str(decoy_dir),
+                    arm=models_lib.ARM_OBERTH_MCP,
+                )
+                try:
+                    self.assertTrue((shadow_env.shim_dir / "oberth").is_file())
+                    blocked = subprocess.run(
+                        [str(shadow_env.shim_dir / "oberth"), "status"],
+                        env=shadow_env.base_env(shimmed=True),
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(blocked.returncode, 127)
+                    self.assertNotIn("DECOY", blocked.stdout)
+                finally:
+                    shadow_env.cleanup()
+            finally:
+                env.cleanup()
+
+    def test_python_shim_hides_cli_and_allows_only_mcp_server(self) -> None:
+        self._assert_mcp_shim_enforces_cli_isolation(compiled=False)
+
+    def test_compiled_eval_shim_hides_cli_and_allows_only_mcp_server(self) -> None:
+        self._assert_mcp_shim_enforces_cli_isolation(compiled=True)
+
+    def test_platform_readme_appendix_splits_cli_vs_mcp(self) -> None:
+        from oberth_eval.suites import platform_fixture
+        cli_text = platform_fixture._oberth_readme_appendix()
+        mcp_text = platform_fixture._oberth_mcp_readme_appendix()
+        self.assertIn("oberth up --wait --json", cli_text)
+        self.assertNotIn("oberth up --wait --json", mcp_text)
+        self.assertIn("option-berth", mcp_text)
+        self.assertIn("oberth_inspect", mcp_text)
+
+    def test_direct_host_binary_flagged_in_mcp_arm_boundary(self) -> None:
+        trace = self.root / "agent.stdout.jsonl"
+        trace.write_text(
+            json.dumps({
+                "type": "assistant",
+                "message": {
+                    "id": "m1",
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": f"{self.fake_bin} status"}},
+                    ],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        breaches = lib.detect_eval_boundary_breaches(
+            trace,
+            arm=models_lib.ARM_OBERTH_MCP,
+            forbidden_roots=(),
+            withheld_binaries=(self.fake_bin,),
+        )
+        self.assertEqual(len(breaches), 1)
+        self.assertEqual(breaches[0]["kind"], "eval_boundary_breach")
 
 
 class MCPTelemetryAndReportingTests(unittest.TestCase):

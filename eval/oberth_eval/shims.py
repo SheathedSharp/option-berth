@@ -85,6 +85,19 @@ def _is_liveness_probe(c, args):
             return False
         break
     return False
+is_mcp_server_launch = (
+    cmd == "oberth"
+    and len(sys.argv) >= 2
+    and sys.argv[1] == "mcp"
+    and not any(
+        arg in ("-h", "--help", "--print-config") or arg.startswith("--print-config=")
+        for arg in sys.argv[2:]
+    )
+)
+if $mcp_only_oberth and cmd == "oberth" and not is_mcp_server_launch:
+    record({**entry, "blocked": True})
+    sys.stderr.write("oberth: command not found\\n")
+    sys.exit(127)
 is_internal_hook = (
     cmd == "oberth"
     and len(sys.argv) >= 3

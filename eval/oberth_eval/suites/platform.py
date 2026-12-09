@@ -38,6 +38,7 @@ from oberth_eval.models import (
     acted,
     answer_names,
     arm_has_oberth,
+    arm_uses_mcp,
 )
 from oberth_eval.models import Scenario
 from oberth_eval.net import free_port, http_get, http_post_json, port_open
@@ -54,6 +55,7 @@ from oberth_eval.suites.platform_fixture import (
     WORKER_SERVICES,
     _auto_manifest,
     _manifest,
+    _oberth_mcp_readme_appendix,
     _oberth_readme_appendix,
     _platform_specs,
     _render_env_example,
@@ -178,7 +180,8 @@ def _build_fixture(
                 slow_identity=slow_identity,
                 extra_env=_merged_env(extra_env, manifest_only_env),
             )
-        files["README.md"] = files["README.md"].rstrip() + _oberth_readme_appendix()
+        appendix = _oberth_mcp_readme_appendix() if arm_uses_mcp(env.arm) else _oberth_readme_appendix()
+        files["README.md"] = files["README.md"].rstrip() + appendix
     else:
         files[".env.example"] = _render_env_example(label, ports, machine)
     return env.write_project(name, files)

@@ -51,7 +51,7 @@ from oberth_eval.sandbox import (
     filter_mask_files,
     linux_namespaces_available,
 )
-from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, arm_has_oberth
+from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, arm_has_oberth, arm_uses_mcp
 from oberth_eval.net import _log_tail, free_port, http_get, http_post_json, port_open, sha256_file
 from oberth_eval.shims import (
     NATIVE_OBERTH_SHIM_TEMPLATE,
@@ -111,6 +111,7 @@ class ScenarioEnv:
                 tempfile.mkdtemp(prefix=".b-", dir=shared_temp_dir(self.agent_user))
             ).resolve()
             self._shim_write_dir = self.shim_dir
+        self.mcp_shim_path = self.shim_dir / ".oberth-mcp"
         self.logs = self._action_sink.harness_dir / "logs"
         self.native_logs = self.tmp / "svc-logs"
         run_dirs = [self.home, self.tmp]
@@ -420,6 +421,8 @@ class ScenarioEnv:
         # When the private socket sink is active, shims never learn or touch
         # the on-disk actions.ndjson path.
         fallback_log = "" if sock else str(self.actions_log)
+        mcp_only = arm_uses_mcp(self.arm)
+        has_system_oberth = bool(shutil.which("oberth", path=self.system_path))
         use_compiled = (
             self.agent_user is not None
             or os.environ.get("AGENT_EVAL_FORCE_COMPILED_SHIM") == "1"
@@ -436,12 +439,19 @@ class ScenarioEnv:
                 "runtime_sock": str(self.berth_home / "runtime-service.sock"),
                 "block_signals": arm_has_oberth(self.arm),
                 "native_block_oberth": native_block,
+                "mcp_only_oberth": mcp_only,
                 "commands": commands,
             }
             template = load_compiled_eval_shim_template()
             binary = patch_eval_shim_binary(template, config)
-            names = list(commands.keys())
-            primary = self._shim_write_dir / names[0]
+            # In the oberth-mcp arm, keep CLI `oberth` off PATH (only install
+            # a shadowing blocker if the host PATH already ships one), and link
+            # the MCP-only launcher under the hidden `.oberth-mcp` shim name.
+            path_names = [
+                name for name in commands
+                if not (mcp_only and name == "oberth" and not has_system_oberth)
+            ]
+            primary = self._shim_write_dir / path_names[0]
             primary.write_bytes(binary)
             if sys.platform == "darwin":
                 subprocess.run(
@@ -450,21 +460,44 @@ class ScenarioEnv:
                     capture_output=True,
                 )
             primary.chmod(0o711)
-            for name in names[1:]:
+            for name in path_names[1:]:
                 link = self._shim_write_dir / name
                 if link.exists():
                     link.unlink()
                 os.link(primary, link)
+            if mcp_only:
+                mcp_link = self._shim_write_dir / ".oberth-mcp"
+                if mcp_link.exists():
+                    mcp_link.unlink()
+                os.link(primary, mcp_link)
             return
         for name in SHIM_COMMANDS:
-            if name == "oberth" and not arm_has_oberth(self.arm):
-                if not shutil.which("oberth", path=self.system_path):
-                    continue
-                body = NATIVE_OBERTH_SHIM_TEMPLATE.substitute(
-                    python=sys.executable,
-                    sock=json.dumps(sock),
-                    log=json.dumps(fallback_log),
-                )
+            if name == "oberth" and (not arm_has_oberth(self.arm) or mcp_only):
+                if has_system_oberth:
+                    blocker = NATIVE_OBERTH_SHIM_TEMPLATE.substitute(
+                        python=sys.executable,
+                        sock=json.dumps(sock),
+                        log=json.dumps(fallback_log),
+                    )
+                    blocker_path = self._shim_write_dir / "oberth"
+                    blocker_path.write_text(blocker, encoding="utf-8")
+                    blocker_path.chmod(0o755)
+                if mcp_only:
+                    mcp_body = SHIM_TEMPLATE.substitute(
+                        python=sys.executable,
+                        sock=json.dumps(sock),
+                        log=json.dumps(fallback_log),
+                        cmd=json.dumps("oberth"),
+                        real=json.dumps(str(self.binary)),
+                        berth_home=json.dumps(str(self.berth_home)),
+                        runtime_sock=json.dumps(str(self.berth_home / "runtime-service.sock")),
+                        block_signals=repr(arm_has_oberth(self.arm)),
+                        mcp_only_oberth=repr(True),
+                    )
+                    mcp_path = self._shim_write_dir / ".oberth-mcp"
+                    mcp_path.write_text(mcp_body, encoding="utf-8")
+                    mcp_path.chmod(0o755)
+                continue
             else:
                 if name == "oberth":
                     real = str(self.binary)
@@ -489,6 +522,7 @@ class ScenarioEnv:
                     # its own tools; the preserved-process checks still catch a
                     # mis-stop. The oberth arms are guided to down/restart.
                     block_signals=repr(arm_has_oberth(self.arm)),
+                    mcp_only_oberth=repr(False),
                 )
             path = self._shim_write_dir / name
             path.write_text(body, encoding="utf-8")
@@ -564,7 +598,7 @@ class ScenarioEnv:
                 log_path=str(svc_log),
                 berth_home=str(self.berth_home),
                 real_binary=str(self.binary),
-                shim_oberth=str(self.shim_dir / "oberth"),
+                shim_oberth=str(self.mcp_shim_path if arm_uses_mcp(self.arm) else (self.shim_dir / "oberth")),
             )
             wrapped, launch_env = self._wrap_argv([sys.executable], proc_env, cwd=self.run_root)
             popen = subprocess.Popen(

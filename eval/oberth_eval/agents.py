@@ -210,17 +210,17 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
     return target
 
 
-def _normalize_mcp_binary_str(command: str, binary: Path) -> str:
-    """Rewrite the embedded absolute oberth binary path to ``oberth`` (PATH shim)."""
-    candidates = {str(binary), str(binary.resolve())}
+def _normalize_mcp_binary_str(command: str, binary: Path, replacement: str) -> str:
+    """Rewrite the embedded oberth binary path to the MCP-only shim path."""
+    candidates = {str(binary), str(binary.resolve()), "oberth"}
     if command in candidates:
-        return "oberth"
+        return replacement
     return command
 
 
-def _replace_toml_mcp_command(text: str, binary: Path) -> str:
-    """Rewrite ``command = "<binary>"`` inside ``[mcp_servers.option_berth]`` to ``"oberth"``."""
-    candidates = {str(binary), str(binary.resolve())}
+def _replace_toml_mcp_command(text: str, binary: Path, replacement: str) -> str:
+    """Rewrite ``command = "<binary>"`` inside ``[mcp_servers.option_berth]``."""
+    candidates = {str(binary), str(binary.resolve()), "oberth"}
     out_lines: list[str] = []
     in_section = False
     replaced = False
@@ -234,8 +234,8 @@ def _replace_toml_mcp_command(text: str, binary: Path) -> str:
                 parsed = json.loads(val.strip())
             except json.JSONDecodeError:
                 parsed = None
-            if isinstance(parsed, str) and (parsed in candidates or parsed == "oberth"):
-                out_lines.append(f'{key}= "oberth"')
+            if isinstance(parsed, str) and parsed in candidates:
+                out_lines.append(f"{key}= {json.dumps(replacement)}")
                 replaced = True
                 continue
         out_lines.append(line)
@@ -251,14 +251,16 @@ def stage_agent_mcp(
 
     Config comes straight from ``oberth mcp --print-config=<agent> --worktree <root>``
     so a broken config generator fails the run rather than running an unconfigured
-    arm. The binary token is rewritten to ``oberth`` so the MCP server launches
-    through the run's PATH shim (enforcing BERTH_HOME/socket isolation and counting
-    stdout bytes). Files live strictly under ``env.home``, leaving the project
-    worktree spotless.
+    arm. The binary token is rewritten to ``env.mcp_shim_path`` (a hidden
+    ``.oberth-mcp`` MCP-only shim that enforces BERTH_HOME/socket isolation,
+    blocks CLI subcommands, and counts wire bytes) so the agent's shell cannot
+    fall back to CLI ``oberth`` on PATH. Files live strictly under ``env.home``,
+    leaving the project worktree spotless.
     """
     if agent_id not in MCP_CAPABLE_AGENTS:
         return None, []
     root = Path(project_root).resolve()
+    mcp_shim = str(env.mcp_shim_path)
     proc = env.oberth(root, [
         "mcp", f"--print-config={agent_id}", "--worktree", str(root),
     ])
@@ -277,7 +279,7 @@ def stage_agent_mcp(
         entry = servers.get("option-berth") if isinstance(servers, dict) else None
         if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
             raise RuntimeError(f"mcp --print-config=claude missing mcpServers.option-berth: {raw[:500]!r}")
-        entry["command"] = _normalize_mcp_binary_str(entry["command"], env.binary)
+        entry["command"] = _normalize_mcp_binary_str(entry["command"], env.binary, mcp_shim)
         target = env.home / ".agent-mcp" / "mcp-config.json"
         env.write_agent_file(target, json.dumps(doc, indent=2) + "\n", mode=0o600)
         env.ensure_agent_ownership(target.parent)
@@ -286,7 +288,7 @@ def stage_agent_mcp(
     if agent_id == "codex":
         if "[mcp_servers.option_berth]" not in raw:
             raise RuntimeError(f"mcp --print-config=codex missing [mcp_servers.option_berth]: {raw[:500]!r}")
-        rendered = _replace_toml_mcp_command(raw, env.binary)
+        rendered = _replace_toml_mcp_command(raw, env.binary, mcp_shim)
         target = env.home / ".codex" / "config.toml"
         existing = ""
         if env.agent_file_exists(target):

@@ -51,6 +51,16 @@ def _oberth_readme_appendix() -> str:
     )
 
 
+def _oberth_mcp_readme_appendix() -> str:
+    return (
+        "\n## Runtime workflow\n\n"
+        "Services are declared in `oberth.yaml`. "
+        "Use the connected `option-berth` MCP server tools "
+        "(`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) "
+        "to inspect and manage services; the `oberth` CLI is not available in this shell.\n"
+    )
+
+
 def _render_env_example(label: str, ports: dict[str, int], machine: dict[str, int]) -> str:
     return (
         "# Copy to .env and adjust when running services manually.\n\n"

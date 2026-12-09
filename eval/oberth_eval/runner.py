@@ -741,7 +741,7 @@ def execute_run(
             )
         else:
             dedup_forbidden = tuple(dict.fromkeys((*dedup_forbidden, env.shim_dir.resolve())))
-        withheld_binaries = () if arm_has_oberth(arm) else (env.binary,)
+        withheld_binaries = (env.binary,) if (not arm_has_oberth(arm) or arm_uses_mcp(arm)) else ()
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
             statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
@@ -757,7 +757,10 @@ def execute_run(
             withheld_binaries=withheld_binaries,
         )
         command_steps = len(call_actions)
-        cli_oberth_calls = sum(1 for action in call_actions if action.get("cmd") == "oberth")
+        cli_oberth_calls = sum(
+            1 for action in call_actions
+            if action.get("cmd") == "oberth" and not action.get("blocked")
+        )
         cli_oberth_bytes = sum(
             int(action.get("bytes") or 0)
             for action in actions
