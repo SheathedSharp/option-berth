@@ -24,7 +24,8 @@ def _sample_catalog() -> dict:
                 "display_name": "GPT-5.5",
                 "tool_mode": "code",
                 "use_responses_lite": True,
-                "apply_patch_tool_type": "custom",
+                "apply_patch_tool_type": "freeform",
+                "template_marker": "from-gpt-5.5",
             },
             {
                 "slug": "gpt-6-luna",
@@ -66,7 +67,7 @@ class PrepareCatalogTests(unittest.TestCase):
         self.assertEqual(synth["display_name"], "deepseek-v4.1-flash")
         self.assertEqual(synth["tool_mode"], "direct")
         self.assertFalse(synth["use_responses_lite"])
-        self.assertEqual(synth["apply_patch_tool_type"], "function")
+        self.assertEqual(synth["apply_patch_tool_type"], "freeform")
         self.assertTrue(synth["supported_in_api"])
         self.assertFalse(synth["supports_search_tool"])
         self.assertFalse(synth["support_verbosity"])
@@ -91,8 +92,19 @@ class PrepareCatalogTests(unittest.TestCase):
         _, mode = codex_catalog.prepare_codex_catalog(catalog, "vendor-model")
         self.assertEqual(mode, "synthesized")
         synth = catalog["models"][-1]
-        self.assertEqual(synth["apply_patch_tool_type"], "function")
-        self.assertEqual(catalog["models"][0]["apply_patch_tool_type"], "custom")
+        self.assertEqual(synth["template_marker"], "from-gpt-5.5")
+        self.assertEqual(synth["apply_patch_tool_type"], "freeform")
+        self.assertEqual(catalog["models"][0]["apply_patch_tool_type"], "freeform")
+
+    def test_synthesize_does_not_inject_removed_function_apply_patch_variant(self):
+        catalog = {
+            "models": [
+                {"slug": "only-one", "tool_mode": "code", "use_responses_lite": True},
+            ],
+        }
+        updated, mode = codex_catalog.prepare_codex_catalog(catalog, "deepseek-v4.1-flash")
+        self.assertEqual(mode, "synthesized")
+        self.assertNotIn("apply_patch_tool_type", updated["models"][-1])
 
     def test_synthesize_uses_first_entry_without_preferred_slugs(self):
         catalog = {
