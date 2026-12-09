@@ -57,7 +57,6 @@ def prepare_codex_catalog(catalog: dict[str, Any], model: str) -> tuple[dict[str
     entry["display_name"] = name
     entry["tool_mode"] = "direct"
     entry["use_responses_lite"] = False
-    entry["apply_patch_tool_type"] = "function"
     entry["supported_in_api"] = True
     entry["supports_search_tool"] = False
     entry["support_verbosity"] = False

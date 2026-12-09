@@ -31,6 +31,7 @@ type shimConfig struct {
 	RuntimeSock       string            `json:"runtime_sock"`
 	BlockSignals      bool              `json:"block_signals"`
 	NativeBlockOberth bool              `json:"native_block_oberth"`
+	McpOnlyOberth     bool              `json:"mcp_only_oberth,omitempty"`
 	Commands          map[string]string `json:"commands"`
 }
 
@@ -88,6 +89,21 @@ func record(cfg shimConfig, payload map[string]any) {
 	}
 	_, _ = syscall.Write(fd, raw)
 	_ = syscall.Close(fd)
+}
+
+func isMCPServerLaunch(cmdName string, args []string) bool {
+	if cmdName != "oberth" || len(args) < 1 || args[0] != "mcp" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		if arg == "-h" || arg == "--help" || arg == "--print-config" {
+			return false
+		}
+		if len(arg) > len("--print-config=") && arg[:len("--print-config=")] == "--print-config=" {
+			return false
+		}
+	}
+	return true
 }
 
 func isInternalHook(cmdName string, args []string) bool {
@@ -165,14 +181,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, "eval-shim:", err)
 		os.Exit(125)
 	}
-	cmdName := filepath.Base(os.Args[0])
+	rawCmdName := filepath.Base(os.Args[0])
+	cmdName := rawCmdName
 	args := make([]string, 0, len(os.Args)-1)
 	if len(os.Args) > 1 {
 		args = append(args, os.Args[1:]...)
 	}
 	t := nowStamp()
 
-	if cmdName == "oberth" && cfg.NativeBlockOberth {
+	if rawCmdName == ".oberth-mcp" {
+		if !cfg.McpOnlyOberth || !isMCPServerLaunch("oberth", args) {
+			record(cfg, map[string]any{
+				"t": t, "cmd": "oberth", "argv": args, "ppid": os.Getppid(), "blocked": true,
+			})
+			fmt.Fprint(os.Stderr, "oberth: command not found\n")
+			os.Exit(127)
+		}
+		cmdName = "oberth"
+	} else if cmdName == "oberth" && (cfg.NativeBlockOberth || cfg.McpOnlyOberth) {
 		record(cfg, map[string]any{
 			"t": t, "cmd": "oberth", "argv": args, "ppid": os.Getppid(), "blocked": true,
 		})
@@ -223,6 +249,9 @@ func main() {
 			os.Exit(97)
 		}
 		shimPath := filepath.Join(cfg.ShimDir, "oberth")
+		if rawCmdName == ".oberth-mcp" {
+			shimPath = filepath.Join(cfg.ShimDir, ".oberth-mcp")
+		}
 		if internal || stdoutIsTTY() {
 			argv := append([]string{shimPath}, args...)
 			if err := syscall.Exec(real, argv, os.Environ()); err != nil {

@@ -162,12 +162,54 @@ def _openai_total(tokens: TokenUsage) -> TokenUsage:
         return tokens
     tokens.total_tokens = (tokens.input_tokens or 0) + (tokens.output_tokens or 0)
     return tokens
+def _model_usage_tokens(raw: Any) -> TokenUsage | None:
+    """Parse Claude Code's session-cumulative ``modelUsage`` map (or flat dict).
+
+    Claude Code emits ``modelUsage`` keyed by model name with camelCase
+    counters (``inputTokens``, ``outputTokens``, ``cacheReadInputTokens``,
+    ``cacheCreationInputTokens``, ``costUSD``) representing cumulative session
+    totals across all turns and Stop-hook continuations.
+    """
+    if not isinstance(raw, dict) or not raw:
+        return None
+    flat = token_usage(raw)
+    if flat is not None:
+        return _anthropic_total(flat)
+    per_model: list[TokenUsage] = []
+    for entry in raw.values():
+        if not isinstance(entry, dict):
+            continue
+        item = TokenUsage(
+            input_tokens=_first_token(entry.get("inputTokens"), entry.get("input_tokens")),
+            output_tokens=_first_token(entry.get("outputTokens"), entry.get("output_tokens")),
+            cache_read_tokens=_first_token(
+                entry.get("cacheReadInputTokens"),
+                entry.get("cache_read_input_tokens"),
+                entry.get("cache_read_tokens"),
+            ),
+            cache_write_tokens=_first_token(
+                entry.get("cacheCreationInputTokens"),
+                entry.get("cache_creation_input_tokens"),
+                entry.get("cache_write_tokens"),
+            ),
+            cost_usd=_first_float(entry.get("costUSD"), entry.get("total_cost_usd"), entry.get("cost_usd")),
+        )
+        if item.has_data():
+            per_model.append(_anthropic_total(item))
+    if not per_model:
+        return None
+    merged = sum_tokens(per_model)
+    return _anthropic_total(merged) if merged is not None else None
+
+
 def parse_claude(path: Path) -> AgentTrace:
     steps = 0
     final = None
     error = None
     parsed = False
-    result_tokens: TokenUsage | None = None
+    result_usages: list[TokenUsage] = []
+    latest_model_usage: TokenUsage | None = None
+    latest_total_cost: float | None = None
     assistant_tokens: list[TokenUsage | None] = []
     seen_messages: set[str] = set()
     last_assistant_id: str | None = None
@@ -223,20 +265,30 @@ def parse_claude(path: Path) -> AgentTrace:
             if obj.get("is_error"):
                 error = _error_text(obj.get("error")) or _error_text(obj.get("result")) or "agent reported an error"
             use = token_usage(obj.get("usage"))
-            if use is None:
-                use = token_usage(obj.get("modelUsage"))
             if use is not None:
-                result_tokens = _anthropic_total(use)
+                result_usages.append(_anthropic_total(use))
+            model_use = _model_usage_tokens(obj.get("modelUsage"))
+            if model_use is not None:
+                latest_model_usage = model_use
             cost = _token_float(obj.get("total_cost_usd"))
             if cost is not None:
-                if result_tokens is None:
-                    result_tokens = TokenUsage()
-                result_tokens.cost_usd = cost
+                latest_total_cost = cost
     if pre_stop_answers:
         tail = final or ""
         kept = [ans for ans in pre_stop_answers if ans.strip() and ans.strip() not in tail]
         parts = kept + ([final] if final and final.strip() else [])
         final = "\n\n".join(parts) if parts else final
+    result_tokens: TokenUsage | None = None
+    if latest_model_usage is not None and latest_model_usage.total_tokens is not None:
+        result_tokens = latest_model_usage
+    elif result_usages:
+        merged_segments = sum_tokens(result_usages)
+        if merged_segments is not None:
+            result_tokens = _anthropic_total(merged_segments)
+    if latest_total_cost is not None:
+        if result_tokens is None:
+            result_tokens = TokenUsage()
+        result_tokens.cost_usd = latest_total_cost
     assistant_fallback = sum_tokens(assistant_tokens)
     if result_tokens is not None and result_tokens.total_tokens is None and assistant_fallback is not None:
         # A `result` line that carries only `total_cost_usd` must not drop the

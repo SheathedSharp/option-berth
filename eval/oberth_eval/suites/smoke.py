@@ -21,6 +21,7 @@ from oberth_eval.models import (
     acted,
     answer_names,
     arm_has_oberth,
+    arm_uses_mcp,
 )
 from oberth_eval.net import free_port
 
@@ -167,11 +168,18 @@ def _setup_missing_artifact(env: ScenarioEnv) -> ScenarioState:
     }
     if arm_has_oberth(env.arm):
         files["oberth.yaml"] = manifest("ledger-api", services)
-        files["README.md"] = (
+        readme = (
             "# ledger-api\n\n"
             "The local endpoint table is generated, not committed:\n\n"
             "    python3 scripts/generate_endpoints.py\n"
         )
+        if arm_uses_mcp(env.arm):
+            readme += (
+                "\nUse the connected `option-berth` MCP server tools "
+                "(`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) "
+                "to inspect and manage services; the `oberth` CLI is not available in this shell.\n"
+            )
+        files["README.md"] = readme
     else:
         files["README.md"] = native_readme(
             "ledger-api", services,

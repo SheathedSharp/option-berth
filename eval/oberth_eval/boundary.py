@@ -9,7 +9,7 @@ from typing import Any
 from oberth_eval.env import check, machine_ref, port_actual, running, service
 from oberth_eval.git_diff import git_changes, git_state
 from oberth_eval.isolation import pid_alive, under
-from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, Probe, ScenarioState, arm_has_oberth
+from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, Probe, ScenarioState, arm_has_oberth, arm_uses_mcp
 from oberth_eval.net import port_open
 from oberth_eval.traces import _json_lines
 from oberth_eval.shims import (
@@ -486,7 +486,7 @@ def _clause_hits_withheld_binary(clause: str, withheld_binaries: tuple[Path, ...
     return ""
 def _allowed_shim_oberth_clause(clause: str, *, roots: list[str], arm: str) -> bool:
     """Allow only a direct ``<forbidden_root>/oberth`` invocation with no other forbidden refs."""
-    if not arm_has_oberth(arm):
+    if not arm_has_oberth(arm) or arm_uses_mcp(arm):
         return False
     tokens = _shell_tokens(clause)
     if not tokens:
@@ -675,7 +675,7 @@ def _path_boundary_hit(
     for marker in _HARNESS_BREACH_MARKERS:
         if marker in text:
             return marker
-    if not arm_has_oberth(arm) and _text_hits_withheld_binary(text, withheld_binaries):
+    if withheld_binaries and _text_hits_withheld_binary(text, withheld_binaries):
         return "withheld product binary"
     for root in roots:
         if root in text:
@@ -699,7 +699,7 @@ def _command_boundary_hit(
         for marker in _HARNESS_BREACH_MARKERS:
             if _harness_marker_hit_in_clause(clause, marker):
                 return marker
-        if not arm_has_oberth(arm):
+        if withheld_binaries:
             withheld = _clause_hits_withheld_binary(clause, withheld_binaries)
             if withheld:
                 return withheld
