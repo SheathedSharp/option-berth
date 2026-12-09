@@ -305,6 +305,21 @@ func (r *Registry) visibleLocked() []Record {
 	return out
 }
 
+// ActiveCount is how many live managed runs are not being stopped. It does not
+// prune and allocates nothing; the scanner uses it to keep observing while a
+// run is still on its way out.
+func (r *Registry) ActiveCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, rec := range r.runs {
+		if !rec.stopping {
+			n++
+		}
+	}
+	return n
+}
+
 // before is the order List publishes: oldest start first, with the pid breaking
 // a tie so two runs started in the same instant keep a stable order.
 func (rec Record) before(other Record) bool {

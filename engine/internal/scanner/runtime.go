@@ -9,7 +9,16 @@ import (
 )
 
 // RuntimeChanged is a bounded wakeup, not another registry or OS observation.
-func (l *Loop) RuntimeChanged() { nudge(l.runtimeWake); l.Wake() }
+// A run lifecycle transition invalidates cached listener freshness for upcoming
+// reads/readiness checks without clearing lastScanAt, so the independent
+// runtime projection still knows whether the last OS listener table is fresh.
+func (l *Loop) RuntimeChanged() {
+	l.mu.Lock()
+	l.refreshRequested++
+	l.mu.Unlock()
+	nudge(l.runtimeWake)
+	l.Wake()
+}
 func (l *Loop) runRuntime(ctx context.Context) {
 	for {
 		select {
@@ -80,14 +89,21 @@ func (l *Loop) refreshRuntime(ctx context.Context, busyRead bool) (state.Snapsho
 	if !snapshotChanged(previous, next, true) {
 		return previous, true, nil
 	}
+	needsFullScan := !fresh || l.opts.BackgroundWatch != nil
 	l.mu.Lock()
 	l.seq++
 	next.Seq = l.seq
 	next.At = l.now().Format(time.RFC3339)
 	l.snap = next
+	if needsFullScan {
+		l.fullScanNeeded = true
+	}
 	l.mu.Unlock()
 	// Runtime changes are derived by the shared group delta. A stale/unknown
 	// listener table must never manufacture port_down history.
 	l.publish(previous, next, nil)
+	if needsFullScan {
+		l.Wake()
+	}
 	return next, true, nil
 }
