@@ -50,13 +50,13 @@ func TestEmbeddedConfigRoundTrip(t *testing.T) {
 }
 
 func TestIsInternalHook(t *testing.T) {
-	if !isInternalHook("oberth", []string{"agent", "claude-hook", "x"}) {
+	if !isInternalHook("oberth", []string{"hook", "post-tool", "x"}) {
 		t.Fatal("expected hook")
 	}
-	if isInternalHook("oberth", []string{"agent", "claude-hook", "--help"}) {
+	if isInternalHook("oberth", []string{"hook", "stop", "--help"}) {
 		t.Fatal("help must not bypass")
 	}
-	if isInternalHook("git", []string{"agent", "claude-hook"}) {
+	if isInternalHook("git", []string{"hook", "stop"}) {
 		t.Fatal("wrong command")
 	}
 }
@@ -168,7 +168,7 @@ func TestCompiledShimEndToEnd(t *testing.T) {
 	}
 
 	// 2. Internal hook bypasses action recording and still forwards shimPath as argv[0].
-	hookCmd := exec.Command(filepath.Join(shimDir, "oberth"), "agent", "claude-hook", "--event", "Stop")
+	hookCmd := exec.Command(filepath.Join(shimDir, "oberth"), "hook", "stop")
 	hookCmd.Env = baseEnv
 	hookOut, err := hookCmd.Output()
 	if err != nil {

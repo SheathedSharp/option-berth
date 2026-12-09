@@ -75,9 +75,7 @@ def _extract_agent_tool_commands(stdout_path: Path) -> list[tuple[str, str]]:
                         seen_codex_ids.add(item_id)
                     found.append(("command", cmd.strip()))
     return found
-_OBERTH_INTERNAL_HOOK_SUBCOMMANDS = frozenset({
-    "claude-hook", "codex-hook", "claude-observe", "codex-observe",
-})
+_OBERTH_INTERNAL_HOOK_SUBCOMMANDS = frozenset({"post-tool", "stop"})
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
 _STANDARD_SHELL_DIRS = frozenset({".", "/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"})
 _STANDALONE_REDIR_RE = re.compile(r"^(?:[0-9]*[<>]{1,3}|[0-9]*>[|&]|[0-9]*<&|&>>?)$")
@@ -85,9 +83,9 @@ _ATTACHED_REDIR_RE = re.compile(r"^(?:[0-9]*[<>]|&>).+")
 def _is_internal_oberth_argv(argv: list[str]) -> bool:
     return (
         len(argv) >= 2
-        and argv[0] == "agent"
+        and argv[0] == "hook"
         and argv[1] in _OBERTH_INTERNAL_HOOK_SUBCOMMANDS
-        and not any(arg in ("-h", "--help", "--print-config") for arg in argv[2:])
+        and not any(arg in ("-h", "--help") for arg in argv[2:])
     )
 def _strip_shell_redirections(tokens: list[str]) -> list[str]:
     cleaned: list[str] = []

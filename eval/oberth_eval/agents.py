@@ -21,7 +21,6 @@ from oberth_eval.traces import AgentTrace, parse_claude, parse_codex, sum_tokens
 HOOK_CAPABLE_AGENTS = frozenset({"claude", "codex", "reference"})
 MCP_CAPABLE_AGENTS = frozenset({"claude", "codex"})
 
-HOOK_AUTHORIZE_OPTIONS = "inspect_logs,inspect_port,inspect_dependency,inspect_manifest"
 COMMON_PROVIDER_ENV = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
     "OPENAI_API_KEY", "OPENAI_BASE_URL",
@@ -100,65 +99,12 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
     if relative:
         env.ensure_agent_ownership(env.home / Path(relative).parts[0])
     return dest
-def _shell_quote_hook_token(value: str) -> str:
-    return "'" + value.replace("'", "'\"'\"'") + "'"
-def _normalize_staged_hook_commands(doc: dict, binary: Path) -> None:
-    """Replace the engine's absolute binary path with ``oberth`` on staged hooks.
-
-    ``--print-config`` must keep embedding ``os.Executable()`` for real installs;
-    the eval harness rewrites only the leading shell-quoted binary token so hook
-    commands resolve through the PATH shim and its internal-hook fast path.
-    """
-    hooks = doc.get("hooks")
-    if not isinstance(hooks, dict):
-        return
-    candidates: list[str] = []
-    for path in (binary, binary.resolve()):
-        text = str(path)
-        if text not in candidates:
-            candidates.append(text)
-    replacements = [(_shell_quote_hook_token(c), "'oberth'") for c in candidates]
-    for event_groups in hooks.values():
-        if not isinstance(event_groups, list):
-            continue
-        for group in event_groups:
-            if not isinstance(group, dict):
-                continue
-            inner = group.get("hooks")
-            if not isinstance(inner, list):
-                continue
-            for item in inner:
-                if not isinstance(item, dict):
-                    continue
-                command = item.get("command")
-                if not isinstance(command, str):
-                    continue
-                for old, new in replacements:
-                    if command == old:
-                        item["command"] = new
-                        break
-                    if command.startswith(old + " "):
-                        item["command"] = new + command[len(old):]
-                        break
 def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Path | None:
-    """Write the project's official native hook configuration.
-
-    The configuration is not hand-written here: the binary under test answers
-    "what would this project's hooks be" (``oberth agent claude-hook`` or
-    ``oberth agent codex-hook`` with ``--print-config``), and the harness writes
-    exactly that to the file the provider reads. A build that cannot produce a
-    usable configuration fails the run instead of silently measuring an arm
-    with no hooks.
-
-    ``env.status`` then registers the worktree with this run's Runtime Service,
-    so the hook's first event finds the project it was configured for rather
-    than a worktree the service has never observed.
-    """
+    """Install unified ``oberth init-hooks`` configuration for the agent arm."""
     if agent_id not in HOOK_CAPABLE_AGENTS:
         return None
     root = Path(project_root)
     hook_root = root
-    extra_hook_args: list[str] = []
     if agent_id == "codex" and (root / ".git").is_file():
         done = subprocess.run(
             ["git", "-c", "safe.directory=*", "-C", str(root), "rev-parse", "--git-common-dir"],
@@ -172,34 +118,25 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
                     common_path = (root / common_path).resolve()
                 if common_path.name == ".git":
                     hook_root = common_path.parent
-                extra_hook_args = ["--allow-linked-worktrees"]
-    if agent_id == "codex":
-        verb = "codex-hook"
+    target_agent = "codex" if agent_id == "codex" else "claude"
+    if target_agent == "codex":
         target = hook_root / ".codex" / "hooks.json"
     else:
-        verb = "claude-hook"
         target = hook_root / ".claude" / "settings.json"
     proc = env.oberth(hook_root, [
-        "agent", verb,
-        "--project", str(hook_root),
-        *extra_hook_args,
-        "--authorize", HOOK_AUTHORIZE_OPTIONS,
-        "--print-config",
+        "init-hooks", "--agent", target_agent, "--dir", str(hook_root),
+        "--binary", "oberth", "--no-mcp",
     ])
     if proc.returncode != 0:
         raise RuntimeError(
-            f"oberth agent {verb} --print-config failed:\n"
+            f"oberth init-hooks failed:\n"
             f"{(proc.stderr or proc.stdout or '').strip()[-2000:]}"
         )
-    try:
-        doc = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"{verb} --print-config did not print JSON: {exc}") from exc
-    if not isinstance(doc, dict) or not isinstance(doc.get("hooks"), dict) or not doc["hooks"]:
-        raise RuntimeError(f"{verb} --print-config printed no hooks: {proc.stdout[:500]!r}")
-    _normalize_staged_hook_commands(doc, env.binary)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    if not target.is_file():
+        raise RuntimeError(f"init-hooks did not create {target}")
+    text = target.read_text(encoding="utf-8")
+    if "oberth hook" not in text:
+        raise RuntimeError(f"hook file missing oberth hook commands: {target}")
     env.ensure_agent_ownership(target.parent)
     env.status(hook_root)
     if hook_root != root:
@@ -333,85 +270,6 @@ def stage_attn_config(
     payload = (json.dumps(document, indent=2) + "\n").encode("utf-8")
     env.write_agent_file(path, payload, mode=0o600)
     return path
-def _lease_counters(
-    telemetry: dict[str, Any],
-    berth_home: Path,
-    provider: str,
-    *,
-    agent_user: str | None = None,
-) -> None:
-    lease_dir = berth_home / "attention" / provider
-    leases: list[dict[str, Any]] = []
-    used_sudo = False
-    try:
-        st = lease_dir.stat()
-        entries = sorted(lease_dir.iterdir()) if stat.S_ISDIR(st.st_mode) else []
-    except FileNotFoundError:
-        entries = []
-    except PermissionError:
-        entries = []
-        used_sudo = True
-    except OSError:
-        entries = []
-    if not used_sudo:
-        for entry in entries:
-            lease_path = entry / "lease.json"
-            try:
-                if not stat.S_ISDIR(entry.stat().st_mode) or not stat.S_ISREG(lease_path.stat().st_mode):
-                    continue
-                raw = lease_path.read_text(encoding="utf-8", errors="replace")
-            except FileNotFoundError:
-                continue
-            except PermissionError:
-                used_sudo = True
-                break
-            except OSError:
-                continue
-            try:
-                lease = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(lease, dict):
-                leases.append(lease)
-    if used_sudo and agent_user:
-        leases = []
-        reader = (
-            "import json,pathlib,sys\n"
-            "d=pathlib.Path(sys.argv[1])\n"
-            "out=[]\n"
-            "if d.is_dir():\n"
-            "  for e in sorted(d.iterdir()):\n"
-            "    p=e/'lease.json'\n"
-            "    if e.is_dir() and p.is_file():\n"
-            "      try:\n"
-            "        obj=json.loads(p.read_text(encoding='utf-8',errors='replace'))\n"
-            "        if isinstance(obj,dict): out.append(obj)\n"
-            "      except Exception: pass\n"
-            "print(json.dumps(out))\n"
-        )
-        try:
-            done = subprocess.run(
-                [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", reader, str(lease_dir)],
-                cwd=shared_temp_dir(agent_user),
-                capture_output=True, text=True, timeout=10, check=False,
-            )
-            if done.returncode == 0 and done.stdout.strip():
-                loaded = json.loads(done.stdout)
-                if isinstance(loaded, list):
-                    leases = [item for item in loaded if isinstance(item, dict)]
-        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
-            leases = []
-    sessions = len(leases)
-    for lease in leases:
-        if lease.get("active"):
-            telemetry["active_sessions"] += 1
-        else:
-            telemetry["stopped_sessions"] += 1
-        if lease.get("consumed"):
-            telemetry["consumed_leases"] += 1
-    telemetry["sessions"] += sessions
-    if sessions:
-        telemetry["providers"][provider] = sessions
 def _note_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: Path) -> None:
     try:
         _, doc = env.oberth_json(project_root, ["attn", "notes", "--all"])
@@ -468,22 +326,9 @@ def _triage_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: 
 def collect_attn_and_hook_telemetry(
     env: ScenarioEnv, agent_id: str, project_root: Path,
 ) -> dict[str, Any]:
-    """Summarize what the hook and triage paths actually did during one run.
-
-    Three independent facts, none of them scored: the delivery leases under
-    this run's BERTH_HOME (a session started, was consumed, and how it ended,
-    for every provider that wrote one), the Attention notes the worktree still
-    carries, and the local quality ledger that says whether an assessment was
-    attempted and how it ended. They are what makes an ``oberth+attn`` row
-    readable next to the same row with triage off.
-    """
+    """Summarize what the hook and triage paths actually did during one run."""
     telemetry: dict[str, Any] = {
         "staged": agent_id in HOOK_CAPABLE_AGENTS,
-        "sessions": 0,
-        "active_sessions": 0,
-        "stopped_sessions": 0,
-        "consumed_leases": 0,
-        "providers": {},
         "active_notes": 0,
         "resolved_notes": 0,
         "delivered_notes": 0,
@@ -503,8 +348,6 @@ def collect_attn_and_hook_telemetry(
         "triage_human_required": 0,
         "triage_detection_latency_mean_ms": None,
     }
-    for provider in ("claude", "codex"):
-        _lease_counters(telemetry, env.berth_home, provider, agent_user=env.agent_user)
     _note_counters(telemetry, env, project_root)
     _triage_counters(telemetry, env, project_root)
     return telemetry

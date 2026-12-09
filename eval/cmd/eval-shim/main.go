@@ -110,13 +110,11 @@ func isInternalHook(cmdName string, args []string) bool {
 	if cmdName != "oberth" || len(args) < 2 {
 		return false
 	}
-	switch args[0] {
-	case "agent":
-	default:
+	if args[0] != "hook" {
 		return false
 	}
 	switch args[1] {
-	case "claude-hook", "codex-hook", "claude-observe", "codex-observe":
+	case "post-tool", "stop":
 	default:
 		return false
 	}

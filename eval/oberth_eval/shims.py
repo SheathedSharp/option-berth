@@ -101,9 +101,9 @@ if $mcp_only_oberth and cmd == "oberth" and not is_mcp_server_launch:
 is_internal_hook = (
     cmd == "oberth"
     and len(sys.argv) >= 3
-    and sys.argv[1] == "agent"
-    and sys.argv[2] in ("claude-hook", "codex-hook", "claude-observe", "codex-observe")
-    and not any(arg in ("-h", "--help", "--print-config") for arg in sys.argv[3:])
+    and sys.argv[1] == "hook"
+    and sys.argv[2] in ("post-tool", "stop")
+    and not any(arg in ("-h", "--help") for arg in sys.argv[3:])
 )
 if not is_internal_hook:
     record(entry)
