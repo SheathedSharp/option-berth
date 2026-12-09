@@ -20,6 +20,22 @@ import (
 const testRoot = "/tmp/oberth-attn-engine-test-worktree"
 const testRootB = "/tmp/oberth-attn-engine-test-worktree-b"
 
+const standardReadOnlyTriageJSON = `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.2,"inspect_logs":0.8},"summary":"Read the log."}`
+
+const humanDecisionTriageJSON = `{"task_relevant":0.9,"needs_human":0.8,"urgency":0.7,"next_option":"ask_user_for_context","confidence":0.85,"probabilities":{"ask_user_for_context":0.8,"continue_without_action":0.2},"summary":"Ask the person."}`
+
+func llmEligibleNotes(world runtimecore.World) int {
+	n := 0
+	mode := string(model.ModeAssist)
+	now := time.Now()
+	for _, note := range candidateNotes(world, testRoot) {
+		if noteEligibleForCoverage(note, world.Coverage) && noteEligibleForLLMTriage(note, now, mode) {
+			n++
+		}
+	}
+	return n
+}
+
 func worldAt(root, revision string) runtimecore.World {
 	world := brokenWorld(revision)
 	world.Worktree.Root = root
@@ -267,7 +283,7 @@ func TestResolvedHistoryIsBounded(t *testing.T) {
 func TestObserveAttachesAsyncTriage(t *testing.T) {
 	var calls atomic.Int32
 	server := triageServer(t, &calls, func(int32) string {
-		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the api log before restarting."}`
+		return standardReadOnlyTriageJSON
 	})
 	defer server.Close()
 
@@ -279,23 +295,33 @@ func TestObserveAttachesAsyncTriage(t *testing.T) {
 	engine.Start(context.Background())
 	engine.Observe(brokenWorld("rev-1"))
 
+	wantCalls := int32(llmEligibleNotes(brokenWorld("rev-1")))
+	if wantCalls > maxNotesPerTriageJob {
+		wantCalls = maxNotesPerTriageJob
+	}
 	waitFor(t, "triage attached", func() bool {
 		doc, err := store.Load(testRoot)
 		if err != nil {
 			return false
 		}
 		for _, note := range doc.Notes {
+			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+				continue
+			}
 			if note.Triage == nil {
 				return false
 			}
 		}
-		return len(doc.Notes) > 0
+		return wantCalls > 0
 	})
 	doc, err := store.Load(testRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, note := range doc.Notes {
+		if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+			continue
+		}
 		if note.Status != NoteTriaged {
 			t.Errorf("note %s status = %q, want triaged", note.ID, note.Status)
 		}
@@ -306,14 +332,12 @@ func TestObserveAttachesAsyncTriage(t *testing.T) {
 			t.Errorf("note %s triage = %+v", note.ID, note.Triage)
 		}
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("provider calls = %d, want one triage per world", calls.Load())
+	if got := calls.Load(); got != wantCalls {
+		t.Fatalf("provider calls = %d, want %d per-note triages", got, wantCalls)
 	}
-	// A second observe of the same world must not call again: every note is
-	// already triaged.
 	engine.Observe(brokenWorld("rev-1"))
 	time.Sleep(50 * time.Millisecond)
-	if calls.Load() != 1 {
+	if calls.Load() != wantCalls {
 		t.Fatalf("provider calls = %d after a re-observe", calls.Load())
 	}
 }
@@ -326,7 +350,7 @@ func TestTriageAttachesWhenWorldRevisionMovesButFindingsUnchanged(t *testing.T) 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		<-gate
-		body, _ := json.Marshal(`{"task_relevant":0.9,"needs_human":0.2,"urgency":0.5,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the log."}`)
+		body, _ := json.Marshal(standardReadOnlyTriageJSON)
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(body) + `}}]}`))
 	}))
 	defer server.Close()
@@ -356,6 +380,9 @@ func TestTriageAttachesWhenWorldRevisionMovesButFindingsUnchanged(t *testing.T) 
 		t.Fatalf("revision = %q, want rev-2", doc.WorldRevision)
 	}
 	for _, note := range ActiveNotes(doc) {
+		if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+			continue
+		}
 		if note.Triage == nil || note.Triage.Summary == "" {
 			t.Fatalf("in-flight triage was not attached: %+v", note)
 		}
@@ -368,7 +395,7 @@ func TestTriageIsRejectedWhenActiveFindingsResolve(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		<-gate
-		body, _ := json.Marshal(`{"task_relevant":0.9,"needs_human":0.2,"urgency":0.5,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the log."}`)
+		body, _ := json.Marshal(standardReadOnlyTriageJSON)
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(body) + `}}]}`))
 	}))
 	defer server.Close()
@@ -553,7 +580,7 @@ func TestCircuitBreakerSuccessfulProbeClosesBreaker(t *testing.T) {
 			http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		body, _ := json.Marshal(`{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the api log before restarting."}`)
+		body, _ := json.Marshal(standardReadOnlyTriageJSON)
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(body) + `}}]}`))
 	}))
 	defer server.Close()
@@ -574,12 +601,19 @@ func TestCircuitBreakerSuccessfulProbeClosesBreaker(t *testing.T) {
 	failing.Store(false)
 	clock.advance(cooldown + time.Second)
 	engine.Observe(world)
+	probeCalls := int32(llmEligibleNotes(world))
+	if probeCalls > maxNotesPerTriageJob {
+		probeCalls = maxNotesPerTriageJob
+	}
 	waitFor(t, "successful probe triage", func() bool {
 		doc, err := store.Load(testRoot)
 		if err != nil || len(doc.Notes) == 0 {
 			return false
 		}
 		for _, note := range doc.Notes {
+			if !noteEligibleForLLMTriage(note, clock.now(), string(model.ModeAssist)) {
+				continue
+			}
 			if note.Triage == nil || note.Triage.UnavailableReason != "" {
 				return false
 			}
@@ -589,8 +623,8 @@ func TestCircuitBreakerSuccessfulProbeClosesBreaker(t *testing.T) {
 	if engine.breakerOpen(clock.now()) {
 		t.Fatal("breaker stayed open after a successful probe")
 	}
-	if got := calls.Load(); got != 4 {
-		t.Fatalf("provider calls = %d, want closed breaker after one successful probe", got)
+	if got := calls.Load(); got != 3+probeCalls {
+		t.Fatalf("provider calls = %d, want %d after one successful probe", got, 3+probeCalls)
 	}
 }
 
@@ -613,7 +647,7 @@ func telemetryRecords(t *testing.T, home string) []model.TelemetryRecord {
 // runtime that is assessing every world.
 func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
 	server := triageServer(t, new(atomic.Int32), func(int32) string {
-		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"Read the api log before restarting."}`
+		return standardReadOnlyTriageJSON
 	})
 	defer server.Close()
 
@@ -624,12 +658,19 @@ func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
 	})
 	engine.Start(context.Background())
 	engine.Observe(brokenWorld("rev-1"))
+	wantCalls := int32(llmEligibleNotes(brokenWorld("rev-1")))
+	if wantCalls > maxNotesPerTriageJob {
+		wantCalls = maxNotesPerTriageJob
+	}
 	waitFor(t, "triage attached", func() bool {
 		doc, err := store.Load(testRoot)
 		if err != nil || len(doc.Notes) == 0 {
 			return false
 		}
 		for _, note := range doc.Notes {
+			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+				continue
+			}
 			if note.Triage == nil || note.Triage.UnavailableReason != "" {
 				return false
 			}
@@ -638,8 +679,8 @@ func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
 	})
 
 	records := telemetryRecords(t, store.Home)
-	if len(records) != 1 {
-		t.Fatalf("quality records = %d, want one per world triage: %+v", len(records), records)
+	if len(records) != int(wantCalls) {
+		t.Fatalf("quality records = %d, want one per note triage: %+v", len(records), records)
 	}
 	record := records[0]
 	if record.Kind != "assessment" || record.Source != "adapter" || record.Status != "assessed" {
@@ -652,7 +693,7 @@ func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
 		t.Fatalf("record worktree = %q / %q, want the one-way identity and a label", record.WorktreeID, record.Project)
 	}
 	if record.ModelCalls != 1 || record.Unavailable != 0 || record.Service != "api" {
-		t.Fatalf("record counts = %+v", record)
+		t.Fatalf("primary record counts = %+v", record)
 	}
 	if record.Assessment == nil || record.Assessment.Model != "test-model" ||
 		record.Assessment.NextOption != "inspect_logs" ||
@@ -661,7 +702,7 @@ func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
 	}
 
 	report := model.BuildQualityReport(records, time.Time{}, "", time.Now().UTC())
-	if report.AssessmentRecords < 1 || report.ModelCalls < 1 {
+	if report.AssessmentRecords < int(wantCalls) || report.ModelCalls < int(wantCalls) {
 		t.Fatalf("quality report lost the native triage: %+v", report)
 	}
 }
@@ -686,6 +727,9 @@ func TestBadResponseIsRecordedWithoutOpeningTheBreaker(t *testing.T) {
 			return false
 		}
 		for _, note := range doc.Notes {
+			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+				continue
+			}
 			if note.Triage == nil || note.Triage.UnavailableReason == "" {
 				return false
 			}
@@ -703,8 +747,12 @@ func TestBadResponseIsRecordedWithoutOpeningTheBreaker(t *testing.T) {
 	// The fixed reason is also quality evidence: a provider that keeps
 	// answering badly must show up in the ledger, not only in the note.
 	records := telemetryRecords(t, store.Home)
-	if len(records) != 1 {
-		t.Fatalf("quality records = %d, want one per world triage: %+v", len(records), records)
+	badWant := int32(llmEligibleNotes(brokenWorld("rev-1")))
+	if badWant > maxNotesPerTriageJob {
+		badWant = maxNotesPerTriageJob
+	}
+	if len(records) != int(badWant) {
+		t.Fatalf("quality records = %d, want %d per-note triage: %+v", len(records), badWant, records)
 	}
 	record := records[0]
 	if record.Kind != "assessment" || record.Status != "unavailable" ||
@@ -820,7 +868,7 @@ func TestStopLeavesNoGoroutinesAndDropsTheQueue(t *testing.T) {
 	var calls atomic.Int32
 	server := triageServer(t, &calls, func(int32) string {
 		time.Sleep(20 * time.Millisecond)
-		return `{"task_relevant":0.9,"needs_human":0.2,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"x"}`
+		return standardReadOnlyTriageJSON
 	})
 	defer server.Close()
 	engine, _ := newTestEngine(t, Options{
@@ -966,29 +1014,46 @@ func TestObserveDerivesNotesButSkipsTriageOnBlindOrPartialCoverage(t *testing.T)
 	server := triageServer(t, &calls, func(int32) string { return `{"summary":"x"}` })
 	defer server.Close()
 
-	for _, coverage := range []string{runtimecore.CoverageBlind, runtimecore.CoveragePartial} {
-		coverage := coverage
-		t.Run(coverage, func(t *testing.T) {
-			calls.Store(0)
-			engine, store := newTestEngine(t, Options{
-				Resolve:    func() model.Resolved { return assistResolved(server.URL) },
-				HTTPClient: server.Client(),
-				Workers:    1,
-			})
-			engine.Start(context.Background())
-			world := brokenWorld("rev-" + coverage)
-			world.Coverage = coverage
-			engine.Observe(world)
-			doc, err := store.Load(testRoot)
-			if err != nil || len(ActiveNotes(doc)) == 0 {
-				t.Fatalf("notes were not derived under %s coverage: err=%v doc=%+v", coverage, err, doc)
-			}
-			time.Sleep(50 * time.Millisecond)
-			if got := calls.Load(); got != 0 {
-				t.Fatalf("provider calls = %d, want 0 for %s coverage", got, coverage)
-			}
+	t.Run(runtimecore.CoverageBlind, func(t *testing.T) {
+		calls.Store(0)
+		engine, store := newTestEngine(t, Options{
+			Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+			HTTPClient: server.Client(),
+			Workers:    1,
 		})
-	}
+		engine.Start(context.Background())
+		world := brokenWorld("rev-blind")
+		world.Coverage = runtimecore.CoverageBlind
+		engine.Observe(world)
+		doc, err := store.Load(testRoot)
+		if err != nil || len(ActiveNotes(doc)) == 0 {
+			t.Fatalf("notes were not derived under blind coverage: err=%v doc=%+v", err, doc)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("provider calls = %d, want 0 for blind coverage", got)
+		}
+	})
+	t.Run(runtimecore.CoveragePartial+"_listener_blind", func(t *testing.T) {
+		calls.Store(0)
+		engine, store := newTestEngine(t, Options{
+			Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+			HTTPClient: server.Client(),
+			Workers:    1,
+		})
+		engine.Start(context.Background())
+		world := unownedListenerOnlyWorld("rev-partial")
+		world.Coverage = runtimecore.CoveragePartial
+		engine.Observe(world)
+		doc, err := store.Load(testRoot)
+		if err != nil || len(ActiveNotes(doc)) == 0 {
+			t.Fatalf("notes were not derived under partial coverage: err=%v doc=%+v", err, doc)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("provider calls = %d, want 0 for listener findings under partial coverage", got)
+		}
+	})
 }
 
 func TestPureMechanicalStalenessSkipsLLMTriageUnlessReconcile(t *testing.T) {
@@ -1085,9 +1150,7 @@ func TestTransientUnownedListenerRecoversBeforeSettleWindow(t *testing.T) {
 
 func TestPersistentUnownedListenerTriagesAfterSettleWithoutSecondObserve(t *testing.T) {
 	var calls atomic.Int32
-	server := triageServer(t, &calls, func(int32) string {
-		return `{"task_relevant":0.9,"needs_human":0.8,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.15,"inspect_logs":0.85},"summary":"Confirm before stopping foreign listener on port 21808."}`
-	})
+	server := triageServer(t, &calls, func(int32) string { return humanDecisionTriageJSON })
 	defer server.Close()
 
 	const window = 80 * time.Millisecond
@@ -1121,8 +1184,11 @@ func TestPersistentUnownedListenerTriagesAfterSettleWithoutSecondObserve(t *test
 
 func TestNonTransientFindingCancelsSettleTimerAndTriagesImmediately(t *testing.T) {
 	var calls atomic.Int32
-	server := triageServer(t, &calls, func(int32) string {
-		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.8,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"inspect_logs":0.9,"continue_without_action":0.1},"summary":"Inspect crashed api log."}`
+	server := triageServer(t, &calls, func(n int32) string {
+		if n == 2 {
+			return humanDecisionTriageJSON
+		}
+		return standardReadOnlyTriageJSON
 	})
 	defer server.Close()
 
@@ -1147,7 +1213,7 @@ func TestNonTransientFindingCancelsSettleTimerAndTriagesImmediately(t *testing.T
 	begin := time.Now()
 	engine.Observe(mixed)
 	waitFor(t, "immediate triage for mixed crash", func() bool {
-		if calls.Load() != 1 {
+		if calls.Load() != 2 {
 			return false
 		}
 		doc, err := store.Load(testRoot)
@@ -1155,6 +1221,9 @@ func TestNonTransientFindingCancelsSettleTimerAndTriagesImmediately(t *testing.T
 			return false
 		}
 		for _, note := range ActiveNotes(doc) {
+			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+				continue
+			}
 			if note.Triage == nil || note.Triage.Summary == "" {
 				return false
 			}
@@ -1275,7 +1344,7 @@ func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) 
 	engine.Observe(two)
 
 	waitFor(t, "rolling multi-service health triage", func() bool {
-		if calls.Load() != 1 {
+		if calls.Load() != 2 {
 			return false
 		}
 		doc, err := store.Load(testRoot)
@@ -1293,14 +1362,14 @@ func TestRollingMultiServiceHealthFailingSettlesWithUpdatedDigest(t *testing.T) 
 		}
 		return true
 	})
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("provider calls = %d, want 1", got)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("provider calls = %d, want 2", got)
 	}
 }
 
 func TestTriageCacheReopenReusesWithoutSecondLLMCall(t *testing.T) {
 	calls := &atomic.Int32{}
-	validTriage := `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"cached triage"}`
+	validTriage := standardReadOnlyTriageJSON
 	server := triageServer(t, calls, func(int32) string { return validTriage })
 	t.Cleanup(server.Close)
 	clock := newFakeClock()
@@ -1308,19 +1377,32 @@ func TestTriageCacheReopenReusesWithoutSecondLLMCall(t *testing.T) {
 	engine, store := newTestEngine(t, Options{
 		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
 		HTTPClient:                  server.Client(),
-		TriageCacheTTL:                cacheTTL,
+		TriageCacheTTL:              cacheTTL,
 		TransientTriageSettleWindow: 0,
-		Now:                           clock.now,
-		Workers:                       1,
+		Now:                         clock.now,
+		Workers:                     1,
 	})
 	engine.Start(context.Background())
 	engine.Observe(brokenWorld("rev-1"))
+	firstCalls := int32(llmEligibleNotes(brokenWorld("rev-1")))
+	if firstCalls > maxNotesPerTriageJob {
+		firstCalls = maxNotesPerTriageJob
+	}
 	waitFor(t, "first triage", func() bool {
 		doc, err := store.Load(testRoot)
-		return err == nil && len(ActiveNotes(doc)) > 0 && ActiveNotes(doc)[0].Triage != nil
+		if err != nil {
+			return false
+		}
+		triaged := int32(0)
+		for _, note := range ActiveNotes(doc) {
+			if note.Triage != nil && note.Triage.UnavailableReason == "" {
+				triaged++
+			}
+		}
+		return triaged >= firstCalls
 	})
-	if calls.Load() != 1 {
-		t.Fatalf("calls = %d, want 1", calls.Load())
+	if calls.Load() != firstCalls {
+		t.Fatalf("calls = %d, want %d", calls.Load(), firstCalls)
 	}
 	engine.Observe(healthyWorld("rev-2"))
 	engine.Observe(brokenWorld("rev-3"))
@@ -1330,29 +1412,31 @@ func TestTriageCacheReopenReusesWithoutSecondLLMCall(t *testing.T) {
 			return false
 		}
 		for _, note := range ActiveNotes(doc) {
-			if note.ID == "cause:cause-api" && note.Triage != nil && note.Triage.Summary == "cached triage" {
+			if note.ID == "cause:cause-api" && note.Triage != nil && note.Triage.Summary == "Read the log." {
 				return true
 			}
 		}
 		return false
 	})
-	if calls.Load() != 1 {
-		t.Fatalf("calls after reopen = %d, want 1 (cache hit)", calls.Load())
+	if calls.Load() != firstCalls {
+		t.Fatalf("calls after reopen = %d, want %d (cache hit)", calls.Load(), firstCalls)
 	}
 
 	world := brokenWorld("rev-4")
 	world.Diagnosis.RootCauses[0].FirstError = "different error line"
 	engine.Observe(world)
-	waitFor(t, "retriage after signature change", func() bool { return calls.Load() >= 2 })
+	waitFor(t, "retriage after signature change", func() bool { return calls.Load() >= firstCalls+1 })
+	afterSig := calls.Load()
+
 	clock.advance(2 * cacheTTL)
 	engine.Observe(brokenWorld("rev-5"))
-	waitFor(t, "retriage after ttl", func() bool { return calls.Load() >= 3 })
+	waitFor(t, "retriage after ttl", func() bool { return calls.Load() >= afterSig+1 })
 }
 
 func TestTriageMinIntervalCoalescesDistinctFailures(t *testing.T) {
 	calls := &atomic.Int32{}
 	server := triageServer(t, calls, func(int32) string {
-		return `{"task_relevant":0.9,"needs_human":0.2,"urgency":0.7,"next_option":"inspect_logs","confidence":0.85,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.8,"restart_service":0.1},"summary":"burst triage"}`
+		return standardReadOnlyTriageJSON
 	})
 	t.Cleanup(server.Close)
 	gap := 80 * time.Millisecond
@@ -1365,7 +1449,11 @@ func TestTriageMinIntervalCoalescesDistinctFailures(t *testing.T) {
 	})
 	engine.Start(context.Background())
 	engine.Observe(brokenWorld("rev-a"))
-	waitFor(t, "first triage finished", func() bool { return calls.Load() == 1 })
+	firstCalls := int32(llmEligibleNotes(brokenWorld("rev-a")))
+	if firstCalls > maxNotesPerTriageJob {
+		firstCalls = maxNotesPerTriageJob
+	}
+	waitFor(t, "first triage finished", func() bool { return calls.Load() == firstCalls })
 	w2 := brokenWorld("rev-b")
 	w2.Diagnosis.RootCauses = append(w2.Diagnosis.RootCauses, runtimecore.RootCause{
 		ID: "cause-db", Service: "db", Kind: runtimecore.DriftServiceCrashed,
@@ -1373,10 +1461,10 @@ func TestTriageMinIntervalCoalescesDistinctFailures(t *testing.T) {
 	})
 	engine.Observe(w2)
 	time.Sleep(15 * time.Millisecond)
-	if calls.Load() != 1 {
-		t.Fatalf("calls during cooldown = %d, want 1", calls.Load())
+	if calls.Load() != firstCalls {
+		t.Fatalf("calls during cooldown = %d, want %d", calls.Load(), firstCalls)
 	}
-	waitFor(t, "coalesced second triage", func() bool { return calls.Load() == 2 })
+	waitFor(t, "coalesced second triage", func() bool { return calls.Load() > firstCalls })
 	engine.Stop()
 }
 
