@@ -37,15 +37,18 @@ type WorldTriageResult struct {
 // the contract: `worktree_id` is a hash, `branch` is a bounded label, and every
 // other field is a name the world already published.
 type worldPayload struct {
-	WorktreeID string       `json:"worktree_id"`
-	Branch     string       `json:"branch,omitempty"`
-	Health     string       `json:"health"`
-	Coverage   string       `json:"coverage"`
-	Task       string       `json:"task,omitempty"`
-	Services   []string     `json:"services,omitempty"`
-	RootCauses []worldCause `json:"root_causes,omitempty"`
-	Drifts     []worldDrift `json:"drifts,omitempty"`
-	Loops      []worldLoop  `json:"loops,omitempty"`
+	WorktreeID      string              `json:"worktree_id"`
+	Branch          string              `json:"branch,omitempty"`
+	Health          string              `json:"health"`
+	Coverage        string              `json:"coverage"`
+	Task            string              `json:"task,omitempty"`
+	Services        []string            `json:"services,omitempty"`
+	RootCauses      []worldCause        `json:"root_causes,omitempty"`
+	Drifts          []worldDrift        `json:"drifts,omitempty"`
+	Loops           []worldLoop         `json:"loops,omitempty"`
+	FocusedServices []string            `json:"focused_services,omitempty"`
+	ServiceDeps     map[string][]string `json:"service_deps,omitempty"`
+	Target          *worldTarget        `json:"target,omitempty"`
 }
 
 type worldCause struct {
