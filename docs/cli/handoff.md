@@ -63,7 +63,7 @@ a probability for each offered option and a confidence — so a provider that ca
 fails before a key is stored. `oberth attn status` reports the resolved state, the fixed reason when it cannot
 be used, and a summary of the local quality ledger. In the human view, a `loop` summary line
 (`Notes ──▶ Triage ──▶ Hooks`) sits directly under `Attention:` to show each stage's state at a
-glance, and an active hook delivery lease reports `last_status: "observing"`. `--json` carries the decision document: the
+glance, reporting hook wiring and note delivery counts from the worktree's notes store. `--json` carries the decision document: the
 consent and configuration fields plus a `quality` object reduced to the counters that answer "is a
 runner observing, and is anything happening" — `activity`, `records_read`, `assessment_records`,
 `model_calls`, `cache_hits`, `feedback_records`, `unique_cases`, `labeled_cases`,
@@ -164,66 +164,23 @@ No implicit “resume last” crosses worktree boundaries. The selected cwd is n
 Windows currently supports plan/list, not native process handoff. Merely finding a binary does not validate login
 or a particular installed version; a provider failure remains a provider failure, never a silent shell fallback.
 
-## Native Claude project hooks
+## Agent attention hooks
 
-`agent claude-hook` handles Claude Code's official `UserPromptSubmit`, `PostToolUse`, `Stop`, `StopFailure` and `SessionEnd` JSON envelopes. The adapter has native non-interactive (`-p`) end-to-end evidence with Claude Code **2.1.322 on macOS** and local fake providers; earlier versions and native Windows execution are not verified/supported by this adapter. It is not a transparent attachment to arbitrary running `claude`/`cld` processes. A wrapper must preserve project hooks.
-
-Interactive TTY and the user’s private `cld` wrapper are not verified. A clean-HOME interactive PTY attempt exited before task execution: Claude’s first-run connectivity check still targeted `api.anthropic.com` despite a local provider base URL and failed through the deliberately refusing proxy. No task or hook feedback ran in that attempt; do not infer interactive coverage from `-p` evidence or bypass project trust/onboarding to claim it.
-
-Enable once per project, only after reviewing its selected scope and read-only evaluation options:
+Claude Code and Codex wire Oberth through `oberth init-hooks`, which writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration ([Claude example](../../examples/claude-hooks/settings.example.json), [Codex example](../../examples/codex-hooks/hooks.example.json)). Use `timeout: 5` on each hook entry; do not pass `--lease`.
 
 ```sh
-oberth agent claude-hook --project "$PWD" --service api \
-  --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m --print-config
+oberth init-hooks --agent detected --global
+oberth init-hooks --agent claude --dir <worktree>
+oberth init-hooks --agent codex --dir <worktree> --binary oberth
 ```
 
-The command only prints JSON. `--print-config` also requires `--project` and does not infer the current directory. Review the JSON and merge its `hooks` into the selected project's `.claude/settings.json` without replacing unrelated settings; start a new native Claude session under the tool's normal project-trust rules. It does not write settings, install a global hook or change Attention consent. `--print-config` includes the `PostToolUse` entry without `onFailure`, because a slow disk must never block a tool call; that entry stays silent until a notes file exists for the worktree. Keep `UserPromptSubmit`'s `onFailure: "block"`: a failed/timed-out task boundary must block that prompt rather than let a later Stop consume a previous task's lease; this uses the verified version's official failure policy. A minimal configuration is in [the example](../../examples/claude-hooks/settings.example.json); prefer generated output when using a nonstandard executable path. A matching installed skill is not evidence that these hooks ran. `oberth doctor --only claude_hooks` is a read-only check of the project's committable `.claude/settings.json`; it never reads `settings.local.json` or the user-global Claude config, and it never writes hooks. If that file already enables the hook command but hard-codes a `timeout` below 20 seconds, or passes a `--lease` shorter than the hook command budget, the row warns: a newer oberth binary cannot stop Claude from cutting a shorter hook timeout first. Omitting `timeout` keeps Claude's official defaults (30 seconds for UserPromptSubmit, 600 seconds for Stop) and is not warned as a short budget.
+`oberth hook post-tool` reads the host PostToolUse JSON from stdin, resolves the worktree from `--project` or the event cwd, and may inject mid-turn Attention context. `oberth hook stop` reads the Stop JSON; it stays silent when `stop_hook_active` is true or `loop_count > 0`, and may return `decision: "block"` with a bounded reason when critical or high-severity notes, or notes with `needs_human >= 0.5`, remain undelivered.
 
-`--project` is mandatory and must resolve to the hook input's exact worktree. `--allow-linked-worktrees` is
-opt-in and defaults to off. When enabled, a sibling linked git worktree of the same repository may run the hook
-while `--project` names the primary checkout; leases, auto-scoped services and mid-turn notes stay on the active
-linked worktree, never the primary. `--service` selects declared services; `--run` selects exact already-recorded run IDs, including portless workers. Both accept comma-separated values. When both are omitted and the worktree holds a valid `oberth.yaml`, the hook scopes itself to the manifest's declared services; an explicit selector always wins, and a worktree with no manifest still returns `scope_required`. Same-named foreign processes and replacement ad-hoc generations are never adopted. `--authorize` is an explicit subset of fixed read-only evaluation options, not tool/action approval. Task scope is fixed for the lease; associate a newly created ad-hoc run explicitly in later project/task configuration. No manifest is generated, no home directory scanned, and no missing service started. An already-running Runtime must know the selected project; an absent service, unregistered project or missing Runtime context returns `runtime_context_unavailable` rather than switching to a system scan. When the cause is known, the reason is qualified as `runtime_context_unavailable:runtime_service_required`, `runtime_context_unavailable:project_not_registered_in_runtime`, or `runtime_context_unavailable:timeout`. Unknown Prepare failures stay unqualified so raw RPC text is not copied into the hook message. The hook reads no source, git diff or log contents. A task that needs services still uses the ordinary authorized `up`/`start` path; healthy existing runs are reused as facts.
+Set `OBERTH_HOOK_MODE=edit` (or the legacy per-host edit env vars) for pure-edit sessions. Neither hook autostarts the Runtime Service. The first hook event for a worktree that has a manifest but no notes file may register the manifest with an already-running service within a 200ms dial.
 
-`PostToolUse` is the mid-turn delivery path. It takes no delivery lease, skips the key derivation and consent work of a task boundary, and reads this worktree's notes file under the lock. It emits `hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: "..."}` of at most 500 runes, only when a live note whose substantive content has not yet been delivered matches the task scope; each unchanged finding is delivered once and is delivered again only when its content changes or the finding re-occurs after resolving. It stays silent under `OBERTH_CLAUDE_TASK_MODE=edit` and when the worktree has no notes file.
+`oberth doctor --only claude_hooks` and `codex_hooks` check committed project hook files (and global `~/.claude/settings.json` / `~/.codex/hooks.json`) for both `oberth hook post-tool` and `oberth hook stop`. Remediation always points to `oberth init-hooks`.
 
-`UserPromptSubmit` binds canonical worktree, opaque session identity and a fresh task generation. It injects only selected Runtime facts, including observation coverage: a blind/narrow listener view does not become `running:false`. Exact task runs read the existing full exit facts, not the status display's five-row cap. The hook ignores `prompt`, `transcript_path`, assistant messages and error details. The assessment summary is a fixed conservative development-task label, so relevance has less task detail than a manually supplied redacted summary; conversations are neither stored by the adapter nor used as assessment summaries.
-
-With complete task scope, explicit options and existing Attention consent/configuration, a bounded child observer reuses the existing runner, scoped change feed, reconnect, cache and quality ledger. Filtering precedes model requests; no eligible event means no model request. `on` alone starts no observer and promises no unlimited model budget. Selected Runtime facts still enter the task if Attention is off; its missing permission/configuration or options are reported separately. Missing scope gives `scope_required`; `OBERTH_CLAUDE_TASK_MODE=edit` disables observation and context for a pure-edit session with `pure_edit`. The adapter does not infer runtime intent by reading the prompt. A project's explicit service scope otherwise applies conservatively to each submitted task.
-
-At `Stop`, the hook cancels and joins only its own observer, then checks consent, configuration identity, scope, event revision and freshness again. Both relevant read-only recommendations and human-required/unavailable findings can be returned. A read-only `continue` finding whose active notes were already delivered mid-turn via `PostToolUse` is not blocked again at `Stop`. Top-level official `decision: "block"` / `reason` JSON gives the same native Claude task **at most one** bounded reporting/inspection continuation; `systemMessage` reports the local state. No keystrokes, transcript scraping, new tool permissions or automatic service control are involved. Consumption is recorded before output: a crash can lose feedback, but cannot replay it. `stop_hook_active` and the consumed cursor prevent loops; a native answer is not proof that the finding was fixed.
-
-`StopFailure` and `SessionEnd` close without continuation. A new submitted task replaces and joins the old generation. The default and maximum non-renewable lease is `10m` (`--lease` can shorten it). A lost or killed observer is never resumed. If a pending finding is still fresh when the observer lease expires, `Stop` may still deliver it; a later `UserPromptSubmit` in the same session delivers an unconsumed previous finding into the new prompt context before starting the next generation. Stale pending findings are discarded. The hook command budget and `--print-config` `timeout` share one value that exceeds the Attention client timeout, so `Stop` can join an in-flight assessment that still holds `active.lock`. A successful delivery writes lifecycle telemetry only; it does not invent a human or Attention feedback label. An interrupt that supplies no Stop/SessionEnd is reclaimed by the next prompt or lease deadline, not claimed as an immediate callback. Cleanup never stops shared services. Only small owner-private delivery cursors live under `BERTH_HOME/attention/claude/`; they are not another runtime registry. Removing project hooks does not synchronously signal an already-owned lease; disable Attention to revoke assessments, or let that bounded lease close. Session-wide or global hooks are not required.
-
-## Native Codex project hooks
-
-`agent codex-hook` handles Codex CLI's official `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt` and `SessionEnd` JSON envelopes. Codex has no `StopFailure`: an interrupted turn arrives as `Interrupt` and closes the lease without continuation. This adapter is verified by Go unit and CLI tests against Codex's official hook JSON schema; live end-to-end execution with an installed `codex` binary is covered by manual acceptance or agent eval and is not claimed as macOS local TTY evidence.
-
-Enable once per project after reviewing its selected scope and read-only evaluation options:
-
-```sh
-oberth agent codex-hook --project "$PWD" --service api \
-  --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m --print-config
-```
-
-`--print-config` requires `--project <worktree>`, prints JSON for review without inferring the current directory, and emits only those 5 events (`UserPromptSubmit` with `onFailure: "block"`, and `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd` without `onFailure`; `timeout: 20` for `UserPromptSubmit`, `PostToolUse`, and `Stop`, and `timeout: 3` for `Interrupt` and `SessionEnd`). Review the output and merge its `hooks` into the project's committable `.codex/hooks.json` (a minimal configuration is in [the example](../../examples/codex-hooks/hooks.example.json)); nothing writes that file automatically, installs global hooks or changes Attention consent.
-
-`codex-hook` shares the same `--service`, `--run`, `--authorize`, `--lease` (default and maximum non-renewable `10m`),
-`--allow-linked-worktrees`, and `oberth.yaml` auto-scope when `--service` and `--run` are omitted,
-`PostToolUse` mid-turn note delivery (`hookSpecificOutput` with at most 500 runes of `additionalContext`, once per
-unchanged finding until its content changes or it re-occurs), and `Stop` single-continuation (`decision: "block"` / `reason`) rules as
-`claude-hook`. Pure-edit mode uses `OBERTH_CODEX_TASK_MODE=edit` (independent of `OBERTH_CLAUDE_TASK_MODE`),
-disabling observation and context with `pure_edit` and keeping `PostToolUse` silent.
-
-Codex discovers project hooks from `.codex/hooks.json` in the checkout Codex is using. In a linked git worktree
-whose `.git` entry is a file, Codex CLI may not load a hooks file that lives only inside that worktree. Put the
-reviewed hooks in `<primary-checkout>/.codex/hooks.json` and pass `--allow-linked-worktrees` in the printed
-command so tasks running in linked worktrees attach to the correct scope.
-
-Codex CLI also requires an empty `<linked-worktree>/.codex/` directory (no `hooks.json` inside it) so project-layer
-discovery walks far enough to attach the primary checkout's hooks. Agent eval staging creates that directory
-automatically; manual setups use `mkdir -p <linked-worktree>/.codex`.
-
-Only small owner-private delivery cursors live under `BERTH_HOME/attention/codex/`; they are not another runtime registry. `oberth attn status` inspects both `.claude/settings.json` and `.codex/hooks.json` (exposing `codex_hooks` in JSON) and aggregates delivery leases across both hosts. `oberth doctor --only codex_hooks` runs a read-only check of the project's committable `.codex/hooks.json` (never reading user-global `~/.codex/hooks.json` and never writing hooks), warning if an explicit `timeout` is shorter than the event budget (`20` seconds for `UserPromptSubmit`, `PostToolUse`, and `Stop`; `3` seconds for `Interrupt` and `SessionEnd`) or if `--lease` is shorter than the 20-second hook command budget; omitting `timeout` keeps Codex's official default and is not warned as a short budget. Inside a linked git worktree it also reads the primary checkout's `.codex/hooks.json`: when that file enables `codex-hook` with `--allow-linked-worktrees` and `<linked-worktree>/.codex/` exists, the row is ok; when that directory is missing, the row warns with a `mkdir -p` hint and does not create it; when hooks exist only under the linked worktree, the row warns and names the primary-checkout `print-config` command above.
+For Codex linked git worktrees, run `init-hooks` on the primary checkout and keep an empty `<linked>/.codex/` directory so Codex discovers primary hooks. `oberth attn status` reports hook wiring and note delivery counts, not lease sessions.
 
 ## oberth mcp
 

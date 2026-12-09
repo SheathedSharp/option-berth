@@ -179,11 +179,9 @@ The command and field contract is [workplace.md](../workplace.md).
   `start`, states itself once on stderr, and is dropped with a note when the queue is
   full, because a silently lost record reads exactly like a complete one.
 
-## Native task observation ownership
+## Agent hook delivery ownership
 
-`claudehook.Adapter` owns only a short-lived delivery lease: worktree/session hash, task generation, selected service/run scope, configuration fingerprint and one pending bounded result. Runtime facts are re-read through the existing owner, never recovered from this cursor. The hook and state locks serialize lifecycle transitions; the observer's separate kernel lock is released only after runner/socket cancellation and join. A dead observer cannot resume a lease.
-
-`PostToolUse` sits deliberately outside that lease: it reads the worktree's notes file under the same lock, keeps only a bounded `(note, world_revision)` delivery cursor, and starts no observer, so a tool call never waits on a task boundary. Project enablement, limits and native protocol are defined in the [CLI contract](../cli/handoff.md#native-claude-project-hooks).
+`oberth hook post-tool` and `oberth hook stop` hold no session lease and spawn no observer goroutine or process. Both read the worktree's `NoteStore` under the existing cross-process lock, track bounded per-note delivery cursors (`delivered_sig` / `delivered_rev`) inside the notes document, and never autostart the Runtime Service. On the first hook event for a worktree that has a manifest but no notes file yet, the hook may register the manifest with an already-running Runtime Service inside a bounded 200ms dial. Hook installation, limits, and host protocol are defined in the [CLI contract](../cli/handoff.md#agent-attention-hooks).
 
 ## Start, stop and port reservations
 

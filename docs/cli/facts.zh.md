@@ -63,7 +63,7 @@ code · failed · diagnosis · next · drafts · last look），按终端显示�
 紧跟两行摘要：`link` 画出通信链 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)`
 （标出每一跳的符号、runtime 扫描器状态与扫描次数或 `offline`，以及 agent hook 接线/观测状态与已交付数），
 并在某跳离线时附上确切命令（`oberth runtime service run -d`），未接线时附上
-`oberth agent claude-hook --project <worktree> --print-config`；`help` 汇总项目计数——运行中/声明的服务数、
+`oberth init-hooks --agent detected --global`；`help` 汇总项目计数——运行中/声明的服务数、
 失败数、根因数（以及非零时才显示的 auto port、ad-hoc 运行和漂移数）、未解决/已解决提示数、hook 交付数和分诊状态
 （`triage N assessment(s)` 或 `triage off`）。`--brief`、`--json` 和 `oberth runtime inspect` 既不会为此
 付出读取代价（不拨号连接 runtime service，也不读 hook 或遥测文件），也不会把它序列化进 JSON。

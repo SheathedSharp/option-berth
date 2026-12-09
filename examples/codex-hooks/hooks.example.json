@@ -1,24 +1,12 @@
 {
   "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20,
-            "onFailure": "block"
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
+            "command": "oberth hook post-tool",
+            "timeout": 5
           }
         ]
       }
@@ -28,30 +16,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
-          }
-        ]
-      }
-    ],
-    "Interrupt": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "oberth agent codex-hook --project /srv/example/worktree --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 3
+            "command": "oberth hook stop",
+            "timeout": 5
           }
         ]
       }
