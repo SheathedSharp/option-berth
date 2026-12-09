@@ -66,6 +66,9 @@ func renderCodex(command string, args []string) (string, error) {
 	b.WriteString("\nargs = ")
 	argJSON, _ := json.Marshal(args)
 	b.Write(argJSON)
+	b.WriteString("\nenv_vars = ")
+	envJSON, _ := json.Marshal([]string{"BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET"})
+	b.Write(envJSON)
 	b.WriteByte('\n')
 	return b.String(), nil
 }

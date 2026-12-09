@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--forbidden-root", action="append", default=[], metavar="PATH",
                         help="extra directory outside the disposable checkout that agent traces must never access")
     parser.add_argument("--max-consecutive-failures", type=int, default=3,
-                        help="abort the shard after this many consecutive agent/harness failures (0 disables; default: 3)")
+                        help="abort an agent/arm pair after this many consecutive agent/harness failures (0 disables; default: 3)")
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
@@ -430,11 +430,12 @@ def main(argv: list[str] | None = None) -> int:
     run_secrets = eval_secrets_for_run(args)
     write_journal(out_root, meta, runs, secrets=run_secrets)
 
-    consecutive = 0
-    aborted = False
+    consecutive_by_pair: dict[tuple[str, str], int] = {}
+    aborted_pairs: set[tuple[str, str]] = set()
     for scenario_id in scenario_ids:
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         for agent_id, arm in pairs:
+            pair = (agent_id, arm)
             spec = AGENTS[agent_id]
             if agent_id != "reference" and not shutil.which(spec.command):
                 for repeat in range(1, args.repeat + 1):
@@ -457,6 +458,13 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             for repeat in range(1, args.repeat + 1):
                 key = (scenario_id, agent_id, arm, repeat)
+                if pair in aborted_pairs:
+                    print(
+                        f"skip {scenario_id} / {agent_id} / {arm} / {repeat}: "
+                        f"{agent_id}/{arm} aborted after consecutive failures",
+                        file=sys.stderr,
+                    )
+                    continue
                 if key in resume_keys:
                     print(f"skip {scenario_id} / {agent_id} / {arm} / {repeat}: resumed", file=sys.stderr)
                     continue
@@ -478,25 +486,23 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 if record["status"] in ("agent_error", "harness_error"):
-                    consecutive += 1
+                    consecutive_by_pair[pair] = consecutive_by_pair.get(pair, 0) + 1
                 else:
-                    consecutive = 0
-                if args.max_consecutive_failures > 0 and consecutive >= args.max_consecutive_failures:
+                    consecutive_by_pair[pair] = 0
+                threshold = args.max_consecutive_failures
+                if threshold > 0 and consecutive_by_pair.get(pair, 0) >= threshold:
                     print(
-                        f"aborting shard: {consecutive} consecutive agent/harness failures; "
-                        "the remaining runs would be evidence about the provider, not the product",
+                        f"aborting {agent_id}/{arm}: {consecutive_by_pair[pair]} consecutive "
+                        "agent/harness failures; skipping remaining runs for this arm",
                         file=sys.stderr,
                     )
-                    aborted = True
+                    aborted_pairs.add(pair)
                     break
-            if aborted:
-                break
-        if aborted:
-            break
 
-    if aborted:
+    if aborted_pairs:
+        listed = ", ".join(f"{agent_id}/{arm}" for agent_id, arm in sorted(aborted_pairs))
         meta["extra_notes"].append(
-            f"aborted after {consecutive} consecutive agent/harness failures; this report is partial"
+            f"aborted after consecutive agent/harness failures for: {listed}; this report is partial"
         )
         write_journal(out_root, meta, runs, secrets=run_secrets)
 
@@ -505,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     scrub_artifact_tree(out_root, run_secrets)
     print(f"wrote {json_path}\nwrote {md_path}", file=sys.stderr)
 
-    if aborted:
+    if aborted_pairs:
         return 1
     if args.require_complete:
         bad = [

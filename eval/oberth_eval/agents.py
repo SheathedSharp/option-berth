@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from oberth_eval.env import ScenarioEnv
 from oberth_eval.isolation import _REAL_SUDO, _signal_pid, shared_temp_dir, under
-from oberth_eval.models import AgentResult, ScenarioState
+from oberth_eval.models import AgentResult, ScenarioState, arm_uses_mcp
 from oberth_eval.traces import AgentTrace, parse_claude, parse_codex, sum_tokens
 
 HOOK_CAPABLE_AGENTS = frozenset({"claude", "codex", "reference"})
@@ -776,6 +776,8 @@ def run_agent(
     stderr_path = out_dir / "agent.stderr.log"
     argv = spec.argv(cwd, prompt, skill, extras)
     proc_env = env.base_env(shimmed=True)
+    if spec.id == "claude" and arm_uses_mcp(env.arm):
+        proc_env.setdefault("ENABLE_TOOL_SEARCH", "false")
     started = time.monotonic()
     pidfile: Path | None = None
     post_result_reaped = False
@@ -869,7 +871,7 @@ def run_agent(
         error = f"agent timed out after {timeout:.0f}s"
     elif trace.error:
         error = trace.error
-    elif exit_code != 0 and not trace.steps and not post_result_reaped:
+    elif exit_code != 0 and not post_result_reaped and (not trace.steps or not trace.final):
         error = f"agent exited {exit_code}; see {stderr_path.name}"
     result_notes: tuple[str, ...] = ()
     if post_result_reaped:

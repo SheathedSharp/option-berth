@@ -11,6 +11,7 @@ import (
 var (
 	tomlTableHeader      = regexp.MustCompile(`^\s*\[([^\[\]]+)\]\s*(?:#.*)?$`)
 	tomlArrayTableHeader = regexp.MustCompile(`^\s*\[\[([^\[\]]+)\]\]\s*(?:#.*)?$`)
+	codexMCPEnvVars      = []string{"BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET"}
 )
 
 func parseTomlTableKey(line string) (string, bool) {
@@ -300,9 +301,23 @@ func sectionBounds(lines []string, tableKey string) (start, end int, found bool)
 	return 0, 0, false
 }
 
+func tomlEnvVarsMatch(seen []string) bool {
+	if len(seen) != len(codexMCPEnvVars) {
+		return false
+	}
+	for i := range codexMCPEnvVars {
+		if seen[i] != codexMCPEnvVars[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func tomlEntryMatches(section []string, binary string, args []string) bool {
 	var cmd string
 	var argsSeen []string
+	var envSeen []string
+	envParsed := false
 	for _, line := range section {
 		trim := strings.TrimSpace(line)
 		if trim == "" || strings.HasPrefix(trim, "#") {
@@ -322,6 +337,9 @@ func tomlEntryMatches(section []string, binary string, args []string) bool {
 			cmd = unquoteTomlString(val)
 		case "args":
 			_ = json.Unmarshal([]byte(val), &argsSeen)
+		case "env_vars":
+			_ = json.Unmarshal([]byte(val), &envSeen)
+			envParsed = true
 		}
 	}
 	if cmd != binary {
@@ -334,6 +352,9 @@ func tomlEntryMatches(section []string, binary string, args []string) bool {
 		if argsSeen[i] != args[i] {
 			return false
 		}
+	}
+	if !envParsed || !tomlEnvVarsMatch(envSeen) {
+		return false
 	}
 	return true
 }
@@ -361,6 +382,9 @@ func renderTomlMCPSection(binary string, args []string) string {
 	b.Write(cmdJSON)
 	b.WriteString("\nargs = ")
 	b.Write(argJSON)
+	b.WriteString("\nenv_vars = ")
+	envJSON, _ := json.Marshal(codexMCPEnvVars)
+	b.Write(envJSON)
 	b.WriteByte('\n')
 	return b.String()
 }
