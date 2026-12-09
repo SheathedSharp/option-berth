@@ -673,12 +673,22 @@ def listening(port):
 
 if cmd == "version":
     print(json.dumps({"version": "v0.0.0-test", "commit": "test", "built": "now", "platform": "test"}))
-elif args[:2] == ["agent", "claude-hook"] and "--print-config" in args:
-    print(json.dumps({"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": "oberth agent claude-hook --project /x", "timeout": 20}]}]}}))
-elif args[:2] == ["agent", "codex-hook"] and "--print-config" in args:
-    print(json.dumps({"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": "oberth agent codex-hook --project /x", "timeout": 20}]}]}}))
+elif args[:1] == ["init-hooks"]:
+    import os
+    agent = next((args[i + 1] for i, a in enumerate(args) if a == "--agent" and i + 1 < len(args)), "claude")
+    dir_path = next((args[i + 1] for i, a in enumerate(args) if a == "--dir" and i + 1 < len(args)), ".")
+    target = (
+        os.path.join(dir_path, ".codex", "hooks.json")
+        if agent == "codex"
+        else os.path.join(dir_path, ".claude", "settings.json")
+    )
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump({"hooks": {
+            "PostToolUse": [{"hooks": [{"type": "command", "command": "oberth hook post-tool", "timeout": 5}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "oberth hook stop", "timeout": 5}]}],
+        }}, handle)
+    sys.exit(0)
 elif args[:2] == ["attn", "notes"]:
     print(json.dumps({"status": "notes", "source": "persisted", "active": [], "resolved": []}))
 elif args[:2] == ["attn", "status"]:
@@ -1632,7 +1642,7 @@ class ArmTests(unittest.TestCase):
                     "item": {
                         "id": "item_3",
                         "type": "command_execution",
-                        "command": f"{product} agent claude-hook --event Stop",
+                        "command": f"{product} hook stop",
                     },
                 }),
                 json.dumps({
@@ -1668,7 +1678,7 @@ class ArmTests(unittest.TestCase):
             shimmed_env = env.base_env(shimmed=True)
             # Real hook execution passes through without polluting actions.ndjson.
             hook_run = subprocess.run(
-                [str(env.shim_dir / "oberth"), "agent", "claude-hook", "--event", "Stop"],
+                [str(env.shim_dir / "oberth"), "hook", "stop"],
                 env=shimmed_env, capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(hook_run.returncode, 0, hook_run.stderr)
@@ -1677,7 +1687,7 @@ class ArmTests(unittest.TestCase):
             # BERTH_HOME isolation still applies to internal hook invocations.
             tampered_env = {**shimmed_env, "BERTH_HOME": str(self.root / "other-berth")}
             tampered = subprocess.run(
-                [str(env.shim_dir / "oberth"), "agent", "claude-hook", "--event", "Stop"],
+                [str(env.shim_dir / "oberth"), "hook", "stop"],
                 env=tampered_env, capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(tampered.returncode, 97)
@@ -1694,25 +1704,30 @@ class ArmTests(unittest.TestCase):
         finally:
             env.cleanup()
 
-    def test_stage_agent_hooks_normalize_binary_to_path_shim(self) -> None:
-        hook_fake = self.root / "hook-print-fake"
+    def test_stage_agent_hooks_writes_unified_hook_commands(self) -> None:
+        hook_fake = self.root / "hook-init-fake"
         hook_fake.write_text(
             '''#!/usr/bin/env python3
-import json, os, sys
-def _sq(value):
-    parts = value.split(chr(39))
-    return chr(39) + (chr(39) + chr(34) + chr(39) + chr(34) + chr(39)).join(parts) + chr(39)
+import json, os, subprocess, sys
 args = sys.argv[1:]
-binary = os.path.realpath(sys.argv[0])
-if len(args) >= 2 and args[0] == "agent" and args[1] in ("claude-hook", "codex-hook") and "--print-config" in args:
-    command = " ".join([
-        _sq(binary), "'agent'", _sq(args[1]), "'--project'", "'/x'",
-        "'--authorize'", "'lease-a'", "'--lease'", "'10m0s'",
-    ])
-    print(json.dumps({"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": command, "timeout": 120, "onFailure": "block"}]}]}}))
+if args[:1] == ["init-hooks"]:
+    agent = next((args[i + 1] for i, a in enumerate(args) if a == "--agent" and i + 1 < len(args)), "claude")
+    dir_path = next((args[i + 1] for i, a in enumerate(args) if a == "--dir" and i + 1 < len(args)), ".")
+    binary = next((args[i + 1] for i, a in enumerate(args) if a == "--binary" and i + 1 < len(args)), "oberth")
+    target = (
+        os.path.join(dir_path, ".codex", "hooks.json")
+        if agent == "codex"
+        else os.path.join(dir_path, ".claude", "settings.json")
+    )
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    hooks = {
+        "PostToolUse": [{"hooks": [{"type": "command", "command": f"{binary} hook post-tool", "timeout": 5}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": f"{binary} hook stop", "timeout": 5}]}],
+    }
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump({"hooks": hooks}, handle)
     sys.exit(0)
-if len(args) >= 2 and args[0] == "agent" and args[1] in ("claude-hook", "codex-hook"):
+if args[:2] == ["hook", "post-tool"] or args[:2] == ["hook", "stop"]:
     sys.exit(0)
 if args[:1] == ["status"]:
     print(json.dumps({"worktree": {"name": "fixture", "services": [], "machine": []}}))
@@ -1726,29 +1741,17 @@ sys.exit(2)
         project.mkdir()
         env = lib.ScenarioEnv(self.root / "env-hooks", hook_fake, os.environ.get("PATH", ""))
         try:
-            for agent_id, rel, verb in (
-                ("claude", Path(".claude/settings.json"), "claude-hook"),
-                ("codex", Path(".codex/hooks.json"), "codex-hook"),
+            for agent_id, rel in (
+                ("claude", Path(".claude/settings.json")),
+                ("codex", Path(".codex/hooks.json")),
             ):
                 path = lib.stage_agent_hooks(env, agent_id, project)
                 self.assertEqual(path, project / rel)
                 doc = json.loads(path.read_text(encoding="utf-8"))
-                entry = doc["hooks"]["Stop"][0]["hooks"][0]
-                command = entry["command"]
-                self.assertTrue(command.startswith(f"'oberth' 'agent' '{verb}'"), command)
-                self.assertEqual(entry["timeout"], 120)
-                self.assertEqual(entry["onFailure"], "block")
-                self.assertNotIn(str(hook_fake), command)
-                self.assertNotIn(str(hook_fake.resolve()), command)
-                hook_run = subprocess.run(
-                    ["bash", "-c", command],
-                    env=env.base_env(shimmed=True),
-                    cwd=project,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertEqual(hook_run.returncode, 0, hook_run.stderr)
+                stop = doc["hooks"]["Stop"][0]["hooks"][0]["command"]
+                self.assertIn("oberth hook stop", stop)
+                post = doc["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+                self.assertIn("oberth hook post-tool", post)
             oberth_actions = [a for a in lib.read_actions(env.actions_log) if a.get("cmd") == "oberth"]
             self.assertEqual(oberth_actions, [])
         finally:
@@ -2983,7 +2986,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             finally:
                 env.cleanup()
 
-    def test_locked_000_dir_triggers_sudo_fallback_for_file_exists_and_leases(self) -> None:
+    def test_locked_000_dir_triggers_sudo_fallback_for_file_exists(self) -> None:
         if os.geteuid() == 0:
             self.skipTest("root bypasses 000 directory permissions")
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -2994,11 +2997,6 @@ class HardeningAndIsolationTests(unittest.TestCase):
             env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""), arm=models_lib.ARM_OBERTH)
             try:
                 env.agent_user = "evalagent"
-                lease_dir = env.berth_home / "attention" / "claude" / "s1"
-                lease_dir.mkdir(parents=True)
-                (lease_dir / "lease.json").write_text(
-                    json.dumps({"active": True, "consumed": True}), encoding="utf-8",
-                )
                 draft = env.berth_home / "drafts" / "app.yaml"
                 draft.parent.mkdir(parents=True)
                 draft.write_text("name: app\n", encoding="utf-8")
@@ -3009,23 +3007,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
 
                     def fake_run(argv, **kwargs):
                         calls.append((list(argv), kwargs.get("cwd")))
-                        if "test" in argv:
-                            return subprocess.CompletedProcess(argv, 0, "", "")
-                        return subprocess.CompletedProcess(
-                            argv, 0, json.dumps([{"active": True, "consumed": True}]), "",
-                        )
+                        return subprocess.CompletedProcess(argv, 0, "", "")
 
                     with unittest.mock.patch.object(oberth_eval.agents.subprocess, "run", side_effect=fake_run):
                         self.assertTrue(env.agent_file_exists(draft))
-                        telemetry = {
-                            "sessions": 0, "active_sessions": 0, "stopped_sessions": 0,
-                            "consumed_leases": 0, "providers": {},
-                        }
-                        lib._lease_counters(telemetry, env.berth_home, "claude", agent_user="evalagent")
-                    self.assertEqual(telemetry["sessions"], 1)
-                    self.assertEqual(telemetry["active_sessions"], 1)
-                    self.assertEqual(telemetry["consumed_leases"], 1)
-                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(len(calls), 1)
                     for argv, cwd in calls:
                         self.assertTrue(os.path.isabs(argv[0]), argv[0])
                         self.assertEqual(Path(argv[0]).name, "sudo")

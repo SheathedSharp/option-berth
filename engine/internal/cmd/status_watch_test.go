@@ -107,7 +107,7 @@ func watchFixture() statusDocument {
 		Ports: []state.Port{{Port: port, Run: &state.Run{ID: runID, Group: "shop", Name: "api"}}},
 		bridge: &statusBridge{
 			RuntimeOnline: true, Scanner: "scanning", RuntimeScans: 42, RuntimeSubscribers: 1,
-			HooksPresent: true, HooksEnabled: true, HookActive: 1, HookConsumed: 3, HookSessions: 1,
+			HooksPresent: true, HooksEnabled: true, HookConsumed: 3,
 		},
 	}
 }
@@ -123,7 +123,7 @@ func TestRenderWatchFrameShowsTheLiveLink(t *testing.T) {
 	for _, want := range []string{
 		"oberth", "shop", "[main]", "healthy",
 		"WORKTREE", "OBERTH", "AGENT",
-		"1/2 services running", "1 hook session",
+		"1/2 services running", "3 delivered",
 		"services", "api", "running", "listening on 3000",
 		"depends on", "redis 6379 listening",
 		"watching for changes...",
@@ -133,8 +133,8 @@ func TestRenderWatchFrameShowsTheLiveLink(t *testing.T) {
 			t.Errorf("frame is missing %q:\n%s", want, frame)
 		}
 	}
-	// A live hook lease is the flying pose, whose rail marker is the healthy
-	// glyph; the alert shape must not appear on a working link.
+	// An active subscriber keeps the flying pose, whose rail marker is the
+	// healthy glyph; the alert shape must not appear on a working link.
 	if !strings.Contains(frame, "●") {
 		t.Errorf("frame has no live marker:\n%s", frame)
 	}
@@ -264,7 +264,7 @@ func TestWatchPacketNamesTheFactBeingCarried(t *testing.T) {
 		{"a root cause", statusDocument{Diagnosis: &runtimecore.CausalDiagnosis{
 			RootCauses: []runtimecore.RootCause{{Service: "db"}}}}, "note: db"},
 		{"a critical note", statusDocument{notesSummary: attn.NotesSummary{Critical: 1}}, "note: critical"},
-		{"a live hook lease", watchFixture(), "hook: observing"},
+		{"an active subscriber", watchFixture(), "scan #42"},
 		{"offline", statusDocument{bridge: &statusBridge{}}, "offline"},
 		{"parked", statusDocument{bridge: &statusBridge{RuntimeOnline: true,
 			Scanner: "parked", RuntimeScans: 9}}, "parked · scan #9"},

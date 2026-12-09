@@ -49,12 +49,31 @@ import json, sys
 
 args = sys.argv[1:]
 
-if args[:2] == ["agent", "claude-hook"] or args[:2] == ["agent", "codex-hook"]:
-    if "--print-config" not in args:
-        sys.exit(2)
-    event = "Stop"
-    print(json.dumps({"hooks": {event: [{"hooks": [
-        {"type": "command", "command": "OBERTH " + " ".join(args), "timeout": 20}]}]}}))
+if args[:1] == ["init-hooks"]:
+    import os
+    agent, dir_path, binary = "claude", ".", "oberth"
+    index = 0
+    while index < len(args):
+        if args[index] == "--agent" and index + 1 < len(args):
+            agent = args[index + 1]
+        if args[index] == "--dir" and index + 1 < len(args):
+            dir_path = args[index + 1]
+        if args[index] == "--binary" and index + 1 < len(args):
+            binary = args[index + 1]
+        index += 1
+    hooks = {
+        "PostToolUse": [{"hooks": [{"type": "command", "command": f"{binary} hook post-tool", "timeout": 5}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": f"{binary} hook stop", "timeout": 5}]}],
+    }
+    target = (
+        os.path.join(dir_path, ".codex", "hooks.json")
+        if agent == "codex"
+        else os.path.join(dir_path, ".claude", "settings.json")
+    )
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump({"hooks": hooks}, handle)
+    sys.exit(0)
 elif args[:2] == ["attn", "notes"]:
     print(json.dumps({
         "status": "notes", "source": "persisted",
@@ -943,9 +962,7 @@ class StageAgentHooksTests(unittest.TestCase):
             path = lib.stage_agent_hooks(env, "claude", self.project)
             self.assertEqual(path, self.project / ".claude" / "settings.json")
             text = path.read_text(encoding="utf-8")
-            self.assertIn("claude-hook", text)
-            self.assertIn(lib.HOOK_AUTHORIZE_OPTIONS, text)
-            self.assertIn("--project", text)
+            self.assertIn("oberth hook", text)
         finally:
             env.cleanup({})
 
@@ -955,8 +972,7 @@ class StageAgentHooksTests(unittest.TestCase):
             path = lib.stage_agent_hooks(env, "codex", self.project)
             self.assertEqual(path, self.project / ".codex" / "hooks.json")
             text = path.read_text(encoding="utf-8")
-            self.assertIn("codex-hook", text)
-            self.assertIn(lib.HOOK_AUTHORIZE_OPTIONS, text)
+            self.assertIn("oberth hook", text)
         finally:
             env.cleanup({})
 
@@ -973,12 +989,14 @@ class StageAgentHooksTests(unittest.TestCase):
 
         def fake_oberth(_root, argv, **_kwargs):
             calls.append(argv)
-            if argv[:2] == ["agent", "codex-hook"]:
-                return subprocess.CompletedProcess(
-                    argv, 0,
-                    json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "noop"}]}]}}),
-                    "",
+            if argv[:1] == ["init-hooks"]:
+                target = primary / ".codex" / "hooks.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(
+                    json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "oberth hook stop"}]}]}}),
+                    encoding="utf-8",
                 )
+                return subprocess.CompletedProcess(argv, 0, "", "")
             return subprocess.CompletedProcess(
                 argv, 0, json.dumps({"worktree": {"services": []}}), "",
             )
@@ -990,11 +1008,10 @@ class StageAgentHooksTests(unittest.TestCase):
             target = (primary / ".codex" / "hooks.json").resolve()
             self.assertEqual(path.resolve(), target)
             self.assertTrue(target.is_file())
-            hook_calls = [argv for argv in calls if argv[:2] == ["agent", "codex-hook"]]
+            hook_calls = [argv for argv in calls if argv[:1] == ["init-hooks"]]
             self.assertEqual(len(hook_calls), 1)
-            self.assertIn("--allow-linked-worktrees", hook_calls[0])
-            project_arg = hook_calls[0][hook_calls[0].index("--project") + 1]
-            self.assertEqual(Path(project_arg).resolve(), primary.resolve())
+            dir_arg = hook_calls[0][hook_calls[0].index("--dir") + 1]
+            self.assertEqual(Path(dir_arg).resolve(), primary.resolve())
             status_calls = [argv for argv in calls if argv[:1] == ["status"]]
             self.assertGreaterEqual(len(status_calls), 2)
             self.assertTrue((linked / ".codex").is_dir())
@@ -1022,7 +1039,7 @@ class StageAgentHooksTests(unittest.TestCase):
         try:
             with self.assertRaises(RuntimeError) as caught:
                 lib.stage_agent_hooks(env, "claude", self.project)
-            self.assertIn("print-config", str(caught.exception))
+            self.assertIn("init-hooks", str(caught.exception))
             self.assertFalse((self.project / ".claude" / "settings.json").exists())
         finally:
             env.cleanup({})
@@ -1087,25 +1104,11 @@ class TelemetryTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_leases_notes_and_the_quality_ledger_are_summarized(self) -> None:
+    def test_notes_and_the_quality_ledger_are_summarized(self) -> None:
         env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""))
         try:
-            for provider, entries in (
-                ("claude", (("a" * 64, {"active": True, "consumed": True}),
-                            ("b" * 64, {"active": False, "consumed": False}))),
-                ("codex", (("c" * 64, {"active": False, "consumed": True}),)),
-            ):
-                for key, lease in entries:
-                    path = env.berth_home / "attention" / provider / key
-                    path.mkdir(parents=True)
-                    (path / "lease.json").write_text(json.dumps(lease), encoding="utf-8")
             telemetry = lib.collect_attn_and_hook_telemetry(env, "claude", self.project)
             self.assertTrue(telemetry["staged"])
-            self.assertEqual(telemetry["sessions"], 3)
-            self.assertEqual(telemetry["active_sessions"], 1)
-            self.assertEqual(telemetry["stopped_sessions"], 2)
-            self.assertEqual(telemetry["consumed_leases"], 2)
-            self.assertEqual(telemetry["providers"], {"claude": 2, "codex": 1})
             self.assertEqual(telemetry["active_notes"], 2)
             self.assertEqual(telemetry["resolved_notes"], 1)
             self.assertEqual(telemetry["delivered_notes"], 2)
@@ -1131,8 +1134,6 @@ class TelemetryTests(unittest.TestCase):
         try:
             telemetry = lib.collect_attn_and_hook_telemetry(env, "custom", self.project)
             self.assertFalse(telemetry["staged"])
-            self.assertEqual(telemetry["sessions"], 0)
-            self.assertEqual(telemetry["providers"], {})
         finally:
             env.cleanup({})
 
@@ -1297,12 +1298,12 @@ class ComparisonTests(unittest.TestCase):
         rows = [
             self.row(models_lib.ARM_NATIVE, steps=20),
             self.row(models_lib.ARM_OBERTH, steps=10, hooks={
-                "sessions": 2, "consumed_leases": 1, "delivered_notes": 1,
+                "delivered_notes": 1,
                 "triaged_notes": 0, "triage_model_calls": 0,
                 "triage_human_required": 0, "triage_unavailable": 0,
             }),
             self.row(models_lib.ARM_OBERTH_ATTN, steps=8, hooks={
-                "sessions": 2, "consumed_leases": 2, "delivered_notes": 1,
+                "delivered_notes": 1,
                 "triaged_notes": 1, "triage_model_calls": 3,
                 "triage_human_required": 1, "triage_unavailable": 0,
             }),
@@ -1343,7 +1344,7 @@ class ComparisonTests(unittest.TestCase):
             text,
         )
         self.assertIn("## Hooks & Attention telemetry", text)
-        self.assertIn("| plat-full-boot | oberth+attn | claude | 2 | 2 | 1 | 1 | 3 | 1 | 0 |", text)
+        self.assertIn("| plat-full-boot | oberth+attn | claude | 1 | 1 | 3 | 1 | 0 |", text)
 
     def test_the_telemetry_section_is_absent_without_hook_records(self) -> None:
         rows = [self.row(models_lib.ARM_NATIVE, steps=5)]

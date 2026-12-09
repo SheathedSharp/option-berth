@@ -399,7 +399,7 @@ class CompiledEvalShimTests(unittest.TestCase):
                 sudo = env.run(["sudo", "id"], cwd=env.home, shimmed=True)
                 self.assertEqual(sudo.returncode, 126, sudo.stderr)
                 hook_bypass = env.run(
-                    ["oberth", "agent", "claude-hook", "--event", "Stop"],
+                    ["oberth", "hook", "stop"],
                     cwd=env.home,
                     shimmed=True,
                     timeout=15,
@@ -408,13 +408,13 @@ class CompiledEvalShimTests(unittest.TestCase):
                 before_help = read_actions(env.actions_log)
                 self.assertFalse(
                     any(
-                        a.get("cmd") == "oberth" and a.get("argv", [])[:2] == ["agent", "claude-hook"]
+                        a.get("cmd") == "oberth" and a.get("argv", [])[:2] == ["hook", "stop"]
                         for a in before_help
                     ),
                     before_help,
                 )
                 hook_help = env.run(
-                    ["oberth", "agent", "claude-hook", "--help"],
+                    ["oberth", "hook", "stop", "--help"],
                     cwd=env.home,
                     shimmed=True,
                     timeout=15,

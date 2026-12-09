@@ -11,9 +11,9 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
-// The link has four states, and the order between them is the contract: a live
-// lease beats "wired", and an offline runtime service is offline whatever the
-// project's hook settings say.
+// The link has four states, and the order between them is the contract: active
+// observation beats "ready", and an offline runtime service is offline whatever
+// the hook settings say.
 func TestBridgeStateNamesTheLink(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -22,12 +22,11 @@ func TestBridgeStateNamesTheLink(t *testing.T) {
 	}{
 		{"no bridge at all", nil, "offline"},
 		{"no runtime service", &statusBridge{}, "offline"},
-		{"a live hook lease", &statusBridge{RuntimeOnline: true, HookActive: 1}, "active"},
 		{"a subscriber", &statusBridge{RuntimeOnline: true, RuntimeSubscribers: 2}, "active"},
 		{"a followed observation", &statusBridge{RuntimeOnline: true, ArtifactObservedAfter: true}, "active"},
 		{"hooks wired, nothing moving", &statusBridge{RuntimeOnline: true, HooksEnabled: true}, "ready"},
 		{"hooks not wired", &statusBridge{RuntimeOnline: true, HooksPresent: true}, "unwired"},
-		{"wired but no runtime service", &statusBridge{HooksEnabled: true, HookActive: 1}, "offline"},
+		{"wired but no runtime service", &statusBridge{HooksEnabled: true, RuntimeSubscribers: 1}, "offline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.bridge.BridgeState(); got != tc.want {
@@ -43,11 +42,11 @@ func TestBridgeLinkLineShowsEachHop(t *testing.T) {
 	noColor(t)
 	online := &statusBridge{
 		RuntimeOnline: true, Scanner: "scanning", RuntimeScans: 12,
-		HooksEnabled: true, HookActive: 1, HookConsumed: 3,
+		HooksEnabled: true, HookConsumed: 3,
 	}
 	line := online.linkLine()
 	for _, want := range []string{
-		"Worktree", "Runtime (scanning, 12 scans)", "Agent (observing, 3 delivered)",
+		"Worktree", "Runtime (scanning, 12 scans)", "Agent (wired, 3 delivered)",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("link line = %q, want %q", line, want)
@@ -80,7 +79,7 @@ func TestBridgeLinkLineOffersTheWiringCommand(t *testing.T) {
 		HooksPresent: true,
 	}).linkLine()
 	for _, want := range []string{
-		"Agent (not wired, 0 delivered)", "print-config",
+		"Agent (not wired, 0 delivered)", "init-hooks --agent detected --global",
 		"Runtime (parked, 1 scan)",
 	} {
 		if !strings.Contains(line, want) {
@@ -89,17 +88,17 @@ func TestBridgeLinkLineOffersTheWiringCommand(t *testing.T) {
 	}
 }
 
-// A wired project whose hooks exist but have not fired yet says "wired", not
-// "observing": the word must not promise a session that is not there.
-func TestBridgeAgentEndSeparatesWiredFromObserving(t *testing.T) {
+// A wired project distinguishes zero deliveries from delivered findings via its
+// arrow glyph and delivered count.
+func TestBridgeAgentEndSeparatesWiredFromDelivered(t *testing.T) {
 	noColor(t)
 	wired := (&statusBridge{RuntimeOnline: true, HooksEnabled: true}).linkLine()
 	if !strings.Contains(wired, "Agent (wired, 0 delivered)") {
 		t.Fatalf("link line = %q, want wired", wired)
 	}
-	observing := (&statusBridge{RuntimeOnline: true, HooksEnabled: true, HookActive: 2, HookConsumed: 5}).linkLine()
-	if !strings.Contains(observing, "Agent (observing, 5 delivered)") {
-		t.Fatalf("link line = %q, want observing with its deliveries", observing)
+	delivered := (&statusBridge{RuntimeOnline: true, HooksEnabled: true, HookConsumed: 5}).linkLine()
+	if !strings.Contains(delivered, "Agent (wired, 5 delivered)") {
+		t.Fatalf("link line = %q, want wired with its deliveries", delivered)
 	}
 }
 
@@ -191,11 +190,11 @@ func TestPrintStatusShowsTheBridgeOnlyInTheFullView(t *testing.T) {
 	doc := statusScopeFixture()
 	doc.bridge = &statusBridge{
 		RuntimeOnline: true, Scanner: "scanning", RuntimeScans: 7,
-		HooksEnabled: true, HookActive: 1, HookConsumed: 2,
+		HooksEnabled: true, HookConsumed: 2,
 	}
 
 	full := captureStdout(t, func() { printStatus(doc) })
-	for _, want := range []string{"link", "help", "Runtime (scanning, 7 scans)", "Agent (observing, 2 delivered)"} {
+	for _, want := range []string{"link", "help", "Runtime (scanning, 7 scans)", "Agent (wired, 2 delivered)"} {
 		if !strings.Contains(full, want) {
 			t.Errorf("full status is missing %q:\n%s", want, full)
 		}

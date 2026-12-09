@@ -381,7 +381,7 @@ def _format_tokens(value: float | int | None) -> str:
 def _format_cost(value: float | int | None) -> str:
     return "n/a" if not isinstance(value, (int, float)) else f"${value:.2f}"
 TELEMETRY_SUM_FIELDS = (
-    "sessions", "consumed_leases", "delivered_notes", "triaged_notes",
+    "delivered_notes", "triaged_notes",
     "triage_model_calls", "triage_human_required", "triage_unavailable",
 )
 def _hook_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -597,14 +597,14 @@ def render_markdown(payload: dict[str, Any]) -> str:
             "These counters are evidence, not scoring: a zero means the path was never "
             "exercised, and that is a fact about the run, not a verdict.",
             "",
-            "| scenario | arm | agent | hook sessions | consumed leases | delivered notes | "
+            "| scenario | arm | agent | delivered notes | "
             "triaged notes | triage calls | human required | unavailable |",
-            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            "|---|---|---|---:|---:|---:|---:|---:|",
         ])
         for row in telemetry:
             lines.append(
-                f"| {row['scenario']} | {row['arm']} | {row['agent']} | {row['sessions']} | "
-                f"{row['consumed_leases']} | {row['delivered_notes']} | {row['triaged_notes']} | "
+                f"| {row['scenario']} | {row['arm']} | {row['agent']} | "
+                f"{row['delivered_notes']} | {row['triaged_notes']} | "
                 f"{row['triage_model_calls']} | {row['triage_human_required']} | "
                 f"{row['triage_unavailable']} |"
             )

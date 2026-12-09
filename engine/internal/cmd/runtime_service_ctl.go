@@ -87,14 +87,19 @@ func init() {
 	runtimeServiceCmd.AddCommand(runtimeServiceStatusCmd, runtimeServiceStopCmd, runtimeServiceRestartCmd, runtimeServicePathCmd, runtimeServiceLogCmd)
 }
 
-// connectRunning dials an already-running runtime.service. `oberth runtime service` never
-// autostarts: asking a runtime service about itself must not create one.
-func connectRunning(ctx context.Context) (*client.Client, error) {
+// dialRunningRuntimeService is the test seam for connectRunning.
+var dialRunningRuntimeService = func(ctx context.Context) (*client.Client, error) {
 	return client.Dial(ctx, client.ClientInfo{
 		Name:        "cli",
 		Version:     buildinfo.Version,
 		NoAutostart: true,
 	})
+}
+
+// connectRunning dials an already-running runtime.service. `oberth runtime service` never
+// autostarts: asking a runtime service about itself must not create one.
+func connectRunning(ctx context.Context) (*client.Client, error) {
+	return dialRunningRuntimeService(ctx)
 }
 
 // notRunning is the answer when no runtime service is listening. In JSON mode that is

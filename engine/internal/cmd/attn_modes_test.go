@@ -6,16 +6,12 @@ package cmd
 // configuration that existed before the flag.
 
 import (
-	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
-	"github.com/sheathedsharp/option-berth/engine/internal/claudehook"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 )
@@ -162,25 +158,6 @@ func TestAttnNotesHidesResolvedHistoryWithoutAll(t *testing.T) {
 	}
 	if strings.Contains(out, `"resolved"`) {
 		t.Fatalf("resolved history leaked without --all: %s", out)
-	}
-}
-
-// A tool call that arrives before the runtime service has persisted anything
-// says nothing: an empty response, not a guess and not a failure.
-func TestClaudeHookMidTurnWithoutNotesIsSilent(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("BERTH_HOME", home)
-	root := t.TempDir()
-	adapter := claudehook.Adapter{Home: home, Root: root, MidTurn: claudeMidTurn(root, nil)}
-	out, err := adapter.Handle(context.Background(), claudehook.Input{Event: "PostToolUse", Session: "s1", Cwd: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Specific != nil || out.Decision != "" || out.Message != "" {
-		t.Fatalf("response without notes = %+v", out)
-	}
-	if _, statErr := os.Stat(filepath.Join(home, "attention", "notes")); statErr == nil {
-		t.Fatal("a read created the notes directory")
 	}
 }
 

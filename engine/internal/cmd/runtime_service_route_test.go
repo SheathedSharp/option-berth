@@ -87,11 +87,16 @@ func startTestRuntimeService(t *testing.T, table []ports.ListeningPort) func() {
 	}
 
 	savedDialer := dialRuntimeService
+	savedRunning := dialRunningRuntimeService
 	reach := func(ctx context.Context) (*client.Client, error) {
-		return client.Dial(ctx, client.ClientInfo{Name: "cli", Version: "test", Socket: socket})
+		return client.Dial(ctx, client.ClientInfo{Name: "cli", Version: "test", Socket: socket, NoAutostart: true})
 	}
 	dialRuntimeService = reach
-	t.Cleanup(func() { dialRuntimeService = savedDialer })
+	dialRunningRuntimeService = reach
+	t.Cleanup(func() {
+		dialRuntimeService = savedDialer
+		dialRunningRuntimeService = savedRunning
+	})
 
 	// Reads and writes must both land on this runtime_service: a command that autostarts
 	// would otherwise start a second runtime service of its own instead of reaching this

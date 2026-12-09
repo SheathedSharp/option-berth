@@ -1,13 +1,12 @@
 {
   "hooks": {
-    "UserPromptSubmit": [
+    "PostToolUse": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "oberth agent claude-hook --project \"$CLAUDE_PROJECT_DIR\" --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20,
-            "onFailure": "block"
+            "command": "oberth hook post-tool",
+            "timeout": 5
           }
         ]
       }
@@ -17,30 +16,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "oberth agent claude-hook --project \"$CLAUDE_PROJECT_DIR\" --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
-          }
-        ]
-      }
-    ],
-    "StopFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "oberth agent claude-hook --project \"$CLAUDE_PROJECT_DIR\" --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "oberth agent claude-hook --project \"$CLAUDE_PROJECT_DIR\" --service api --authorize inspect_logs,inspect_port,inspect_manifest --lease 10m",
-            "timeout": 20
+            "command": "oberth hook stop",
+            "timeout": 5
           }
         ]
       }

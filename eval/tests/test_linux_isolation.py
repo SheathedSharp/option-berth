@@ -435,22 +435,6 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     cfg_path = env.write_agent_config("claude", ["--flag"])
                     self.assertTrue(env.agent_file_exists(cfg_path))
 
-                    # Delivery lease inside 0700 BERTH_HOME must be counted via sudo fallback.
-                    lease_file = env.berth_home / "attention" / "claude" / "sess-iso" / "lease.json"
-                    env.write_agent_file(
-                        lease_file,
-                        json.dumps({"active": True, "consumed": True}) + "\n",
-                        mode=0o600,
-                    )
-                    telemetry: dict = {
-                        "sessions": 0, "active_sessions": 0, "stopped_sessions": 0,
-                        "consumed_leases": 0, "providers": {},
-                    }
-                    lib._lease_counters(telemetry, env.berth_home, "claude", agent_user=self.user)
-                    self.assertEqual(telemetry["sessions"], 1)
-                    self.assertEqual(telemetry["active_sessions"], 1)
-                    self.assertEqual(telemetry["consumed_leases"], 1)
-
                     # Skill staging must leave provider top-level dir (.claude) writable by agent_user.
                     skill_src = private_cwd / "fake-skill"
                     skill_src.mkdir()

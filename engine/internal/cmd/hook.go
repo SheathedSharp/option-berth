@@ -1,17 +1,21 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/spf13/cobra"
 )
 
@@ -90,6 +94,7 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 	if skip {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
+	ensureHookWorktreeObserved(cmd.Context(), root)
 	if agenthooks.IsOberthToolOrCommand(ev) {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
@@ -132,6 +137,7 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	if skip {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
+	ensureHookWorktreeObserved(cmd.Context(), root)
 	store := attnengine.NoteStore{Home: paths.Dir()}
 	doc, err := store.Load(root)
 	if err != nil {
@@ -179,6 +185,64 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	}
 	_, err = cmd.OutOrStdout().Write(append(out, '\n'))
 	return err
+}
+
+// ensureHookWorktreeObserved registers a worktree with an already-running
+// Runtime Service on the first hook event. It never autostarts and never
+// returns an error to the host.
+func ensureHookWorktreeObserved(ctx context.Context, root string) {
+	if noRuntimeServiceFlag || !manifestInTree(root) || notesExistForRoot(root) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	conn, err := connectRunning(dialCtx)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	var world rpc.RuntimeWorldReadResult
+	err = conn.Call(dialCtx, "runtime.world.read", rpc.RuntimeWorldReadParams{WorktreePath: root}, &world)
+	if err == nil {
+		return
+	}
+	var rpcErr *rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpc.CodeNotFound {
+		return
+	}
+	path := manifestAt(root)
+	if path == "" {
+		return
+	}
+	var indexed rpc.GroupsConfigGetResult
+	_ = conn.Call(dialCtx, "groups.config.get", rpc.GroupsConfigGetParams{Path: &path}, &indexed)
+}
+
+// autoScopeServices names the services a worktree's own manifest declares. An
+// unreadable or invalid manifest names none: scope the person did not write is
+// not scope this build invents.
+func autoScopeServices(root string) []string {
+	for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+		path := filepath.Join(root, name)
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		cfg, err := groups.Load(path)
+		if err != nil || cfg == nil {
+			return nil
+		}
+		names := make([]string, 0, len(cfg.Services))
+		for _, service := range cfg.Services {
+			if strings.TrimSpace(service.Name) != "" {
+				names = append(names, service.Name)
+			}
+		}
+		return names
+	}
+	return nil
 }
 
 func resolveHookHost(flag string, ev agenthooks.NormalizedEvent) agenthooks.Host {

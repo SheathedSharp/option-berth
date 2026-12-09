@@ -567,9 +567,15 @@ elif args[:3] == ["runtime", "service", "run"]:
     pass
 elif args[:3] == ["runtime", "service", "status"]:
     print(json.dumps({"running": True, "pid": 0}))
-elif args[:2] == ["agent", "claude-hook"] and "--print-config" in args:
-    print(json.dumps({"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": "oberth agent claude-hook --project /x", "timeout": 20}]}]}}))
+elif args[:1] == ["init-hooks"]:
+    import os
+    os.makedirs(".claude", exist_ok=True)
+    with open(".claude/settings.json", "w", encoding="utf-8") as handle:
+        json.dump({"hooks": {
+            "PostToolUse": [{"hooks": [{"type": "command", "command": "oberth hook post-tool", "timeout": 5}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "oberth hook stop", "timeout": 5}]}],
+        }}, handle)
+    sys.exit(0)
 elif args[:2] == ["attn", "notes"]:
     print(json.dumps({"status": "notes", "source": "persisted", "active": [], "resolved": []}))
 elif cmd == "init" and args[1:2] == ["adopt"]:

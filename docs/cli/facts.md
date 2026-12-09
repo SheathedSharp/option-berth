@@ -78,7 +78,7 @@ by terminal display width. In the full human view only, two summary rows appear 
 `link` draws the communication chain `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)` (with per-hop
 glyphs, runtime scanner mode and scan count or `offline`, and agent hook state and delivered count),
 appending the exact next command when a hop is offline (`oberth runtime service run -d`) or unwired
-(`oberth agent claude-hook --project <worktree> --print-config`); `help` summarizes running/declared
+(`oberth init-hooks --agent detected --global`); `help` summarizes running/declared
 services, failures, root causes (plus auto ports, ad-hoc runs, and drifts when non-zero),
 open/resolved notes, hook findings delivered, and triage state (`triage N assessment(s)` or `triage
 off`). `--brief`, `--json`, and `oberth runtime inspect` neither pay for this bridge read (no
