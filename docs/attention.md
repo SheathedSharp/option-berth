@@ -17,7 +17,7 @@ oberth attn notes --all --json
 
 ## Layer two: opt-in model triage
 
-With consent, a redacted causal packet is sent to the configured provider: hashed worktree identity, bounded branch and task text, the root causes, drifts and loops from the diagnosis, the kind of process holding a port — never its PID or command line — and one bounded error line with secrets and paths redacted.
+With consent, a redacted causal packet is sent to the configured provider: hashed worktree identity, bounded branch and task text, optional focused service names and declared `depends_on` edges from the manifest, the root causes, drifts and loops from the diagnosis, the kind of process holding a port — never its PID or command line — and one bounded error line with secrets and paths redacted. Native triage evaluates up to three highest-severity eligible notes per job independently; `partial` listener coverage still triages authoritative run-exit failures but skips listener-dependent findings until observation is whole again.
 
 | Mode | What the triage may add |
 | --- | --- |
@@ -73,9 +73,9 @@ The task context must authorize a subset of the fixed option vocabulary. Options
 
 Install wiring with `oberth init-hooks` (per agent and scope). The host invokes only `oberth hook post-tool` and `oberth hook stop` — no legacy `agent claude-hook` / `codex-hook` verbs and no lease flags.
 
-`PostToolUse` runs `oberth hook post-tool`: it reads this worktree's notes file, emits host-specific mid-turn context (for Claude, `hookSpecificOutput` with at most 500 runes of `additionalContext`), and delivers each unchanged finding once per revision. `Stop` runs `oberth hook stop` and may return a host-formatted block when critical or high-severity notes, or notes with `needs_human >= 0.5`, are still undelivered. Both commands stay silent in `OBERTH_HOOK_MODE=edit` (and the legacy `OBERTH_CLAUDE_TASK_MODE` / `OBERTH_CODEX_TASK_MODE` edit aliases), when the tool was Oberth itself, or when the worktree has no manifest and no notes file.
+`PostToolUse` runs `oberth hook post-tool`: it reads this worktree's notes file, emits host-specific mid-turn context (for Claude, `hookSpecificOutput` with at most 500 runes of `additionalContext`), and delivers each finding once per fact signature and once per actionable triage update. Mid-turn delivery defers only low-relevance triaged notes (`task_relevant < 0.35`) that are not critical, not `human_decision`, not `needs_human >= 0.5`, and not `auto_reconcile_eligible`. Hook file paths and declared service `cwd` / `sources` update a short-lived worktree focus (declared service names only) that native triage uses; raw file paths never leave this machine, and only the mapped service names may travel in the redacted triage packet when model triage is enabled. `Stop` runs `oberth hook stop` and may return a host-formatted block when critical or high-severity notes, human-decision findings, reconcile-eligible notes, or notes with `needs_human >= 0.5`, are still undelivered. Both commands stay silent in `OBERTH_HOOK_MODE=edit` (and the legacy `OBERTH_CLAUDE_TASK_MODE` / `OBERTH_CODEX_TASK_MODE` edit aliases), when the tool was Oberth itself, or when the worktree has no manifest and no notes file.
 
-When the worktree has a manifest but no notes file yet, the first hook event may register the manifest with an already-running Runtime Service (never autostart). `oberth attn status` reports hook wiring from committed project files and `oberth init-hooks`, and counts delivered notes from the notes store — not lease directories. The install and hook contract is in [Agent attention hooks](cli/handoff.md#agent-attention-hooks).
+When the worktree has a manifest but the notes file has no `world_revision` yet, the first hook event may register the manifest with an already-running Runtime Service (never autostart). `oberth attn status` reports hook wiring from committed project files and `oberth init-hooks`, and counts delivered notes from the notes store — not lease directories. The install and hook contract is in [Agent attention hooks](cli/handoff.md#agent-attention-hooks).
 
 ## Failures are not permission
 

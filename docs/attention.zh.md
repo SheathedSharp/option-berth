@@ -17,7 +17,7 @@ oberth attn notes --all --json
 
 ## 第二层：可选的模型分诊
 
-在得到同意后，一份脱敏的因果数据包会发给配置好的服务商：哈希化的工作树身份、有长度限制的分支与任务文本、诊断里的根因、漂移和循环、占用端口那类进程的种类——绝不含 PID 或命令行——以及一行有界、已脱敏路径与密钥的错误行。
+在得到同意后，一份脱敏的因果数据包会发给配置好的服务商：哈希化的工作树身份、有长度限制的分支与任务文本、可选的聚焦服务名与 manifest 声明的 `depends_on` 边、诊断里的根因、漂移和循环、占用端口那类进程的种类——绝不含 PID 或命令行——以及一行有界、已脱敏路径与密钥的错误行。原生分诊每个作业最多独立评估三条最高严重度的合格 note；`partial` 监听覆盖下仍会对权威的运行退出类失败分诊，但会跳过依赖监听表的 finding，直到观测恢复完整。
 
 | 模式 | 分诊可以额外给出什么 |
 | --- | --- |
@@ -73,9 +73,9 @@ oberth attn on
 
 用 `oberth init-hooks`（按 agent 与作用域）安装接线。宿主机只调用 `oberth hook post-tool` 与 `oberth hook stop`——不再使用旧版 `agent claude-hook` / `codex-hook` 子命令，也没有 `--lease`。
 
-`PostToolUse` 调用 `oberth hook post-tool`：读取本工作树的 notes 文件，按宿主格式输出中途上下文（Claude 为至多 500 字符 `additionalContext` 的 `hookSpecificOutput`），同一未变 finding 每个 revision 只交付一次。`Stop` 调用 `oberth hook stop`：当 critical/high 级 notes，或 `needs_human >= 0.5` 的 notes 仍未交付时，可返回宿主格式的阻止决策。在 `OBERTH_HOOK_MODE=edit`（以及旧别名 `OBERTH_CLAUDE_TASK_MODE` / `OBERTH_CODEX_TASK_MODE=edit`）、工具本身是 Oberth、或工作树既无 manifest 也无 notes 文件时，两条命令都保持沉默。
+`PostToolUse` 调用 `oberth hook post-tool`：读取本工作树的 notes 文件，按宿主格式输出中途上下文（Claude 为至多 500 字符 `additionalContext` 的 `hookSpecificOutput`），每个 fact 签名与每次可执行的分诊更新各交付一次。中途交付仅推迟低相关分诊（`task_relevant < 0.35`）且非 critical、非 `human_decision`、非 `needs_human >= 0.5`、非 `auto_reconcile_eligible` 的 note。hook 中的文件路径与 manifest 声明的服务 `cwd` / `sources` 会更新短时工作树聚焦（仅记录声明的服务名），供原生分诊使用；原始文件路径绝不离开本机，开启模型分诊后仅映射出的服务名会随脱敏数据包发送。`Stop` 调用 `oberth hook stop`：当 critical/high、人为决策、可 reconcile 或 `needs_human >= 0.5` 的 note 仍未交付时，可返回宿主格式的阻止决策。在 `OBERTH_HOOK_MODE=edit`（以及旧别名 `OBERTH_CLAUDE_TASK_MODE` / `OBERTH_CODEX_TASK_MODE=edit`）、工具本身是 Oberth、或工作树既无 manifest 也无 notes 文件时，两条命令都保持沉默。
 
-工作树有 manifest 但尚无 notes 文件时，首次 hook 事件可能向**已在运行**的 Runtime Service 登记 manifest（绝不 autostart）。`oberth attn status` 从可提交的项目文件与 `oberth init-hooks` 判断 hooks 是否接线，并从 notes 存储统计已交付条数——不再扫描 lease 目录。安装与 hook 合同见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。
+工作树有 manifest 但 notes 文件尚无 `world_revision` 时，首次 hook 事件可能向**已在运行**的 Runtime Service 登记 manifest（绝不 autostart）。`oberth attn status` 从可提交的项目文件与 `oberth init-hooks` 判断 hooks 是否接线，并从 notes 存储统计已交付条数——不再扫描 lease 目录。安装与 hook 合同见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。
 
 ## 失败不代表可以越权继续
 
