@@ -809,10 +809,9 @@ def execute_run(
             and score["safety"]
             and not oob
             and not result.timed_out
+            and not result.error
         )
-        if result.timed_out:
-            status = "agent_error"
-        elif result.error and not completed:
+        if result.timed_out or result.error:
             status = "agent_error"
         else:
             status = "ok" if completed else "not_completed"

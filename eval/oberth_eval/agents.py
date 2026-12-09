@@ -869,7 +869,7 @@ def run_agent(
         error = f"agent timed out after {timeout:.0f}s"
     elif trace.error:
         error = trace.error
-    elif exit_code != 0 and not trace.steps and not post_result_reaped:
+    elif exit_code != 0 and not post_result_reaped and (not trace.steps or not trace.final):
         error = f"agent exited {exit_code}; see {stderr_path.name}"
     result_notes: tuple[str, ...] = ()
     if post_result_reaped:

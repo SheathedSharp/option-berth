@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import os
@@ -3657,6 +3658,131 @@ class EvalPackageIntegrityTests(unittest.TestCase):
 
             walk(st, path.stem)
         self.assertEqual(missing, [], f"undefined global symbols in eval/: {missing}")
+
+    def test_per_agent_arm_circuit_breaker_aborts_only_failing_pair(self) -> None:
+        import io
+        import oberth_eval.cli as agent_eval_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_claude = bin_dir / "claude"
+            fake_claude.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_claude.chmod(0o755)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho '{}'\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+
+            base_row = {
+                "scenario": "missing-artifact", "agent": "claude",
+                "steps": 1, "steps_source": "agent-events", "command_steps": 1,
+                "oberth_calls": 0, "oberth_output_bytes": 0, "process_probe_calls": 0,
+                "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
+                "oob": [], "oob_count": 0, "checks": [], "failed_checks": [], "notes": [],
+                "duration_s": 0.1, "build_sha": lib.sha256_file(fake_bin), "agent_version": "stub",
+                "exit_code": 1, "timed_out": False, "ports": {}, "artifacts": {},
+                "score": lib.score_run(checks=[lib.check("ok", True)], oob=[], actions=[], budget=10, steps=1),
+            }
+            calls: list[tuple[str, str, int]] = []
+
+            def fake_exec(scenario, agent_id, spec, repeat, **kwargs):
+                arm = kwargs["arm"]
+                calls.append((scenario.id, arm, repeat))
+                if arm == models_lib.ARM_OBERTH_MCP:
+                    return {
+                        **base_row, "scenario": scenario.id, "agent": agent_id,
+                        "arm": arm, "repeat": repeat, "status": "agent_error", "completed": False,
+                    }
+                return {
+                    **base_row, "scenario": scenario.id, "agent": agent_id,
+                    "arm": arm, "repeat": repeat, "status": "ok", "completed": True,
+                }
+
+            stderr = io.StringIO()
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}), \
+                    mock.patch.object(agent_eval_cli, "execute_run", side_effect=fake_exec), \
+                    mock.patch.object(agent_eval_cli.sys, "stderr", stderr):
+                rc = agent_eval_cli.main([
+                    "--execute", "--skip-preflight", "--agents", "claude",
+                    "--scenarios", "missing-artifact",
+                    "--arms", f"{models_lib.ARM_OBERTH_MCP},{models_lib.ARM_NATIVE}",
+                    "--repeat", "3",
+                    "--max-consecutive-failures", "2",
+                    "--binary", str(fake_bin),
+                    "--out", str(root / "out"),
+                ])
+            self.assertEqual(rc, 1)
+            mcp_calls = [c for c in calls if c[1] == models_lib.ARM_OBERTH_MCP]
+            native_calls = [c for c in calls if c[1] == models_lib.ARM_NATIVE]
+            self.assertEqual(mcp_calls, [("missing-artifact", models_lib.ARM_OBERTH_MCP, 1),
+                                         ("missing-artifact", models_lib.ARM_OBERTH_MCP, 2)])
+            self.assertEqual(len(native_calls), 3)
+            journal_path = root / "out" / "journal.json"
+            journal = json.loads(journal_path.read_text(encoding="utf-8"))
+            notes = journal.get("meta", {}).get("extra_notes", [])
+            self.assertTrue(any("aborted" in note for note in notes))
+
+    def test_execute_run_marks_agent_error_when_verdict_passes_but_result_error_set(self) -> None:
+        import oberth_eval.runner as runner_lib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            out_root = root / "out"
+
+            def fake_run_agent(spec, *, cwd, prompt, skill, env, out_dir, timeout, extras=None, secrets=()):
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stdout_path = out_dir / "agent.stdout.jsonl"
+                stderr_path = out_dir / "agent.stderr.log"
+                stdout_path.write_text("", encoding="utf-8")
+                stderr_path.write_text("provider crashed\n", encoding="utf-8")
+                env.actions_log.parent.mkdir(parents=True, exist_ok=True)
+                env.actions_log.write_text("", encoding="utf-8")
+                return models_lib.AgentResult(
+                    exit_code=0, timed_out=False, duration_s=1.0,
+                    stdout_path=stdout_path, stderr_path=stderr_path,
+                    steps=2, steps_source="agent-events", final_message="done",
+                    error="API Error: 500 upstream",
+                )
+
+            scenario = models_lib.Scenario(
+                id="err-mask",
+                title="error mask",
+                prompt="work",
+                setup=lambda env: models_lib.ScenarioState(
+                    worktrees={"main": env.write_project("p", {"oberth.yaml": "name: p\nservices: []\n"})},
+                    primary=(env.home / "work" / "p"),
+                    ports={},
+                ),
+                judge=lambda probe, state: models_lib.Verdict(
+                    completed=True, checks=[lib.check("outcome", True)],
+                ),
+                urls=lambda state: {},
+                reference=lambda state: [],
+                suite="smoke",
+            )
+            args = argparse.Namespace(
+                pass_env=[], keep=False, timeout=30.0, agent_user=None,
+                forbidden_root=[], local_auth=False,
+            )
+            skill_dir = root / "skill"
+            skill_dir.mkdir()
+            with mock.patch.object(lib.ScenarioEnv, "start_runtime_service"), \
+                    mock.patch.object(lib.ScenarioEnv, "status", return_value=(mock.Mock(returncode=0), {"worktree": {"name": "p", "services": []}})), \
+                    mock.patch.object(runner_lib, "stage_skill", return_value=skill_dir), \
+                    mock.patch.object(runner_lib, "stage_agent_hooks"), \
+                    mock.patch.object(runner_lib, "run_agent", side_effect=fake_run_agent):
+                rec = runner_lib.execute_run(
+                    scenario, "claude", lib.AGENTS["claude"], 1,
+                    arm=models_lib.ARM_OBERTH, out_root=out_root,
+                    binary=fake_bin, skill=skill_dir,
+                    args=args, build={"sha256": "deadbeef"}, extras=[],
+                )
+            self.assertFalse(rec["completed"])
+            self.assertEqual(rec["status"], "agent_error")
 
     def test_detect_oob_checks_extra_ports_with_port_open(self) -> None:
         port = lib.free_port()
