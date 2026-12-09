@@ -3,7 +3,7 @@
 # scripts/release.py; do not duplicate the list in either caller.
 ./internal/attn/...
 ./internal/claims
-./internal/claudehook
+./internal/agenthooks
 ./internal/cmd
 ./internal/runtimesvc/...
 ./internal/doctor
