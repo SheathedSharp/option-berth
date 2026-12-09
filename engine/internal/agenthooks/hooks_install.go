@@ -19,33 +19,95 @@ func isOberthHookCommand(cmd string) bool {
 	if strings.Contains(cmd, "oberth-hook.ts") {
 		return true
 	}
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
-		return false
-	}
-	if !strings.Contains(trimmed, " hook post-tool") && !strings.Contains(trimmed, " hook stop") {
-		return false
-	}
-	first := firstShellToken(trimmed)
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(first, "\\", "/")))
-	return base == "oberth" || base == "oberth.exe"
+	return isOberthHookSubcommand(cmd, "post-tool") || isOberthHookSubcommand(cmd, "stop")
 }
 
-func firstShellToken(s string) string {
+func isOberthHookSubcommand(cmd, sub string) bool {
+	first, rest := splitFirstShellToken(cmd)
+	if first == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(first, "\\", "/")))
+	if base != "oberth" && base != "oberth.exe" {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	prefix := "hook " + sub
+	if !strings.HasPrefix(rest, prefix) {
+		return false
+	}
+	if len(rest) == len(prefix) {
+		return true
+	}
+	next := rest[len(prefix)]
+	return next == ' ' || next == '\t'
+}
+
+func splitFirstShellToken(s string) (string, string) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return ""
+		return "", ""
 	}
 	if s[0] == '\'' || s[0] == '"' {
 		q := s[0]
 		if end := strings.IndexByte(s[1:], q); end >= 0 {
-			return s[1 : 1+end]
+			return s[1 : 1+end], s[2+end:]
 		}
 	}
 	if idx := strings.IndexAny(s, " \t"); idx >= 0 {
-		return s[:idx]
+		return s[:idx], s[idx:]
 	}
-	return s
+	return s, ""
+}
+
+// HookWiringState describes whether a Claude/Codex-style hook file wires
+// Oberth's unified `oberth hook post-tool` and `oberth hook stop` events.
+type HookWiringState struct {
+	HasPostTool bool
+	HasStop     bool
+}
+
+// Complete reports whether both unified hook events are wired.
+func (s HookWiringState) Complete() bool { return s.HasPostTool && s.HasStop }
+
+// Partial reports whether exactly one of the two unified hook events is wired.
+func (s HookWiringState) Partial() bool { return (s.HasPostTool || s.HasStop) && !s.Complete() }
+
+// InspectClaudeStyleHooks parses a Claude/Codex JSON hooks file and reports
+// whether hooks.PostToolUse runs `oberth hook post-tool` and hooks.Stop runs
+// `oberth hook stop` under any oberth binary path (quoted, unquoted, or .exe).
+func InspectClaudeStyleHooks(raw string) HookWiringState {
+	root, ok := parseJSONMap(raw)
+	if !ok {
+		return HookWiringState{}
+	}
+	hooks := asMap(root["hooks"])
+	if hooks == nil {
+		return HookWiringState{}
+	}
+	return HookWiringState{
+		HasPostTool: claudeArrayHasOberthSubcommand(asSlice(hooks["PostToolUse"]), "post-tool"),
+		HasStop:     claudeArrayHasOberthSubcommand(asSlice(hooks["Stop"]), "stop"),
+	}
+}
+
+func claudeArrayHasOberthSubcommand(arr []any, sub string) bool {
+	for _, e := range arr {
+		m := asMap(e)
+		if m == nil {
+			continue
+		}
+		if isOberthHookSubcommand(asString(m["command"]), sub) {
+			return true
+		}
+		for _, item := range asSlice(m["hooks"]) {
+			im := asMap(item)
+			if im != nil && isOberthHookSubcommand(asString(im["command"]), sub) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hookCommand(binary, sub, host string) string {
