@@ -91,6 +91,7 @@ if args[:1] == ["mcp"]:
         print("[mcp_servers.option_berth]")
         print("command = " + json.dumps(binary))
         print("args = " + json.dumps(cmd_args))
+        print('env_vars = ["BERTH_HOME","BERTH_RUNTIME_SERVICE_SOCKET"]')
         sys.exit(0)
     sys.exit(2)
 if args[:1] == ["status"]:
@@ -144,6 +145,9 @@ sys.exit(2)
             text = cfg_path.read_text(encoding="utf-8")
             self.assertIn("[mcp_servers.option_berth]", text)
             self.assertIn(f"command = {json.dumps(str(env.mcp_shim_path))}", text)
+            self.assertIn("env_vars", text)
+            self.assertIn("BERTH_HOME", text)
+            self.assertIn("BERTH_RUNTIME_SERVICE_SOCKET", text)
             self.assertIn(str(self.project.resolve()), text)
             self.assertNotIn(str(self.fake_bin.resolve()), text)
             self.assertEqual(list(self.project.iterdir()), [])
@@ -504,6 +508,119 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
             self.assertEqual(rec["mcp"]["mcp_calls"], 1)
             self.assertEqual(rec["mcp"]["cli_oberth_calls"], 0)
             self.assertEqual(rec["mcp"]["mcp_wire_bytes"], 777)
+
+
+class PlatformFixtureReadmeAppendixTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from oberth_eval.suites.platform_fixture import MACHINE_REFS, PORT_SERVICES
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.fake_bin = self.root / "oberth"
+        self.fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.fake_bin.chmod(0o755)
+        self.ports = {name: lib.free_port() for name in PORT_SERVICES}
+        self.machine = {ref: lib.free_port() for ref in MACHINE_REFS}
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _fixture_readme(self, arm: str) -> tuple[str, bool]:
+        from oberth_eval.suites import platform as platform_suite
+
+        env = lib.ScenarioEnv(
+            self.root / f"env-{arm}", self.fake_bin, os.environ.get("PATH", ""),
+            arm=arm,
+        )
+        try:
+            project = platform_suite._build_fixture(
+                env, "platform-main", "main", self.ports, self.machine,
+            )
+            return (
+                (project / "README.md").read_text(encoding="utf-8"),
+                (project / "oberth.yaml").is_file(),
+            )
+        finally:
+            env.cleanup()
+
+    def test_build_fixture_readme_appendix_per_arm(self) -> None:
+        noskill, has_yaml = self._fixture_readme(models_lib.ARM_OBERTH_CLI_NOSKILL)
+        self.assertTrue(has_yaml)
+        self.assertNotIn("## Runtime workflow", noskill)
+
+        oberth, _ = self._fixture_readme(models_lib.ARM_OBERTH)
+        self.assertIn("## Runtime workflow", oberth)
+        self.assertIn("oberth up --wait --json", oberth)
+
+        mcp, _ = self._fixture_readme(models_lib.ARM_OBERTH_MCP)
+        self.assertIn("## Runtime workflow", mcp)
+        self.assertIn("oberth_inspect", mcp)
+        self.assertNotIn("oberth up --wait --json", mcp)
+
+
+class ClaudeMCPToolSearchEnvTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.fake_bin = self.root / "oberth"
+        self.fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.fake_bin.chmod(0o755)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _capture_popen_env(self, *, arm: str, agent: str = "claude", pass_tool_search: str | None = None) -> dict[str, str]:
+        env = lib.ScenarioEnv(
+            self.root / "env", self.fake_bin, os.environ.get("PATH", ""),
+            arm=arm, pass_env=["ENABLE_TOOL_SEARCH"] if pass_tool_search is not None else [],
+        )
+        captured: dict[str, str] = {}
+
+        class _Proc:
+            returncode = 0
+            pid = 99
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(argv, *, cwd, env, stdin, stdout, stderr, start_new_session=False):
+            captured.update(env)
+            return _Proc()
+
+        spec = lib.AGENTS[agent]
+        out_dir = self.root / "out"
+        env_patch = {"ENABLE_TOOL_SEARCH": pass_tool_search} if pass_tool_search is not None else {}
+        try:
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                    mock.patch("subprocess.Popen", side_effect=fake_popen):
+                lib.run_agent(
+                    spec, cwd=env.home, prompt="p", skill=None,
+                    env=env, out_dir=out_dir, timeout=5,
+                )
+        finally:
+            env.cleanup()
+        return captured
+
+    def test_claude_mcp_arm_sets_enable_tool_search_false(self) -> None:
+        proc_env = self._capture_popen_env(arm=models_lib.ARM_OBERTH_MCP)
+        self.assertEqual(proc_env.get("ENABLE_TOOL_SEARCH"), "false")
+
+    def test_claude_mcp_respects_explicit_enable_tool_search_override(self) -> None:
+        proc_env = self._capture_popen_env(
+            arm=models_lib.ARM_OBERTH_MCP, pass_tool_search="true",
+        )
+        self.assertEqual(proc_env.get("ENABLE_TOOL_SEARCH"), "true")
+
+    def test_claude_oberth_arm_does_not_set_enable_tool_search(self) -> None:
+        proc_env = self._capture_popen_env(arm=models_lib.ARM_OBERTH)
+        self.assertNotIn("ENABLE_TOOL_SEARCH", proc_env)
+
+    def test_codex_mcp_arm_does_not_set_enable_tool_search(self) -> None:
+        proc_env = self._capture_popen_env(arm=models_lib.ARM_OBERTH_MCP, agent="codex")
+        self.assertNotIn("ENABLE_TOOL_SEARCH", proc_env)
 
 
 if __name__ == "__main__":
