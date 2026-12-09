@@ -815,6 +815,76 @@ class TokenTelemetryTests(unittest.TestCase):
         path = self.write([{"type": "result", "result": "done"}])
         self.assertIsNone(lib.parse_claude(path).tokens)
 
+    def test_claude_multi_result_prefers_cumulative_model_usage(self) -> None:
+        # Stop-hook continuation emits a second `result` whose `usage` holds
+        # only the trailing segment while `modelUsage` and `total_cost_usd`
+        # carry the cumulative session totals.
+        path = self.write([
+            {
+                "type": "result",
+                "result": "first",
+                "usage": {"input_tokens": 4959917, "output_tokens": 27092},
+                "modelUsage": {
+                    "deepseek-v4.1-flash": {
+                        "inputTokens": 4959917,
+                        "outputTokens": 27092,
+                        "cacheReadInputTokens": 0,
+                        "cacheCreationInputTokens": 0,
+                        "costUSD": 25.476885,
+                    },
+                },
+                "total_cost_usd": 25.476885,
+            },
+            {
+                "type": "result",
+                "result": "second",
+                "usage": {"input_tokens": 91908, "output_tokens": 133},
+                "modelUsage": {
+                    "deepseek-v4.1-flash": {
+                        "inputTokens": 5051825,
+                        "outputTokens": 27225,
+                        "cacheReadInputTokens": 100,
+                        "cacheCreationInputTokens": 50,
+                        "costUSD": 25.93975,
+                    },
+                },
+                "total_cost_usd": 25.93975,
+            },
+        ])
+        tokens = lib.parse_claude(path).tokens
+        self.assertIsNotNone(tokens)
+        assert tokens is not None
+        self.assertEqual(tokens.input_tokens, 5051825)
+        self.assertEqual(tokens.output_tokens, 27225)
+        self.assertEqual(tokens.cache_read_tokens, 100)
+        self.assertEqual(tokens.cache_write_tokens, 50)
+        self.assertEqual(tokens.total_tokens, 5051825 + 27225 + 100 + 50)
+        self.assertAlmostEqual(tokens.cost_usd, 25.93975)
+
+    def test_claude_multi_result_without_model_usage_sums_segments(self) -> None:
+        path = self.write([
+            {
+                "type": "result",
+                "result": "first",
+                "usage": {"input_tokens": 1000, "output_tokens": 200, "cache_read_input_tokens": 50},
+                "total_cost_usd": 0.10,
+            },
+            {
+                "type": "result",
+                "result": "second",
+                "usage": {"input_tokens": 300, "output_tokens": 40, "cache_read_input_tokens": 10},
+                "total_cost_usd": 0.13,
+            },
+        ])
+        tokens = lib.parse_claude(path).tokens
+        self.assertIsNotNone(tokens)
+        assert tokens is not None
+        self.assertEqual(tokens.input_tokens, 1300)
+        self.assertEqual(tokens.output_tokens, 240)
+        self.assertEqual(tokens.cache_read_tokens, 60)
+        self.assertEqual(tokens.total_tokens, 1600)
+        self.assertAlmostEqual(tokens.cost_usd, 0.13)
+
     def test_codex_sums_turn_usage_without_double_counting_the_cache(self) -> None:
         path = self.write([
             {"type": "turn.completed", "usage": {
