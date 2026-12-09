@@ -8,14 +8,28 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
+	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/runner"
-	"github.com/sheathedsharp/option-berth/engine/internal/claudehook"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 
 	"github.com/spf13/cobra"
 )
+
+// hookSettingsView reports whether a committable hook file wires Oberth hooks.
+type hookSettingsView struct {
+	Path    string `json:"path,omitempty"`
+	Present bool   `json:"settings_present"`
+	Enabled bool   `json:"enabled"`
+}
+
+// noteDeliveryView counts note-based hook delivery for one worktree.
+type noteDeliveryView struct {
+	Delivered   int `json:"delivered"`
+	Undelivered int `json:"undelivered"`
+}
 
 // attnLoopFacts is the project-scoped, read-only picture that tells a person
 // whether Attention is only configured, or actually participating in this
@@ -23,12 +37,57 @@ import (
 type attnLoopFacts struct {
 	inRepo        bool
 	root          string
-	hooks         claudehook.ProjectSettings
-	codexHooks    claudehook.ProjectSettings
+	hooks         hookSettingsView
+	codexHooks    hookSettingsView
 	agentHooks    []string
-	delivery      claudehook.DeliveryView
+	delivery      noteDeliveryView
 	artifact      attn.Glance
 	observedAfter bool
+}
+
+func unifiedOberthHooksInFile(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return agenthooks.InspectClaudeStyleHooks(string(data)).Complete()
+}
+
+func inspectRepoHookFile(root string, agent agenthooks.AgentKind) hookSettingsView {
+	path := agenthooks.HookPath(agent, root, agenthooks.ScopeRepo)
+	view := hookSettingsView{Path: path}
+	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+		view.Present = true
+		view.Enabled = unifiedOberthHooksInFile(path)
+	}
+	return view
+}
+
+func collectNoteDelivery(home, root string) noteDeliveryView {
+	store := attnengine.NoteStore{Home: home}
+	doc, err := store.Load(root)
+	if err != nil {
+		return noteDeliveryView{}
+	}
+	var view noteDeliveryView
+	for _, note := range doc.Notes {
+		if noteWasDelivered(note) {
+			view.Delivered++
+			continue
+		}
+		if note.Status == attnengine.NoteResolved {
+			continue
+		}
+		view.Undelivered++
+	}
+	return view
+}
+
+func noteWasDelivered(note attnengine.Note) bool {
+	if strings.TrimSpace(note.DeliveredAt) != "" {
+		return true
+	}
+	return strings.TrimSpace(note.DeliveredRev) != ""
 }
 
 // hooksWired is true when either host's committable project hook file or an
@@ -45,12 +104,8 @@ func collectAttnLoopFacts(project string, activity model.ActivityMetric) attnLoo
 	}
 	facts.inRepo = true
 	facts.root = checkout.Root
-	if hooks, err := claudehook.InspectProjectSettings(facts.root); err == nil {
-		facts.hooks = hooks
-	}
-	if hooks, err := claudehook.InspectCodexProjectHooks(facts.root); err == nil {
-		facts.codexHooks = hooks
-	}
+	facts.hooks = inspectRepoHookFile(facts.root, agenthooks.AgentClaude)
+	facts.codexHooks = inspectRepoHookFile(facts.root, agenthooks.AgentCodex)
 	if userHome, err := os.UserHomeDir(); err == nil {
 		for _, p := range agenthooks.ProbeAgents(userHome, facts.root, "oberth") {
 			if p.HookConfiguredGlobal || p.HookConfiguredRepo {
@@ -58,10 +113,8 @@ func collectAttnLoopFacts(project string, activity model.ActivityMetric) attnLoo
 			}
 		}
 	}
+	facts.delivery = collectNoteDelivery(paths.Dir(), facts.root)
 	home := runner.TelemetryHome()
-	if delivery, err := claudehook.SummarizeAllDeliveries(home, model.WorktreeID(facts.root)); err == nil {
-		facts.delivery = delivery
-	}
 	if artifact, err := attn.GlanceAt(home, facts.root); err == nil {
 		facts.artifact = artifact
 		facts.observedAfter = artifact.ObservedAfter(activity.LastObservedAt)
@@ -98,34 +151,23 @@ func writeAttnLoopText(b *strings.Builder, facts attnLoopFacts) {
 	}
 	switch {
 	case facts.hooks.Enabled:
-		b.WriteString("  hooks     project .claude/settings.json enables oberth claude-hook\n")
+		b.WriteString("  hooks     project .claude/settings.json enables oberth hooks\n")
 	case len(facts.agentHooks) > 0:
 		b.WriteString("  hooks     oberth init-hooks enabled (" + strings.Join(facts.agentHooks, ", ") + ")\n")
 	case facts.hooks.Present:
-		b.WriteString("  hooks     project .claude/settings.json does not enable oberth claude-hook\n")
+		b.WriteString("  hooks     project .claude/settings.json does not enable oberth hooks\n")
 	default:
-		b.WriteString("  hooks     this project has no committed .claude/settings.json enabling oberth claude-hook\n")
+		b.WriteString("  hooks     this project has no committed .claude/settings.json enabling oberth hooks\n")
 	}
-	// The Codex line appears only once the project has such a file: a project
-	// that never used Codex needs no second line saying so.
 	switch {
 	case facts.codexHooks.Enabled:
-		b.WriteString("  codex     project .codex/hooks.json enables oberth codex-hook\n")
+		b.WriteString("  codex     project .codex/hooks.json enables oberth hooks\n")
 	case facts.codexHooks.Present:
-		b.WriteString("  codex     project .codex/hooks.json does not enable oberth codex-hook\n")
+		b.WriteString("  codex     project .codex/hooks.json does not enable oberth hooks\n")
 	}
-	if facts.delivery.Sessions > 0 {
-		line := fmt.Sprintf("  delivery  %d hook session(s); %d consumed, %d not consumed",
-			facts.delivery.Sessions, facts.delivery.Consumed, facts.delivery.Unconsumed)
-		if facts.delivery.LastReason != "" {
-			line += " (last reason " + facts.delivery.LastReason + ")"
-		}
-		if facts.delivery.Active == 0 {
-			// Every session in this count has already finished. Saying so keeps
-			// "1 hook session(s)" from reading as a lease that is still alive.
-			line += ", 0 active"
-		}
-		b.WriteString(line + "\n")
+	if facts.delivery.Delivered > 0 || facts.delivery.Undelivered > 0 {
+		b.WriteString(fmt.Sprintf("  delivery  %d note(s) delivered; %d still undelivered\n",
+			facts.delivery.Delivered, facts.delivery.Undelivered))
 	}
 	if facts.artifact.Present {
 		line := "  artifact  published"
@@ -149,16 +191,13 @@ func attnLoopNext(facts attnLoopFacts, consent model.Resolved, activity model.Ac
 		return model.ReasonHint(consent.Reason)
 	}
 	if facts.inRepo && !facts.hooksWired() {
-		return "run `oberth init-hooks --agent detected --global`, or merge the JSON from `oberth agent claude-hook --project <worktree> --print-config` into .claude/settings.json / `oberth agent codex-hook --project <worktree> --print-config` into .codex/hooks.json; this command does not write hook files"
+		return "run `oberth init-hooks --agent detected --global`; this command does not write hook files"
 	}
-	if facts.delivery.Unconsumed > 0 {
+	if facts.delivery.Undelivered > 0 {
 		return "hook findings were not delivered into the current agent turn; model calls alone do not mean Attention helped"
 	}
 	if facts.artifact.Present && !facts.observedAfter {
 		return "a published anomaly has no following observation; this command does not start one"
-	}
-	if facts.delivery.Active > 0 {
-		return ""
 	}
 	if activity.State == "no_session" {
 		return "attach a task-scoped `oberth attn assess --follow --project <worktree> --task <summary> --authorize <fixed-options>`; no background session was started"
@@ -233,13 +272,6 @@ func attnStatusShowsFullQuality(cmd *cobra.Command) bool {
 	return attnQualityFlag || cmd.Flags().Changed("since") || cmd.Flags().Changed("quality-project")
 }
 
-// attnLoopPipeline is the three-step summary under the `Attention:` line:
-// Notes → Triage → Hooks. Each step is the state of one link in the loop, so a
-// reader sees which part is off before reading the detail rows below it.
-//
-// It is a pure function of facts the command already read: no step invents a
-// counter, and the shapes (filled, triangle, empty) carry the state when colour
-// is off.
 func attnLoopPipeline(loop attnLoopFacts, consent model.Resolved, notes map[string]any) string {
 	return strings.Join([]string{
 		attnNotesStep(notes),
@@ -267,8 +299,6 @@ func attnTriageStep(consent model.Resolved) string {
 	case consent.Enabled && consent.Reason == "":
 		return display.GlyphOK() + " " + label + display.Green("on")
 	case consent.Enabled:
-		// Configured but unusable: the fixed reason is printed on its own row
-		// below, so the step only has to say the link is not carrying.
 		return display.GlyphWarn() + " " + label + display.Yellow("unavailable")
 	default:
 		return display.GlyphIdle() + " " + label + display.Dim("off")
@@ -279,17 +309,15 @@ func attnHooksStep(loop attnLoopFacts) string {
 	label := display.Bold("Hooks") + " "
 	switch {
 	case !loop.inRepo:
-		// Outside a git worktree there is no project hook to configure, and
-		// saying "not wired" would name something that cannot exist here.
 		return display.GlyphIdle() + " " + label + display.Dim("no worktree")
 	case !loop.hooksWired():
 		return display.GlyphIdle() + " " + label + display.Dim("not wired")
-	case loop.delivery.Unconsumed > 0:
+	case loop.delivery.Undelivered > 0:
 		return display.GlyphWarn() + " " + label +
-			display.Yellow(fmt.Sprintf("%d not consumed", loop.delivery.Unconsumed))
-	case loop.delivery.Consumed > 0:
+			display.Yellow(fmt.Sprintf("%d not consumed", loop.delivery.Undelivered))
+	case loop.delivery.Delivered > 0:
 		return display.GlyphOK() + " " + label +
-			display.Green(fmt.Sprintf("%d delivered", loop.delivery.Consumed))
+			display.Green(fmt.Sprintf("%d delivered", loop.delivery.Delivered))
 	default:
 		return display.GlyphOK() + " " + label + display.Green("wired")
 	}

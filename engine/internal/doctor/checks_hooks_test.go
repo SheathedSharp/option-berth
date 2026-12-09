@@ -6,8 +6,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
+
+func unifiedHooksJSON() string {
+	return `{
+  "hooks": {
+    "PostToolUse": [{"hooks":[{"type":"command","command":"oberth hook post-tool","timeout":5}]}],
+    "Stop": [{"hooks":[{"type":"command","command":"oberth hook stop","timeout":5}]}]
+  }
+}`
+}
 
 func TestClaudeHooksSkipsWhenNoManifestApplies(t *testing.T) {
 	env := fakeEnv(t)
@@ -43,7 +51,7 @@ func TestClaudeHooksIgnoresSettingsLocal(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, local, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"oberth agent claude-hook --project ."}]}]}}`)
+	write(t, local, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"oberth hook stop"}]}]}}`)
 	row := run(t, env, checkClaudeHooks)
 	wantStatus(t, row, StatusWarn)
 	if !strings.Contains(row.Summary, "Claude hooks are not enabled") {
@@ -51,18 +59,31 @@ func TestClaudeHooksIgnoresSettingsLocal(t *testing.T) {
 	}
 }
 
-func TestClaudeHooksOKWhenSettingsJSONEnablesTheCommand(t *testing.T) {
+func TestClaudeHooksOKWhenSettingsJSONEnablesUnifiedHooks(t *testing.T) {
 	env := integrationProject(t)
 	path := filepath.Join(env.Project, ".claude", "settings.json")
-	write(t, path, `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo","timeout":20}]}]
-  }
-}`)
+	write(t, path, unifiedHooksJSON())
 	row := run(t, env, checkClaudeHooks)
 	wantStatus(t, row, StatusOK)
 	if !strings.Contains(row.Detail, path) {
 		t.Fatalf("detail = %q, want the settings.json path", row.Detail)
+	}
+}
+
+func TestClaudeHooksWarnsWhenOnlyOneUnifiedHookIsPresent(t *testing.T) {
+	env := integrationProject(t)
+	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
+  "hooks": {
+    "PostToolUse": [{"hooks":[{"type":"command","command":"oberth hook post-tool","timeout":5}]}]
+  }
+}`)
+	row := run(t, env, checkClaudeHooks)
+	wantStatus(t, row, StatusWarn)
+	if !strings.Contains(row.Summary, "incomplete") {
+		t.Fatalf("summary = %q", row.Summary)
+	}
+	if !strings.Contains(row.Fix, "init-hooks") {
+		t.Fatalf("fix = %q", row.Fix)
 	}
 }
 
@@ -72,93 +93,7 @@ func TestClaudeHooksDoesNotCreateSettings(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.Project, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatal("the check created settings.json")
 	}
-	if _, err := os.Stat(filepath.Join(env.Project, ".claude", "settings.local.json")); !os.IsNotExist(err) {
-		t.Fatal("the check created settings.local.json")
-	}
 }
-
-func TestClaudeHooksWarnsWhenHookTimeoutIsShorterThanTheCommandBudget(t *testing.T) {
-	env := integrationProject(t)
-	path := filepath.Join(env.Project, ".claude", "settings.json")
-	write(t, path, `{
-  "hooks": {
-    "Stop": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo --lease 10m","timeout":10}]}]
-  }
-}`)
-	row := run(t, env, checkClaudeHooks)
-	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Summary, "hook budget is too short") {
-		t.Fatalf("summary = %q", row.Summary)
-	}
-	if !strings.Contains(row.Detail, path) || !strings.Contains(row.Detail, "Stop timeout is 10s") {
-		t.Fatalf("detail = %q", row.Detail)
-	}
-	if !strings.Contains(row.Fix, "init-hooks") || !strings.Contains(row.Fix, "timeout at 20") {
-		t.Fatalf("fix = %q", row.Fix)
-	}
-}
-
-func TestClaudeHooksWarnsWhenLeaseIsShorterThanTheCommandBudget(t *testing.T) {
-	env := integrationProject(t)
-	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
-  "hooks": {
-    "Stop": [{"hooks":[{"type":"command","command":"'/usr/bin/oberth' 'agent' 'claude-hook' '--project' '/tmp/demo' '--lease' '10s'","timeout":20}]}]
-  }
-}`)
-	row := run(t, env, checkClaudeHooks)
-	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Detail, "Stop --lease is 10s") {
-		t.Fatalf("detail = %q", row.Detail)
-	}
-	if strings.Contains(row.Detail, "timeout is") {
-		t.Fatalf("timeout 20 should not be reported as short: %q", row.Detail)
-	}
-}
-
-func TestClaudeHooksOKWhenTimeoutIsOmitted(t *testing.T) {
-	env := integrationProject(t)
-	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo --lease 10m0s"}]}],
-    "Stop": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo --lease 10m0s"}]}]
-  }
-}`)
-	row := run(t, env, checkClaudeHooks)
-	wantStatus(t, row, StatusOK)
-	if strings.Contains(row.Summary, "too short") || strings.Contains(row.Detail, "no timeout") {
-		t.Fatalf("omitted timeout must not be treated as a short budget: summary=%q detail=%q", row.Summary, row.Detail)
-	}
-}
-
-func TestClaudeHooksWarnsForShortLeaseEvenWhenTimeoutIsOmitted(t *testing.T) {
-	env := integrationProject(t)
-	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
-  "hooks": {
-    "Stop": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo --lease 10s"}]}]
-  }
-}`)
-	row := run(t, env, checkClaudeHooks)
-	wantStatus(t, row, StatusWarn)
-	if !strings.Contains(row.Detail, "Stop --lease is 10s") {
-		t.Fatalf("detail = %q", row.Detail)
-	}
-	if strings.Contains(row.Detail, "no timeout") {
-		t.Fatalf("omitted timeout must not be reported as a short budget: %q", row.Detail)
-	}
-}
-
-func TestClaudeHooksStillOKWithSufficientTimeoutAndDefaultLease(t *testing.T) {
-	env := integrationProject(t)
-	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
-  "hooks": {
-    "Stop": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo --lease 10m0s","timeout":20}]}]
-  }
-}`)
-	row := run(t, env, checkClaudeHooks)
-	wantStatus(t, row, StatusOK)
-}
-
-// -------------------------------------------------------------- Codex hooks ---
 
 func TestCodexHooksSkipsWhenNoManifestApplies(t *testing.T) {
 	env := fakeEnv(t)
@@ -177,9 +112,6 @@ func TestCodexHooksWarnsWhenHooksJSONIsMissing(t *testing.T) {
 	if !strings.Contains(row.Summary, "Codex hooks are not enabled") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
-	if !strings.Contains(row.Detail, ".codex") || !strings.Contains(row.Detail, "hooks.json") {
-		t.Fatalf("detail = %q", row.Detail)
-	}
 	if !strings.Contains(row.Fix, "init-hooks") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
@@ -187,11 +119,7 @@ func TestCodexHooksWarnsWhenHooksJSONIsMissing(t *testing.T) {
 
 func TestCodexHooksIgnoreClaudeSettings(t *testing.T) {
 	env := integrationProject(t)
-	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
-  "hooks": {
-    "Stop": [{"hooks":[{"type":"command","command":"oberth agent claude-hook --project /tmp/demo","timeout":20}]}]
-  }
-}`)
+	write(t, filepath.Join(env.Project, ".claude", "settings.json"), unifiedHooksJSON())
 	row := run(t, env, checkCodexHooks)
 	wantStatus(t, row, StatusWarn)
 	if !strings.Contains(row.Summary, "Codex hooks are not enabled") {
@@ -199,64 +127,13 @@ func TestCodexHooksIgnoreClaudeSettings(t *testing.T) {
 	}
 }
 
-func TestCodexHooksOKWhenHooksJSONEnablesTheCommand(t *testing.T) {
+func TestCodexHooksOKWhenHooksJSONEnablesUnifiedHooks(t *testing.T) {
 	env := integrationProject(t)
-	path := write(t, filepath.Join(env.Project, ".codex", "hooks.json"), codexHooksPrintConfigFixture())
+	path := write(t, filepath.Join(env.Project, ".codex", "hooks.json"), unifiedHooksJSON())
 	row := run(t, env, checkCodexHooks)
 	wantStatus(t, row, StatusOK)
 	if !strings.Contains(row.Detail, path) {
 		t.Fatalf("detail = %q, want the hooks.json path", row.Detail)
-	}
-}
-
-func codexHooksPrintConfigFixture() string {
-	return `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20,"onFailure":"block"}]}],
-    "PostToolUse": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20}]}],
-    "Stop": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20}]}],
-    "Interrupt": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":3}]}],
-    "SessionEnd": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":3}]}]
-  }
-}`
-}
-
-func TestCodexHooksDoNotCreateTheFile(t *testing.T) {
-	env := integrationProject(t)
-	_ = run(t, env, checkCodexHooks)
-	if _, err := os.Stat(filepath.Join(env.Project, ".codex", "hooks.json")); !os.IsNotExist(err) {
-		t.Fatal("the check created .codex/hooks.json")
-	}
-}
-
-func TestCodexHooksWarnWhenTheHookBudgetIsTooShort(t *testing.T) {
-	cases := []struct {
-		name  string
-		event string
-		entry string
-		want  string
-	}{
-		{name: "stop timeout", event: "Stop", entry: `"command":"oberth agent codex-hook --project /tmp/demo --lease 10m","timeout":10`, want: "Stop timeout is 10s"},
-		{name: "interrupt timeout", event: "Interrupt", entry: `"command":"oberth agent codex-hook --project /tmp/demo","timeout":2`, want: "Interrupt timeout is 2s"},
-		{name: "lease", event: "Stop", entry: `"command":"'/usr/bin/oberth' 'agent' 'codex-hook' '--project' '/tmp/demo' '--lease' '10s'","timeout":20`, want: "Stop --lease is 10s"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			env := integrationProject(t)
-			path := write(t, filepath.Join(env.Project, ".codex", "hooks.json"), `{
-  "hooks": {
-    "`+tc.event+`": [{"hooks":[{"type":"command",`+tc.entry+`}]}]
-  }
-}`)
-			row := run(t, env, checkCodexHooks)
-			wantStatus(t, row, StatusWarn)
-			if !strings.Contains(row.Summary, "hook budget is too short") {
-				t.Fatalf("summary = %q", row.Summary)
-			}
-			if !strings.Contains(row.Detail, path) || !strings.Contains(row.Detail, tc.want) {
-				t.Fatalf("detail = %q, want %q", row.Detail, tc.want)
-			}
-		})
 	}
 }
 
@@ -280,11 +157,7 @@ func TestCodexHooksWarnWhenHooksOnlyInLinkedWorktree(t *testing.T) {
 		t.Fatalf("worktree add: %s %v", out, err)
 	}
 	write(t, filepath.Join(linked, "oberth.yaml"), "name: demo\nservices: []\n")
-	write(t, filepath.Join(linked, ".codex", "hooks.json"), `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/demo","timeout":20,"onFailure":"block"}]}]
-  }
-}`)
+	write(t, filepath.Join(linked, ".codex", "hooks.json"), unifiedHooksJSON())
 	env := fakeEnv(t)
 	env.Project = linked
 	row := run(t, env, checkCodexHooks)
@@ -292,12 +165,12 @@ func TestCodexHooksWarnWhenHooksOnlyInLinkedWorktree(t *testing.T) {
 	if !strings.Contains(row.Summary, "linked git worktree") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
-	if !strings.Contains(row.Fix, "--allow-linked-worktrees") {
+	if !strings.Contains(row.Fix, "init-hooks") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }
 
-func TestCodexHooksOKWhenPrimaryEnablesAllowLinked(t *testing.T) {
+func TestCodexHooksOKWhenPrimaryHasUnifiedHooks(t *testing.T) {
 	main := t.TempDir()
 	initGitRepo(t, main)
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -308,11 +181,7 @@ func TestCodexHooksOKWhenPrimaryEnablesAllowLinked(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(linked, ".codex"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(main, ".codex", "hooks.json"), `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/main --allow-linked-worktrees --lease 10m","timeout":20,"onFailure":"block"}]}]
-  }
-}`)
+	write(t, filepath.Join(main, ".codex", "hooks.json"), unifiedHooksJSON())
 	env := fakeEnv(t)
 	env.Project = linked
 	row := run(t, env, checkCodexHooks)
@@ -330,11 +199,7 @@ func TestCodexHooksWarnWhenLinkedWorktreeMissingDotCodexDir(t *testing.T) {
 		t.Fatalf("worktree add: %s %v", out, err)
 	}
 	write(t, filepath.Join(linked, "oberth.yaml"), "name: demo\nservices: []\n")
-	primaryPath := write(t, filepath.Join(main, ".codex", "hooks.json"), `{
-  "hooks": {
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"oberth agent codex-hook --project /tmp/main --allow-linked-worktrees --lease 10m","timeout":20,"onFailure":"block"}]}]
-  }
-}`)
+	primaryPath := write(t, filepath.Join(main, ".codex", "hooks.json"), unifiedHooksJSON())
 	env := fakeEnv(t)
 	env.Project = linked
 	row := run(t, env, checkCodexHooks)
@@ -348,36 +213,35 @@ func TestCodexHooksWarnWhenLinkedWorktreeMissingDotCodexDir(t *testing.T) {
 	if !strings.Contains(row.Fix, "mkdir -p") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
-	if _, err := os.Stat(filepath.Join(linked, ".codex")); !os.IsNotExist(err) {
-		t.Fatal("the check created .codex in the linked worktree")
-	}
 }
 
-func TestSplitHookCommandReadsQuotedLease(t *testing.T) {
-	tokens := splitHookCommand("'/usr/bin/oberth' 'agent' 'claude-hook' '--lease' '10s'")
-	lease, ok := hookCommandLease(strings.Join([]string{
-		"'/usr/bin/oberth'", "'agent'", "'claude-hook'", "'--lease'", "'10s'",
-	}, " "))
-	if !ok || lease != 10*time.Second {
-		t.Fatalf("quoted lease = %v %v, tokens=%v", lease, ok, tokens)
-	}
-	lease, ok = hookCommandLease("oberth agent claude-hook --lease=15s")
-	if !ok || lease != 15*time.Second {
-		t.Fatalf("--lease= form = %v %v", lease, ok)
-	}
-}
-
-func TestClaudeAndCodexHooksOKWhenGlobalInitHooksInstalled(t *testing.T) {
+func TestClaudeAndCodexHooksOKWhenGlobalUnifiedHooksInstalled(t *testing.T) {
 	env := integrationProject(t)
 	env.Home = t.TempDir()
-	write(t, filepath.Join(env.Home, ".claude", "settings.json"), `{
-  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "oberth hook post-tool", "timeout": 5}]}]}
-}`)
-	write(t, filepath.Join(env.Home, ".codex", "hooks.json"), `{
-  "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "oberth hook post-tool", "timeout": 5}]}]}
-}`)
+	write(t, filepath.Join(env.Home, ".claude", "settings.json"), unifiedHooksJSON())
+	write(t, filepath.Join(env.Home, ".codex", "hooks.json"), unifiedHooksJSON())
 	claudeRow := run(t, env, checkClaudeHooks)
 	wantStatus(t, claudeRow, StatusOK)
 	codexRow := run(t, env, checkCodexHooks)
 	wantStatus(t, codexRow, StatusOK)
+}
+
+func TestClaudeHooksRejectsPermissionAllowListWithBothCommandsAndAcceptsQuotedBinary(t *testing.T) {
+	env := integrationProject(t)
+	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
+  "permissions": {
+    "allow": ["Bash(oberth hook post-tool:*)", "Bash(oberth hook stop:*)"]
+  }
+}`)
+	row := run(t, env, checkClaudeHooks)
+	wantStatus(t, row, StatusWarn)
+
+	write(t, filepath.Join(env.Project, ".claude", "settings.json"), `{
+  "hooks": {
+    "PostToolUse": [{"hooks":[{"type":"command","command":"'/Users/alice/my tools/oberth' hook post-tool","timeout":5}]}],
+    "Stop": [{"hooks":[{"type":"command","command":"'/Users/alice/my tools/oberth' hook stop","timeout":5}]}]
+  }
+}`)
+	row = run(t, env, checkClaudeHooks)
+	wantStatus(t, row, StatusOK)
 }

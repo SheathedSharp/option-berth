@@ -6,11 +6,11 @@ package cmd
 // checkout right now?
 //
 // Both answers are derived from facts that already exist — the runtime
-// service's own status, the project's committed hook settings, the hook
-// delivery leases, the published attention artifact, the notes document and the
-// local quality ledger. Nothing here invents a counter, and nothing here
-// writes: the bridge is a read, and its one bounded risk is a dial to a runtime
-// service that is already running (never an autostart).
+// service's own status, the project's hook wiring, the published attention
+// artifact, the notes document and the local quality ledger. Nothing here
+// invents a counter, and nothing here writes: the bridge is a read, and its
+// one bounded risk is a dial to a runtime service that is already running
+// (never an autostart).
 
 import (
 	"context"
@@ -47,18 +47,11 @@ type statusBridge struct {
 	// process scanned) or "offline" (the look was disabled).
 	Scanner string
 
-	// Coding-agent half: the project's committed hook wiring.
-	HooksPresent bool
-	HooksEnabled bool
-	// HookSessions counts delivery leases for this worktree; Active is how many
-	// are still attached, Consumed versus Unconsumed says whether the findings
-	// reached an agent turn.
-	HookSessions    int
-	HookActive      int
+	// Coding-agent half: hook wiring and note delivery counts.
+	HooksPresent    bool
+	HooksEnabled    bool
 	HookConsumed    int
 	HookUnconsumed  int
-	HookLastStatus  string
-	HookLastReason  string
 	ArtifactPresent bool
 	// ArtifactEventKind is the anomaly kind the published artifact carries, and
 	// ArtifactObservedAfter says whether an observation followed it.
@@ -83,13 +76,13 @@ type statusBridge struct {
 }
 
 // BridgeState is the one word for the whole link. The order is a decision, not
-// a formality: something moving beats "wired", because a wired link with a live
-// lease is the state a reader wants to see confirmed.
+// a formality: active observation beats "ready", and an offline runtime service
+// is offline whatever the hook settings say.
 func (b *statusBridge) BridgeState() string {
 	if b == nil || !b.RuntimeOnline {
 		return "offline"
 	}
-	if b.HookActive > 0 || b.RuntimeSubscribers > 0 || b.ArtifactObservedAfter {
+	if b.RuntimeSubscribers > 0 || b.ArtifactObservedAfter {
 		return "active"
 	}
 	if b.HooksEnabled {
@@ -149,23 +142,19 @@ func (b *statusBridge) collectRuntimeFacts(ctx context.Context) {
 	b.Scanner = scannerDemandState(status.Subscribers)
 }
 
-// collectAgentFacts reads the project's committed hook wiring, the delivery
-// leases and the local quality ledger. Each reader already treats its own
-// failures as "no facts", so one missing file does not hide the others.
+// collectAgentFacts reads hook wiring, note delivery counts and the local
+// quality ledger. Each reader already treats its own failures as "no facts",
+// so one missing file does not hide the others.
 func (b *statusBridge) collectAgentFacts(root string) {
 	report, _ := runner.QualityReport(0, "")
 	loop := collectAttnLoopFacts(root, report.Activity)
 
-	// Either host wiring project hooks is what "wired" means downstream; the
-	// delivery counts below already cover both hosts.
-	b.HooksPresent = loop.hooks.Present || loop.codexHooks.Present
+	// Either host wiring project or global init-hooks counts as wired; the
+	// delivery counts below come from the worktree's NoteStore.
+	b.HooksPresent = loop.hooks.Present || loop.codexHooks.Present || len(loop.agentHooks) > 0
 	b.HooksEnabled = loop.hooksWired()
-	b.HookSessions = loop.delivery.Sessions
-	b.HookActive = loop.delivery.Active
-	b.HookConsumed = loop.delivery.Consumed
-	b.HookUnconsumed = loop.delivery.Unconsumed
-	b.HookLastStatus = loop.delivery.LastStatus
-	b.HookLastReason = loop.delivery.LastReason
+	b.HookConsumed = loop.delivery.Delivered
+	b.HookUnconsumed = loop.delivery.Undelivered
 	b.ArtifactPresent = loop.artifact.Present
 	b.ArtifactEventKind = loop.artifact.EventKind
 	b.ArtifactObservedAfter = loop.observedAfter
@@ -195,7 +184,7 @@ func resolvedNoteCount(root string) int {
 
 // linkLine is the one line that draws the chain:
 //
-//	Worktree ──●──▶ Runtime (scanning, 12 scans) ──●──▶ Agent (observing, 3 delivered)
+//	Worktree ──●──▶ Runtime (scanning, 12 scans) ──●──▶ Agent (wired, 3 delivered)
 //
 // The glyph on each arrow is the state of that hop, and the words in the
 // parentheses are the facts behind it. When a hop is down or unwired, the line
@@ -223,15 +212,12 @@ func (b *statusBridge) linkLine() string {
 // wired at all, and whether they have actually carried a finding.
 func (b *statusBridge) agentEnd() (string, string) {
 	state := "not wired"
-	switch {
-	case b.HookActive > 0:
-		state = "observing"
-	case b.HooksEnabled:
+	if b.HooksEnabled {
 		state = "wired"
 	}
 	text := fmt.Sprintf("Agent (%s, %d delivered)", state, b.HookConsumed)
 	switch {
-	case b.HookActive > 0:
+	case b.HooksEnabled && b.HookConsumed > 0:
 		return display.GlyphOK(), text
 	case b.HooksEnabled:
 		return display.GlyphWarn(), text
@@ -247,7 +233,7 @@ func (b *statusBridge) nextHint() string {
 	case "offline":
 		return "`oberth runtime service run -d` starts the runtime service"
 	case "unwired":
-		return "`oberth agent claude-hook --project <worktree> --print-config` wires the agent"
+		return "`oberth init-hooks --agent detected --global` wires the agent"
 	default:
 		return ""
 	}

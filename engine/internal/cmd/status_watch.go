@@ -202,15 +202,6 @@ func watchTransitions(previous, current statusDocument) []string {
 		if delta := current.bridge.HookConsumed - previous.bridge.HookConsumed; delta > 0 {
 			out = append(out, fmt.Sprintf("%d hook finding delivered", delta))
 		}
-		wasObserving := previous.bridge.HookActive > 0
-		isObserving := current.bridge.HookActive > 0
-		if wasObserving != isObserving {
-			if isObserving {
-				out = append(out, "hook observing")
-			} else {
-				out = append(out, "hook detached")
-			}
-		}
 	}
 	return out
 }
@@ -255,9 +246,6 @@ func watchPacket(doc statusDocument) string {
 	}
 	if doc.bridge == nil {
 		return ""
-	}
-	if doc.bridge.HookActive > 0 {
-		return "hook: observing"
 	}
 	if !doc.bridge.RuntimeOnline {
 		return "offline"
@@ -311,24 +299,16 @@ func watchTopBar(doc statusDocument, now time.Time) string {
 }
 
 // watchHelpStrip is the communication metrics strip. Its counts are the same
-// reduction the full status view prints, plus the hook session count, so the
-// two screens cannot disagree. When the full line exceeds width (e.g. 80-col
-// terminals), it switches to the compact form so delivery and triage counts
-// stay visible instead of being clipped off the right edge.
+// reduction the full status view prints, so the two screens cannot disagree.
+// When the full line exceeds width (e.g. 80-col terminals), it switches to the
+// compact form so delivery and triage counts stay visible instead of being
+// clipped off the right edge.
 func watchHelpStrip(doc statusDocument, width int) string {
 	help := projectHelpSummary(doc)
 	prefix := display.GlyphInfo() + " " + display.Dim("help") + "  "
 	line := prefix + help.String()
-	if doc.bridge != nil && doc.bridge.HookSessions > 0 {
-		line += fmt.Sprintf(" · %d hook %s", doc.bridge.HookSessions,
-			pluralWord(doc.bridge.HookSessions, "session"))
-	}
 	if width > 0 && display.DisplayWidth(line) > width {
-		compact := prefix + help.Compact()
-		if doc.bridge != nil && doc.bridge.HookSessions > 0 {
-			compact += fmt.Sprintf(" · %d hook", doc.bridge.HookSessions)
-		}
-		return compact
+		return prefix + help.Compact()
 	}
 	return line
 }
