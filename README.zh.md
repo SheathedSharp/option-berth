@@ -58,6 +58,7 @@ oberth attn on
 | 了解后台 Runtime Service 的生命周期 | [Runtime Service](docs/runtime-service.zh.md) |
 | 排查启动失败、端口冲突或观测受限 | [常见问题](docs/troubleshooting.zh.md) |
 | 接入 Claude Code、Codex、Cursor 或 Conductor | [工具接入](docs/integrations.zh.md)、[编程助手 skill](https://github.com/SheathedSharp/option-berth-skill) |
+| 使用内置 MCP 服务器（`oberth mcp`） | [MCP](docs/mcp.zh.md) |
 | 配置 Attention 分诊策略与钩子 | [Attention](docs/attention.zh.md) |
 | 在会话之间留下结构化交接记录 | [工作记录](docs/workplace.zh.md) |
 | 查阅命令参数、JSON 字段、RPC 与清单规范 | [接口参考](docs/cli.zh.md) |

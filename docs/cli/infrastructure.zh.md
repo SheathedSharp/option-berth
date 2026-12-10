@@ -22,6 +22,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   若当前目录不在 git worktree 内（例如家目录），同一行会说明这里不是项目，请在项目里运行 doctor
   或传入 `--project`，而不会建议在这里执行 `oberth init`。
   `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth init-hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth init-hooks`。
+  `--only mcp_config` 校验项目与用户 MCP 启动配置中的 `oberth mcp`（JSON `mcpServers`、Codex `[mcp_servers.option_berth]` 及所需 `env_vars`）；见 [MCP](../mcp.zh.md#doctor-mcp_config)。
 - `oberth init-hooks` / `oberth uninit-hooks`：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装或干净移除被动 Attention hooks（`post-tool` 与 `stop`）及 `oberth mcp` 注册。默认 `--agent detected --global`（在 `$HOME` 下全局一次安装，在没有 `oberth.yaml` 或提示文件的无关仓库里保持静默）。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`、`--dry-run`、`--status`、`--binary <cmd>` 与 `--json`。完整保留用户的无关字段、其他 hooks 与 TOML 注释；`uninit-hooks` 只删除 oberth 自身条目。
 - oberth runtime service run|status|path|stop|restart|log|schema：管理或查看后台采集器。`runtime service status --json`
   带 `observation`（`state`、`code`、`detail`、`hint`、`checked_at`），表示 runtime service 自己能否看见监听；

@@ -1,0 +1,98 @@
+# MCP：内置 stdio 服务器
+
+[English](mcp.md) | 中文
+
+`oberth mcp` 是面向编程助手的 Model Context Protocol 入口。它与 `oberth --json` 及 CLI 事实命令共用同一条 **worktree → manifest → service → run → runtime facts** 链：一份归约后的 world、一个 revision，不另建运行态缓存。服务器只暴露固定的 **五个工具**（`tools/list` 为 O(1)），不扩展工具目录、prompt 或临时 shell。
+
+助手的操作规则（何时先 inspect 再改动、清单边界、Attention 授权）仍在[独立 skill](https://github.com/SheathedSharp/option-berth-skill)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention，请用 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
+
+## 入口与参数
+
+仅 stdio 传输：**stdout 为按行分隔的 JSON-RPC**；诊断与内部错误只写 **stderr**（stdout 不混入人类可读输出）。
+
+```sh
+oberth mcp [--worktree <path>] [--read-only]
+oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--read-only]
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| `--worktree <path>` | 在工具调用未带 `worktree` 时固定默认 checkout 根（绝对路径）。 |
+| `--read-only` | 只注册 `oberth_inspect` 与 `oberth_logs`；变更类工具不列出且调用会被拒绝。 |
+| `--print-config` | 打印供审阅的客户端片段后退出。目标：`generic`、`claude`、`codex`、`cursor`（仅写 `--print-config` 时默认为 `generic`）。不改写磁盘。 |
+
+一步安装支持的编程助手的 hooks 与 MCP 注册：`oberth init-hooks`（见[基础设施](cli/infrastructure.zh.md#基础设施命令)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth init-hooks --mcp-only`。
+
+## 工具
+
+| 工具 | 作用 | `detail` / `since_revision` | Annotation 提示 |
+| --- | --- | --- | --- |
+| `oberth_inspect` | 运行 world、诊断、工作树列表 | `scope`：`worktree`（默认）或 `worktrees`。`detail`：`compact`（默认）、`delta` 或 `full`。`since_revision`：revision 未变时可省略正文；配合 `detail=delta` 时默认相对本会话基线输出 `changed_services`。 | readOnly、幂等、非破坏性、封闭 world |
+| `oberth_logs` | 读取有界的服务日志 | `mode`：`first_error`（默认）或 `tail`；`run`：`current`、`previous` 或 `run_id`。 | readOnly、幂等、非破坏性、封闭 world |
+| `oberth_up` | 启动声明的服务 | 与 `oberth up` 相同（默认 `wait=true`，以及 `wait_timeout`、`no_deps`、`allow_outside_home`）。 | 非 readOnly、非破坏性、幂等、封闭 world |
+| `oberth_restart` | 重启服务或单次 run | `services`、`all` 或 `run_id`（互斥组合由服务器校验）。 | 非 readOnly、**破坏性**、非幂等、封闭 world |
+| `oberth_down` | 停止某工作树下全部服务 | `worktree` 或 `identity`（互斥）。 | 非 readOnly、**破坏性**、幂等、封闭 world |
+
+成功结果在 `structuredContent` 中返回结构化 JSON（并带紧凑文本镜像）。错误在适用时使用与 CLI `--json` 相同的 `error.code` / `message` / `hint` 词汇。
+
+## 资源
+
+只读 MCP 资源（含变更通知）仅限：
+
+| URI | 内容 |
+| --- | --- |
+| `oberth://worktrees` | 已知工作树行（JSON）。 |
+| `oberth://worktree/{identity}/world` | 某一稳定 identity 的完整 `oberth.runtime.world/v1` JSON。 |
+
+没有面向 Attention notes 的 MCP 资源；未关闭 note 的数量与随路告警来自 inspect 与变更工具上的 live notes 文档（见下节）。
+
+## 进度与随路告警
+
+客户端在 `tools/call` 上提供 `progressToken` 时，`oberth_up` 与 `oberth_restart` 在等待就绪过程中发送 `notifications/progress`。无 token 则不发送进度通知。
+
+每次成功的 `oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart` 或 `oberth_down` 之后，结果可带 `alerts` 数组：与 `oberth attn notes` 同源 live notes 链上的紧凑 Attention 行，按 MCP 会话去重并限制条数。低相关性的已分诊 note 可推迟进告警；`critical` 与高 `needs_human` 不会。告警仅供模型感知，不批准变更，也不绕过清单确认。
+
+## 工作树解析（fail-closed）
+
+需要 checkout 的工具按以下顺序解析：
+
+1. 工具调用上的显式 `worktree` 参数。
+2. `oberth mcp --worktree` 的服务器固定路径。
+3. 客户端 `roots/list` 中**恰好一条**路径（file URI）。
+4. 自服务器进程当前工作目录向上查找 `oberth.yaml` 或 `.oberth.yaml` 所在目录——**仅当 `roots/list` 为空**，且绝不停在 `$HOME` 或 `/`。
+
+存在多个 MCP 根且未显式传入 `worktree` 时，服务器返回 `invalid_params`（歧义）。可用 `oberth_inspect` 且 `scope=worktrees` 列出已知 checkout。
+
+## 客户端配置
+
+| 步骤 | 命令 |
+| --- | --- |
+| 为检测到的助手安装 hooks + MCP | `oberth init-hooks` |
+| 仅审阅片段 | `oberth mcp --print-config=claude`（或 `codex`、`cursor`、`generic`） |
+| Codex 仅 MCP、无 hooks | `oberth init-hooks --mcp-only --agent codex` |
+
+Codex 的 `--print-config=codex`（及 `init-hooks`）生成的启动片段必须透传 runtime service 发现环境：
+
+```toml
+[mcp_servers.option_berth]
+command = "oberth"
+args = ["mcp"]
+env_vars = ["BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET"]
+```
+
+固定 checkout 时在 `args` 中加入带**绝对**路径的 `--worktree`。`mcp_config` 检查会校验这些文件（见下）。
+
+## 客户端边界
+
+- **Claude Code Tool Search：** 使用 MCP 时，五个工具在首轮直接可见效果最好。Claude Code 的延迟工具搜索可能会先隐藏 MCP 工具；若希望五个工具开局立即可调用、不经延迟发现，可设置 `ENABLE_TOOL_SEARCH=false`。
+- **Codex 在第三方 Responses 网关上的 hooks 兼容：** `oberth mcp` 在 Codex 上通过 stdio 稳定工作，并可在无 hooks 情况下随工具结果附带 Attention 告警。部分第三方 OpenAI 兼容 Responses 网关会拒绝 Codex `PostToolUse` hook 注入的 `additionalContext` 并返回 HTTP 400（`code: 11148`，工具调用与结果不匹配）。遇到此类网关时，运行 `oberth init-hooks --agent codex --mcp-only` 仅注册 `oberth mcp`、不装 hooks 即可。
+
+MCP 不替代提供商登录、权限或原生 hook 投递；不写清单、不安装 skill、不维护第二份工作树账本。
+
+## Doctor `mcp_config`
+
+在有 `oberth.yaml` 的项目目录下，`oberth doctor --only mcp_config` 检查项目 MCP 配置（`.mcp.json`、`.cursor/mcp.json`、`.codex/config.toml`）；项目未注册 oberth 时再查看用户级 Claude/Cursor/Codex 文件。已注册且格式正确的 `oberth mcp` 启动器为 `ok`；JSON/TOML、缺少 `mcp` 子命令、缺少 `env_vars` 或 `--worktree` 路径问题为 `warn`；未注册 oberth 的 MCP 文件为 `skip`（仅用 CLI 仍合法）。修复指引指向 `oberth init-hooks` 或 `oberth mcp --print-config`。
+
+```sh
+oberth doctor --only mcp_config
+```

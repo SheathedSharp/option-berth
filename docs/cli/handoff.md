@@ -184,16 +184,7 @@ For Codex linked git worktrees, run `init-hooks` on the primary checkout and kee
 
 ## oberth mcp
 
-`oberth mcp` serves the same worktree → manifest → service → run → runtime-facts chain over stdio Model Context Protocol (newline-delimited JSON-RPC on stdout; diagnostics on stderr only). It exposes five fixed tools (`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`), read-only resources (`oberth://worktrees`, `oberth://worktree/{id}/world`, `oberth://worktree/{id}/notes`), and session-deduplicated piggybacked Attention alerts.
-
-```sh
-oberth mcp [--worktree <path>] [--read-only]
-oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--read-only]
-```
-
-- `--read-only` exposes only `oberth_inspect` and `oberth_logs` and refuses mutation calls.
-- `--print-config` prints a reviewable client snippet without modifying disk. To install global or repo-scoped hooks and MCP config directly for supported agents, use `oberth init-hooks` (see [Infrastructure](infrastructure.md#infrastructure-commands)).
-- Worktree resolution is fail-closed in four tiers: explicit `worktree` tool argument → `--worktree` server pin → single MCP `roots/list` root → current working directory ancestor containing `oberth.yaml` (only when `roots/list` is empty, and never `$HOME` or `/`). Multiple MCP roots without an explicit `worktree` return `invalid_params`.
+The stdio MCP server, tools, resources, worktree resolution, client setup, and doctor checks live in the [MCP contract](../mcp.md). This page keeps handoff-adjacent hooks and agent continuation only.
 
 ## Explicit native continuation
 

@@ -61,8 +61,7 @@ the `diff` field), writing no manifest and moving no draft.
   depends_on relationship.
 - The `worktrees` ledger records only "which paths an identity has been seen at" and the most recent group name; it does not record whether services are running,
   and does not automatically delete data after a checkout disappears.
-- Listening ports, pids, exit codes and logs are a Run's runtime facts. The product does not provide a machine-wide port radar, a machine service registry, model
-  judgment, an MCP service, or automatic skill installation.
+- Listening ports, pids, exit codes and logs are a Run's runtime facts. The product does not provide a machine-wide port radar, a machine service registry, model judgment, or automatic skill installation. The built-in stdio MCP server (`oberth mcp`) reads the same facts and bounded mutations as the CLI; see [MCP](../mcp.md). It does not replace manifest confirmation or the separate operating skill.
 
 ### Manifest references
 

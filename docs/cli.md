@@ -15,7 +15,8 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 | [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees` |
 | [Operations](cli/operations.md) | `up`, `restart`, `down`, `start`, `kill` |
 | [Code and declaration](cli/declaration.md) | `git`, `init`, the manifest boundaries and references |
-| [Handoff](cli/handoff.md) | `workplace`, `attn`, `agent`, `mcp`, native Claude/Codex hooks, native continuation |
+| [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
+| [Handoff](cli/handoff.md) | `workplace`, `attn`, `agent`, `mcp` pointer, native Claude/Codex hooks, native continuation |
 | [Infrastructure](cli/infrastructure.md) | `doctor`, `init-hooks`, `uninit-hooks`, `runtime service`, `version`, protocol 3, `feedback`, the first screen |
 | [Agent-facing JSON fields](cli/json.md) | The fields an agent branches on in `status`, `up` and `restart` output |
 

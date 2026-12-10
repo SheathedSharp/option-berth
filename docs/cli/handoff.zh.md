@@ -155,16 +155,7 @@ Codex 的 linked git worktree 请在主 checkout 上运行 `init-hooks`，并保
 
 ## oberth mcp
 
-`oberth mcp` 通过 stdio Model Context Protocol 提供同一条 worktree → manifest → service → run → runtime-facts 事实链（stdout 仅输出按行分隔的 JSON-RPC，诊断信息只写 stderr）。它暴露五个固定工具（`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`）、只读资源（`oberth://worktrees`、`oberth://worktree/{id}/world`、`oberth://worktree/{id}/notes`）以及按会话去重的随路 Attention 告警。
-
-```sh
-oberth mcp [--worktree <path>] [--read-only]
-oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--read-only]
-```
-
-- `--read-only` 只暴露 `oberth_inspect` 与 `oberth_logs`，并拒绝一切写操作调用。
-- `--print-config` 只打印供审阅的客户端配置片段，不改写磁盘。如需为支持的编程助手直接安装全局或仓库级 hooks 与 MCP 配置，请使用 `oberth init-hooks`（见[基础设施](infrastructure.zh.md#基础设施命令)）。
-- 工作树解析按四级 fail-closed 顺序进行：显式 `worktree` 工具参数 → 服务器 `--worktree` 固定路径 → 单个 MCP `roots/list` 根目录 → 当前工作目录向上查找到的 `oberth.yaml` 所在目录（仅当 `roots/list` 为空时启用，且绝不回退到 `$HOME` 或 `/`）。存在多个 MCP 根目录且未显式传入 `worktree` 时返回 `invalid_params`。
+stdio MCP 服务器、工具、资源、工作树解析、客户端配置与 doctor 检查见 [MCP 合同](../mcp.zh.md)。本页只保留与交接相关的 hooks 与 agent 续接。
 
 ## 显式原生续接
 
