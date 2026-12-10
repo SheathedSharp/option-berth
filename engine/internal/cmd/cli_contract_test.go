@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 )
@@ -257,6 +258,44 @@ func TestLogsJSONWithoutARuntimeServiceIsRefused(t *testing.T) {
 	var ce *cliErr
 	if !errors.As(err, &ce) || ce.Code != "runtime_service_unavailable" {
 		t.Fatalf("err = %v, want a runtime_service_unavailable cliErr", err)
+	}
+}
+
+func TestMCPCommandContract(t *testing.T) {
+	for _, name := range []string{"worktree", "read-only", "print-config"} {
+		flag := mcpCmd.Flags().Lookup(name)
+		if flag == nil {
+			t.Fatalf("mcp --%s is missing from the public contract", name)
+		}
+	}
+	if f := mcpCmd.Flags().Lookup("print-config"); f.NoOptDefVal != "generic" {
+		t.Fatalf("mcp --print-config NoOptDefVal = %q, want generic", f.NoOptDefVal)
+	}
+	wt := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "oberth")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"generic", "claude", "cursor"} {
+		out, err := mcp.RenderClientConfig(target, bin, wt, true)
+		if err != nil {
+			t.Fatalf("RenderClientConfig(%q): %v", target, err)
+		}
+		if !json.Valid([]byte(out)) {
+			t.Fatalf("%q config is not JSON: %s", target, out)
+		}
+		if !strings.Contains(out, "mcpServers") || !strings.Contains(out, "option-berth") {
+			t.Fatalf("%q config missing option-berth server: %s", target, out)
+		}
+	}
+	codex, err := mcp.RenderClientConfig("codex", bin, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"[mcp_servers.option_berth]", `env_vars = ["BERTH_HOME","BERTH_RUNTIME_SERVICE_SOCKET"]`} {
+		if !strings.Contains(codex, want) {
+			t.Fatalf("codex config missing %q:\n%s", want, codex)
+		}
 	}
 }
 
