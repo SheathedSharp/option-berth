@@ -208,7 +208,7 @@ func (e *Engine) Observe(world runtimecore.World) {
 		now := e.now()
 		var changed bool
 		doc, changed = DeriveNotes(world, previous, now)
-		if e.reattachCachedTriage(root, &doc, now) {
+		if e.reattachCachedTriage(root, world, &doc, now) {
 			changed = true
 		}
 		// A revision or health move is news even when the note set is identical,
@@ -588,7 +588,9 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 		}
 		sig := NoteDeliverySignature(note)
 		if cached, ok := e.lookupTriageCache(job.root, sig, fDigest, job.resolved, e.now()); ok {
-			e.attachNoteTriageCached(job, note.ID, sig, fDigest, cached)
+			if e.attachNoteTriageCached(job, note.ID, sig, fDigest, cached) {
+				e.recordCachedNoteTriageTelemetry(job, note, cached)
+			}
 			continue
 		}
 		if stop := e.triageSingleNote(ctx, job, client, note, sig, fDigest, task, timeout); stop {
@@ -695,6 +697,56 @@ func (e *Engine) recordNoteTriageTelemetry(job triageJob, note Note, result *mod
 	}
 }
 
+func (e *Engine) recordCachedNoteTriageTelemetry(job triageJob, note Note, cached TriageResult) {
+	if e.opts.Home == "" || cached.UnavailableReason != "" {
+		return
+	}
+	eventID := strings.TrimPrefix(strings.TrimSpace(note.ID), "cause:")
+	if eventID == "" {
+		eventID = triageEventID(job.world)
+	}
+	eventKind := KindLabel(note)
+	if eventKind == "finding" {
+		if k := primaryEventKind(job.world); k != "" {
+			eventKind = k
+		}
+	}
+	service := note.Service
+	if service == "" {
+		service = primaryService(job.world)
+	}
+	record := model.TelemetryRecord{
+		Kind: "assessment", Source: "adapter", Cached: true,
+		Project: model.ProjectLabel(job.root), WorktreeID: WorktreeID(job.root),
+		EventID: eventID, StateRevision: job.world.Revision,
+		EventKind: eventKind, Service: service,
+		CacheHits: 1, ModelCalls: 0,
+		Status: "assessed",
+	}
+	if (cached.NeedsHuman != nil && *cached.NeedsHuman >= 0.5) || note.Safety == runtimecore.SafetyHumanDecision {
+		record.Status = "human_required"
+	}
+	if cached.NeedsHuman != nil || cached.TaskRelevant != nil {
+		var needsHuman, taskRelevant *float64
+		if cached.NeedsHuman != nil {
+			v := *cached.NeedsHuman
+			needsHuman = &v
+		}
+		if cached.TaskRelevant != nil {
+			v := *cached.TaskRelevant
+			taskRelevant = &v
+		}
+		record.Assessment = &attn.Assessment{
+			Model: cached.Model, NeedsHuman: needsHuman, TaskRelevant: taskRelevant,
+			Urgency: cached.Urgency, NextOption: cached.NextOption,
+			Confidence: cached.Confidence, Summary: cached.Summary,
+		}
+	}
+	if _, err := model.AppendTelemetry(e.opts.Home, record); err != nil {
+		e.logger.Warn("attention triage telemetry not recorded", "worktree", job.root, "error", err)
+	}
+}
+
 // triageEventID is the identity feedback and the quality report group one
 // triage by. The fallback keeps it non-empty: the ledger rejects a non-clear
 // record without an event id, and a world whose root cause has no id still
@@ -748,14 +800,15 @@ func (e *Engine) attachNoteTriage(job triageJob, noteID, expectedSig, fDigest st
 	})
 }
 
-func (e *Engine) attachNoteTriageCached(job triageJob, noteID, expectedSig, fDigest string, cached TriageResult) {
-	e.attachNoteTriaged(job, noteID, expectedSig, fDigest, func(note *Note) *TriageResult {
+func (e *Engine) attachNoteTriageCached(job triageJob, noteID, expectedSig, fDigest string, cached TriageResult) bool {
+	return e.attachNoteTriaged(job, noteID, expectedSig, fDigest, func(note *Note) *TriageResult {
 		copied := cached
 		return &copied
 	})
 }
 
-func (e *Engine) attachNoteTriaged(job triageJob, noteID, expectedSig, fDigest string, build func(*Note) *TriageResult) {
+func (e *Engine) attachNoteTriaged(job triageJob, noteID, expectedSig, fDigest string, build func(*Note) *TriageResult) bool {
+	var attached *TriageResult
 	if err := e.store.withLock(job.root, func() error {
 		doc, err := e.store.Load(job.root)
 		if err != nil {
@@ -764,7 +817,6 @@ func (e *Engine) attachNoteTriaged(job triageJob, noteID, expectedSig, fDigest s
 		if focusDigest(doc.Focus) != fDigest {
 			return nil
 		}
-		var attached *TriageResult
 		for i := range doc.Notes {
 			note := &doc.Notes[i]
 			if note.ID != noteID || !note.live() {
@@ -789,7 +841,9 @@ func (e *Engine) attachNoteTriaged(job triageJob, noteID, expectedSig, fDigest s
 		return e.store.Save(doc)
 	}); err != nil {
 		e.logger.Warn("attention triage not attached", "worktree", job.root, "note", noteID, "error", err)
+		return false
 	}
+	return attached != nil
 }
 
 func (e *Engine) attachNoteUnavailable(job triageJob, noteID, expectedSig string, cause error) {
@@ -873,7 +927,7 @@ func (e *Engine) rememberNoteTriageCache(root, sig, fDigest string, result Triag
 	}
 }
 
-func (e *Engine) reattachCachedTriage(root string, doc *WorktreeNotes, now time.Time) bool {
+func (e *Engine) reattachCachedTriage(root string, world runtimecore.World, doc *WorktreeNotes, now time.Time) bool {
 	if e.opts.Resolve == nil || e.opts.TriageCacheTTL <= 0 {
 		return false
 	}
@@ -913,6 +967,7 @@ func (e *Engine) reattachCachedTriage(root string, doc *WorktreeNotes, now time.
 		if note.Status == NoteOpen {
 			note.Status = NoteTriaged
 		}
+		e.recordCachedNoteTriageTelemetry(triageJob{root: root, world: world, resolved: resolved}, *note, cached)
 		changed = true
 	}
 	if changed {
