@@ -131,6 +131,13 @@ type Server struct {
 	replay   []stateReplay
 	// Oldest physical slot; logical replay order is reconstructed only on read.
 	replayStart int
+	// published is the latest snapshot admitted to the subscription stream
+	// under subsMu. Reading it instead of loop.Cached() inside subscribe and
+	// standalone event fan-out keeps the opening frame, replay chain, and live
+	// stream on one linearization point even while a newer scanner snapshot is
+	// still inside publishWorlds before entering subsMu.
+	published     state.Snapshot
+	havePublished bool
 
 	graceful atomic.Bool
 	wg       sync.WaitGroup
@@ -173,6 +180,8 @@ func New(opts Options) *Server {
 	server.stopRunExit = RegisterRunExit(server.recordRunExit)
 
 	server.loop = server.scannerFor(opts)
+	server.published = server.loop.Cached()
+	server.havePublished = true
 	server.loop.SetDemand(server.demand)
 	server.loop.SetPublisher(server.publish)
 	server.host = server.buildHostContext(opts)
@@ -667,7 +676,7 @@ func (s *Server) subscribe(c *Conn, id json.RawMessage, include scanner.Include,
 		s.subsMu.Unlock()
 		return err
 	}
-	snap := s.loop.Cached()
+	snap := s.streamHead()
 	// Workspace membership is an ephemeral relation outside the state
 	// sequence. A cursor cannot reconstruct a member that joined or left while
 	// this connection was away, so workspace subscriptions always take the
@@ -743,7 +752,25 @@ func (s *Server) recordReplay(prev, next state.Snapshot, events []state.Event) {
 		s.replay[s.replayStart] = item
 		s.replayStart = (s.replayStart + 1) % stateReplayCapacity
 	}
+	s.published = next
+	s.havePublished = true
 	s.replayMu.Unlock()
+}
+
+// streamHead returns the latest snapshot already admitted to the subscription
+// stream under subsMu. Callers hold subsMu (read or write), so the returned
+// sequence always matches the tail of the replay window and live fan-out.
+func (s *Server) streamHead() state.Snapshot {
+	s.replayMu.Lock()
+	snap, ok := s.published, s.havePublished
+	s.replayMu.Unlock()
+	if ok {
+		return snap
+	}
+	if s.loop != nil {
+		return s.loop.Cached()
+	}
+	return snap
 }
 
 // replayFrom returns a contiguous transition chain whose opening snapshot is
@@ -964,7 +991,7 @@ func (s *Server) broadcastWorkspaceChanged(workspace string, exclude *Conn) {
 // carries no rows, only the fact that members should refresh the
 // relation-derived snapshot.
 func (s *Server) workspaceChange(workspace string) state.StateChanged {
-	snap := s.loop.Cached()
+	snap := s.streamHead()
 	return state.StateChanged{
 		Type:          "state.changed",
 		EventID:       state.OpaqueEventID(state.NewEventID(s.nextWorkspaceEvent.Add(1), "workspace_changed", state.OpaqueEventID(workspace))),
@@ -1202,7 +1229,7 @@ func (s *Server) broadcastEvent(ev state.Event) {
 	s.subsMu.RLock()
 	defer s.subsMu.RUnlock()
 
-	snap := s.loop.Cached()
+	snap := s.streamHead()
 	set := eventChangeSet(ev, snap)
 	cache := newFrameCache()
 	for _, c := range s.conns {
