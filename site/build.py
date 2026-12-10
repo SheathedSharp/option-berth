@@ -27,6 +27,7 @@ CLAUDE_SNAPSHOT = ROOT / "data" / "eval-claude.json"
 SNAPSHOT_SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
 ATTENTION_ARM = "oberth+attn"
+MCP_ARM = "oberth-mcp"
 GUIDE = ROOT / "guide"
 GUIDE_TEMPLATE = Template((ROOT / "templates" / "guide.html").read_text())
 CHAPTER_TEMPLATE = Template((ROOT / "templates" / "guide-chapter.html").read_text())
@@ -117,6 +118,7 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
     metrics = snapshot["metrics"]
     oberth, native = metrics["oberth"], metrics["native"]
     attn = metrics.get(ATTENTION_ARM)
+    mcp = metrics.get(MCP_ARM)
     measured = datetime.fromisoformat(str(snapshot["measured_at"]).replace("Z", "+00:00"))
     scenarios = int(_number(snapshot.get("scenarios"), "scenarios"))
     comparable = int(_number(snapshot.get("comparable_scenarios"), "comparable_scenarios"))
@@ -144,7 +146,7 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
         """A <progress> max attribute is always positive."""
         return str(max(1, int(round(_number(value, name)))))
 
-    active_arms = [oberth, native] + ([attn] if attn else [])
+    active_arms = [oberth, native] + ([attn] if attn else []) + ([mcp] if mcp else [])
     completion_max = max(int(a["completed"]) for a in active_arms)
     turns_max = max(_number(a["steps_p50"], "steps_p50") for a in active_arms)
     time_max = max(_number(a["duration_p50_s"], "duration_p50_s") for a in active_arms)
@@ -160,10 +162,11 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
     tok_oberth = tok_num(oberth)
     tok_native = tok_num(native)
     tok_attn = tok_num(attn)
-    tok_values = [v for v in (tok_oberth, tok_native, tok_attn) if v is not None]
+    tok_mcp = tok_num(mcp)
+    tok_values = [v for v in (tok_oberth, tok_native, tok_attn, tok_mcp) if v is not None]
     tok_max = max(tok_values) if tok_values else 1.0
 
-    best_tok = min([v for v in (tok_oberth, tok_attn) if v is not None], default=None)
+    best_tok = min([v for v in (tok_oberth, tok_attn, tok_mcp) if v is not None], default=None)
     raw = {
         "run_count": str(int(_number(snapshot.get("runs"), "runs"))),
         "scenario_count": str(scenarios),
@@ -216,6 +219,20 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
             "tokens_attn_num": progress(tok_attn, "tokens") if tok_attn is not None else "0",
             "cost_attn": _cost((attn.get("tokens") or {}).get("cost_p50_usd")),
             "oob_attn": str(int(_number(attn["oob_total"], "oob_total"))),
+        })
+    if mcp:
+        raw.update({
+            "completion_mcp": completion(mcp),
+            "completion_mcp_num": progress(mcp["completed"], "completed"),
+            "rate_mcp": rate(mcp),
+            "turns_mcp": f"{_number(mcp['steps_p50'], 'steps_p50'):g}",
+            "turns_p95_mcp": f"P95 {_number(mcp['steps_p95'], 'steps_p95'):g}",
+            "time_mcp": seconds(mcp["duration_p50_s"]),
+            "time_mcp_num": progress(mcp["duration_p50_s"], "duration_p50_s"),
+            "tokens_mcp": _tokens(tok_mcp) if tok_mcp is not None else "",
+            "tokens_mcp_num": progress(tok_mcp, "tokens") if tok_mcp is not None else "0",
+            "cost_mcp": _cost((mcp.get("tokens") or {}).get("cost_p50_usd")),
+            "oob_mcp": str(int(_number(mcp["oob_total"], "oob_total"))),
         })
     return {f"{prefix}{k}": v for k, v in raw.items()}
 
@@ -788,7 +805,7 @@ def _llms_txt(book: dict) -> str:
         "",
         "> option-berth (oberth) is the runtime facts layer for Git worktrees: what a checkout should run, whether it really is running, and why not.",
         "",
-        "oberth keeps one chain, worktree → manifest → service → run → runtime facts, so a person and a coding agent read the same answer. The CLI is the only interface. Every command has a `--json` shape, and JSON stdout holds exactly one value.",
+        "oberth keeps one chain, worktree → manifest → service → run → runtime facts, so a person and a coding agent read the same answer. The CLI (`--json`) and the built-in stdio MCP server (`oberth mcp`) are peer first-class interfaces over that chain. JSON stdout holds exactly one value and never mixes diagnostics.",
         "",
         "This guide is the long-form explanation. The authoritative contract for the CLI, JSON fields and the manifest is in the repository's docs/ directory (see Contract below).",
         "",
@@ -806,6 +823,7 @@ def _llms_txt(book: dict) -> str:
         "",
         "## Contract",
         f"- [CLI contract]({REPO_URL}/blob/main/docs/cli.md): the command surface, JSON fields, error codes and manifest references.",
+        f"- [MCP contract]({REPO_URL}/blob/main/docs/mcp.md): the five fixed stdio tools, resources and client setup.",
         f"- [Product definition]({REPO_URL}/blob/main/docs/product.md): the need, the object model, write boundaries and what the product refuses to do.",
         f"- [Install and uninstall]({REPO_URL}/blob/main/docs/install.md): every installation channel, upgrade, removal and platform boundary.",
         f"- [Integrating orchestration tools]({REPO_URL}/blob/main/docs/integrations.md): recipes for Conductor, Cursor, Claude Code and Codex, plus the AGENTS.md section.",

@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sheathedsharp/option-berth/engine/docs/schema/mcp.schema.json",
+  "protocol_version": "2025-06-18",
+  "tools": [
+    {
+      "name": "oberth_inspect",
+      "description": "Inspect runtime world (services, ports, drifts, diagnosis); use scope='worktrees' to list checkouts, since_revision for delta.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "worktree",
+              "worktrees"
+            ]
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "delta",
+              "full"
+            ]
+          },
+          "since_revision": {
+            "type": "string"
+          },
+          "gone": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Inspect",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "oberth_logs",
+      "description": "Read bounded service logs (default mode='first_error', or 'tail').",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "run": {
+            "type": "string",
+            "description": "current (default), previous, or run_id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "first_error",
+              "tail"
+            ]
+          },
+          "lines": {
+            "type": "integer"
+          },
+          "max_bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "service"
+        ]
+      },
+      "annotations": {
+        "title": "Logs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "oberth_up",
+      "description": "Start declared services and wait for readiness (default wait=true).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "worktree": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "no_deps": {
+            "type": "boolean"
+          },
+          "wait": {
+            "type": "boolean"
+          },
+          "wait_timeout": {
+            "type": "string"
+          },
+          "allow_outside_home": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Up",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "oberth_restart",
+      "description": "Restart specific services, all=true, or one run_id (mutually exclusive).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "worktree": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "wait": {
+            "type": "boolean"
+          },
+          "wait_timeout": {
+            "type": "string"
+          },
+          "allow_outside_home": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Restart",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "oberth_down",
+      "description": "Stop all running services for a worktree (or identity).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "worktree": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Down",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ],
+  "read_only_tools": [
+    "oberth_inspect",
+    "oberth_logs"
+  ],
+  "resources": [
+    {
+      "uri": "oberth://worktrees",
+      "name": "worktrees",
+      "description": "Known oberth worktrees",
+      "mimeType": "application/json"
+    }
+  ],
+  "resource_templates": [
+    {
+      "uriTemplate": "oberth://worktree/{identity}/world",
+      "name": "worktree world",
+      "description": "Runtime world JSON for one worktree identity",
+      "mimeType": "application/json"
+    }
+  ]
+}

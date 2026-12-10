@@ -16,6 +16,7 @@ Pick the task you have; the protocol can wait. `oberth` runs the services a loca
 | Diagnose a failure step by step | [Troubleshooting](troubleshooting.md) |
 | Read attention notes, or turn on model advice | [Attention](attention.md) |
 | Give an agent the operating instructions | [Integrations](integrations.md) |
+| Call runtime facts from a coding agent over MCP | [MCP](mcp.md) |
 | Record a temporary task or hand work over | [Work records](workplace.md) |
 
 ## Look up a contract

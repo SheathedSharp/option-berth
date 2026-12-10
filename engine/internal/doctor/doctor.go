@@ -164,11 +164,11 @@ var catalog = []check{
 	{id: "agent_integration", ask: checkAgentIntegration},
 	{id: "claude_hooks", ask: checkClaudeHooks},
 	{id: "codex_hooks", ask: checkCodexHooks},
+	{id: "mcp_config", ask: checkMCPConfig},
 	{id: "docker", ask: checkDocker},
-	// The two hooks rows only read the worktree's committable files —
-	// .claude/settings.json and .codex/hooks.json — never a local override or
-	// a user-global config, and they never write hooks. option-berth registers
-	// no MCP server. The skill row only reads what a user already installed,
+	// The hooks and MCP rows only read committable project files (and, for MCP,
+	// user-global launchers when the project registers nothing), never write
+	// hooks or MCP config. The skill row only reads what a user already installed,
 	// and a single copy is never called outdated; the integration row only
 	// reads the worktree's own instruction files.
 	{id: "agent_skill", ask: checkSkillVersion},

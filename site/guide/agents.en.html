@@ -1,4 +1,4 @@
-<p class="chapter-intro">The interface is the CLI and <code>--json</code>. Integration means calling it from the tool's own setup, run and cleanup slots. Native Attention can add a mid-turn note when the agent's tool call returns. The product installs no hooks for you and writes no configuration on your behalf.</p>
+<p class="chapter-intro">The CLI (<code>--json</code>) and built-in <code>oberth mcp</code> are peer interfaces. Integration means calling them from setup, run and cleanup slots, or registering MCP with <code>oberth init-hooks</code>. Hooks or MCP piggyback Attention alerts; neither replaces manifest confirmation.</p>
 
 <h2 id="moments">Three lifecycle calls</h2>
 <p>Where a tool offers lifecycle slots, use the same three calls: start after the checkout is created, read while it runs, and stop at the end.</p>
@@ -45,8 +45,18 @@ oberth attn assess --project /absolute/path/to/checkout</code></pre>
 </figure>
 <p>The three triage modes are <code>strict</code>, <code>assist</code> and <code>reconcile</code>. With a project hook enabled, <code>PostToolUse</code> delivers a fresh note when a tool call returns, so the agent can restart a stale service before debugging the wrong binary. The adapter supports the Decisions API, OpenAI and Anthropic. A suggestion never grants permission; the person still decides on side effects.</p>
 
+<h2 id="mcp">Built-in MCP server</h2>
+<p><code>oberth mcp</code> exposes the same chain of facts over stdio with five fixed tools (<code>oberth_inspect</code>, <code>oberth_logs</code>, <code>oberth_up</code>, <code>oberth_restart</code>, <code>oberth_down</code>) and piggybacked Attention alerts. Wire hooks and MCP reversibly with <code>oberth init-hooks</code>, or print a reviewable snippet without modifying disk.</p>
+<figure class="fragment" data-ui>
+  <figcaption class="fragment-label">wire or preview MCP</figcaption>
+  <pre><code>oberth init-hooks
+oberth mcp --print-config=claude
+oberth init-hooks --agent codex --mcp-only</code></pre>
+</figure>
+<p>Use <code>oberth doctor --only mcp_config</code> to check project and user MCP launchers without editing them. Full tool schemas, resources and client boundaries live in <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/mcp.md">docs/mcp.md</a>.</p>
+
 <h2 id="recipes">Recipes</h2>
-<p>Users write the tool's own configuration. Project-level configuration can be committed, but the product distributes no integration code and writes no tool configuration.</p>
+<p>Orchestrator setup and cleanup files are written by the user and can be committed with the repo. Coding-agent hooks and MCP launchers can be wired reversibly with <code>oberth init-hooks</code> / <code>uninit-hooks</code> without touching unrelated keys.</p>
 <table class="chapter-table">
   <caption class="sr-only">Where to call oberth in common tools</caption>
   <thead><tr><th scope="col">Tool</th><th scope="col">Slot</th><th scope="col">What to put there</th></tr></thead>

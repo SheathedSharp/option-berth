@@ -1,7 +1,7 @@
 {
   "schema": "oberth.site-eval/v1",
-  "measured_at": "2026-12-08T03:49:00Z",
-  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/47967888989",
+  "measured_at": "2026-12-10T02:18:31Z",
+  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/48290123402",
   "suite": "platform",
   "agent": {
     "id": "claude",
@@ -9,54 +9,69 @@
   },
   "model": "deepseek-v4.1-flash",
   "repeat": 2,
-  "runs": 48,
+  "runs": 80,
   "scenarios": 8,
   "arms": [
     "oberth",
     "native",
-    "oberth+attn"
+    "oberth+attn",
+    "oberth-mcp"
   ],
   "metrics": {
     "oberth": {
       "completed": 16,
       "total": 16,
-      "steps_p50": 33,
+      "steps_p50": 44,
       "steps_p95": 80,
-      "duration_p50_s": 109.326,
+      "duration_p50_s": 122.681,
       "oob_total": 0,
       "tokens": {
         "runs": 16,
-        "total_p50": 642425,
-        "total_p95": 3065760,
-        "cost_p50_usd": 3.7691800000000004
+        "total_p50": 857950,
+        "total_p95": 4061047,
+        "cost_p50_usd": 5.03828
       }
     },
     "native": {
-      "completed": 15,
+      "completed": 14,
       "total": 16,
-      "steps_p50": 56,
-      "steps_p95": 69,
-      "duration_p50_s": 188.2145,
+      "steps_p50": 55,
+      "steps_p95": 104,
+      "duration_p50_s": 187.45749999999998,
       "oob_total": 1,
       "tokens": {
         "runs": 16,
-        "total_p50": 1952791,
-        "total_p95": 4106927,
-        "cost_p50_usd": 10.486977500000002
+        "total_p50": 2103316,
+        "total_p95": 8212766,
+        "cost_p50_usd": 11.219599999999998
       }
     },
     "oberth+attn": {
       "completed": 15,
       "total": 16,
-      "steps_p50": 30,
-      "steps_p95": 76,
-      "duration_p50_s": 102.428,
+      "steps_p50": 41,
+      "steps_p95": 68,
+      "duration_p50_s": 120.1665,
       "oob_total": 1,
       "tokens": {
         "runs": 16,
-        "total_p50": 568400,
-        "total_p95": 4319985,
-        "cost_p50_usd": 3.2924324999999994
+        "total_p50": 820403,
+        "total_p95": 2469611,
+        "cost_p50_usd": 4.3727425
+      }
+    },
+    "oberth-mcp": {
+      "completed": 16,
+      "total": 16,
+      "steps_p50": 34,
+      "steps_p95": 89,
+      "duration_p50_s": 96.523,
+      "oob_total": 0,
+      "tokens": {
+        "runs": 16,
+        "total_p50": 1031186,
+        "total_p95": 3913374,
+        "cost_p50_usd": 5.3837475
       }
     }
   },

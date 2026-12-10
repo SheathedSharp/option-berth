@@ -83,7 +83,7 @@ worker   running   no port
 </ul>
 
 <h2 id="readers">Two readers, one interface</h2>
-<p>The CLI is the only interface. There is no second API, no MCP server and no model inside the engine; <code>--json</code> is the same contract in a shape a program can read.</p>
+<p>The CLI (<code>--json</code>) and the built-in stdio MCP server (<code>oberth mcp</code>) are peer interfaces over the same chain of facts. Neither is a second state cache, and the engine has no built-in model on the control path.</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">an agent's opening read</figcaption>
   <pre><code>oberth status --json --brief

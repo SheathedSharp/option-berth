@@ -1421,6 +1421,24 @@ func TestTriageCacheReopenReusesWithoutSecondLLMCall(t *testing.T) {
 	if calls.Load() != firstCalls {
 		t.Fatalf("calls after reopen = %d, want %d (cache hit)", calls.Load(), firstCalls)
 	}
+	records := telemetryRecords(t, store.Home)
+	var cacheHitRecords int
+	for _, record := range records {
+		if record.Kind != "assessment" || !record.Cached {
+			continue
+		}
+		if record.CacheHits != 1 || record.ModelCalls != 0 {
+			t.Fatalf("cached record = %+v, want CacheHits=1 and ModelCalls=0", record)
+		}
+		cacheHitRecords++
+	}
+	if cacheHitRecords < 1 {
+		t.Fatalf("expected at least one cached triage telemetry record, got %+v", records)
+	}
+	report := model.BuildQualityReport(records, time.Time{}, "", time.Now().UTC())
+	if report.CacheHits < 1 {
+		t.Fatalf("quality report CacheHits = %d, want >= 1", report.CacheHits)
+	}
 
 	world := brokenWorld("rev-4")
 	world.Diagnosis.RootCauses[0].FirstError = "different error line"

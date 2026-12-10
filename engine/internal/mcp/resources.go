@@ -27,22 +27,30 @@ func newResourceHub(s *Server) *resourceHub {
 	return &resourceHub{srv: s, subs: map[string]int{}}
 }
 
+func mcpResources() []Resource {
+	return []Resource{{
+		URI: uriWorktrees, Name: "worktrees", Description: "Known oberth worktrees", MIMEType: "application/json",
+	}}
+}
+
+func mcpResourceTemplates() []ResourceTemplate {
+	return []ResourceTemplate{{
+		URITemplate: uriWorktreeWorld + "{identity}/world",
+		Name:        "worktree world",
+		Description: "Runtime world JSON for one worktree identity",
+		MIMEType:    "application/json",
+	}}
+}
+
 func (h *resourceHub) handleList() map[string]any {
 	return map[string]any{
-		"resources": []Resource{{
-			URI: uriWorktrees, Name: "worktrees", Description: "Known oberth worktrees", MIMEType: "application/json",
-		}},
+		"resources": mcpResources(),
 	}
 }
 
 func (h *resourceHub) handleTemplatesList() map[string]any {
 	return map[string]any{
-		"resourceTemplates": []ResourceTemplate{{
-			URITemplate: uriWorktreeWorld + "{identity}/world",
-			Name:        "worktree world",
-			Description: "Runtime world JSON for one worktree identity",
-			MIMEType:    "application/json",
-		}},
+		"resourceTemplates": mcpResourceTemplates(),
 	}
 }
 

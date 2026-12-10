@@ -351,18 +351,19 @@
         "en": {
           "nav": "Coding agents",
           "title": "Call oberth from a coding agent",
-          "lede": "The interface is the CLI and --json. Attention adds an opt-in mid-turn note through PostToolUse; the engine installs nothing and configures nothing for you.",
-          "summary": "The lifecycle calls, the opening reads, Runtime World inspection, native Attention, recipes, and hook pitfalls."
+          "lede": "CLI (--json) and built-in oberth mcp are peer interfaces. init-hooks wires hooks and MCP; MCP piggybacks alerts without PostToolUse when hooks are off.",
+          "summary": "Lifecycle calls, opening reads, Runtime World, oberth mcp, init-hooks, Attention, recipes, and client pitfalls."
         },
         "zh": {
           "nav": "接入 agent",
           "title": "从 coding agent 调用 oberth",
-          "lede": "接口只有 CLI 和 --json。Attention 通过 PostToolUse 在轮次中途递送可选 note；引擎不装 hooks，也不改任何工具配置。",
-          "summary": "生命周期调用、开局读取、Runtime World 检查、原生 Attention、接入配方，以及 hook 里的坑。"
+          "lede": "CLI（--json）与内置 oberth mcp 是对等接口。init-hooks 可接入 hooks 与 MCP；无 hook 时 MCP 可在工具结果里附带告警。",
+          "summary": "生命周期调用、开局读取、Runtime World、oberth mcp、init-hooks、Attention、接入配方与客户端边界。"
         }
       },
       "refs": [
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/integrations.md", "label": {"en": "Integrating orchestration tools and dev servers", "zh": "接入编排工具与开发服务器"}},
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/mcp.md", "label": {"en": "MCP interface contract", "zh": "MCP 接口契约"}},
         {"href": "https://github.com/SheathedSharp/option-berth-skill", "label": {"en": "Coding-agent skill (separate product)", "zh": "coding agent skill（独立产品）"}}
       ]
     },

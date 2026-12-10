@@ -460,6 +460,11 @@
                   <span class="arm-value">$proof_claude_completion_attn</span>
                 </div>
                 <div class="proof-arm">
+                  <span class="arm-name is-mcp">$proof_with_mcp</span>
+                  <progress class="proof-bar bar-mcp" value="$proof_claude_completion_mcp_num" max="$proof_claude_completion_max" aria-label="Claude Code · $proof_row_completion · $proof_with_mcp"></progress>
+                  <span class="arm-value">$proof_claude_completion_mcp</span>
+                </div>
+                <div class="proof-arm">
                   <span class="arm-name">$proof_without</span>
                   <progress class="proof-bar bar-slate" value="$proof_claude_completion_without_num" max="$proof_claude_completion_max" aria-label="Claude Code · $proof_row_completion · $proof_without"></progress>
                   <span class="arm-value">$proof_claude_completion_without</span>
@@ -477,6 +482,11 @@
                   <span class="arm-name is-attn">$proof_with_attn</span>
                   <progress class="proof-bar bar-attn" value="$proof_claude_turns_attn" max="$proof_claude_turns_max" aria-label="Claude Code · $proof_row_turns · $proof_with_attn"></progress>
                   <span class="arm-value">$proof_claude_turns_attn</span>
+                </div>
+                <div class="proof-arm">
+                  <span class="arm-name is-mcp">$proof_with_mcp</span>
+                  <progress class="proof-bar bar-mcp" value="$proof_claude_turns_mcp" max="$proof_claude_turns_max" aria-label="Claude Code · $proof_row_turns · $proof_with_mcp"></progress>
+                  <span class="arm-value">$proof_claude_turns_mcp</span>
                 </div>
                 <div class="proof-arm">
                   <span class="arm-name">$proof_without</span>
@@ -498,6 +508,11 @@
                   <span class="arm-value">$proof_claude_time_attn</span>
                 </div>
                 <div class="proof-arm">
+                  <span class="arm-name is-mcp">$proof_with_mcp</span>
+                  <progress class="proof-bar bar-mcp" value="$proof_claude_time_mcp_num" max="$proof_claude_time_max" aria-label="Claude Code · $proof_row_time · $proof_with_mcp"></progress>
+                  <span class="arm-value">$proof_claude_time_mcp</span>
+                </div>
+                <div class="proof-arm">
                   <span class="arm-name">$proof_without</span>
                   <progress class="proof-bar bar-slate" value="$proof_claude_time_without_num" max="$proof_claude_time_max" aria-label="Claude Code · $proof_row_time · $proof_without"></progress>
                   <span class="arm-value">$proof_claude_time_without</span>
@@ -517,6 +532,11 @@
                   <span class="arm-value">$proof_claude_tokens_attn</span>
                 </div>
                 <div class="proof-arm">
+                  <span class="arm-name is-mcp">$proof_with_mcp</span>
+                  <progress class="proof-bar bar-mcp" value="$proof_claude_tokens_mcp_num" max="$proof_claude_tokens_max" aria-label="Claude Code · $proof_row_tokens · $proof_with_mcp"></progress>
+                  <span class="arm-value">$proof_claude_tokens_mcp</span>
+                </div>
+                <div class="proof-arm">
                   <span class="arm-name">$proof_without</span>
                   <progress class="proof-bar bar-slate" value="$proof_claude_tokens_without_num" max="$proof_claude_tokens_max" aria-label="Claude Code · $proof_row_tokens · $proof_without"></progress>
                   <span class="arm-value">$proof_claude_tokens_without</span>
@@ -534,27 +554,28 @@
                 <th scope="col">$proof_metric</th>
                 <th scope="col" class="col-oberth">$proof_with</th>
                 <th scope="col" class="col-attn">$proof_with_attn</th>
+                <th scope="col" class="col-mcp">$proof_with_mcp</th>
                 <th scope="col">$proof_without</th>
               </tr>
             </thead>
             <tbody>
-              <tr class="proof-group-row"><th colspan="4" scope="colgroup">Codex ($proof_model · $proof_run_count $proof_runs_unit)</th></tr>
-              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_completion_with</strong><span>$proof_rate_with</span></td><td class="col-attn"><strong>$proof_completion_attn</strong><span>$proof_rate_attn</span></td><td><strong>$proof_completion_without</strong><span>$proof_rate_without</span></td></tr>
-              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_turns_with</strong><span>$proof_turns_p95_with</span></td><td class="col-attn"><strong>$proof_turns_attn</strong><span>$proof_turns_p95_attn</span></td><td><strong>$proof_turns_without</strong><span>$proof_turns_p95_without</span></td></tr>
-              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_time_with</strong></td><td class="col-attn"><strong>$proof_time_attn</strong></td><td><strong>$proof_time_without</strong></td></tr>
-              <tr><th scope="row">$proof_row_tokens</th><td class="col-oberth"><strong>$proof_tokens_with</strong></td><td class="col-attn"><strong>$proof_tokens_attn</strong></td><td><strong>$proof_tokens_without</strong></td></tr>
-              <tr><th scope="row">$proof_row_oob</th><td class="col-oberth"><strong>$proof_oob_with</strong></td><td class="col-attn"><strong>$proof_oob_attn</strong></td><td><strong>$proof_oob_without</strong></td></tr>
-              <tr class="proof-group-row"><th colspan="4" scope="colgroup">Claude Code ($proof_claude_model · $proof_claude_run_count $proof_runs_unit)</th></tr>
-              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_claude_completion_with</strong><span>$proof_claude_rate_with</span></td><td class="col-attn"><strong>$proof_claude_completion_attn</strong><span>$proof_claude_rate_attn</span></td><td><strong>$proof_claude_completion_without</strong><span>$proof_claude_rate_without</span></td></tr>
-              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_claude_turns_with</strong><span>$proof_claude_turns_p95_with</span></td><td class="col-attn"><strong>$proof_claude_turns_attn</strong><span>$proof_claude_turns_p95_attn</span></td><td><strong>$proof_claude_turns_without</strong><span>$proof_claude_turns_p95_without</span></td></tr>
-              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_claude_time_with</strong></td><td class="col-attn"><strong>$proof_claude_time_attn</strong></td><td><strong>$proof_claude_time_without</strong></td></tr>
-              <tr><th scope="row">$proof_row_tokens</th><td class="col-oberth"><strong>$proof_claude_tokens_with</strong><span>$proof_claude_cost_with</span></td><td class="col-attn"><strong>$proof_claude_tokens_attn</strong><span>$proof_claude_cost_attn</span></td><td><strong>$proof_claude_tokens_without</strong><span>$proof_claude_cost_without</span></td></tr>
-              <tr><th scope="row">$proof_row_oob</th><td class="col-oberth"><strong>$proof_claude_oob_with</strong></td><td class="col-attn"><strong>$proof_claude_oob_attn</strong></td><td><strong>$proof_claude_oob_without</strong></td></tr>
+              <tr class="proof-group-row"><th colspan="5" scope="colgroup">Codex ($proof_model · $proof_run_count $proof_runs_unit)</th></tr>
+              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_completion_with</strong><span>$proof_rate_with</span></td><td class="col-attn"><strong>$proof_completion_attn</strong><span>$proof_rate_attn</span></td><td class="col-mcp" aria-hidden="true">—</td><td><strong>$proof_completion_without</strong><span>$proof_rate_without</span></td></tr>
+              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_turns_with</strong><span>$proof_turns_p95_with</span></td><td class="col-attn"><strong>$proof_turns_attn</strong><span>$proof_turns_p95_attn</span></td><td class="col-mcp" aria-hidden="true">—</td><td><strong>$proof_turns_without</strong><span>$proof_turns_p95_without</span></td></tr>
+              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_time_with</strong></td><td class="col-attn"><strong>$proof_time_attn</strong></td><td class="col-mcp" aria-hidden="true">—</td><td><strong>$proof_time_without</strong></td></tr>
+              <tr><th scope="row">$proof_row_tokens</th><td class="col-oberth"><strong>$proof_tokens_with</strong></td><td class="col-attn"><strong>$proof_tokens_attn</strong></td><td class="col-mcp" aria-hidden="true">—</td><td><strong>$proof_tokens_without</strong></td></tr>
+              <tr><th scope="row">$proof_row_oob</th><td class="col-oberth"><strong>$proof_oob_with</strong></td><td class="col-attn"><strong>$proof_oob_attn</strong></td><td class="col-mcp" aria-hidden="true">—</td><td><strong>$proof_oob_without</strong></td></tr>
+              <tr class="proof-group-row"><th colspan="5" scope="colgroup">Claude Code ($proof_claude_model · $proof_claude_run_count $proof_runs_unit)</th></tr>
+              <tr><th scope="row">$proof_row_completion</th><td class="col-oberth"><strong>$proof_claude_completion_with</strong><span>$proof_claude_rate_with</span></td><td class="col-attn"><strong>$proof_claude_completion_attn</strong><span>$proof_claude_rate_attn</span></td><td class="col-mcp"><strong>$proof_claude_completion_mcp</strong><span>$proof_claude_rate_mcp</span></td><td><strong>$proof_claude_completion_without</strong><span>$proof_claude_rate_without</span></td></tr>
+              <tr><th scope="row">$proof_row_turns</th><td class="col-oberth"><strong>$proof_claude_turns_with</strong><span>$proof_claude_turns_p95_with</span></td><td class="col-attn"><strong>$proof_claude_turns_attn</strong><span>$proof_claude_turns_p95_attn</span></td><td class="col-mcp"><strong>$proof_claude_turns_mcp</strong><span>$proof_claude_turns_p95_mcp</span></td><td><strong>$proof_claude_turns_without</strong><span>$proof_claude_turns_p95_without</span></td></tr>
+              <tr><th scope="row">$proof_row_time</th><td class="col-oberth"><strong>$proof_claude_time_with</strong></td><td class="col-attn"><strong>$proof_claude_time_attn</strong></td><td class="col-mcp"><strong>$proof_claude_time_mcp</strong></td><td><strong>$proof_claude_time_without</strong></td></tr>
+              <tr><th scope="row">$proof_row_tokens</th><td class="col-oberth"><strong>$proof_claude_tokens_with</strong><span>$proof_claude_cost_with</span></td><td class="col-attn"><strong>$proof_claude_tokens_attn</strong><span>$proof_claude_cost_attn</span></td><td class="col-mcp"><strong>$proof_claude_tokens_mcp</strong><span>$proof_claude_cost_mcp</span></td><td><strong>$proof_claude_tokens_without</strong><span>$proof_claude_cost_without</span></td></tr>
+              <tr><th scope="row">$proof_row_oob</th><td class="col-oberth"><strong>$proof_claude_oob_with</strong></td><td class="col-attn"><strong>$proof_claude_oob_attn</strong></td><td class="col-mcp"><strong>$proof_claude_oob_mcp</strong></td><td><strong>$proof_claude_oob_without</strong></td></tr>
             </tbody>
           </table>
         </div>
 
-        <p class="proof-note">$proof_result $proof_note $proof_bar_note <a href="$proof_run_url">$proof_run_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a> · <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/agent-eval.md">$proof_method_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a></p>
+        <p class="proof-note">$proof_result $proof_note $proof_bar_note <a href="$proof_run_url">$proof_codex_run_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a> · <a href="$proof_claude_run_url">$proof_claude_run_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a> · <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/agent-eval.md">$proof_method_link <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a></p>
       </div>
     </section>
 

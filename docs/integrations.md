@@ -11,7 +11,7 @@ schedule sessions, and often allocate their own ports; `oberth` answers what sta
 this code are in right now, why a failure failed, and stops the services it left behind when things
 end.
 
-Integration works across three clean layers. For coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`), `oberth init-hooks` idempotently wires global (or `--dir` repo-scoped) passive hooks and `oberth mcp` registration in one step — reversible at any time with `oberth uninit-hooks` without modifying unrelated settings, and staying silent in repos without `oberth.yaml`. For worktree orchestrators, call the explicit CLI commands below in your setup / run / cleanup slots, or use an outer wrapper or `AGENTS.md` note; the interface remains the same CLI, `--json`, and MCP chain of facts.
+Integration works across three clean layers. For coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`), `oberth init-hooks` idempotently wires global (or `--dir` repo-scoped) passive hooks and `oberth mcp` registration in one step — reversible at any time with `oberth uninit-hooks` without modifying unrelated settings, and staying silent in repos without `oberth.yaml`. For worktree orchestrators, call the explicit CLI commands below in your setup / run / cleanup slots, or use an outer wrapper or `AGENTS.md` note; the interface remains the same CLI, `--json`, and MCP chain of facts. The stdio MCP tools, resources, and client boundaries are in [MCP](mcp.md). On Codex, `oberth init-hooks --mcp-only` registers MCP without Attention hooks.
 
 
 Claude Code and Codex wire Oberth's passive hooks (`oberth hook post-tool` and `oberth hook stop`) via `oberth init-hooks`, leaving native TTY, permissions and answers with the agent. See the [agent attention hooks contract](cli/handoff.md#agent-attention-hooks); it is separate from the service teardown recipes below and never stops shared services at task end. For Codex on a linked git worktree, install hooks on the primary checkout and keep an empty `<linked-worktree>/.codex/` directory so Codex discovers them.
@@ -123,11 +123,11 @@ A few easy pitfalls:
 
 ## Tool recipes
 
-All the configuration below is created by the user; project-level configuration
-(`.conductor/settings.toml`, `.cursor/worktrees.json`, a project's `.claude/settings.json`,
-`.codex/`) can be committed with the repo, while user-level configuration (such as
-`~/.codex/hooks.json`, user-level Claude Code settings) stays on the local machine. option-berth does
-not write these files.
+All the orchestrator setup/cleanup files below (`.conductor/settings.toml`, `.cursor/worktrees.json`,
+wrapper scripts) are created and owned by the user and can be committed with the repo. For coding-agent
+hooks and `oberth mcp` registration (`.claude/settings.json`, `.codex/hooks.json`, `.mcp.json`,
+`.codex/config.toml`, or their user-global counterparts), use `oberth init-hooks` / `oberth uninit-hooks`
+or print reviewable snippets with `oberth mcp --print-config`.
 
 These scripts are only enabled in a repo where a human has already confirmed `oberth.yaml`; without a
 manifest `up` fails, so run `oberth init` first and confirm the start command and port.
