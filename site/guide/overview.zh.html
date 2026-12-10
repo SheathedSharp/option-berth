@@ -83,7 +83,7 @@ worker   running   no port
 </ul>
 
 <h2 id="readers">两个读者，一个接口</h2>
-<p>CLI 是唯一的接口。没有第二套 API，没有 MCP server，引擎里也没有模型；<code>--json</code> 是同一份契约换一个程序能读的形状。</p>
+<p>CLI（<code>--json</code>）与内置 stdio MCP（<code>oberth mcp</code>）是同一条事实链路上的对等接口。两者都不是第二份状态缓存，控制路径上也没有内置模型。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">agent 的开场读取</figcaption>
   <pre><code>oberth status --json --brief

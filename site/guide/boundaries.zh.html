@@ -24,15 +24,15 @@
   </details>
   <details class="faq-item">
     <summary>需要模型账号或云端吗？</summary>
-    <p>不需要。引擎本地运行，没有内置模型推理，也没有云端同步。可选的模型评估（<code>oberth jev</code>）默认关闭，除非人主动启用，而且永远不进入控制路径。</p>
+    <p>不需要。引擎本地运行，没有内置模型推理，也没有云端同步。可选的模型评估（<code>oberth attn</code>）默认关闭，除非人主动启用，而且永远不进入控制路径。</p>
   </details>
   <details class="faq-item">
     <summary>它会装 hooks、MCP server 或 agent skill 吗？</summary>
-    <p>不会。集成就是在你自己的脚本里调用 CLI。产品不装 hooks、不注册 MCP server、不写工具配置，也不安装<a href="https://github.com/SheathedSharp/option-berth-skill">coding agent skill</a>。</p>
+    <p>不会静默安装。<code>oberth init-hooks</code> / <code>uninit-hooks</code> 可逆地接入 hooks 与 MCP 启动配置且不改无关键；<code>oberth mcp --print-config</code> 只打印片段。产品从不安装独立的 <a href="https://github.com/SheathedSharp/option-berth-skill">coding agent skill</a>。</p>
   </details>
   <details class="faq-item">
     <summary>能跟 Claude Code、Cursor、Codex、Conductor 一起用吗？</summary>
-    <p>能，在它们自己的 setup、run、cleanup 槽位或外层 wrapper 里调用。引擎不改它们的任何配置，配方是给你粘贴的文档。</p>
+    <p>能。脚本调用 <code>oberth --json</code>，助手跑内置 <code>oberth mcp</code>（五个固定工具与附带告警），或用 <code>oberth init-hooks</code> 注册 hooks 与 MCP。配方仍在文档里由你粘贴。</p>
   </details>
   <details class="faq-item">
     <summary>它会删掉什么？</summary>
@@ -48,6 +48,7 @@
   <tbody>
     <tr><th scope="row">产品</th><td><a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md">docs/product.md</a></td><td>需求、对象模型、写边界，以及产品明确不做什么。</td></tr>
     <tr><th scope="row">CLI</th><td><a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md">docs/cli.md</a></td><td>命令表面、JSON 字段、错误码和清单引用。</td></tr>
+    <tr><th scope="row">MCP</th><td><a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/mcp.md">docs/mcp.md</a></td><td>五个固定 stdio 工具、资源、附带告警与客户端配置。</td></tr>
     <tr><th scope="row">安装</th><td><a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/install.md">docs/install.md</a></td><td>每个渠道、升级、卸载和平台边界。</td></tr>
     <tr><th scope="row">接入</th><td><a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/integrations.md">docs/integrations.md</a></td><td>工具配方、AGENTS.md 段落，以及每个槽位的坑。</td></tr>
     <tr><th scope="row">工作记录</th><td><a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/workplace.md">docs/workplace.md</a></td><td>workplace 命令、记录块字段和它们的边界。</td></tr>
