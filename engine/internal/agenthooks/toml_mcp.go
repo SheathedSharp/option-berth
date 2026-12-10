@@ -3,6 +3,7 @@ package agenthooks
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -463,6 +464,159 @@ func removeTomlMCPServer(path string) (changed bool, err error) {
 		body += "\n"
 	}
 	return true, writeAtomically(path, []byte(body), 0o644)
+}
+
+// CodexMCPSpec holds the parsed [mcp_servers.option_berth] stanza from a Codex TOML file.
+type CodexMCPSpec struct {
+	Present bool
+	Command string
+	Args    []string
+	EnvVars []string
+}
+
+// InspectCodexMCP reads [mcp_servers.option_berth] from a TOML file without modifying it.
+// Present is true when the section exists. err is set for unreadable files or invalid TOML.
+func InspectCodexMCP(path string, readLimit int64) (CodexMCPSpec, error) {
+	raw, err := readLimitedFile(path, readLimit)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return CodexMCPSpec{}, nil
+		}
+		return CodexMCPSpec{}, err
+	}
+	clean := stripUTF8BOM(raw)
+	if strings.TrimSpace(clean) == "" {
+		return CodexMCPSpec{}, nil
+	}
+	if err := validateTomlDocument(clean); err != nil {
+		return CodexMCPSpec{}, fmt.Errorf("invalid TOML: %w", err)
+	}
+	table := "mcp_servers." + mcpTomlServerKey
+	lines := strings.Split(strings.TrimRight(clean, "\n"), "\n")
+	start, end, ok := sectionBounds(lines, table)
+	if !ok {
+		return CodexMCPSpec{}, nil
+	}
+	spec := CodexMCPSpec{Present: true}
+	for _, line := range lines[start:end] {
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if _, isHeader := parseTomlTableKey(line); isHeader {
+			continue
+		}
+		eq := indexUnquoted(line, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := strings.TrimSpace(stripInlineTomlComment(line[eq+1:]))
+		switch key {
+		case "command":
+			if s, ok := parseTomlStringValue(val); ok {
+				spec.Command = s
+			}
+		case "args":
+			if arr, ok := parseTomlStringArray(val); ok {
+				spec.Args = arr
+			}
+		case "env_vars":
+			if arr, ok := parseTomlStringArray(val); ok {
+				spec.EnvVars = arr
+			}
+		}
+	}
+	return spec, nil
+}
+
+func parseTomlStringValue(val string) (string, bool) {
+	if len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'' {
+		return val[1 : len(val)-1], true
+	}
+	var s string
+	if err := json.Unmarshal([]byte(val), &s); err == nil {
+		return s, true
+	}
+	return "", false
+}
+
+func parseTomlStringArray(val string) ([]string, bool) {
+	var out []string
+	if err := json.Unmarshal([]byte(val), &out); err == nil {
+		return out, true
+	}
+	if len(val) < 2 || val[0] != '[' || val[len(val)-1] != ']' {
+		return nil, false
+	}
+	inner := strings.TrimSpace(val[1 : len(val)-1])
+	if inner == "" {
+		return []string{}, true
+	}
+	// Handle simple single-quoted TOML literal string arrays without inventing a full parser.
+	parts := splitTopLevelCSV(inner)
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		s, ok := parseTomlStringValue(part)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
+
+func splitTopLevelCSV(s string) []string {
+	var parts []string
+	start := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' && escaped {
+				escaped = false
+				continue
+			}
+			if quote == '"' && c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == ',' {
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func readLimitedFile(path string, limit int64) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(data)) > limit {
+		return "", fmt.Errorf("file exceeds %d bytes", limit)
+	}
+	return string(data), nil
 }
 
 func tomlMCPConfigured(path string, binary string, args []string) bool {
