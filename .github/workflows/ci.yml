@@ -106,22 +106,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # The skill is a separate repository, but it teaches this contract. The
-      # required check reads a literal commit, so an unrelated push to the skill
-      # repository cannot turn this pull request red. Moving the pin is a change
-      # to this workflow, which Gate integrity already limits to a maintainer.
-      - name: Check out the agent skill at the pinned commit
-        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          repository: SheathedSharp/option-berth-skill
-          ref: 12ce21c664f9e926b705ee17c210b77edf4181c5
-          path: option-berth-skill
-          persist-credentials: false
       - name: Skill covers the agent contract
         if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true'
         shell: bash
-        run: python3 scripts/check_skill_contract.py --skill-dir option-berth-skill
+        run: |
+          set -euo pipefail
+          python3 scripts/check_skill_contract.py
+          python3 -m unittest skills/option-berth/tests/test_attention_policy.py
       - uses: ./.github/actions/setup-engine
         with:
           install-packaging-tools: ${{ runner.os == 'Linux' && needs.changes.outputs.engine == 'true' }}
@@ -288,53 +279,6 @@ jobs:
           path: site/test-results/
           retention-days: 7
           if-no-files-found: ignore
-
-  skill-drift:
-    # Advisory, never required: this job reports how far the pinned skill commit
-    # lags `main`, so adopting a skill release is a visible decision instead of a
-    # surprise red pull request. Keep it out of .github/quality-gate-checks.json,
-    # the `main` ruleset and the gate's needs.
-    name: Skill contract / drift from main
-    needs: changes
-    if: needs.changes.outputs.engine == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Check out the agent skill at main
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          repository: SheathedSharp/option-berth-skill
-          ref: main
-          path: option-berth-skill
-          persist-credentials: false
-      - name: Record the pinned and the moving commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Keep in sync with the literal ref in the required checkout above.
-          pin=12ce21c664f9e926b705ee17c210b77edf4181c5
-          head=$(git -C option-berth-skill rev-parse HEAD)
-          echo "pinned: $pin"
-          echo "main:   $head"
-          if [ "$pin" = "$head" ]; then
-            echo "skill main is the pinned commit"
-          else
-            echo "skill main has moved past the pin; the required check still uses the pinned commit"
-          fi
-      - name: Skill main covers the agent contract
-        id: drift
-        # Advisory: the step reports failure but the job stays green.
-        continue-on-error: true
-        shell: bash
-        run: python3 scripts/check_skill_contract.py --skill-dir option-berth-skill
-      - name: Publish drift as an annotation
-        if: steps.drift.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::warning title=Skill contract drift::option-berth-skill main no longer covers the engine's agent contract; review the skill change and move the pinned ref in .github/workflows/ci.yml when it is ready"
 
   gate:
     name: Gate / required checks

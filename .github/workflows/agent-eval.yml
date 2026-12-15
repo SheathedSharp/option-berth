@@ -29,7 +29,7 @@ on:
         default: all
         type: string
       arms:
-        description: Arms to run (native,oberth,oberth+attn,oberth-mcp,oberth-cli-noskill). native is the no-product control.
+        description: Arms to run (native,oberth,oberth+attn,oberth-mcp). native is the no-product control.
         required: true
         default: native,oberth,oberth+attn
         type: string
@@ -227,18 +227,11 @@ jobs:
               for key, value in merged.items():
                   print(f"{key}={flat(value)}", file=handle)
           PY
-      - name: Check out the engine and the pinned skill
+      - name: Check out the engine
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
           path: source
-      - name: Check out option-berth-skill
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          repository: SheathedSharp/option-berth-skill
-          ref: main
-          path: option-berth-skill
-          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -336,7 +329,7 @@ jobs:
             --max-parallel "$MAX_PARALLEL" --budget-minutes "$BUDGET_MINUTES" \
             > "$RUNNER_TEMP/agent-eval/plan.json"
           python3 - "$RUNNER_TEMP/agent-eval/plan.json" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" \
-            "$GITHUB_WORKSPACE/option-berth-skill" <<'PY'
+            "$GITHUB_WORKSPACE/source/skills/option-berth" <<'PY'
           import json
           import os
           import subprocess
@@ -384,7 +377,7 @@ jobs:
                   f"({os.environ.get('ATTN_MODE', '')})"
               )
           lines.extend([
-              f"- pinned skill: `{skill_sha[:12]}`",
+              f"- bundled skill: `{skill_sha[:12]}`",
               "",
               "| shard | agent | scenarios | runs | ~min |",
               "|---|---|---|---:|---:|",
@@ -576,18 +569,11 @@ jobs:
       RESUME_RUN: ${{ fromJSON(needs.plan.outputs.options).resume_run }}
       RETRY_AGENT_ERRORS: ${{ fromJSON(needs.plan.outputs.options).retry_agent_errors }}
     steps:
-      - name: Check out the engine and the pinned skill
+      - name: Check out the engine
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
           path: source
-      - name: Check out option-berth-skill
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          repository: SheathedSharp/option-berth-skill
-          ref: ${{ needs.plan.outputs.skill_sha }}
-          path: option-berth-skill
-          persist-credentials: false
       - name: Download the engine under test
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -653,7 +639,7 @@ jobs:
           set -euo pipefail
           # Run the Runtime Service, fixture services, and coding agent as a
           # dedicated unprivileged user (`evalagent`) so the harness source,
-          # skill checkout, report directory, and private action log stay
+          # bundled skill, report directory, and private action log stay
           # unreadable at the OS permission boundary (0700 runner).
           if ! id -u evalagent >/dev/null 2>&1; then
             sudo useradd -m -s /bin/bash -G docker evalagent
@@ -674,7 +660,7 @@ jobs:
           fi
 
           mkdir -p "$GITHUB_WORKSPACE/agent-eval-report"
-          chmod 700 "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/option-berth-skill" \
+          chmod 700 "$GITHUB_WORKSPACE/source" \
             "$RUNNER_TEMP" "$RUNNER_TEMP/agent-eval" "$GITHUB_WORKSPACE/agent-eval-report"
 
           # Fail fast before spending model tokens: prove evalagent cannot read
@@ -684,8 +670,8 @@ jobs:
             echo "isolation check failed: evalagent can read harness source" >&2
             exit 1
           fi
-          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/option-berth-skill/SKILL.md"); then
-            echo "isolation check failed: evalagent can read skill checkout" >&2
+          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/skills/option-berth/SKILL.md"); then
+            echo "isolation check failed: evalagent can read bundled skill" >&2
             exit 1
           fi
           if (cd /tmp && sudo -n -u evalagent test -r "$RUNNER_TEMP/agent-eval"); then
@@ -779,10 +765,9 @@ jobs:
               "agents": os.environ["AGENT"],
               "binary": "/usr/local/libexec/rt-bin/oberth",
               "agent_user": "evalagent",
-              "skill_dir": os.path.join(workspace, "option-berth-skill"),
+              "skill_dir": os.path.join(workspace, "source", "skills", "option-berth"),
               "forbidden_root": [
                   os.path.join(workspace, "source"),
-                  os.path.join(workspace, "option-berth-skill"),
                   os.path.join(runner_temp, "agent-eval"),
               ],
               "timeout": float(os.environ["RUN_TIMEOUT"]),
