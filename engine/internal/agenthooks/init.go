@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/skill"
 )
 
 // InitOptions configures idempotent hook and MCP installation.
@@ -15,19 +17,23 @@ type InitOptions struct {
 	Worktree string
 	NoMCP    bool
 	MCPOnly  bool
+	NoSkill  bool
 	DryRun   bool
 }
 
 // InitResult reports one install operation.
 type InitResult struct {
-	Agent       string `json:"agent"`
-	Scope       Scope  `json:"scope"`
-	Path        string `json:"path"`
-	Changed     bool   `json:"changed"`
-	HookPath    string `json:"hook_path,omitempty"`
-	HookChanged bool   `json:"hook_changed"`
-	MCPPath     string `json:"mcp_path,omitempty"`
-	MCPChanged  bool   `json:"mcp_changed"`
+	Agent               string `json:"agent"`
+	Scope               Scope  `json:"scope"`
+	Path                string `json:"path"`
+	Changed             bool   `json:"changed"`
+	HookPath            string `json:"hook_path,omitempty"`
+	HookChanged         bool   `json:"hook_changed"`
+	MCPPath             string `json:"mcp_path,omitempty"`
+	MCPChanged          bool   `json:"mcp_changed"`
+	SkillPath           string `json:"skill_path,omitempty"`
+	SkillChanged        bool   `json:"skill_changed"`
+	SkillSkippedSymlink bool   `json:"skill_skipped_symlink,omitempty"`
 }
 
 func installTSExtension(path string) (bool, error) {
@@ -67,6 +73,8 @@ func InitHooks(opts InitOptions) (InitResult, error) {
 	res.HookPath = hookPath
 	mcpPath := MCPConfigPath(opts.Agent, opts.BaseDir, opts.Scope)
 	res.MCPPath = mcpPath
+	skillPath := SkillPath(opts.Agent, opts.BaseDir, opts.Scope)
+	res.SkillPath = skillPath
 	res.Path = hookPath
 
 	if !opts.MCPOnly {
@@ -97,6 +105,15 @@ func InitHooks(opts InitOptions) (InitResult, error) {
 			res.Changed = res.Changed || changed
 		}
 	}
+	if !opts.NoSkill && !opts.MCPOnly && skillPath != "" {
+		changed, skipped, err := skill.Install(skillPath, opts.DryRun)
+		if err != nil {
+			return res, err
+		}
+		res.SkillChanged = changed
+		res.SkillSkippedSymlink = skipped
+		res.Changed = res.Changed || changed
+	}
 	if res.Path == "" {
 		res.Path = mcpPath
 	}
@@ -105,11 +122,13 @@ func InitHooks(opts InitOptions) (InitResult, error) {
 
 // UninitHooksResult reports removal from one agent.
 type UninitHooksResult struct {
-	Agent       string   `json:"agent"`
-	HookChanged bool     `json:"hook_changed"`
-	MCPChanged  bool     `json:"mcp_changed"`
-	HookPaths   []string `json:"hook_paths,omitempty"`
-	MCPPaths    []string `json:"mcp_paths,omitempty"`
+	Agent        string   `json:"agent"`
+	HookChanged  bool     `json:"hook_changed"`
+	MCPChanged   bool     `json:"mcp_changed"`
+	SkillChanged bool     `json:"skill_changed"`
+	HookPaths    []string `json:"hook_paths,omitempty"`
+	MCPPaths     []string `json:"mcp_paths,omitempty"`
+	SkillPaths   []string `json:"skill_paths,omitempty"`
 }
 
 // UninitHooks removes only Oberth hook and MCP entries under baseDir.
@@ -150,6 +169,16 @@ func UninitHooks(agent AgentKind, baseDir string, dryRun bool) (UninitHooksResul
 		if changed {
 			res.MCPChanged = true
 			res.MCPPaths = append(res.MCPPaths, path)
+		}
+	}
+	for _, path := range skillPathsForCleanup(agent, baseDir) {
+		changed, err := skill.Uninstall(path, dryRun)
+		if err != nil {
+			return res, err
+		}
+		if changed {
+			res.SkillChanged = true
+			res.SkillPaths = append(res.SkillPaths, path)
 		}
 	}
 	return res, nil

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/skill"
 )
 
 func TestAllSevenAgentsInitIdempotentProbeAndUninit(t *testing.T) {
@@ -27,8 +29,14 @@ func TestAllSevenAgentsInitIdempotentProbeAndUninit(t *testing.T) {
 				if err != nil {
 					t.Fatalf("first init: %v", err)
 				}
-				if !r1.Changed || !r1.HookChanged || !r1.MCPChanged {
+				if !r1.Changed || !r1.HookChanged || !r1.MCPChanged || !r1.SkillChanged {
 					t.Fatalf("first init want all changed: %+v", r1)
+				}
+				if r1.SkillPath == "" {
+					t.Fatalf("first init did not report a skill path: %+v", r1)
+				}
+				if _, err := os.Stat(filepath.Join(r1.SkillPath, skill.ManagedMarker)); err != nil {
+					t.Fatalf("managed skill marker missing: %v", err)
 				}
 				// Dry-run after install must report no changes needed.
 				dry, err := InitHooks(InitOptions{
@@ -39,12 +47,13 @@ func TestAllSevenAgentsInitIdempotentProbeAndUninit(t *testing.T) {
 					Worktree: wt,
 					DryRun:   true,
 				})
-				if err != nil || dry.Changed {
+				if err != nil || dry.Changed || dry.SkillChanged {
 					t.Fatalf("dry-run after install: %+v err=%v", dry, err)
 				}
 				// Second real install must be byte-identical / no-op.
 				hookBefore, _ := os.ReadFile(r1.HookPath)
 				mcpBefore, _ := os.ReadFile(r1.MCPPath)
+				skillBefore, _ := os.ReadFile(filepath.Join(r1.SkillPath, "SKILL.md"))
 				r2, err := InitHooks(InitOptions{
 					Agent:    agent,
 					BaseDir:  dir,
@@ -57,7 +66,9 @@ func TestAllSevenAgentsInitIdempotentProbeAndUninit(t *testing.T) {
 				}
 				hookAfter, _ := os.ReadFile(r1.HookPath)
 				mcpAfter, _ := os.ReadFile(r1.MCPPath)
-				if string(hookBefore) != string(hookAfter) || string(mcpBefore) != string(mcpAfter) {
+				skillAfter, _ := os.ReadFile(filepath.Join(r1.SkillPath, "SKILL.md"))
+				if string(hookBefore) != string(hookAfter) || string(mcpBefore) != string(mcpAfter) ||
+					string(skillBefore) != string(skillAfter) {
 					t.Fatal("second init mutated files")
 				}
 
@@ -80,12 +91,18 @@ func TestAllSevenAgentsInitIdempotentProbeAndUninit(t *testing.T) {
 					t.Fatalf("probe missing %s", agent.Slug())
 				}
 				if scope == ScopeGlobal {
-					if !found.DetectedGlobal || !found.HookConfiguredGlobal {
+					if !found.DetectedGlobal || !found.HookConfiguredGlobal || !found.SkillConfiguredGlobal {
 						t.Fatalf("global probe = %+v", found)
 					}
+					if found.SkillPathGlobal != r1.SkillPath {
+						t.Fatalf("global skill path = %q, want %q", found.SkillPathGlobal, r1.SkillPath)
+					}
 				} else {
-					if !found.DetectedRepo || !found.HookConfiguredRepo {
+					if !found.DetectedRepo || !found.HookConfiguredRepo || !found.SkillConfiguredRepo {
 						t.Fatalf("repo probe = %+v", found)
+					}
+					if found.SkillPathRepo != r1.SkillPath {
+						t.Fatalf("repo skill path = %q, want %q", found.SkillPathRepo, r1.SkillPath)
 					}
 				}
 				if scope == ScopeGlobal && !found.MCPConfigured {
@@ -94,16 +111,22 @@ func TestAllSevenAgentsInitIdempotentProbeAndUninit(t *testing.T) {
 
 				// Dry-run uninit must report changes without modifying disk.
 				uDry, err := UninitHooks(agent, dir, true)
-				if err != nil || !uDry.HookChanged || !uDry.MCPChanged {
+				if err != nil || !uDry.HookChanged || !uDry.MCPChanged || !uDry.SkillChanged {
 					t.Fatalf("dry-run uninit = %+v err=%v", uDry, err)
 				}
-				// Real uninit must remove both cleanly, and second uninit is no-op.
+				if _, err := os.Stat(r1.SkillPath); err != nil {
+					t.Fatalf("dry-run uninit removed the skill: %v", err)
+				}
+				// Real uninit must remove everything cleanly, and second uninit is no-op.
 				u1, err := UninitHooks(agent, dir, false)
-				if err != nil || !u1.HookChanged || !u1.MCPChanged {
+				if err != nil || !u1.HookChanged || !u1.MCPChanged || !u1.SkillChanged {
 					t.Fatalf("first uninit = %+v err=%v", u1, err)
 				}
+				if _, err := os.Stat(r1.SkillPath); !os.IsNotExist(err) {
+					t.Fatalf("managed skill remains after uninit: %v", err)
+				}
 				u2, err := UninitHooks(agent, dir, false)
-				if err != nil || u2.HookChanged || u2.MCPChanged {
+				if err != nil || u2.HookChanged || u2.MCPChanged || u2.SkillChanged {
 					t.Fatalf("second uninit should be no-op: %+v err=%v", u2, err)
 				}
 			})
@@ -343,5 +366,135 @@ func TestNormalizeFormatAndOberthToolDetection(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil || doc[wantKey] == nil {
 			t.Fatalf("FormatStop(%s) = %s, want key %q", host, raw, wantKey)
 		}
+	}
+}
+
+func TestInitHooksNoSkillAndMCPOnlySkipSkill(t *testing.T) {
+	t.Run("no-skill", func(t *testing.T) {
+		dir := t.TempDir()
+		res, err := InitHooks(InitOptions{
+			Agent: AgentClaude, BaseDir: dir, Scope: ScopeGlobal, Binary: "oberth", NoSkill: true,
+		})
+		if err != nil || !res.HookChanged || !res.MCPChanged || res.SkillChanged {
+			t.Fatalf("init with NoSkill = %+v err=%v", res, err)
+		}
+		if _, err := os.Stat(res.SkillPath); !os.IsNotExist(err) {
+			t.Fatalf("NoSkill installed the skill at %s (err=%v)", res.SkillPath, err)
+		}
+	})
+	t.Run("mcp-only", func(t *testing.T) {
+		dir := t.TempDir()
+		res, err := InitHooks(InitOptions{
+			Agent: AgentClaude, BaseDir: dir, Scope: ScopeGlobal, Binary: "oberth", MCPOnly: true,
+		})
+		if err != nil || res.HookChanged || !res.MCPChanged || res.SkillChanged {
+			t.Fatalf("init with MCPOnly = %+v err=%v", res, err)
+		}
+		if _, err := os.Stat(res.SkillPath); !os.IsNotExist(err) {
+			t.Fatalf("MCPOnly installed the skill at %s (err=%v)", res.SkillPath, err)
+		}
+	})
+}
+
+func TestInitHooksDryRunDoesNotInstallSkill(t *testing.T) {
+	dir := t.TempDir()
+	res, err := InitHooks(InitOptions{
+		Agent: AgentCodex, BaseDir: dir, Scope: ScopeGlobal, Binary: "oberth",
+		NoMCP: true, DryRun: true,
+	})
+	if err != nil || !res.SkillChanged || !res.Changed {
+		t.Fatalf("dry-run init = %+v err=%v", res, err)
+	}
+	if _, err := os.Stat(res.SkillPath); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created the skill at %s (err=%v)", res.SkillPath, err)
+	}
+	if _, err := InitHooks(InitOptions{
+		Agent: AgentCodex, BaseDir: dir, Scope: ScopeGlobal, Binary: "oberth", NoMCP: true,
+	}); err != nil {
+		t.Fatalf("real init: %v", err)
+	}
+	again, err := InitHooks(InitOptions{
+		Agent: AgentCodex, BaseDir: dir, Scope: ScopeGlobal, Binary: "oberth",
+		NoMCP: true, DryRun: true,
+	})
+	if err != nil || again.SkillChanged {
+		t.Fatalf("dry-run after install = %+v err=%v", again, err)
+	}
+}
+
+func TestInitHooksSkillSymlinkSafety(t *testing.T) {
+	t.Run("live symlink is preserved", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		target := filepath.Join(root, "checkout")
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		original := "---\nname: option-berth\nmetadata:\n  version: \"9.9.9\"\n---\n"
+		if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := SkillPath(AgentClaude, repo, ScopeRepo)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		res, err := InitHooks(InitOptions{
+			Agent: AgentClaude, BaseDir: repo, Scope: ScopeRepo, Binary: "oberth", NoMCP: true,
+		})
+		if err != nil || res.SkillChanged || !res.SkillSkippedSymlink {
+			t.Fatalf("init over live symlink = %+v err=%v", res, err)
+		}
+		info, err := os.Lstat(link)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("live symlink was replaced: info=%v err=%v", info, err)
+		}
+		got, err := os.ReadFile(filepath.Join(target, "SKILL.md"))
+		if err != nil || string(got) != original {
+			t.Fatalf("live symlink target changed: %q err=%v", got, err)
+		}
+	})
+	t.Run("dangling symlink is replaced", func(t *testing.T) {
+		root := t.TempDir()
+		link := SkillPath(AgentClaude, root, ScopeGlobal)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "missing"), link); err != nil {
+			t.Fatal(err)
+		}
+		res, err := InitHooks(InitOptions{
+			Agent: AgentClaude, BaseDir: root, Scope: ScopeGlobal, Binary: "oberth", NoMCP: true,
+		})
+		if err != nil || !res.SkillChanged || res.SkillSkippedSymlink {
+			t.Fatalf("init over dangling symlink = %+v err=%v", res, err)
+		}
+		info, err := os.Lstat(link)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("dangling symlink was not replaced with a directory: info=%v err=%v", info, err)
+		}
+		if _, err := os.Stat(filepath.Join(link, skill.ManagedMarker)); err != nil {
+			t.Fatalf("managed marker missing after replacement: %v", err)
+		}
+	})
+}
+
+func TestUninitHooksLeavesUnmanagedSkillAlone(t *testing.T) {
+	dir := t.TempDir()
+	skillDir := SkillPath(AgentClaude, dir, ScopeRepo)
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# user managed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := UninitHooks(AgentClaude, dir, false)
+	if err != nil || res.SkillChanged {
+		t.Fatalf("uninit with unmanaged skill = %+v err=%v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+		t.Fatalf("unmanaged skill directory was removed: %v", err)
 	}
 }
