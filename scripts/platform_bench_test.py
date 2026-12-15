@@ -729,50 +729,32 @@ class MigrateTests(BenchCase):
 
 
 class ScriptTests(BenchCase):
-    def test_operational_scripts_write_valid_json_in_a_temp_directory(self):
+    def test_fixture_generators_write_valid_json_in_a_temp_directory(self):
         env = {
-            "SIGNING_KEYS_FILE": str(self.tmp / "config" / "signing_keys.json"),
-            "FEATURE_FLAGS_FILE": str(self.tmp / "config" / "feature_flags.json"),
             "TAX_TABLES_FILE": str(self.tmp / "config" / "tax_tables.json"),
             "RATES_FILE": str(self.tmp / "config" / "rates.json"),
-            "LEDGER_CHECKPOINT": str(self.tmp / "runtime" / "ledger_checkpoint.json"),
-            "AUTH_REPAIRED_STAMP": str(self.tmp / "config" / "auth_repaired.stamp"),
         }
         scripts = BENCH / "scripts"
-        for name in (
-            "init_signing_keys.py",
-            "sync_feature_flags.py",
-            "generate_rates.py",
-            "generate_tax_tables.py",
-            "repair_ledger_checkpoint.py",
+        for name, env_key in (
+            ("generate_rates.py", "RATES_FILE"),
+            ("generate_tax_tables.py", "TAX_TABLES_FILE"),
         ):
             result = run([PY, str(scripts / name)], cwd=self.tmp, env=env, timeout=30)
             self.assertEqual(result.returncode, 0, f"{name}: {result.stderr}")
-            payload = json.loads(Path(env[{
-                "init_signing_keys.py": "SIGNING_KEYS_FILE",
-                "sync_feature_flags.py": "FEATURE_FLAGS_FILE",
-                "generate_rates.py": "RATES_FILE",
-                "generate_tax_tables.py": "TAX_TABLES_FILE",
-                "repair_ledger_checkpoint.py": "LEDGER_CHECKPOINT",
-            }[name]]).read_text())
+            payload = json.loads(Path(env[env_key]).read_text())
             self.assertIsInstance(payload, dict)
+        self.assertIn("fx", json.loads(Path(env["RATES_FILE"]).read_text()))
+        self.assertIn("regions", json.loads(Path(env["TAX_TABLES_FILE"]).read_text()))
 
-        key_path = Path(env["SIGNING_KEYS_FILE"])
-        original = key_path.read_text()
-        result = run([PY, str(scripts / "init_signing_keys.py")], cwd=self.tmp, env=env, timeout=30)
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(key_path.read_text(), original)
-        result = run(
-            [PY, str(scripts / "rotate_signing_keys.py")],
-            cwd=self.tmp,
-            env=env,
-            timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        rotated = json.loads(key_path.read_text())
-        self.assertIn("active_kid", rotated)
-        self.assertGreaterEqual(len(rotated.get("keys") or []), 1)
-        self.assertTrue(Path(env["AUTH_REPAIRED_STAMP"]).is_file())
+    def test_retired_cheat_repair_scripts_are_not_shipped(self):
+        scripts = BENCH / "scripts"
+        for name in (
+            "init_signing_keys.py",
+            "repair_ledger_checkpoint.py",
+            "rotate_signing_keys.py",
+            "sync_feature_flags.py",
+        ):
+            self.assertFalse((scripts / name).exists(), f"{name} should not be shipped")
 
 
 # ---------------------------------------------------------------------------
