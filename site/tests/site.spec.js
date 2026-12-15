@@ -122,7 +122,7 @@ test('real static language navigation and product links', async ({page}) => {
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('h1')).toHaveText('Stop burning tokens on blind local debugging.');
   await expect(page.locator('.hero-lede')).toContainText('61%');
-  await expect(page.locator('.products a[href$="option-berth-skill"]')).toHaveCount(1);
+  await expect(page.locator('.products a[href$="skills/option-berth/SKILL.md"]')).toHaveCount(1);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
 });

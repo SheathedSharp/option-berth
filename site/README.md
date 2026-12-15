@@ -4,8 +4,7 @@
 
 禁用 JavaScript 时，正文、目录、语言切换、下载入口和工作台的默认状态（`main · healthy`）仍然可用。只有靠脚本才有意义的控件（产品页的工作台切换、命令过滤、指南的搜索、主题和抽屉）在没有脚本时不出现，而不是留下点了没反应的按钮。
 
-给 coding agent 的 skill 是独立产品，在
-[option-berth-skill](https://github.com/SheathedSharp/option-berth-skill)。本仓库不保存其他产品的截图或采集脚本。
+给 coding agent 的 skill 内置在本仓库的 `skills/option-berth/`，随引擎二进制分发，并由 `oberth init-hooks` 安装到已检测助手的技能目录。本仓库不保存其他产品的截图或采集脚本。
 
 ## 构建与预览
 

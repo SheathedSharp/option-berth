@@ -91,5 +91,5 @@ Before starting or troubleshooting, read the facts with it first.
   <li>In a sandbox, observation may be blind. Do not retry the same start in a loop; follow the <code>observation_*</code> hint and retry outside the sandbox.</li>
 </ul>
 
-<h2 id="skill">The skill is a separate product</h2>
-<p><a href="https://github.com/SheathedSharp/option-berth-skill">option-berth-skill</a> teaches an agent the same CLI and the same <code>--json</code> shapes. It is installed separately, for example with <code>npx skills add SheathedSharp/option-berth-skill -g</code>. The engine does not install, update or require it; whether to install it is the user's decision.</p>
+<h2 id="skill">The bundled skill</h2>
+<p><code>skills/option-berth/</code> holds the coding-agent skill as part of this repository and embeds it into the <code>oberth</code> binary. <code>oberth init-hooks</code> installs it for detected agents alongside hooks and MCP registration, and <code>oberth uninit-hooks</code> removes only the managed copies. A live symlink at a skill directory is preserved; a dangling one is replaced. <code>oberth doctor --only agent_skill</code> compares installed copies with the bundled version and points at <code>oberth init-hooks</code> when they differ. Pass <code>--no-skill</code> to leave the skill out of an install.</p>

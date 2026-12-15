@@ -91,5 +91,5 @@ Before starting or troubleshooting, read the facts with it first.
   <li>沙箱里观察可能是盲的。不要在循环里反复重开；跟着 <code>observation_*</code> 的 hint 换到沙箱外重试。</li>
 </ul>
 
-<h2 id="skill">skill 是独立产品</h2>
-<p><a href="https://github.com/SheathedSharp/option-berth-skill">option-berth-skill</a> 教 agent 同一套 CLI 和同样的 <code>--json</code> 形状。它单独安装，例如 <code>npx skills add SheathedSharp/option-berth-skill -g</code>。引擎不安装、不更新、也不依赖它；装不装是用户的决定。</p>
+<h2 id="skill">内置 skill</h2>
+<p><code>skills/option-berth/</code> 是仓库内的编程助手 skill，并嵌入 <code>oberth</code> 二进制。<code>oberth init-hooks</code> 会在接入 hooks 与 MCP 注册的同时为已检测助手安装它，<code>oberth uninit-hooks</code> 只移除受管副本。技能目录处的有效软链会保留，悬空软链会被替换。<code>oberth doctor --only agent_skill</code> 会把已安装副本与内置版本对比，不一致时指向 <code>oberth init-hooks</code>。安装时传 <code>--no-skill</code> 可跳过 skill。</p>

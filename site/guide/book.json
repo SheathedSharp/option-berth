@@ -364,7 +364,7 @@
       "refs": [
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/integrations.md", "label": {"en": "Integrating orchestration tools and dev servers", "zh": "接入编排工具与开发服务器"}},
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/mcp.md", "label": {"en": "MCP interface contract", "zh": "MCP 接口契约"}},
-        {"href": "https://github.com/SheathedSharp/option-berth-skill", "label": {"en": "Coding-agent skill (separate product)", "zh": "coding agent skill（独立产品）"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/skills/option-berth/SKILL.md", "label": {"en": "Coding-agent skill", "zh": "coding agent skill"}}
       ]
     },
     {

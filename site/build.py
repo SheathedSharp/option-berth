@@ -833,7 +833,7 @@ def _llms_txt(book: dict) -> str:
         "## Project",
         f"- [Source]({REPO_URL}): the engine, examples and site in one repository.",
         f"- [Releases]({REPO_URL}/releases): signed-archive checksums and platform archives.",
-        "- [Coding-agent skill](https://github.com/SheathedSharp/option-berth-skill): a separate product; it teaches an agent the same CLI and is not distributed from this repository.",
+        f"- [Coding-agent skill]({REPO_URL}/blob/main/skills/option-berth/SKILL.md): bundled in this repository, embedded in the binary and installed for detected agents by `oberth init-hooks`.",
         "",
         "## Optional",
         f"- [Full guide text]({SITE}llms-full.txt): every English chapter in one plain-text file.",
