@@ -19,7 +19,7 @@ on:
         default: claude,codex
         type: string
       suite:
-        description: Scenario suite (platform, cold, all)
+        description: Scenario suite (platform, all)
         required: true
         default: platform
         type: string
@@ -29,7 +29,7 @@ on:
         default: all
         type: string
       arms:
-        description: Arms to run (native,oberth,oberth+attn,oberth-mcp). native is the no-product control.
+        description: Arms to run (native,oberth,oberth+attn,oberth-mcp,oberth-mcp+attn). native is the no-product control.
         required: true
         default: native,oberth,oberth+attn
         type: string
@@ -218,9 +218,9 @@ jobs:
           merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "deepseek-v4.1-flash"
 
           arms = [item.strip() for item in sys.argv[3].split(",") if item.strip()]
-          # Every supported agent stages hooks, so the arm alone decides
-          # whether the assessment endpoint is billed.
-          merged["use_attn"] = "oberth+attn" in arms
+          # Any Attention arm bills the assessment endpoint, whether it
+          # reaches the project through hooks or through the MCP server.
+          merged["use_attn"] = any(a in ("oberth+attn", "oberth-mcp+attn") for a in arms)
 
           with open(sys.argv[2], "a", encoding="utf-8") as handle:
               print("options=" + json.dumps(merged), file=handle)
@@ -275,9 +275,7 @@ jobs:
             OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
             PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
       - name: Preflight the platform fixtures
-        # Only the platform benchmark needs Docker and real services. A cold
-        # run must not pull an image or start a container runtime it never
-        # uses.
+        # Only the platform benchmark needs Docker and real services.
         if: ${{ env.SUITE == 'platform' || env.SUITE == 'all' || contains(env.SCENARIOS, 'plat-') }}
         working-directory: source
         shell: bash
@@ -290,18 +288,6 @@ jobs:
           python3 eval/run.py --dry-run --suite platform \
             --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
             --out "$RUNNER_TEMP/agent-eval/preflight-platform"
-      - name: Provision the cold-start fixtures
-        if: ${{ env.SUITE == 'cold' || env.SUITE == 'all' || contains(env.SCENARIOS, 'cold-') }}
-        working-directory: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          # A cold-start fixture builds a git repository and nothing else, so
-          # provisioning it is cheap; doing it here means a broken fixture fails
-          # before any drafting run spends model quota.
-          python3 eval/run.py --dry-run --suite cold \
-            --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
-            --out "$RUNNER_TEMP/agent-eval/preflight-cold"
       - name: Plan the shards and estimate the cost
         id: matrix
         working-directory: source
@@ -455,7 +441,7 @@ jobs:
               --codex-model "$CODEX_MODEL" \
               --concurrency "$MAX_PARALLEL"
           done
-          # An `oberth+attn` matrix is billed for the assessment endpoint too.
+          # An Attention-arm matrix is billed for the assessment endpoint too.
           # `--agents ''` keeps the agent endpoints out of this probe, so it
           # checks the decisions shape alone: the schema the assessment sends,
           # not a chat completion that happens to answer.
@@ -470,7 +456,7 @@ jobs:
         # The Python probe checks the decisions wire shape; this checks that the
         # shipped engine reads the same owner-only settings file the shards will
         # write, for whichever protocol was configured, and fails here rather
-        # than on every `oberth+attn` row.
+        # than on every Attention-arm row.
         if: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
         working-directory: source
         shell: bash
@@ -821,6 +807,7 @@ jobs:
 
           smoke_cfg = {
               **common,
+              "arms": os.environ["ARMS"],
               "out": os.path.join(runner_temp, "agent-eval", "smoke"),
           }
           shard_cfg = {
