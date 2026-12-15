@@ -390,7 +390,9 @@ func renderPageLines(page Page, body []string, termWidth int, pal display.Palett
 		for _, row := range renderNoticeRows(*page.Notice, inner, pal) {
 			lines = append(lines, boxRow(row))
 		}
-		lines = append(lines, boxRow(""))
+		if strings.TrimSpace(page.Prompt) != "" || strings.TrimSpace(page.Help) != "" || len(body) > 0 {
+			lines = append(lines, boxRow(""))
+		}
 	}
 
 	if strings.TrimSpace(page.Prompt) != "" {
