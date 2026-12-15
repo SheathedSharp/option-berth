@@ -46,7 +46,8 @@ func WriteJSON(w http.ResponseWriter, status int, payload any) {
 		http.Error(w, `{"ok":false}`, http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }
@@ -87,7 +88,6 @@ func Chain(handler http.Handler, middlewares ...Middleware) http.Handler {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
-	bytes  int
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
@@ -95,15 +95,6 @@ func (r *statusRecorder) WriteHeader(status int) {
 		r.status = status
 	}
 	r.ResponseWriter.WriteHeader(status)
-}
-
-func (r *statusRecorder) Write(p []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
-	}
-	n, err := r.ResponseWriter.Write(p)
-	r.bytes += n
-	return n, err
 }
 
 // RequestIDMiddleware assigns X-Request-Id when absent and puts the ID in the
@@ -134,13 +125,12 @@ func AccessLogMiddleware(logger *Logger) Middleware {
 				status = http.StatusOK
 			}
 			logger.Info("", "http_request", map[string]any{
-				"method":       r.Method,
-				"path":         r.URL.Path,
-				"status":       status,
-				"duration_ms":  float64(time.Since(start).Microseconds()) / 1000.0,
-				"bytes":        rec.bytes,
-				"request_id":   RequestIDFromContext(r.Context()),
-				"remote":       r.RemoteAddr,
+				"method":      r.Method,
+				"path":        r.URL.Path,
+				"status":      status,
+				"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+				"request_id":  RequestIDFromContext(r.Context()),
+				"remote":      r.RemoteAddr,
 			})
 		})
 	}

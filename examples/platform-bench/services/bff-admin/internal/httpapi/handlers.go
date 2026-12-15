@@ -200,7 +200,8 @@ func (a *App) proxyGET(w http.ResponseWriter, r *http.Request, url string) {
 		kit.WriteJSON(w, http.StatusBadGateway, map[string]any{"ok": false})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(body)
 }
@@ -342,6 +343,7 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.csv"`, resource))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(buffer.Bytes())
