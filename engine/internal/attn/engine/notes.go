@@ -74,6 +74,9 @@ type TriageResult struct {
 	TriagedAt             string   `json:"triaged_at,omitempty"`
 	UnavailableReason     string   `json:"unavailable_reason,omitempty"`
 	AutoReconcileEligible bool     `json:"auto_reconcile_eligible,omitempty"`
+	// FocusDigest names the worktree focus this answer was given. A later
+	// focus change makes the answer stale and asks for a fresh triage.
+	FocusDigest string `json:"focus_digest,omitempty"`
 }
 
 // Note is one tracked causal finding about a worktree.
@@ -110,7 +113,10 @@ type Note struct {
 	// same note.
 	DeliveredSig string `json:"delivered_sig,omitempty"`
 	// DeliveredTriageSig fingerprints actionable triage last injected.
-	DeliveredTriageSig string        `json:"delivered_triage_sig,omitempty"`
+	DeliveredTriageSig string `json:"delivered_triage_sig,omitempty"`
+	// TriagePendingUntil bounds the mid-turn holdback while asynchronous triage
+	// is in flight. Delivery fails open once the deadline passes.
+	TriagePendingUntil string        `json:"triage_pending_until,omitempty"`
 	Triage             *TriageResult `json:"triage,omitempty"`
 }
 

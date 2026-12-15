@@ -88,6 +88,8 @@ func preserveFocus(previous *WorktreeFocus, now time.Time) *WorktreeFocus {
 }
 
 // NoteTriageDeliverySignature fingerprints actionable triage for delivery dedupe.
+// Prose in Summary is deliberately excluded: rewording an assessment must not
+// re-deliver a note whose structured decision did not change.
 func NoteTriageDeliverySignature(note Note) string {
 	if note.Triage == nil || note.Triage.UnavailableReason != "" ||
 		note.Triage.Mode == string(model.ModeStrict) {
@@ -102,9 +104,6 @@ func NoteTriageDeliverySignature(note Note) string {
 	}
 	if note.Triage.NextOption != "" {
 		parts = append(parts, "next:"+note.Triage.NextOption)
-	}
-	if note.Triage.Summary != "" {
-		parts = append(parts, "sum:"+note.Triage.Summary)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -125,18 +124,16 @@ func NoteNeedsDelivery(note Note, worldRev string) bool {
 	return triageSig != "" && note.DeliveredTriageSig != triageSig
 }
 
-// ShouldDeferMidTurn is true when a low-relevance triaged note may be hidden mid-turn.
-func ShouldDeferMidTurn(note Note) bool {
-	if note.Triage == nil || note.Triage.UnavailableReason != "" {
-		return false
-	}
-	if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
-		return false
-	}
+// shouldDeferLowRelevance reports whether a completed triage classified a
+// non-critical, non-human-decision note as low task relevance.
+func shouldDeferLowRelevance(note Note) bool {
 	if note.Severity == runtimecore.SeverityCritical {
 		return false
 	}
 	if note.Safety == runtimecore.SafetyHumanDecision {
+		return false
+	}
+	if note.Triage == nil || note.Triage.UnavailableReason != "" {
 		return false
 	}
 	if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
@@ -145,13 +142,49 @@ func ShouldDeferMidTurn(note Note) bool {
 	if note.Triage.AutoReconcileEligible {
 		return false
 	}
+	if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
+		return false
+	}
 	return true
 }
 
+// ShouldDeferMidTurn is ShouldDeferMidTurnAt evaluated against the current
+// clock.
+func ShouldDeferMidTurn(note Note) bool {
+	return ShouldDeferMidTurnAt(note, time.Now().UTC())
+}
+
+// ShouldDeferMidTurnAt is true when a note may be hidden mid-turn: either a
+// triage answer with low task relevance arrived, or asynchronous triage is
+// still in flight and its bounded holdback deadline has not passed. Safety
+// overrides always win, and past the deadline delivery fails open so a stalled
+// or disabled triage can never starve a fact.
+func ShouldDeferMidTurnAt(note Note, now time.Time) bool {
+	if note.Severity == runtimecore.SeverityCritical {
+		return false
+	}
+	if note.Safety == runtimecore.SafetyHumanDecision {
+		return false
+	}
+	if note.Triage != nil {
+		return shouldDeferLowRelevance(note)
+	}
+	if strings.TrimSpace(note.TriagePendingUntil) == "" {
+		return false
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(note.TriagePendingUntil))
+	if err != nil {
+		return false
+	}
+	return now.Before(deadline)
+}
+
 // NoteEligibleForStopDelivery is the single decision for whether an undelivered
-// note should block a Stop hook. Low-relevance non-critical noise is deferred.
+// note should block a Stop hook. Low-relevance non-critical noise already
+// classified by triage is deferred, while an untriaged high-severity finding
+// in its mid-turn pending window is never dropped at session Stop.
 func NoteEligibleForStopDelivery(note Note) bool {
-	if ShouldDeferMidTurn(note) {
+	if shouldDeferLowRelevance(note) {
 		return false
 	}
 	switch note.Severity {

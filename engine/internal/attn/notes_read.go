@@ -25,19 +25,20 @@ type LiveNoteTriage struct {
 
 // LiveNote is one attention note row the Runtime Service persists on disk.
 type LiveNote struct {
-	ID            string   `json:"id"`
-	WorldRevision string   `json:"world_revision,omitempty"`
-	Status        string   `json:"status"`
-	Severity      string   `json:"severity"`
-	Service       string   `json:"service,omitempty"`
-	Kind          string   `json:"kind,omitempty"`
-	Summary       string   `json:"summary"`
-	Impacted      []string `json:"impacted,omitempty"`
-	FirstError    string   `json:"first_error,omitempty"`
-	Command       string   `json:"command,omitempty"`
-	Safety        string   `json:"safety,omitempty"`
-	LastSeen      string   `json:"last_seen,omitempty"`
-	Triage        *LiveNoteTriage `json:"triage,omitempty"`
+	ID                 string          `json:"id"`
+	WorldRevision      string          `json:"world_revision,omitempty"`
+	Status             string          `json:"status"`
+	Severity           string          `json:"severity"`
+	Service            string          `json:"service,omitempty"`
+	Kind               string          `json:"kind,omitempty"`
+	Summary            string          `json:"summary"`
+	Impacted           []string        `json:"impacted,omitempty"`
+	FirstError         string          `json:"first_error,omitempty"`
+	Command            string          `json:"command,omitempty"`
+	Safety             string          `json:"safety,omitempty"`
+	LastSeen           string          `json:"last_seen,omitempty"`
+	TriagePendingUntil string          `json:"triage_pending_until,omitempty"`
+	Triage             *LiveNoteTriage `json:"triage,omitempty"`
 }
 
 // LiveNotesDocument is the owner-only notes file for one worktree.
