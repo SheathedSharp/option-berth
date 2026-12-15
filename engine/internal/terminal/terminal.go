@@ -79,7 +79,7 @@ func Select(w io.Writer, question string, choices []Choice, initial int) (int, e
 		return 0, err
 	}
 	defer restore()
-	return selectFrom(oneByteReader{os.Stdin}, w, question, choices, initial, terminalWidth())
+	return selectFrom(ttyByteReader{os.Stdin}, w, question, choices, initial, terminalWidth())
 }
 
 // oneByteReader reads exactly one byte at a time. A buffered reader would read
@@ -111,7 +111,7 @@ func selectFrom(in io.ByteReader, out io.Writer, question string, choices []Choi
 			return 0, ErrCancelled
 		}
 		switch pressed {
-		case keyCancel:
+		case keyCancel, keyEscape:
 			return 0, ErrCancelled
 		case keyEnter:
 			writeFrame(out, question, choices, cursor, false, previous, width)
@@ -257,14 +257,39 @@ const (
 	keyUnknown key = iota
 	keyUp
 	keyDown
+	keyLeft
 	keyEnter
 	keyCancel
+	keyEscape
+	keyBack
 )
+
+// escPeeker optionally checks whether more bytes immediately follow 0x1b on an
+// interactive tty, letting a lone Escape return immediately instead of waiting.
+type escPeeker interface {
+	HasPending(timeoutMs int) bool
+}
+
+type ttyByteReader struct {
+	file *os.File
+}
+
+func (r ttyByteReader) ReadByte() (byte, error) {
+	var one [1]byte
+	if _, err := io.ReadFull(r.file, one[:]); err != nil {
+		return 0, err
+	}
+	return one[0], nil
+}
+
+func (r ttyByteReader) HasPending(timeoutMs int) bool {
+	return hasPendingInput(int(r.file.Fd()), timeoutMs)
+}
 
 // readKey decodes one keypress. The arrow sequences are the ones a terminal
 // sends; the vim keys are there because a person who lives in a terminal tries
-// them. A lone Escape waits for the next byte and is then read as cancel, which
-// is the price of not having a read timeout.
+// them. When in supports escPeeker, a lone Escape resolves immediately without
+// waiting for a second byte.
 func readKey(in io.ByteReader) (key, error) {
 	b, err := in.ReadByte()
 	if err != nil {
@@ -279,23 +304,30 @@ func readKey(in io.ByteReader) (key, error) {
 		return keyUp, nil
 	case 'j':
 		return keyDown, nil
+	case 'h', 0x7f, 0x08:
+		return keyBack, nil
 	case 0x1b:
+		if p, ok := in.(escPeeker); ok && !p.HasPending(25) {
+			return keyEscape, nil
+		}
 		second, readErr := in.ReadByte()
 		if readErr != nil {
-			return keyCancel, nil
+			return keyEscape, nil
 		}
 		if second != '[' && second != 'O' {
-			return keyCancel, nil
+			return keyEscape, nil
 		}
 		third, readErr := in.ReadByte()
 		if readErr != nil {
-			return keyCancel, nil
+			return keyEscape, nil
 		}
 		switch third {
 		case 'A':
 			return keyUp, nil
 		case 'B':
 			return keyDown, nil
+		case 'D':
+			return keyLeft, nil
 		default:
 			return keyUnknown, nil
 		}

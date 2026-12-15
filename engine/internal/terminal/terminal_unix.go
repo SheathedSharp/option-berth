@@ -82,3 +82,13 @@ func echoOff(fd int) (func(), error) {
 	}
 	return func() { _ = unix.IoctlSetTermios(fd, ioctlWriteTermios, original) }, nil
 }
+
+// hasPendingInput reports whether fd has another byte readable within
+// timeoutMs. After reading 0x1b (Escape), checking with a short timeout tells
+// a lone Esc keypress apart from an arrow escape sequence ("\x1b[A") without
+// blocking for the next key.
+func hasPendingInput(fd int, timeoutMs int) bool {
+	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(pfd, timeoutMs)
+	return err == nil && n > 0 && (pfd[0].Revents&unix.POLLIN) != 0
+}
