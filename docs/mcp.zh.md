@@ -4,7 +4,7 @@
 
 `oberth mcp` 是面向编程助手的 Model Context Protocol 入口。它与 `oberth --json` 及 CLI 事实命令共用同一条 **worktree → manifest → service → run → runtime facts** 链：一份归约后的 world、一个 revision，不另建运行态缓存。服务器只暴露固定的 **五个工具**（`tools/list` 为 O(1)），不扩展工具目录、prompt 或临时 shell。
 
-助手的操作规则（何时先 inspect 再改动、清单边界、Attention 授权）仍在[独立 skill](https://github.com/SheathedSharp/option-berth-skill)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention，请用 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
+助手的操作规则（何时先 inspect 再改动、清单边界、Attention 授权）仍在[内置 skill](../skills/option-berth/SKILL.md)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention，请用 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
 
 ## 入口与参数
 
@@ -21,7 +21,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | 只注册 `oberth_inspect` 与 `oberth_logs`；变更类工具不列出且调用会被拒绝。 |
 | `--print-config` | 打印供审阅的客户端片段后退出。目标：`generic`、`claude`、`codex`、`cursor`（仅写 `--print-config` 时默认为 `generic`）。不改写磁盘。 |
 
-一步安装支持的编程助手的 hooks 与 MCP 注册：`oberth init-hooks`（见[基础设施](cli/infrastructure.zh.md#基础设施命令)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth init-hooks --mcp-only`。
+一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth init-hooks`（见[基础设施](cli/infrastructure.zh.md#基础设施命令)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth init-hooks --mcp-only`。
 
 ## 工具
 
@@ -67,7 +67,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 
 | 步骤 | 命令 |
 | --- | --- |
-| 为检测到的助手安装 hooks + MCP | `oberth init-hooks` |
+| 为检测到的助手安装 hooks + MCP + 内置 skill | `oberth init-hooks` |
 | 仅审阅片段 | `oberth mcp --print-config=claude`（或 `codex`、`cursor`、`generic`） |
 | Codex 仅 MCP、无 hooks | `oberth init-hooks --mcp-only --agent codex` |
 

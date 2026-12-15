@@ -2,7 +2,7 @@
 
 English | [中文](backlog.zh.md)
 
-Use the current [CLI reference](cli.md) and actual help to determine implemented behavior, not an old plan. Earlier statements that cold scenarios and a no-skill arm did not exist are obsolete; see the [benchmark methodology](agent/agent-eval.md). The [old planning snapshot](agent/history/backlog-20261114.md) is retained only for traceability.
+Use the current [CLI reference](cli.md) and actual help to determine implemented behavior, not an old plan. Earlier statements that cold scenarios and the MCP arm did not exist are obsolete; see the [benchmark methodology](agent/agent-eval.md). The [old planning snapshot](agent/history/backlog-20261114.md) is retained only for traceability.
 
 ## Evidence to keep obtaining
 
@@ -20,4 +20,4 @@ These are acceptance requirements, not an assertion that a particular release om
 
 Open work does not authorize taking over external services, editing orchestrator settings automatically or approving model suggestions for a person. Missing observation permission stays unknown; do not bypass the sandbox. Application data deletion remains a person's choice.
 
-The agent skill lives in its own repository. Protocol changes require coordination, not weakening this repository's tests to pretend the other component has adapted.
+The agent skill lives in `skills/option-berth/` and is embedded into the engine binary. A protocol change updates the skill, the embedded copy and the contract check in the same change instead of weakening this repository's tests.

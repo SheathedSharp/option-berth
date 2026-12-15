@@ -6,8 +6,8 @@ English | [中文](install.zh.md)
 
 The script and manual-package methods below are alternatives, not a sequence. First-time users should install the CLI, check `oberth version --json`, then follow the [quick start](quickstart.md). Existing users should read the protocol-switch warning before replacing anything. Installation does not start project services. For failures, use [troubleshooting](troubleshooting.md).
 
-This page covers installing, upgrading and uninstalling the engine CLI only. The coding-agent skill is an
-independent product distributed from its own repository.
+This page covers installing, upgrading and uninstalling the engine CLI. The bundled coding-agent skill ships
+inside the engine binary and is installed by `oberth init-hooks` (see below).
 
 Protocol 3 is a breaking host-interface switch. Before replacing an older installation, use that older host's matching CLI to stop it normally. New commands cannot stop old endpoints; do not delete locks, sockets or data to force a second instance. Persistent data stays in the same home/database. See [the switch contract](cli/infrastructure.md#runtime-service-protocol-3-switch).
 
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-modify-path
 ```
 
-The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks and `oberth mcp` out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. After installing, run `oberth version` and `oberth doctor` to confirm.
+The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks, `oberth mcp`, and the bundled skill out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. After installing, run `oberth version` and `oberth doctor` to confirm.
 
 ### The runtime service unit
 
@@ -164,7 +164,7 @@ The uninstaller:
 
 - Unregisters the user-level runtime service and deletes its unit file first, so the supervisor cannot
   start a binary that is about to be removed;
-- Runs `oberth uninit-hooks --agent all --global` best-effort to remove oberth's hook and MCP entries without touching unrelated agent settings (`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` skips this);
+- Runs `oberth uninit-hooks --agent all --global` best-effort to remove oberth's hook, MCP and managed skill entries without touching unrelated agent settings (`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` skips this);
 - Stops what is still running with `oberth runtime service stop`, so no old process keeps running;
 - Removes `oberth`;
 - Removes the licenses and build manifest the installer placed in `~/.local/share/option-berth`;

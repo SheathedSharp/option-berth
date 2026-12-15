@@ -2,8 +2,8 @@
 
 [English](CONTRIBUTING.md) | 中文
 
-本仓库只有引擎和 `oberth` CLI。macOS 客户端与 coding agent skill 是各自仓库里的独立
-产品，它们的改动不属于这里。
+本仓库包含引擎、`oberth` CLI 与 `skills/option-berth/` 下的内置 coding agent skill。
+macOS 客户端是独立仓库里的另一款产品，它的改动不属于这里。
 
 ## 动手之前
 

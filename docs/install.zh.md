@@ -6,8 +6,8 @@
 
 下面的脚本、手动发布包、系统安装包是不同选择，不是要依次执行。首次安装后先用 `oberth version --json` 确认实际版本，再按[快速开始](quickstart.zh.md)运行示例。已经安装过的用户，替换前先读协议切换提示。安装不会启动项目服务；失败时看[常见问题](troubleshooting.zh.md)。
 
-本页只讲引擎 CLI 的安装、升级与卸载。coding agent skill 是独立产品，
-在自己的仓库分发。
+本页讲引擎 CLI 的安装、升级与卸载。内置 coding agent skill 随引擎二进制分发，
+由 `oberth init-hooks` 安装（见下文）。
 
 协议 3 是后台接口的破坏性切换。替换旧安装前，先用匹配旧后台的 CLI 正常停止它。新命令不能停止旧端点；不要删除锁、socket 或数据来强起第二个实例。持久数据仍保存在同一根目录和数据库。见[切换合同](cli/infrastructure.zh.md#runtime-service-协议-3-切换)。
 
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-modify-path
 ```
 
-安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks 与 `oberth mcp`（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks、`oberth mcp` 与内置 skill（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -153,7 +153,7 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/uninstall.
 卸载器会：
 
 - 先注销用户级常驻服务并删除单元文件，避免 supervisor 去启动一个马上要被删掉的二进制；
-- 尽力运行 `oberth uninit-hooks --agent all --global`，只移除 oberth 自身的 hook 与 MCP 条目，不动无关的助手配置（`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` 可跳过）；
+- 尽力运行 `oberth uninit-hooks --agent all --global`，只移除 oberth 自身的 hook、MCP 与受管 skill 条目，不动无关的助手配置（`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` 可跳过）；
 - 再用 `oberth runtime service stop` 停掉仍在运行的进程；
 - 删除 `oberth`；
 - 删除安装器放在 `~/.local/share/option-berth` 的许可与构建清单；
