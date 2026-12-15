@@ -1,6 +1,10 @@
 package display
 
-import "testing"
+import (
+	"bytes"
+	"os"
+	"testing"
+)
 
 // The first screen paints the brand mark in the client's two colours, which
 // only the richer terminals can carry exactly. Each capability level gets the
@@ -142,5 +146,38 @@ func TestPaintWrapsAndCloses(t *testing.T) {
 	NoColor = true
 	if got := Bold("x"); got != "x" {
 		t.Errorf("Bold with NoColor = %q, want the plain text", got)
+	}
+}
+
+func TestPaletteFollowsExplicitToggleAndWriter(t *testing.T) {
+	restore := NoColor
+	t.Cleanup(func() { NoColor = restore })
+	// Even when stdout NoColor is true (stdout piped/captured), an explicit
+	// enabled Palette paints colour for an interactive stderr writer.
+	NoColor = true
+	on := Palette{Enabled: true}
+	if got, want := on.Bold("x"), "\033[1mx\033[0m"; got != want {
+		t.Errorf("Palette{Enabled:true}.Bold = %q, want %q", got, want)
+	}
+	if got, want := on.GlyphOK(), "\033[32m●\033[0m"; got != want {
+		t.Errorf("Palette{Enabled:true}.GlyphOK = %q, want %q", got, want)
+	}
+	off := Palette{Enabled: false}
+	if got := off.Bold("x"); got != "x" {
+		t.Errorf("Palette{Enabled:false}.Bold = %q, want plain text", got)
+	}
+	if got := off.Accent("◈"); got != "◈" {
+		t.Errorf("Palette{Enabled:false}.Accent = %q, want plain text", got)
+	}
+
+	var buf bytes.Buffer
+	if p := PaletteForWriter(&buf); p.Enabled {
+		t.Errorf("PaletteForWriter(bytes.Buffer).Enabled = true, want false")
+	}
+	if devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+		defer devNull.Close()
+		if p := PaletteForWriter(devNull); p.Enabled {
+			t.Errorf("PaletteForWriter(os.DevNull).Enabled = true, want false")
+		}
 	}
 }
