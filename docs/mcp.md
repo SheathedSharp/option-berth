@@ -4,7 +4,7 @@ English | [中文](mcp.zh.md)
 
 `oberth mcp` is the Model Context Protocol entry point for coding agents. It exposes the same **worktree → manifest → service → run → runtime facts** chain as `oberth --json` and the CLI facts commands: one reduced world, one revision, no second cache of runtime state. The server keeps a fixed **five-tool** surface (`tools/list` is O(1)); it does not grow tool catalogs, prompts, or ad-hoc shells.
 
-Operating rules for agents (when to inspect before mutating, manifest boundaries, Attention consent) stay in the [separate skill](https://github.com/SheathedSharp/option-berth-skill) and [manifest contract](cli/declaration.md); MCP carries facts and bounded mutations only. For passive Attention delivery in the host session, use [agent attention hooks](cli/handoff.md#agent-attention-hooks). Tool names, input shapes, and annotation hints are also summarized in the generated schema at [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json).
+Operating rules for agents (when to inspect before mutating, manifest boundaries, Attention consent) stay in the [bundled skill](../skills/option-berth/SKILL.md) and [manifest contract](cli/declaration.md); MCP carries facts and bounded mutations only. For passive Attention delivery in the host session, use [agent attention hooks](cli/handoff.md#agent-attention-hooks). Tool names, input shapes, and annotation hints are also summarized in the generated schema at [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json).
 
 ## Entrypoint and flags
 
@@ -21,7 +21,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | Registers only `oberth_inspect` and `oberth_logs`; mutation tools are not listed and calls are refused. |
 | `--print-config` | Prints a reviewable client snippet and exits. Targets: `generic`, `claude`, `codex`, `cursor` (default `generic` when the flag is present with no value). Does not modify disk. |
 
-To install hooks and MCP registration for supported agents in one step, use `oberth init-hooks` ([infrastructure](cli/infrastructure.md#infrastructure-commands)). To register MCP without Attention hooks on Codex, use `oberth init-hooks --mcp-only`.
+To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth init-hooks` ([infrastructure](cli/infrastructure.md#infrastructure-commands)). To register MCP without Attention hooks on Codex, use `oberth init-hooks --mcp-only`.
 
 ## Tools
 
@@ -67,7 +67,7 @@ If multiple MCP roots are present and no explicit `worktree` is passed, the serv
 
 | Step | Command |
 | --- | --- |
-| Install hooks + MCP for detected agents | `oberth init-hooks` |
+| Install hooks + MCP + bundled skill for detected agents | `oberth init-hooks` |
 | Review snippet only | `oberth mcp --print-config=claude` (or `codex`, `cursor`, `generic`) |
 | Codex MCP without hooks | `oberth init-hooks --mcp-only --agent codex` |
 

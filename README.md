@@ -57,7 +57,7 @@ When you want automated triage or mid-turn alerts delivered into a coding-agent 
 | Run several Git branches side by side | [Multiple worktrees](docs/worktrees.md) |
 | Manage the background Runtime Service | [Runtime Service](docs/runtime-service.md) |
 | Debug startup, port, or observation errors | [Troubleshooting](docs/troubleshooting.md) |
-| Connect Claude Code, Codex, Cursor, or Conductor | [Integrations](docs/integrations.md), [coding-agent skill](https://github.com/SheathedSharp/option-berth-skill) |
+| Connect Claude Code, Codex, Cursor, or Conductor | [Integrations](docs/integrations.md), [coding-agent skill](skills/option-berth/SKILL.md) |
 | Use the built-in MCP server (`oberth mcp`) | [MCP](docs/mcp.md) |
 | Configure Attention triage and hooks | [Attention](docs/attention.md) |
 | Record structured worktree handoffs | [Work records](docs/workplace.md) |

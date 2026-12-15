@@ -4,22 +4,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/skill"
 )
 
 // AgentProbeInfo summarizes detection and Oberth wiring for one agent.
 type AgentProbeInfo struct {
-	Agent                AgentKind `json:"-"`
-	Slug                 string    `json:"slug"`
-	DisplayName          string    `json:"display_name"`
-	DetectedGlobal       bool      `json:"detected_global"`
-	DetectedRepo         bool      `json:"detected_repo"`
-	HookConfiguredGlobal bool      `json:"hook_configured_global"`
-	HookConfiguredRepo   bool      `json:"hook_configured_repo"`
-	MCPConfigured        bool      `json:"mcp_configured"`
-	HookPathGlobal       string    `json:"hook_path_global"`
-	HookPathRepo         string    `json:"hook_path_repo,omitempty"`
-	MCPPathGlobal        string    `json:"mcp_path_global"`
-	MCPPathRepo          string    `json:"mcp_path_repo,omitempty"`
+	Agent                 AgentKind `json:"-"`
+	Slug                  string    `json:"slug"`
+	DisplayName           string    `json:"display_name"`
+	DetectedGlobal        bool      `json:"detected_global"`
+	DetectedRepo          bool      `json:"detected_repo"`
+	HookConfiguredGlobal  bool      `json:"hook_configured_global"`
+	HookConfiguredRepo    bool      `json:"hook_configured_repo"`
+	MCPConfigured         bool      `json:"mcp_configured"`
+	SkillConfiguredGlobal bool      `json:"skill_configured_global"`
+	SkillConfiguredRepo   bool      `json:"skill_configured_repo"`
+	HookPathGlobal        string    `json:"hook_path_global"`
+	HookPathRepo          string    `json:"hook_path_repo,omitempty"`
+	MCPPathGlobal         string    `json:"mcp_path_global"`
+	MCPPathRepo           string    `json:"mcp_path_repo,omitempty"`
+	SkillPathGlobal       string    `json:"skill_path_global"`
+	SkillPathRepo         string    `json:"skill_path_repo,omitempty"`
 }
 
 func agentDetected(baseDir string, agent AgentKind, scope Scope) bool {
@@ -73,6 +79,14 @@ func hooksConfigured(baseDir string, agent AgentKind, scope Scope, binary string
 	return hooksConfiguredInFile(agent, HookPath(agent, baseDir, scope), binary)
 }
 
+func skillConfigured(baseDir string, agent AgentKind, scope Scope) bool {
+	if strings.TrimSpace(baseDir) == "" {
+		return false
+	}
+	path := SkillPath(agent, baseDir, scope)
+	return path != "" && skill.Installed(path)
+}
+
 func mcpConfigured(baseDir string, agent AgentKind, scope Scope, binary string) bool {
 	if strings.TrimSpace(baseDir) == "" {
 		return false
@@ -108,9 +122,15 @@ func ProbeAgents(homeDir, repoDir, binary string) []AgentProbeInfo {
 	for _, agent := range AllAgents {
 		hookRepo := ""
 		mcpRepo := ""
+		skillGlobal := ""
+		skillRepo := ""
+		if strings.TrimSpace(homeDir) != "" {
+			skillGlobal = SkillPath(agent, homeDir, ScopeGlobal)
+		}
 		if strings.TrimSpace(repoDir) != "" {
 			hookRepo = HookPath(agent, repoDir, ScopeRepo)
 			mcpRepo = MCPConfigPath(agent, repoDir, ScopeRepo)
+			skillRepo = SkillPath(agent, repoDir, ScopeRepo)
 		}
 		info := AgentProbeInfo{
 			Agent:                agent,
@@ -122,10 +142,14 @@ func ProbeAgents(homeDir, repoDir, binary string) []AgentProbeInfo {
 			HookConfiguredRepo:   hooksConfigured(repoDir, agent, ScopeRepo, binary),
 			MCPConfigured: mcpConfigured(homeDir, agent, ScopeGlobal, binary) ||
 				mcpConfigured(repoDir, agent, ScopeRepo, binary),
-			HookPathGlobal: HookPath(agent, homeDir, ScopeGlobal),
-			HookPathRepo:   hookRepo,
-			MCPPathGlobal:  MCPConfigPath(agent, homeDir, ScopeGlobal),
-			MCPPathRepo:    mcpRepo,
+			SkillConfiguredGlobal: skillConfigured(homeDir, agent, ScopeGlobal),
+			SkillConfiguredRepo:   skillConfigured(repoDir, agent, ScopeRepo),
+			HookPathGlobal:        HookPath(agent, homeDir, ScopeGlobal),
+			HookPathRepo:          hookRepo,
+			MCPPathGlobal:         MCPConfigPath(agent, homeDir, ScopeGlobal),
+			MCPPathRepo:           mcpRepo,
+			SkillPathGlobal:       skillGlobal,
+			SkillPathRepo:         skillRepo,
 		}
 		out = append(out, info)
 	}

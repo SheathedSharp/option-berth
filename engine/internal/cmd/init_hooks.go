@@ -20,6 +20,7 @@ var (
 	initHooksBinary  string
 	initHooksNoMCP   bool
 	initHooksMCPOnly bool
+	initHooksNoSkill bool
 	initHooksDryRun  bool
 	initHooksStatus  bool
 	initHooksJSON    bool
@@ -33,7 +34,7 @@ var (
 
 var initHooksCmd = &cobra.Command{
 	Use:     "init-hooks",
-	Short:   "Install Oberth hooks and MCP config for coding agents",
+	Short:   "Install Oberth hooks, MCP config and the bundled skill for coding agents",
 	GroupID: commandGroupInfra,
 	Args:    cobra.NoArgs,
 	RunE:    runInitHooks,
@@ -41,7 +42,7 @@ var initHooksCmd = &cobra.Command{
 
 var uninitHooksCmd = &cobra.Command{
 	Use:     "uninit-hooks",
-	Short:   "Remove Oberth hooks and MCP config from coding agents",
+	Short:   "Remove Oberth hooks, MCP config and the bundled skill from coding agents",
 	GroupID: commandGroupInfra,
 	Args:    cobra.NoArgs,
 	RunE:    runUninitHooks,
@@ -52,8 +53,9 @@ func init() {
 	initHooksCmd.Flags().BoolVar(&initHooksGlobal, "global", true, "Install into the user home (default when --dir is omitted)")
 	initHooksCmd.Flags().StringVar(&initHooksDir, "dir", "", "Repository directory for repo-scoped install")
 	initHooksCmd.Flags().StringVar(&initHooksBinary, "binary", "oberth", "Oberth executable command written into hook/MCP configs")
-	initHooksCmd.Flags().BoolVar(&initHooksNoMCP, "no-mcp", false, "Install hooks only")
-	initHooksCmd.Flags().BoolVar(&initHooksMCPOnly, "mcp-only", false, "Install MCP only")
+	initHooksCmd.Flags().BoolVar(&initHooksNoMCP, "no-mcp", false, "Skip MCP registration")
+	initHooksCmd.Flags().BoolVar(&initHooksMCPOnly, "mcp-only", false, "Install MCP only (skips hooks and skill)")
+	initHooksCmd.Flags().BoolVar(&initHooksNoSkill, "no-skill", false, "Skip installing the bundled option-berth skill")
 	initHooksCmd.Flags().BoolVar(&initHooksDryRun, "dry-run", false, "Print what would change without writing")
 	initHooksCmd.Flags().BoolVar(&initHooksStatus, "status", false, "Show probe status for all agents")
 	initHooksCmd.Flags().BoolVar(&initHooksJSON, "json", false, "Emit machine-readable JSON")
@@ -109,7 +111,8 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 	for _, agent := range agents {
 		res, err := agenthooks.InitHooks(agenthooks.InitOptions{
 			Agent: agent, BaseDir: base, Scope: scope, Binary: binary,
-			Worktree: worktree, NoMCP: initHooksNoMCP, MCPOnly: initHooksMCPOnly, DryRun: initHooksDryRun,
+			Worktree: worktree, NoMCP: initHooksNoMCP, MCPOnly: initHooksMCPOnly,
+			NoSkill: initHooksNoSkill, DryRun: initHooksDryRun,
 		})
 		if err != nil {
 			return err
@@ -120,17 +123,25 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 		return writePrettyJSON(cmd.OutOrStdout(), results)
 	}
 	for _, res := range results {
-		if !res.Changed {
+		if !res.Changed && !res.SkillSkippedSymlink {
 			continue
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): updated", res.Agent, scopeLabel(res.Scope))
-		if res.HookChanged && res.HookPath != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), " hooks %s", res.HookPath)
+		if res.Changed {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): updated", res.Agent, scopeLabel(res.Scope))
+			if res.HookChanged && res.HookPath != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), " hooks %s", res.HookPath)
+			}
+			if res.MCPChanged && res.MCPPath != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), " mcp %s", res.MCPPath)
+			}
+			if res.SkillChanged && res.SkillPath != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), " skill %s", res.SkillPath)
+			}
+			fmt.Fprintln(cmd.OutOrStdout())
 		}
-		if res.MCPChanged && res.MCPPath != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), " mcp %s", res.MCPPath)
+		if res.SkillSkippedSymlink && res.SkillPath != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): preserved symlinked skill %s\n", res.Agent, scopeLabel(res.Scope), res.SkillPath)
 		}
-		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return nil
 }
@@ -154,7 +165,7 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
-		if res.HookChanged || res.MCPChanged {
+		if res.HookChanged || res.MCPChanged || res.SkillChanged {
 			results = append(results, res)
 		}
 	}
@@ -163,11 +174,14 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 		return writePrettyJSON(cmd.OutOrStdout(), results)
 	}
 	for _, res := range results {
-		fmt.Fprintf(cmd.OutOrStdout(), "%s: removed oberth hooks/mcp", res.Agent)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s: removed oberth hooks/mcp/skill", res.Agent)
 		for _, p := range res.HookPaths {
 			fmt.Fprintf(cmd.OutOrStdout(), " %s", p)
 		}
 		for _, p := range res.MCPPaths {
+			fmt.Fprintf(cmd.OutOrStdout(), " %s", p)
+		}
+		for _, p := range res.SkillPaths {
 			fmt.Fprintf(cmd.OutOrStdout(), " %s", p)
 		}
 		fmt.Fprintln(cmd.OutOrStdout())
@@ -221,11 +235,12 @@ func printAgentProbe(w io.Writer, home, repo, binary string, asJSON bool) error 
 	if asJSON {
 		return writePrettyJSON(w, probes)
 	}
-	fmt.Fprintln(w, display.Bold("Agent hooks / MCP status"))
+	fmt.Fprintln(w, display.Bold("Agent hooks / MCP / skill status"))
 	for _, p := range probes {
-		fmt.Fprintf(w, "  %-7s detected(global=%v repo=%v) hooks(global=%v repo=%v) mcp=%v\n",
+		fmt.Fprintf(w, "  %-7s detected(global=%v repo=%v) hooks(global=%v repo=%v) mcp=%v skill=%v\n",
 			p.Slug, p.DetectedGlobal, p.DetectedRepo,
-			p.HookConfiguredGlobal, p.HookConfiguredRepo, p.MCPConfigured)
+			p.HookConfiguredGlobal, p.HookConfiguredRepo, p.MCPConfigured,
+			p.SkillConfiguredGlobal || p.SkillConfiguredRepo)
 	}
 	return nil
 }

@@ -3,6 +3,8 @@ package agenthooks
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/skill"
 )
 
 // HookPath returns the hook configuration file for an agent and scope.
@@ -41,6 +43,48 @@ func hookPathsForCleanup(agent AgentKind, baseDir string) []string {
 	repo := HookPath(agent, baseDir, ScopeRepo)
 	out := []string{global}
 	if repo != global {
+		out = append(out, repo)
+	}
+	return out
+}
+
+// SkillPath returns the directory where the bundled option-berth skill is
+// installed for an agent and scope.
+func SkillPath(agent AgentKind, baseDir string, scope Scope) string {
+	switch agent {
+	case AgentClaude:
+		return filepath.Join(baseDir, ".claude", "skills", skill.Name)
+	case AgentCodex:
+		return filepath.Join(baseDir, ".codex", "skills", skill.Name)
+	case AgentCursor:
+		return filepath.Join(baseDir, ".cursor", "skills", skill.Name)
+	case AgentGrok:
+		return filepath.Join(baseDir, ".grok", "skills", skill.Name)
+	case AgentPi:
+		if scope == ScopeGlobal {
+			return filepath.Join(baseDir, ".pi", "agent", "skills", skill.Name)
+		}
+		return filepath.Join(baseDir, ".pi", "skills", skill.Name)
+	case AgentOmp:
+		if scope == ScopeGlobal {
+			return filepath.Join(baseDir, ".omp", "agent", "skills", skill.Name)
+		}
+		return filepath.Join(baseDir, ".omp", "skills", skill.Name)
+	case AgentAgy:
+		return filepath.Join(baseDir, ".agents", "skills", skill.Name)
+	default:
+		return ""
+	}
+}
+
+func skillPathsForCleanup(agent AgentKind, baseDir string) []string {
+	global := SkillPath(agent, baseDir, ScopeGlobal)
+	if global == "" {
+		return nil
+	}
+	repo := SkillPath(agent, baseDir, ScopeRepo)
+	out := []string{global}
+	if repo != "" && repo != global {
 		out = append(out, repo)
 	}
 	return out

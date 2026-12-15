@@ -36,7 +36,7 @@ Contracts and practices each have a home; when they conflict, the contract wins:
 | Versions, tags, pre-release gates | [docs/agent/releasing.md](docs/agent/releasing.md) |
 | Agent scenario library and release matrix | [docs/agent/agent-eval.md](docs/agent/agent-eval.md) |
 | Optional attention adapter | [docs/agent/attn-adapter.md](docs/agent/attn-adapter.md) |
-| Changing the coding-agent skill | [option-berth-skill](https://github.com/SheathedSharp/option-berth-skill) (separate product) |
+| Changing the coding-agent skill | [skills/option-berth](skills/option-berth/SKILL.md); embedded from `engine/internal/skill/bundle/` and kept in sync by `TestEmbeddedSkillMatchesCanonical` |
 
 Past designs, temporary debugging and requirements from older iterations are not the current contract;
 do not build implementations to match them.

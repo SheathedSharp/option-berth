@@ -1,5 +1,7 @@
 """Check the skill-contract extractor against the current contract documents."""
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -180,6 +182,17 @@ class CurrentContractTests(unittest.TestCase):
         self.assertIn(("error code", "observation_bind_denied"), anchors)
         self.assertIn(("manifest key", "prepare_inputs"), anchors)
         self.assertIn(("json field", "last_exit.port_holder"), anchors)
+
+    def test_default_skill_directory_is_the_in_repo_skill_and_passes(self):
+        self.assertEqual(contract.DEFAULT_SKILL, ROOT / "skills" / "option-berth")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(contract.main([]), 0)
+        self.assertIn("skills/option-berth", output.getvalue())
+        text, files = contract.read_skill(contract.DEFAULT_SKILL)
+        missing = contract.missing_anchors(contract.build_anchors(CLI, SCHEMA, OBSERVATION), text)
+        self.assertEqual(missing, [])
+        self.assertEqual(len(files), 7)
 
 
 if __name__ == "__main__":

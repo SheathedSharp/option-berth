@@ -59,11 +59,10 @@ func TestTheContractNamesNoCodeTheRuntimeServiceCannotReturn(t *testing.T) {
 // undocumented is the part of the vocabulary docs/cli.md does not name yet.
 //
 // These are real failures the runtime service returns today. They are not in the
-// contract's sentence because that sentence is checked against the agent skill
-// (scripts/check_skill_contract.py), and the skill is a separate product that
-// has to cover a code before the engine may advertise it. Until it does, this
-// list is the gap; the test below keeps it from changing quietly in either
-// direction.
+// contract's sentence because that sentence is checked against the bundled
+// agent skill (scripts/check_skill_contract.py), and the skill has to cover a
+// code before the engine may advertise it. Until it does, this list is the gap;
+// the test below keeps it from changing quietly in either direction.
 var undocumented = []string{
 	"claim_conflict",
 	"conflict",

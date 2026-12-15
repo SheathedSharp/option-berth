@@ -41,7 +41,6 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
-    ARM_OBERTH_CLI_NOSKILL,
     ARM_OBERTH_MCP,
     ARMS,
     Probe,
@@ -84,10 +83,9 @@ from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 # One line per arm, in ARMS order, for --list.
 ARM_DESCRIPTIONS = (
     "native tools only (control)",
-    "oberth CLI, the pinned skill and the official native project hooks",
+    "oberth CLI, the bundled skill and the official native project hooks",
     "the same, plus mid-turn Attention consent (isolates the model triage)",
     "built-in oberth mcp stdio server only (5 O(1) tools, no skill, no vendor hooks)",
-    "bare oberth CLI only (no skill, no vendor hooks, no MCP — isolates CLI vs skill/MCP)",
 )
 
 REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_ATTN})
@@ -182,6 +180,7 @@ def find_skill_dir(explicit: str | None) -> Path | None:
     if explicit:
         candidates.append(Path(explicit).expanduser())
     candidates.extend([
+        ROOT / "skills" / "option-berth",
         ROOT.parent / "option-berth-skill",
         Path.home() / ".agents" / "skills" / "option-berth",
         Path.home() / ".claude" / "skills" / "option-berth",
@@ -199,7 +198,10 @@ def skill_identity(skill: Path | None) -> dict[str, Any]:
     match = re.search(r"(?m)^\s*version:\s*[\"']?([^\"'\n]+)", text)
     version = match.group(1).strip() if match else None
     commit = None
-    proc = subprocess.run(["git", "-C", str(skill), "rev-parse", "HEAD"], capture_output=True, text=True)
+    # A skill bundled in this repository shares the repository's commit; a
+    # standalone checkout carries its own.
+    commit_root = ROOT if _is_within(skill, ROOT) else skill
+    proc = subprocess.run(["git", "-C", str(commit_root), "rev-parse", "HEAD"], capture_output=True, text=True)
     if proc.returncode == 0:
         commit = proc.stdout.strip() or None
     return {
@@ -208,6 +210,14 @@ def skill_identity(skill: Path | None) -> dict[str, Any]:
         "commit": commit,
         "sha256": sha256_file(skill / "SKILL.md"),
     }
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
 
 
 def build_identity(binary: Path) -> dict[str, Any]:
@@ -1361,7 +1371,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
     if any(row["step_source"] and "fallback" in " ".join(row["step_source"]) for row in summary):
         notes.append("at least one row fell back to shim command counts because provider events were not recognized")
     if not meta.get("skill_present") and any(arm_uses_skill(arm) for arm in arms):
-        notes.append("no skill checkout found; skill-arm rows would not be comparable to a pinned skill")
+        notes.append("no skill directory found; skill-arm rows would not be comparable to a fixed skill")
     if ARM_NATIVE in arms:
         notes.append(
             "native rows are the control: no skill and an oberth shim that exits 127; "
@@ -1369,7 +1379,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         )
     if ARM_OBERTH in arms:
         notes.append(
-            f"{ARM_OBERTH} rows run the pinned skill, the binary under test and (for hook-capable "
+            f"{ARM_OBERTH} rows run the bundled skill, the binary under test and (for hook-capable "
             "providers) the project's official native hooks with Attention triage off"
         )
     if ARM_OBERTH_ATTN in arms:

@@ -28,7 +28,7 @@
   </details>
   <details class="faq-item">
     <summary>Does it install hooks, an MCP server or the agent skill?</summary>
-    <p>Not silently. <code>oberth init-hooks</code> / <code>uninit-hooks</code> reversibly wire hooks and MCP launchers for detected agents without touching unrelated keys; <code>oberth mcp --print-config</code> prints snippets only. The product never installs the separate <a href="https://github.com/SheathedSharp/option-berth-skill">coding-agent skill</a>.</p>
+    <p>Not silently. <code>oberth init-hooks</code> / <code>uninit-hooks</code> reversibly wire hooks, MCP launchers and the bundled <a href="https://github.com/SheathedSharp/option-berth/blob/main/skills/option-berth/SKILL.md">coding-agent skill</a> for detected agents without touching unrelated keys, and remove only managed copies; live symlinks are preserved. <code>oberth mcp --print-config</code> prints snippets only. No external skill repository is contacted or installed.</p>
   </details>
   <details class="faq-item">
     <summary>Can it work with Claude Code, Cursor, Codex or Conductor?</summary>

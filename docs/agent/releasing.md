@@ -4,9 +4,10 @@ For maintainers publishing this engine, not users installing it. Follow the stag
 
 ## This repository releases only the engine
 
-option-berth is two independent products: this repository releases the `oberth` engine and CLI; the
-coding-agent skill releases from its own repository. Both meet only at the CLI and its `--json`
-contract; their versions and release cadences are independent.
+This repository releases the `oberth` engine and CLI, and bundles the coding-agent skill at
+`skills/option-berth/` inside the engine binary (embedded from `engine/internal/skill/bundle/`). The
+skill has no separate release or version cadence; it ships with the engine archive and is installed
+for detected agents by `oberth init-hooks`.
 
 This repository's release assets are the engine only:
 
@@ -16,7 +17,7 @@ This repository's release assets are the engine only:
 - a `.sha256` per asset;
 - an aggregate `SHA256SUMS`.
 
-No desktop application, DMG, notarized bundle, screenshot or skill installer is published here.
+No desktop application, DMG, notarized bundle or screenshot is published here.
 
 The install entry points are `install.sh` (macOS/Linux) and `install.ps1` (Windows) at the repository
 root, plus the matching `uninstall.sh` / `uninstall.ps1`; they are not release assets and are served
@@ -52,8 +53,9 @@ table below.
 
 Tags and releases `v0.2.0` through `v0.8.2` belonged to the combined product and included macOS
 application assets. **They were removed from this repository's remote on 2026-10-29**; the commits
-remain in Git history and the last pre-split commit is `74a51d1`. Client and skill versions are
-maintained only in their own repositories.
+remain in Git history and the last pre-split commit is `74a51d1`. The macOS client version is
+maintained only in its own repository; the bundled skill's `metadata.version` lives in
+`skills/option-berth/SKILL.md`.
 
 ## What a version means
 
@@ -87,8 +89,9 @@ waiting for the weekly window. Only an incompatible runtime service protocol cha
 ## Release path
 
 Start from a clean, reviewed `main` that matches the remote. You need Git, Python 3.11+, Go and the
-tools local verification requires. The client and the skill take no part in this repository's release
-verification.
+tools local verification requires. The macOS client takes no part in this repository's release
+verification; the bundled skill is checked by the skill contract, its attention-policy test and the
+`internal/skill` tests.
 
 There is exactly one path: **version PR → merge → push annotated tags → `Verified release` verifies and
 publishes on the runner**. There is no local shortcut for creating a version commit, tagging or

@@ -27,10 +27,10 @@ Do not bypass denied `/bin/ps`, listener inspection or binding restrictions. A `
 
 ```sh
 python3 scripts/check_docs.py
-python3 scripts/check_skill_contract.py --skill-dir ../option-berth-skill
+python3 scripts/check_skill_contract.py
 ```
 
-These checks do not start product services or use model keys. Verify the selected skill checkout is the intended version. Generated protocol and manifest schemas come from `engine/cmd/gen-schema`; generate to temporary output paths and compare both files. Do not edit schema JSON to make the comparison green.
+These checks do not start product services or use model keys. The skill contract check reads the in-repo `skills/option-berth/` snapshot that the binary embeds; `go test ./internal/skill` verifies the embedded bundle matches those files byte for byte. Generated protocol and manifest schemas come from `engine/cmd/gen-schema`; generate to temporary output paths and compare both files. Do not edit schema JSON to make the comparison green.
 
 Production-only `go build ./...` and `go vet ./...` from `engine/` do not execute TestMain. They still depend on the selected toolchain, module graph and target OS; record those. Downloaded third-party source is archived as data outside the Go package scan, never built or tested as part of archive verification.
 

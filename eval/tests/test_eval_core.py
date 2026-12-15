@@ -1017,10 +1017,9 @@ class ArmPairTests(unittest.TestCase):
                 models_lib.ARM_OBERTH,
                 models_lib.ARM_OBERTH_ATTN,
                 models_lib.ARM_OBERTH_MCP,
-                models_lib.ARM_OBERTH_CLI_NOSKILL,
             },
         )
-        for retired in ("oberth+hooks", "oberth-noskill"):
+        for retired in ("oberth+hooks", "oberth-noskill", "oberth-cli-noskill"):
             self.assertNotIn(retired, lib.ARMS)
 
     def test_a_mixed_run_records_the_skipped_pair(self) -> None:
@@ -2560,6 +2559,18 @@ class HardeningAndIsolationTests(unittest.TestCase):
             )
             native_breaches = lib.detect_eval_boundary_breaches(codex_trace, arm=models_lib.ARM_NATIVE)
             self.assertEqual(len(native_breaches), 1)
+
+            bundled_trace = root / "bundled.jsonl"
+            bundled_trace.write_text(
+                json.dumps({
+                    "type": "item.completed",
+                    "item": {"type": "command_execution", "command": "cat source/skills/option-berth/SKILL.md"},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            bundled_breaches = lib.detect_eval_boundary_breaches(bundled_trace, arm=models_lib.ARM_NATIVE)
+            self.assertEqual(len(bundled_breaches), 1)
+            self.assertIn("withheld product artifact", bundled_breaches[0]["detail"])
 
             clean_trace = root / "clean.jsonl"
             clean_trace.write_text(

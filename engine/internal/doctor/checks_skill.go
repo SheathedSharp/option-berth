@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/skill"
 )
 
 // skillInstall is one copy of the option-berth skill found under HOME:
@@ -30,32 +31,37 @@ type skillInstall struct {
 	Err string
 }
 
-// skillLocations are the per-provider user skill directories the skill's own
-// README documents. They are read, never written: option-berth does not
-// install, update or repair the skill.
+// skillLocations are the per-provider user skill directories where
+// `oberth init-hooks` installs the bundled skill. They are read-only checks:
+// the doctor compares what is installed against the version embedded in this
+// binary and points at `oberth init-hooks` for repair.
 var skillLocations = []struct {
 	provider string
 	parts    []string
 }{
 	{"claude", []string{".claude", "skills", "option-berth"}},
 	{"codex", []string{".codex", "skills", "option-berth"}},
+	{"cursor", []string{".cursor", "skills", "option-berth"}},
+	{"grok", []string{".grok", "skills", "option-berth"}},
+	{"pi", []string{".pi", "agent", "skills", "option-berth"}},
+	{"omp", []string{".omp", "agent", "skills", "option-berth"}},
+	{"agy", []string{".agents", "skills", "option-berth"}},
 	{"opencode", []string{".config", "opencode", "skills", "option-berth"}},
 }
 
-// checkSkillVersion answers "is the skill installed here the same age as the
-// copy somewhere else on this machine?". It is deliberately narrower than a
-// release check: nothing here knows which version of the skill is current, so
-// a single install is never called outdated. What it can prove offline is that
-// two copies of one skill disagree, and that a link no longer resolves — both
-// of which mean an agent is being taught a contract the engine does not have.
-//
-// No row is printed when nothing is installed: not having the skill is a
-// choice, not a fault.
+const skillInitFix = "run `oberth init-hooks` to install the bundled option-berth skill for detected agents"
+
+// checkSkillVersion compares the skill copies installed under HOME with the
+// skill version embedded in this binary. It is offline and read-only: it
+// reports a missing install, a stale copy, disagreeing copies, or a link that
+// no longer resolves, and points at `oberth init-hooks` for repair.
 func checkSkillVersion(_ context.Context, env *Env) rpc.DoctorCheck {
 	installs := findSkillInstalls(env.Home)
+	bundled := skill.Version()
 	if len(installs) == 0 {
-		return skip("the agent skill is not installed here",
-			"install it from github.com/SheathedSharp/option-berth-skill if you want an agent taught this contract")
+		return skipWithFix("the agent skill is not installed here",
+			fmt.Sprintf("the bundled option-berth skill version %s is not installed under HOME", bundled),
+			skillInitFix)
 	}
 
 	var parts []string
@@ -66,15 +72,19 @@ func checkSkillVersion(_ context.Context, env *Env) rpc.DoctorCheck {
 
 	if dangling := danglingSkillInstalls(env.Home); len(dangling) > 0 {
 		return warn("a skill link points at a checkout that is gone", detail,
-			fmt.Sprintf("repair the link, or reinstall the skill: %s",
+			fmt.Sprintf("run `oberth init-hooks` to replace the dangling link(s): %s",
 				strings.Join(dangling, ", ")))
 	}
 	if providers, versions := disagreeingSkillVersions(installs); len(providers) > 1 {
 		return warn(fmt.Sprintf("%d installed copies of the skill disagree on its version", len(providers)),
 			detail,
-			fmt.Sprintf("keep one version: %s declare %s; a link follows its checkout, a copy only "+
-				"moves when the plugin is updated",
+			fmt.Sprintf("run `oberth init-hooks` to update them: %s declare %s; keep one version",
 				strings.Join(providers, " and "), strings.Join(versions, " vs ")))
+	}
+	if bundled != "" && len(outdatedSkillInstalls(installs, bundled)) > 0 {
+		return warn(fmt.Sprintf("installed skill version differs from bundled version %s", bundled),
+			detail,
+			"run `oberth init-hooks` to update the bundled skill")
 	}
 	return ok("the installed skill copies agree", detail)
 }
@@ -127,51 +137,22 @@ func danglingSkillInstalls(home string) []string {
 	return out
 }
 
-// skillVersion reads metadata.version out of a SKILL.md frontmatter block.
-//
-// It parses the four lines it needs rather than pulling in a YAML dependency:
-// the file is two fields of frontmatter and a body, and a check that reports
-// on agent-facing text should not be the reason the engine grows a parser. A
-// file whose frontmatter it cannot follow reports that, instead of guessing.
+// skillVersion delegates to the shared parser next to the embedded skill.
 func skillVersion(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	lines := strings.Split(string(data), "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return "", fmt.Errorf("%s: no frontmatter block", filepath.Base(filepath.Dir(path)))
-	}
-	// The block has to close before a version inside it counts: a truncated
-	// file is not a declaration, and the body below the frontmatter is prose
-	// that may name versions for its own reasons.
-	end := -1
-	for i, line := range lines[1:] {
-		if strings.TrimSpace(line) == "---" {
-			end = i + 1
-			break
+	return skill.ParseVersionFromFile(path)
+}
+
+// outdatedSkillInstalls returns the readable copies whose version differs from
+// the bundled one. Unreadable copies are a separate finding and are skipped
+// here instead of being called outdated.
+func outdatedSkillInstalls(installs []skillInstall, bundled string) []skillInstall {
+	var out []skillInstall
+	for _, in := range installs {
+		if in.Version != "" && in.Version != bundled {
+			out = append(out, in)
 		}
 	}
-	if end < 0 {
-		return "", fmt.Errorf("%s: frontmatter block is not closed",
-			filepath.Base(filepath.Dir(path)))
-	}
-	for _, line := range lines[1:end] {
-		// Only the indented `version:` under `metadata:` counts; a top-level
-		// `version:` would be a different field.
-		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
-			continue
-		}
-		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if !ok || strings.TrimSpace(key) != "version" {
-			continue
-		}
-		if v := strings.Trim(strings.TrimSpace(value), `"'`); v != "" {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("%s: frontmatter declares no metadata.version",
-		filepath.Base(filepath.Dir(path)))
+	return out
 }
 
 // disagreeingSkillVersions returns the providers and versions when the

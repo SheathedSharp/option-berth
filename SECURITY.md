@@ -29,9 +29,10 @@ machine you do not own.
 In scope: the engine, the `oberth` CLI, the JSON and RPC surface, manifest
 parsing, and the install scripts in this repository.
 
-Out of scope here: the macOS client and the coding-agent skill are separate
-products with their own repositories. Third-party tools, agent CLIs and model
-services the engine merely invokes are out of scope; report those upstream.
+Out of scope here: the macOS client is a separate product with its own
+repository. The bundled coding-agent skill is in scope with the engine.
+Third-party tools, agent CLIs and model services the engine merely invokes are
+out of scope; report those upstream.
 
 ## What happens next
 

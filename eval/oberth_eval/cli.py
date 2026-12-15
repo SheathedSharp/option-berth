@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                              f"suite={PLATFORM_SUITE}, agents=claude,codex, "
                              f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
     parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
-                        help="comma list of comparison arms: native,oberth,oberth+attn,oberth-mcp,oberth-cli-noskill "
+                        help="comma list of comparison arms: native,oberth,oberth+attn,oberth-mcp "
                              "(default: native,oberth,oberth+attn)")
     parser.add_argument("--local-auth", action="store_true",
                         help="copy the locally logged-in provider's auth file into the isolated "
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="assessment request timeout in milliseconds (default: 10000)")
     parser.add_argument("--repeat", type=int, default=1, help="runs per scenario/agent (>=2 makes a row comparable)")
     parser.add_argument("--binary", default=str(ROOT / "bin" / "oberth"), help="oberth binary under test")
-    parser.add_argument("--skill-dir", default=None, help="option-berth-skill checkout")
+    parser.add_argument("--skill-dir", default=None, help="option-berth skill directory (default: skills/option-berth)")
     parser.add_argument("--out", default=None, help="report directory (default .agent-eval/<timestamp>)")
     parser.add_argument("--timeout", type=float, default=600, help="seconds per agent run")
     parser.add_argument("--keep", action="store_true", help="keep each run's isolated environment")

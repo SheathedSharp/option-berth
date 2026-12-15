@@ -11,10 +11,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   报告 observable / blind / bind_denied；CLI 模式下同时附带 runtime service 的自证结果，runtime service 失明也会失败。
   `--only runtime_service_build_matches` 对比 CLI 与 runtime service 的构建提交；同版本号不代表同构建。
   缺少提交身份或状态 RPC 失败会报告 warn，不会标记匹配，也不会自动重启 runtime service。
-  `--only agent_skill` 只读 `HOME` 下已安装的 skill（`~/.claude`、`~/.codex`、`~/.config/opencode`
-  的技能目录），比较各份 `SKILL.md` 的 `metadata.version`：没装是 `skip`，只有一份永远 `ok`，
-  多份版本不一致或软链指向已不存在的 checkout 才 `warn`。它不联网，不知道哪个版本是最新的，
-  因此不会把单独一份说成「落后」，也不安装、不更新、不修复 skill。
+  `--only agent_skill` 读取 `HOME` 下受支持助手技能目录（`~/.claude`、`~/.codex`、`~/.cursor`、`~/.grok`、`~/.pi/agent`、`~/.omp/agent`、`~/.agents` 与 `~/.config/opencode`）中已安装的 skill，并把每份可读副本 `SKILL.md` 的 `metadata.version` 与二进制内置版本比较。没装是 `skip` 且 fix 指向 `oberth init-hooks`；软链指向已不存在的 checkout、多份版本不一致、或副本与内置版本不同都报告 `warn`，修复指向 `oberth init-hooks`。它离线且只读，不安装、不更新、不修复 skill。
   `--only agent_integration` 读取最近清单所在目录的 `AGENTS.md` 与 `CLAUDE.md`，任一提到 oberth
   即 `ok`；没有清单是 `skip`，有清单但两个文件都没提到 oberth 是 `warn`，fix 指向
   [接入编排工具](../integrations.zh.md) 的粘贴段落。它只读不改，也不知道某个工具是否真的会加载这些文件。
@@ -23,7 +20,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   或传入 `--project`，而不会建议在这里执行 `oberth init`。
   `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth init-hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth init-hooks`。
   `--only mcp_config` 校验项目与用户 MCP 启动配置中的 `oberth mcp`（JSON `mcpServers`、Codex `[mcp_servers.option_berth]` 及所需 `env_vars`）；见 [MCP](../mcp.zh.md#doctor-mcp_config)。
-- `oberth init-hooks` / `oberth uninit-hooks`：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装或干净移除被动 Attention hooks（`post-tool` 与 `stop`）及 `oberth mcp` 注册。默认 `--agent detected --global`（在 `$HOME` 下全局一次安装，在没有 `oberth.yaml` 或提示文件的无关仓库里保持静默）。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`、`--dry-run`、`--status`、`--binary <cmd>` 与 `--json`。完整保留用户的无关字段、其他 hooks 与 TOML 注释；`uninit-hooks` 只删除 oberth 自身条目。
+- `oberth init-hooks` / `oberth uninit-hooks`：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装或干净移除被动 Attention hooks（`post-tool` 与 `stop`）、`oberth mcp` 注册与内置 `option-berth` skill。默认 `--agent detected --global`（在 `$HOME` 下全局一次安装，在没有 `oberth.yaml` 或提示文件的无关仓库里保持静默）。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`（仅 MCP，不装 hooks 与 skill）、`--no-skill`、`--dry-run`、`--status`、`--binary <cmd>` 与 `--json`。skill 内嵌在二进制中；技能目录处的有效软链会保留，悬空软链会被替换，`uninit-hooks` 只删除带受管标记的目录。完整保留用户的无关字段、其他 hooks 与 TOML 注释；`uninit-hooks` 只删除 oberth 自身条目。
 - oberth runtime service run|status|path|stop|restart|log|schema：管理或查看后台采集器。`runtime service status --json`
   带 `observation`（`state`、`code`、`detail`、`hint`、`checked_at`），表示 runtime service 自己能否看见监听；
   `runtime.service.hello` 也带同一份结果，客户端不能把失明 runtime service 的空端口表当成事实。

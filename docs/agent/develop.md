@@ -17,7 +17,7 @@ Use the Go version declared in `engine/go.mod`, Python 3 for repository scripts,
 | User documentation | `docs/` | Both languages and [documentation rules](../AGENTS.md) |
 | Source archives and attribution | `third_party/` | [Source inventory](../../third_party/README.md) and notices |
 
-The [coding-agent skill](https://github.com/SheathedSharp/option-berth-skill) has a separate repository. The skill contract check expects a sibling `option-berth-skill` checkout; do not copy that product into this tree to satisfy a check.
+The [coding-agent skill](../../skills/option-berth/SKILL.md) lives in this repository. `engine/internal/skill/bundle/` holds the copies embedded into the binary, and `TestEmbeddedSkillMatchesCanonical` fails when the canonical skill and the embedded bundle drift; update both together.
 
 ## Build without installing
 
@@ -45,7 +45,7 @@ For documentation and source data, the offline/static entry points are:
 
 ```sh
 python3 scripts/check_docs.py
-python3 scripts/check_skill_contract.py --skill-dir ../option-berth-skill
+python3 scripts/check_skill_contract.py
 ```
 
 Python unit-test modules also have different behavior. Read their setup before selecting them; do not replace this decision with an unreviewed discovery command. Schema generation and pure parser tests can validate examples without starting the example services.

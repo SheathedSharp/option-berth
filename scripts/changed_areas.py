@@ -20,6 +20,8 @@ AREAS: dict[str, tuple[str, ...]] = {
         "eval/",
         "magefiles/",
         "scripts/",
+        "skills/",
+        ".claude-plugin/",
         "docs/cli.md",
         "docs/cli.zh.md",
         "docs/cli/",

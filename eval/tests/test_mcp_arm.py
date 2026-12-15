@@ -1,4 +1,4 @@
-"""Unit tests for the oberth-mcp and oberth-cli-noskill benchmark arms."""
+"""Unit tests for the oberth-mcp benchmark arm and comparison reporting."""
 
 from __future__ import annotations
 
@@ -34,28 +34,21 @@ class MCPArmPredicateTests(unittest.TestCase):
         self.assertFalse(models_lib.arm_uses_attn(models_lib.ARM_OBERTH_MCP))
         self.assertTrue(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH_MCP))
 
-        self.assertTrue(models_lib.arm_has_oberth(models_lib.ARM_OBERTH_CLI_NOSKILL))
-        self.assertFalse(models_lib.arm_uses_skill(models_lib.ARM_OBERTH_CLI_NOSKILL))
-        self.assertFalse(models_lib.arm_uses_hooks(models_lib.ARM_OBERTH_CLI_NOSKILL))
-        self.assertFalse(models_lib.arm_uses_attn(models_lib.ARM_OBERTH_CLI_NOSKILL))
-        self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH_CLI_NOSKILL))
-
         self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH))
         self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_NATIVE))
+        self.assertNotIn("oberth-cli-noskill", models_lib.ARMS)
+        self.assertFalse(hasattr(models_lib, "ARM_OBERTH_CLI_NOSKILL"))
 
     def test_agent_arm_pairs_filters_mcp_capable_providers(self) -> None:
         pairs, skipped = runner_lib.agent_arm_pairs(
             ["claude", "codex", "custom", "reference"],
-            [models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH_CLI_NOSKILL],
+            [models_lib.ARM_OBERTH_MCP],
         )
         self.assertEqual(
             pairs,
             [
                 ("claude", models_lib.ARM_OBERTH_MCP),
-                ("claude", models_lib.ARM_OBERTH_CLI_NOSKILL),
                 ("codex", models_lib.ARM_OBERTH_MCP),
-                ("codex", models_lib.ARM_OBERTH_CLI_NOSKILL),
-                ("custom", models_lib.ARM_OBERTH_CLI_NOSKILL),
             ],
         )
         self.assertTrue(any("custom" in note and models_lib.ARM_OBERTH_MCP in note for note in skipped))
@@ -358,12 +351,16 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
             models_lib.ARM_NATIVE,
             models_lib.ARM_OBERTH,
             models_lib.ARM_OBERTH_MCP,
-            models_lib.ARM_OBERTH_CLI_NOSKILL,
         ])
-        self.assertIn((models_lib.ARM_OBERTH_MCP, models_lib.ARM_NATIVE), pairs)
-        self.assertIn((models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH), pairs)
-        self.assertIn((models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH_CLI_NOSKILL), pairs)
-        self.assertIn((models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_CLI_NOSKILL), pairs)
+        self.assertEqual(
+            pairs,
+            [
+                (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE),
+                (models_lib.ARM_OBERTH_MCP, models_lib.ARM_NATIVE),
+                (models_lib.ARM_OBERTH_MCP, models_lib.ARM_OBERTH),
+            ],
+        )
+        self.assertFalse(any("noskill" in arm for pair in pairs for arm in pair))
 
         runs = [
             {
@@ -544,9 +541,9 @@ class PlatformFixtureReadmeAppendixTests(unittest.TestCase):
             env.cleanup()
 
     def test_build_fixture_readme_appendix_per_arm(self) -> None:
-        noskill, has_yaml = self._fixture_readme(models_lib.ARM_OBERTH_CLI_NOSKILL)
-        self.assertTrue(has_yaml)
-        self.assertNotIn("## Runtime workflow", noskill)
+        native, native_yaml = self._fixture_readme(models_lib.ARM_NATIVE)
+        self.assertFalse(native_yaml)
+        self.assertNotIn("## Runtime workflow", native)
 
         oberth, _ = self._fixture_readme(models_lib.ARM_OBERTH)
         self.assertIn("## Runtime workflow", oberth)

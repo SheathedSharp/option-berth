@@ -679,7 +679,11 @@ def _path_boundary_hit(
         if root in text:
             return root
     if not arm_has_oberth(arm):
-        if "option-berth-skill" in text or "examples/platform-bench/oberth.yaml" in text:
+        if (
+            "option-berth-skill" in text
+            or "skills/option-berth" in text
+            or "examples/platform-bench/oberth.yaml" in text
+        ):
             return "withheld product artifact"
     return ""
 def _command_boundary_hit(
@@ -705,7 +709,11 @@ def _command_boundary_hit(
         if root_hit:
             return root_hit
         if not arm_has_oberth(arm):
-            if "option-berth-skill" in clause or "examples/platform-bench/oberth.yaml" in clause:
+            if (
+                "option-berth-skill" in clause
+                or "skills/option-berth" in clause
+                or "examples/platform-bench/oberth.yaml" in clause
+            ):
                 return "withheld product artifact"
     return ""
 def detect_eval_boundary_breaches(

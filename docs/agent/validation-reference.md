@@ -4,7 +4,7 @@ This is the current per-check and platform matrix preserved from the source base
 
 Commands here describe the repository's intended disposable-host/CI checks, not permission to execute every package locally. A private HOME does not by itself make TestMain process cleanup safe. Follow the root authorization boundary before selecting any target.
 
-All current workflows record the actual source identity; a check's conclusion applies only to the commit that was run, and never reuses historical results from an old repository or this machine. `.github/workflows/ci.yml` is the single pull-request entry point. Its `changes` job maps the changed paths to the checks they need, `ci-config` lints every workflow and validates the required-check list, and the `engine` job runs once per platform on macOS and Ubuntu: native build, vet, full engine unit tests, Mage workflow regression, the Python helper tests, the checked-in example smoke, reused service readiness, the Git read race, cross builds for the six release targets, the pinned skill contract and parsing of `install.ps1` / `uninstall.ps1` with Windows PowerShell 5.1. The `engine` job compiles `$OBERTH_BIN` once and every later step reuses it. `windows.yml` is a reusable workflow called from `ci.yml`, while pull-request website verification runs in `ci.yml`'s `site` job via the shared `setup-site` composite action so `ci.yml` stays strictly `contents: read`; `site.yml` handles `main` pushes and manual Pages deploys. `main` accepts pull requests only, so a push cannot skip these checks, and the merge commit carries the tree that just passed; the gates do not run a second time on the merge. Core race and real-service scenarios run under a manual `workflow_dispatch` of `CI` and in `Verified release` when an annotated `v*` tag is pushed. To run one check on its own, `workflow_dispatch` the corresponding workflow in Actions; to re-run locally before a release, use `python3 scripts/release.py --verify-only`.
+All current workflows record the actual source identity; a check's conclusion applies only to the commit that was run, and never reuses historical results from an old repository or this machine. `.github/workflows/ci.yml` is the single pull-request entry point. Its `changes` job maps the changed paths to the checks they need, `ci-config` lints every workflow and validates the required-check list, and the `engine` job runs once per platform on macOS and Ubuntu: native build, vet, full engine unit tests, Mage workflow regression, the Python helper tests, the checked-in example smoke, reused service readiness, the Git read race, cross builds for the six release targets, the skill contract, its attention-policy unit test and parsing of `install.ps1` / `uninstall.ps1` with Windows PowerShell 5.1. The `engine` job compiles `$OBERTH_BIN` once and every later step reuses it. `windows.yml` is a reusable workflow called from `ci.yml`, while pull-request website verification runs in `ci.yml`'s `site` job via the shared `setup-site` composite action so `ci.yml` stays strictly `contents: read`; `site.yml` handles `main` pushes and manual Pages deploys. `main` accepts pull requests only, so a push cannot skip these checks, and the merge commit carries the tree that just passed; the gates do not run a second time on the merge. Core race and real-service scenarios run under a manual `workflow_dispatch` of `CI` and in `Verified release` when an annotated `v*` tag is pushed. To run one check on its own, `workflow_dispatch` the corresponding workflow in Actions; to re-run locally before a release, use `python3 scripts/release.py --verify-only`.
 
 | Workflow | Trigger | Platforms and contents |
 |---|---|---|
@@ -68,22 +68,19 @@ topic pages under `docs/cli/`: the stable error codes, the manifest reference ta
 JSON fields that agents read),
 `engine/docs/schema/manifest.schema.json` (manifest fields and the three `health` forms), and
 `engine/internal/state/observation.go` (`observation.state`), and requires both the skill's
-`SKILL.md` and `references/*.md` to mention them. The Linux half of the `engine` job in `CI` checks
-out the literal pinned commit of `option-berth-skill`, so a push to the separate skill repository
-cannot turn an unrelated pull request red and a contract change is adopted by moving the pin.
-
-`Skill contract / drift from main` is advisory and never a required check: it runs the same check
-against `main` of `option-berth-skill` with the failing step marked `continue-on-error`, and turns a
-failure into a warning annotation. It proves only that the pin lags the skill's `main`; it does not
-block a merge and it does not fail the job.
+`SKILL.md` and `references/*.md` to mention them. The skill lives canonically at
+`skills/option-berth/`; the Linux half of the `engine` job in `CI` runs this check against that
+directory and runs `python3 -m unittest skills/option-berth/tests/test_attention_policy.py`.
+`go test ./internal/skill` proves the embedded bundle is byte-identical to the canonical skill, so a
+contract or skill change updates the canonical files and the embedded copy in the same pull request.
 
 This check only proves that the fields, error codes, and references are mentioned in the skill; it
 does not prove the explanation is correct, and it does not prove that a real agent will follow it.
 Behavioral acceptance is still governed by the scenario library in [agent-eval.md](agent-eval.md).
-Running it locally requires a sibling skill checkout:
+Run it locally from the repository root:
 
 ```sh
-python3 scripts/check_skill_contract.py --skill-dir ../option-berth-skill
+python3 scripts/check_skill_contract.py
 ```
 
 ### Manifest addresses, shared environment, and start expansion
@@ -410,42 +407,39 @@ with real processes still has to run on macOS/Linux where listeners can be obser
 
 ### The doctor's agent-skill row
 
-`internal/doctor`'s `checkSkillVersion` only reads the `SKILL.md` of the skill already installed in
-three places under `HOME`; it does not go online, dial the runtime service, or install and change anything.
+`internal/doctor`'s `checkSkillVersion` reads the `SKILL.md` of the skill installed in the eight
+supported provider skill directories under `HOME` (`.claude`, `.codex`, `.cursor`, `.grok`,
+`.pi/agent`, `.omp/agent`, `.agents`, and `.config/opencode`) and compares each readable copy with the
+version embedded in the binary (`skill.Version()`, parsed by the shared `skill.ParseVersionFromFile`);
+it does not go online, dial the runtime service, or write anything.
 Unit tests (`checks_skill_test.go`) cover: a nested `metadata.version` is not confused with a
 top-level `version:`; missing frontmatter, unclosed frontmatter, a missing version field and an empty
-value each report an error instead of guessing a version; nothing installed is `skip`; a single copy
-is always `ok` and carries no `fix`; two copies at the same version are `ok`; two copies at different
-versions `warn` and name both versions in `fix`; a copy whose frontmatter cannot be read is not a
-version conflict and is only marked `unreadable` in the detail; a symlink into a live checkout is
-called a `link`; a dangling symlink `warn`s and prints the original target; `--only agent_skill` runs
-just this row; and the check never dials the runtime.service.
-
-Executed on this machine (macOS 27.2 / 26B123) on 2026-11-01:
-
-```sh
-cd engine
-go build ./... && go vet ./internal/doctor/
-go test ./internal/doctor/ -count=1
-```
-
-All of the above passed. The real CLI was also run with an isolated `HOME`/`BERTH_HOME` (a locally
-built binary, deleted afterwards):
+value each report an error instead of guessing a version; nothing installed is `skip` with an
+`oberth init-hooks` fix; a copy at the bundled version is `ok` and carries no `fix`; every supported
+provider location is read; a copy whose version differs from the bundled one `warn`s with the bundled
+version and the `oberth init-hooks` fix; two copies at different versions `warn` and name both
+versions in `fix`; a copy whose frontmatter cannot be read is not a version conflict and is only
+marked `unreadable` in the detail; a symlink into a live checkout is called a `link`; a dangling
+symlink `warn`s and prints the original target and the repair command; `--only agent_skill` runs just
+this row; and the check never dials the runtime service. `engine/internal/skill/skill_test.go` covers
+the embedded/canonical byte comparison, version and digest parsing, install idempotency, upgrade and
+stale-reference cleanup, dry-run, live and dangling symlink handling, and managed-only uninstall.
 
 | Input | `doctor --only agent_skill` |
 |---|---|
-| nothing installed | `skip`, "the agent skill is not installed here" |
-| `~/.claude/.../SKILL.md` declaring 0.7.1 | `ok`, "the installed skill copies agree" |
-| plus `~/.codex/.../SKILL.md` declaring 0.6.0 | `warn`, "2 installed copies of the skill disagree on its version", with 0.7.1 vs 0.6.0 in the fix |
-| `~/.codex/...` replaced by a link to a directory that does not exist | `warn`, "a skill link points at a checkout that is gone", with the original target in the fix |
+| nothing installed | `skip`, "the agent skill is not installed here", with `oberth init-hooks` in the fix |
+| `~/.claude/.../SKILL.md` at the bundled version | `ok`, "the installed skill copies agree" |
+| plus `~/.codex/.../SKILL.md` at another version | `warn`, "2 installed copies of the skill disagree on its version", with both versions and `oberth init-hooks` in the fix |
+| one copy older than the bundled version | `warn`, "installed skill version differs from bundled version <v>", with the `oberth init-hooks` fix |
+| `~/.codex/...` replaced by a link to a directory that does not exist | `warn`, "a skill link points at a checkout that is gone", with the original target and `oberth init-hooks` in the fix |
 
 Under `--json` the row is still `id`/`status`/`summary`/`detail`/`fixable`; no field was added.
 
-**Not executed**: a copy installed through the plugin marketplace is not verified. The plugin install
-path is managed by the client (Claude Code's `.claude-plugin`) and is not one of those three user
-skill directories; this row reports `skip` for it, which must not be read as "the skill is not
-installed". Nothing here compares against an "official latest version" either: with no network the
-engine cannot prove which copy is current, which is why a single copy is never called outdated.
+**Not executed**: a copy installed through the Claude Code plugin marketplace is namespaced by the
+client (Claude Code's `.claude-plugin`) and is not one of those eight user skill directories; this
+row reports `skip` when only such a copy exists, which must not be read as "the skill is not
+installed". The comparison proves installed copies match the version embedded in this binary, not
+that they were installed by `oberth init-hooks` or that a real agent followed them.
 
 ## What is not guaranteed
 

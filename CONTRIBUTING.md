@@ -2,9 +2,9 @@
 
 English | [中文](CONTRIBUTING.zh.md)
 
-This repository holds the engine and the `oberth` CLI. The macOS client and the
-coding-agent skill are separate products in their own repositories; changes to
-them do not belong here.
+This repository holds the engine, the `oberth` CLI and the bundled coding-agent
+skill at `skills/option-berth/`. The macOS client is a separate product in its
+own repository; changes to it do not belong here.
 
 ## Before you change anything
 

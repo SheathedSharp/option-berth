@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Check that the agent skill covers the engine's agent-facing contract.
 
-The skill is an independent product, but it teaches the same CLI, error codes,
-manifest fields, references, and agent-facing JSON fields. This check extracts
-those anchors from the contract's canonical sources — the English CLI contract
-(`docs/cli.md` and the topic pages in `docs/cli/`), the generated manifest
-schema, and the observation state constants — and requires each one to appear
-in the skill checkout. It does not judge prose; it catches a contract change
-that never reached the skill.
+The skill lives in this repository at `skills/option-berth/` and teaches the
+same CLI, error codes, manifest fields, references, and agent-facing JSON
+fields. This check extracts those anchors from the contract's canonical sources
+— the English CLI contract (`docs/cli.md` and the topic pages in `docs/cli/`),
+the generated manifest schema, and the observation state constants — and
+requires each one to appear in the bundled skill files. It does not judge prose;
+it catches a contract change that never reached the skill.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CLI = ROOT / "docs" / "cli.md"
 DEFAULT_SCHEMA = ROOT / "engine" / "docs" / "schema" / "manifest.schema.json"
 DEFAULT_OBSERVATION = ROOT / "engine" / "internal" / "state" / "observation.go"
-DEFAULT_SKILL = ROOT.parent / "option-berth-skill"
+DEFAULT_SKILL = ROOT / "skills" / "option-berth"
 
 # Facts that live in prose, not in the schema or a constant. Each anchor is
 # also checked against the CLI contract so a rename cannot silently leave this
@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         for kind, anchor in missing:
             print(f"  {kind}: {anchor}", file=sys.stderr)
         print(
-            "Add these contract items to SKILL.md or references/ in the skill repository.",
+            "Add these contract items to skills/option-berth/SKILL.md or skills/option-berth/references/.",
             file=sys.stderr,
         )
         return 1

@@ -28,7 +28,7 @@
   </details>
   <details class="faq-item">
     <summary>它会装 hooks、MCP server 或 agent skill 吗？</summary>
-    <p>不会静默安装。<code>oberth init-hooks</code> / <code>uninit-hooks</code> 可逆地接入 hooks 与 MCP 启动配置且不改无关键；<code>oberth mcp --print-config</code> 只打印片段。产品从不安装独立的 <a href="https://github.com/SheathedSharp/option-berth-skill">coding agent skill</a>。</p>
+    <p>不会静默安装。<code>oberth init-hooks</code> / <code>uninit-hooks</code> 可逆地为已检测助手接入 hooks、MCP 启动配置与内置 <a href="https://github.com/SheathedSharp/option-berth/blob/main/skills/option-berth/SKILL.md">coding agent skill</a>，不改无关键，并且只移除受管副本；有效软链会保留。<code>oberth mcp --print-config</code> 只打印片段。不会联系或安装外部 skill 仓库。</p>
   </details>
   <details class="faq-item">
     <summary>能跟 Claude Code、Cursor、Codex、Conductor 一起用吗？</summary>

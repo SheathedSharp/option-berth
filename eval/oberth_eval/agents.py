@@ -125,7 +125,7 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
         target = hook_root / ".claude" / "settings.json"
     proc = env.oberth(hook_root, [
         "init-hooks", "--agent", target_agent, "--dir", str(hook_root),
-        "--binary", "oberth", "--no-mcp",
+        "--binary", "oberth", "--no-mcp", "--no-skill",
     ])
     if proc.returncode != 0:
         raise RuntimeError(
