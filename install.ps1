@@ -24,7 +24,8 @@ param(
     [string]$Version = $env:BERTH_INSTALL_VERSION,
     [string]$Dir = $env:BERTH_INSTALL_DIR,
     [switch]$NoModifyPath,
-    [switch]$NoHooks
+    [switch]$NoHooks,
+    [switch]$NoSetup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -283,6 +284,141 @@ function Install-Oberth {
         else {
             Write-Warning 'hooks not run: this release predates init-hooks; upgrade and rerun, or pass -NoHooks'
         }
+    }
+
+    # Post-install onboarding runs directly inside this installer when attached
+    # to a real console, composing the existing `oberth attn` and `oberth feedback`
+    # commands instead of adding another CLI subcommand.
+    $skipSetup = $NoSetup -or $env:BERTH_INSTALL_NO_SETUP -eq '1'
+    if ($skipSetup) {
+        Write-Host 'setup      skipped (-NoSetup)'
+    }
+    elseif ($env:CI) {
+        Write-Host "setup      skipped (CI); run 'oberth attn' or 'oberth feedback' anytime"
+    }
+    elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+        try {
+            Write-Host ''
+            Write-Host 'Two quick optional choices (press Ctrl-C to stop anytime):'
+            Write-Host ''
+
+            # [1/2] Attention
+            $attnStatus = $null
+            try { $attnStatus = (& $installed attn status --json 2>$null) -join "`n" | ConvertFrom-Json } catch { }
+            if ($null -ne $attnStatus) {
+                if ($attnStatus.enabled) {
+                    $attnModel = if ($attnStatus.model) { " ($($attnStatus.model))" } else { '' }
+                    Write-Host '[1/2] Attention'
+                    Write-Host "  Already on$attnModel. Run 'oberth attn' anytime to change."
+                }
+                else {
+                    Write-Host '[1/2] Attention (optional, off by default)'
+                    Write-Host '  Uses a small model to watch background services and alert your coding agent'
+                    Write-Host '  only when an issue affects its work. Never sends source code or secrets.'
+                    $ans = Read-Host 'Enable Attention now? [y/N]'
+                    if ($ans -match '^(?i)y(es)?$') {
+                        while ($true) {
+                            $preset = (Read-Host 'Provider (openrouter, typesafe, openai, anthropic, ollama, or custom) [openai]').Trim()
+                            if (-not $preset) { $preset = 'openai' }
+                            $cfgArgs = @('attn', 'config')
+                            $needsKey = $true
+                            if ($preset -eq 'custom') {
+                                $endpoint = (Read-Host 'Endpoint URL').Trim()
+                                $protocol = (Read-Host 'Protocol (openai_chat, anthropic, decisions) [openai_chat]').Trim()
+                                if (-not $protocol) { $protocol = 'openai_chat' }
+                                $modelName = (Read-Host 'Model name').Trim()
+                                $cfgArgs += @('--endpoint', $endpoint, '--protocol', $protocol, '--model', $modelName)
+                                if ($endpoint -match '^https?://(127\.0\.0\.1|localhost|\[::1\])(:|/)') { $needsKey = $false }
+                            }
+                            else {
+                                $cfgArgs += @('--preset', $preset)
+                                $modelName = (Read-Host 'Model name (press Enter for preset default)').Trim()
+                                if ($modelName) { $cfgArgs += @('--model', $modelName) }
+                                if ($preset -eq 'ollama') { $needsKey = $false }
+                            }
+                            if ($needsKey) {
+                                $sec = Read-Host 'API key (input hidden)' -AsSecureString
+                                $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+                                try { $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+                                $cfgArgs += '--key-stdin'
+                                $plainKey | & $installed @cfgArgs
+                            }
+                            else {
+                                & $installed @cfgArgs
+                            }
+                            if ($LASTEXITCODE -eq 0) {
+                                & $installed attn on | Out-Null
+                                Write-Host '  Attention is on.'
+                                break
+                            }
+                            $retry = Read-Host 'Connection check failed. Try again? [y/N]'
+                            if ($retry -notmatch '^(?i)y(es)?$') {
+                                Write-Host "  Skipped Attention (run 'oberth attn' anytime)."
+                                break
+                            }
+                        }
+                    }
+                    else {
+                        Write-Host "  Skipped Attention (run 'oberth attn' anytime)."
+                    }
+                }
+                Write-Host ''
+            }
+
+            # [2/2] Feedback
+            $fbStatus = $null
+            try { $fbStatus = (& $installed feedback status --json 2>$null) -join "`n" | ConvertFrom-Json } catch { }
+            if ($null -ne $fbStatus) {
+                Write-Host '[2/2] Help improve option-berth (optional, off by default)'
+                if ($fbStatus.disabled_by_env) {
+                    Write-Host '  Disabled by BERTH_NO_FEEDBACK.'
+                }
+                elseif ($fbStatus.decision -eq 'enabled') {
+                    Write-Host "  Already enabled. Run 'oberth feedback' anytime to change."
+                }
+                elseif ($fbStatus.channel -eq 'gh') {
+                    $who = if ($fbStatus.github.account) { "GitHub CLI (@$($fbStatus.github.account))" } else { 'GitHub CLI (gh)' }
+                    Write-Host "  Found $who."
+                    Write-Host '  When oberth itself hits a bug, it can file a short, redacted GitHub issue'
+                    Write-Host '  under your account - it always shows the exact text and asks first.'
+                    $ans = Read-Host 'Allow bug reports via gh? [y/N]'
+                    if ($ans -match '^(?i)y(es)?$') {
+                        & $installed feedback on | Out-Null
+                        Write-Host '  Enabled improvement reports via gh.'
+                    }
+                    else {
+                        & $installed feedback off | Out-Null
+                        Write-Host '  Kept improvement reports off.'
+                    }
+                }
+                else {
+                    Write-Host "  GitHub CLI (gh) isn't set up here - no need to install it."
+                    Write-Host '  You can still send a redacted report through your coding agent or a browser link.'
+                    $ans = Read-Host 'Enable feedback and show how to report with your coding agent? [y/N]'
+                    if ($ans -match '^(?i)y(es)?$') {
+                        & $installed feedback on | Out-Null
+                        Write-Host '  Report a bug with your coding agent (Claude Code, Codex, Cursor, ...):'
+                        Write-Host '    Ask it: "Run ''oberth feedback report --dry-run'' (redacted only) and give me the prefilled GitHub issue link for SheathedSharp/option-berth."'
+                        Write-Host '  Or open a prefilled issue in your browser anytime:'
+                        Write-Host '    oberth feedback report --open'
+                    }
+                    else {
+                        & $installed feedback off | Out-Null
+                        Write-Host '  Kept improvement reports off.'
+                    }
+                }
+                Write-Host ''
+            }
+
+            Write-Host "Ready. cd into a project and run 'oberth up'."
+            Write-Host "Change optional settings anytime with 'oberth attn' or 'oberth feedback'."
+        }
+        catch {
+            Write-Warning "setup did not complete (installation still succeeded); run 'oberth attn' or 'oberth feedback' anytime"
+        }
+    }
+    else {
+        Write-Host "setup      skipped (non-interactive); run 'oberth attn' or 'oberth feedback' anytime"
     }
 }
 

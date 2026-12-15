@@ -38,9 +38,12 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 
 # Install only; do not modify shell startup files
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-modify-path
+
+# Install only; skip the guided setup prompt
+curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks、`oberth mcp` 与内置 skill（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks、`oberth mcp` 与内置 skill（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。连着可交互终端时，最后会直接给出[安装后引导](#安装后引导)的两项可选确认；管道、CI 或 `--no-setup` 自动跳过，只打印一行指向 `oberth attn` 与 `oberth feedback` 的提示。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -96,8 +99,19 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | 当前用户的 PATH（不改系统 PATH） |
 | 运行状态 | `%USERPROFILE%\.option-berth` |
 
-固定版本、不动 PATH 或跳过 hooks：`.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks`。
-Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth init-hooks --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。
+固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks -NoSetup`。
+Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth init-hooks --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。接着在控制台可交互、标准输入输出都未被重定向时给出两项可选的安装后引导；传 `-NoSetup` 或设 `BERTH_INSTALL_NO_SETUP=1` 可跳过，重定向控制台或 CI 静默跳过。
+
+## 安装后引导
+
+在完成二进制安装、自动接线编程助手并注册后台服务之后，只要连着可交互终端，安装器会直接询问两项无法自动替人决定的可选项——无需额外记住新的设置命令：
+
+1. **Attention（默认关闭）**——选择是否开启模型辅助异常过滤：按引导选定供应商与模型、输入 API Key 并完成一次实时连通性测试后才保存（测试失败可重试或跳过；升级重装且已配置时默认回车保留现状）。
+2. **改进报告（默认关闭）**——自动检测本机 `gh` 登录态：有 `gh` 时可选择允许通过 `gh` 提交脱敏问题报告（每次发送前都会展示全文并二次确认）；没有 `gh` 时不强迫安装，直接给出可直接发给编程助手的提报指引以及 `oberth feedback report --open`。
+
+- macOS / Linux 上只有标准错误是终端且 `/dev/tty` 可读可写时才触发引导；否则干净跳过。
+- `--no-setup` 或 `BERTH_INSTALL_NO_SETUP=1` 跳过引导（Windows 用 `-NoSetup` 或同名环境变量）；CI 环境（设置了 `CI`）同样跳过。
+- 之后随时修改这两项配置，直接使用现有命令 `oberth attn` 与 `oberth feedback` 即可。
 
 ## 手动下载发布包
 

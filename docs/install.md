@@ -38,9 +38,12 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 
 # Install only; do not modify shell startup files
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-modify-path
+
+# Install only; skip the guided setup prompt
+curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks, `oberth mcp`, and the bundled skill out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. After installing, run `oberth version` and `oberth doctor` to confirm.
+The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks, `oberth mcp`, and the bundled skill out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. When an interactive terminal is attached it finishes with two optional prompts described under [Post-install onboarding](#post-install-onboarding); a pipe, CI job or `--no-setup` skips them and prints a one-line pointer to `oberth attn` and `oberth feedback`. After installing, run `oberth version` and `oberth doctor` to confirm.
 
 ### The runtime service unit
 
@@ -104,8 +107,19 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | The current user's PATH (the system PATH is never modified) |
 | Runtime state | `%USERPROFILE%\.option-berth` |
 
-Pin a version, leave PATH alone, or skip hooks: `.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks`.
-Before replacing files, the Windows installer checks whether `oberth` is running; if it is, it runs `oberth runtime service stop` first and then reinstalls. After installation, it runs `oberth init-hooks --agent detected --global` best-effort unless `-NoHooks` or `BERTH_INSTALL_NO_HOOKS=1` is set.
+Pin a version, leave PATH alone, or skip hooks and setup: `.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks -NoSetup`.
+Before replacing files, the Windows installer checks whether `oberth` is running; if it is, it runs `oberth runtime service stop` first and then reinstalls. After installation, it runs `oberth init-hooks --agent detected --global` best-effort unless `-NoHooks` or `BERTH_INSTALL_NO_HOOKS=1` is set. It then runs the optional post-install prompts when the console is interactive and neither input nor output is redirected; `-NoSetup` or `BERTH_INSTALL_NO_SETUP=1` skips them, and a redirected console or CI skips them quietly.
+
+## Post-install onboarding
+
+Right after installing `oberth`, wiring detected coding agents, and registering the background service, the installer asks two optional questions when attached to an interactive terminal — no separate setup CLI to learn:
+
+1. **Attention (off by default)** — opt in to model-assisted anomaly filtering: pick a provider and model, enter an API key, and verify live connectivity before anything is saved (failed checks let you retry or skip; already-configured upgrades default to keeping your existing setup).
+2. **Improvement reports (off by default)** — automatically detects whether `gh` is signed in: with `gh`, lets you opt in to redacted GitHub issue reports (always previewed and confirmed before sending); without `gh`, never forces installing it and instead shows a copyable prompt for your coding agent plus `oberth feedback report --open`.
+
+- On macOS and Linux, prompts run only when stderr is a terminal and `/dev/tty` is readable and writable; otherwise they are skipped cleanly.
+- `--no-setup` or `BERTH_INSTALL_NO_SETUP=1` skips the prompts (on Windows use `-NoSetup` or the same environment variable); `CI` also skips them.
+- To change either setting later, use the existing commands directly: `oberth attn` and `oberth feedback`.
 
 ## Download a release manually
 
