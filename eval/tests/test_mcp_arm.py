@@ -111,6 +111,9 @@ class MCPArmPredicateTests(unittest.TestCase):
             root = Path(tmp)
             bin_dir = root / "bin"
             bin_dir.mkdir()
+            fake_claude = bin_dir / "claude"
+            fake_claude.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_claude.chmod(0o755)
             fake_bin = root / "oberth"
             fake_bin.write_text("#!/bin/sh\necho '{}'\n", encoding="utf-8")
             fake_bin.chmod(0o755)
@@ -132,7 +135,8 @@ class MCPArmPredicateTests(unittest.TestCase):
                 }
 
             stderr = io.StringIO()
-            with mock.patch.object(cli_lib, "execute_run", side_effect=fake_exec), \
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}), \
+                    mock.patch.object(cli_lib, "execute_run", side_effect=fake_exec), \
                     mock.patch.object(cli_lib.sys, "stderr", stderr):
                 code = cli_lib.main([
                     "--execute", "--skip-preflight", "--agents", "claude",
