@@ -1,8 +1,8 @@
 """The scenario shape helpers and the Docker-free smoke fixture.
 
-The measured library lives in ``oberth_eval.suites.platform`` and
-``oberth_eval.suites.cold``. This module keeps smoke fixtures and re-exports
-shared model types for backward compatibility within the eval package.
+The measured library lives in ``oberth_eval.suites.platform``. This module
+keeps smoke fixtures and re-exports shared model types for backward
+compatibility within the eval package.
 """
 
 from __future__ import annotations

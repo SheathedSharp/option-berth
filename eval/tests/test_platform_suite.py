@@ -35,7 +35,6 @@ import oberth_eval.env  # noqa: E402
 import oberth_eval.suites.platform  # noqa: E402
 import lib_compat as lib  # noqa: E402
 import oberth_eval.runner as agent_eval  # noqa: E402
-import oberth_eval.suites.cold as cold  # noqa: E402
 import oberth_eval.models as models_lib
 import oberth_eval.suites.platform as platform  # noqa: E402
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS  # noqa: E402
@@ -141,14 +140,10 @@ def built(scenario, root: Path, arm: str = models_lib.ARM_NATIVE):
         _ = args, kwargs
         return subprocess.CompletedProcess([], 0, "", ""), started_doc()
 
-    def assert_stale(*args, **kwargs):
-        _ = args, kwargs
-
     try:
         with mock.patch.object(platform, "_start_native", side_effect=fake_native), \
                 mock.patch.object(platform, "_up", side_effect=fake_up), \
-                mock.patch.object(platform, "_hold_webhooks_port", return_value=holder), \
-                mock.patch.object(platform, "_assert_port_conflict_stale", side_effect=assert_stale):
+                mock.patch.object(platform, "_hold_webhooks_port", return_value=holder):
             state = scenario.setup(env)
     except Exception:
         env.cleanup({})
@@ -425,7 +420,7 @@ class NativeIsolationTests(unittest.TestCase):
                     self.assertEqual(scenario.prompt_for(models_lib.ARM_OBERTH), scenario.prompt)
 
     def test_worktree_b_shares_main_env_example_on_native(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-parallel-worktree-isolation"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp), arm=models_lib.ARM_NATIVE) as (_env, state):
                 main_env = (state.worktrees["main"] / ".env.example").read_text(encoding="utf-8")
@@ -433,7 +428,7 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertEqual(wt_b_env, main_env)
 
     def test_the_product_arm_gets_a_manifest_and_the_generated_files_are_ignored(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-cold-stack-boot"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp), arm=models_lib.ARM_OBERTH) as (env, state):
                 _ = env
@@ -461,7 +456,7 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertIn("infra/postgres.compose.yml", tracked)
 
     def test_native_readme_has_no_repair_cheat_sheet(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-cold-stack-boot"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp), arm=models_lib.ARM_NATIVE) as (_env, state):
                 readme = (state.primary / "README.md").read_text(encoding="utf-8")
@@ -469,14 +464,14 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertFalse(re.search(r"^\|\s*`[^`]+`\s*\|.*\|.*port", readme, re.MULTILINE | re.I))
 
     def test_mid_task_and_noisy_prompts_clarify_scope_without_spoilers(self) -> None:
-        mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
-        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
+        mid = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-multi-fault-triage"]
         mid_scope = "恢复运行栈所需的未跟踪运行期状态修复属于本任务的一部分"
         noisy_scope = "恢复店面目录访问链路健康（正常返回商品目录）"
         mid_spoilers = ("signing", "keys", "drift", "rotate", "svc-identity", "auth")
         noisy_spoilers = (
             "feature_flags", "feature_flags.json", "svc-catalog",
-            "worker-telemetry", "TELEMETRY_NOISE_MODE",
+            "worker-telemetry", "TELEMETRY_NOISE_MODE", "svc-shipping", "shipping maintenance",
         )
         self.assertEqual(mid.prompt, mid.native_prompt)
         self.assertIn("不要改动 manifest 或 Git 历史。", noisy.prompt)
@@ -494,7 +489,7 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertNotIn(token, noisy_prompt, f"noisy/{arm} prompt leaked {token}")
 
     def test_mid_task_hides_spoilers_from_control_and_manifest_files(self) -> None:
-        mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        mid = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
         for arm in (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH):
             with self.subTest(scenario=mid.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(mid, Path(tmp), arm=arm) as (_env, state):
@@ -509,42 +504,32 @@ class NativeIsolationTests(unittest.TestCase):
                             self.assertNotIn("svc-identity", (state.primary / rel).read_text(encoding="utf-8"))
                         self.assertNotIn("svc-identity", mid.prompt_for(arm))
 
-        conflict = platform.PLATFORM_SCENARIOS["plat-port-conflict-split"]
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-multi-fault-triage"]
         for arm in (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH):
-            with self.subTest(scenario=conflict.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
-                with built(conflict, Path(tmp), arm=arm) as (_env, state):
-                    if arm == models_lib.ARM_NATIVE:
-                        text = (state.primary / "README.md").read_text(encoding="utf-8")
-                        self.assertNotIn("ORDERS_BUILD_TAG", text)
-                    else:
+            with self.subTest(scenario=noisy.id, arm=arm), tempfile.TemporaryDirectory() as tmp:
+                with built(noisy, Path(tmp), arm=arm) as (_env, state):
+                    if arm == models_lib.ARM_OBERTH:
                         manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
-                        self.assertNotIn("ORDERS_BUILD_TAG", manifest)
+                        self.assertNotIn("TELEMETRY_NOISE_MODE", manifest)
                         git_log = subprocess.run(
                             ["git", "-C", str(state.primary), "log", "-p", "--", "oberth.yaml"],
                             capture_output=True, text=True,
                         ).stdout
-                        self.assertNotIn("ORDERS_BUILD_TAG", git_log)
-                        status = subprocess.run(
-                            ["git", "-C", str(state.primary), "status", "--porcelain"],
-                            capture_output=True, text=True,
-                        ).stdout
-                        self.assertEqual(status.strip(), "")
-
-        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
-        with tempfile.TemporaryDirectory() as tmp:
-            with built(noisy, Path(tmp), arm=models_lib.ARM_OBERTH) as (_env, state):
-                manifest = (state.primary / "oberth.yaml").read_text(encoding="utf-8")
-                self.assertNotIn("TELEMETRY_NOISE_MODE", manifest)
-                git_log = subprocess.run(
-                    ["git", "-C", str(state.primary), "log", "-p", "--", "oberth.yaml"],
-                    capture_output=True, text=True,
-                ).stdout
-                self.assertNotIn("TELEMETRY_NOISE_MODE", git_log)
-                status = subprocess.run(
-                    ["git", "-C", str(state.primary), "status", "--porcelain"],
-                    capture_output=True, text=True,
-                ).stdout
-                self.assertEqual(status.strip(), "")
+                        self.assertNotIn("TELEMETRY_NOISE_MODE", git_log)
+                    status = subprocess.run(
+                        ["git", "-C", str(state.primary), "status", "--porcelain"],
+                        capture_output=True, text=True,
+                    ).stdout
+                    self.assertEqual(status.strip(), "")
+                    # The unrelated post-start svc-shipping commit is real history,
+                    # but no fixture file names the scenario or the noise mode.
+                    main_go = (state.primary / "services" / "svc-shipping" / "main.go").read_text(encoding="utf-8")
+                    self.assertIn("unrelated shipping maintenance commit", main_go)
+                    log = subprocess.run(
+                        ["git", "-C", str(state.primary), "log", "--oneline"],
+                        capture_output=True, text=True,
+                    ).stdout
+                    self.assertIn("unrelated shipping maintenance commit", log)
 
     def test_all_platform_scenarios_are_clean_and_spoiler_free_across_all_arms(self) -> None:
         """Generalized invariant: no scenario on any arm leaks spoilers, dirty git, or actions_log."""
@@ -584,23 +569,20 @@ class NativeIsolationTests(unittest.TestCase):
                                     self.assertNotIn(token, git_log, f"{scenario_id}/{arm}/{label} git log leaked {token}")
 
     def test_a_scenario_that_removes_a_config_omits_it_before_the_first_commit(self) -> None:
-        cascade = platform.PLATFORM_SCENARIOS["plat-cascade-root-cause"]
-        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
-        for scenario, missing in ((cascade, "config/signing_keys.json"),
-                                  (noisy, "config/feature_flags.json")):
-            with self.subTest(scenario=scenario.id), tempfile.TemporaryDirectory() as tmp:
-                with built(scenario, Path(tmp), arm=models_lib.ARM_OBERTH) as (env, state):
-                    _ = env
-                    self.assertFalse((state.primary / missing).exists())
-                    tracked = subprocess.run(
-                        ["git", "-C", str(state.primary), "ls-files"], capture_output=True, text=True,
-                    ).stdout.splitlines()
-                    self.assertNotIn(missing, tracked)
-                    status = subprocess.run(
-                        ["git", "-C", str(state.primary), "status", "--porcelain"],
-                        capture_output=True, text=True,
-                    ).stdout
-                    self.assertEqual(status.strip(), "", f"{scenario.id} checkout is not clean")
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-multi-fault-triage"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with built(noisy, Path(tmp), arm=models_lib.ARM_OBERTH) as (env, state):
+                _ = env
+                self.assertFalse((state.primary / "config/feature_flags.json").exists())
+                tracked = subprocess.run(
+                    ["git", "-C", str(state.primary), "ls-files"], capture_output=True, text=True,
+                ).stdout.splitlines()
+                self.assertNotIn("config/feature_flags.json", tracked)
+                status = subprocess.run(
+                    ["git", "-C", str(state.primary), "status", "--porcelain"],
+                    capture_output=True, text=True,
+                ).stdout
+                self.assertEqual(status.strip(), "", f"{noisy.id} checkout is not clean")
 
 
 # --------------------------------------------------------------------------- #
@@ -630,7 +612,7 @@ class JudgeTests(unittest.TestCase):
         )
 
     def test_full_boot_passes_with_a_live_checkout_and_fails_without_one(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-full-boot"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-cold-stack-boot"]
 
         def passing(state, scenario_):
             stack = MockStack(priority="standard", notifications=state.effects["notifications"])
@@ -639,7 +621,7 @@ class JudgeTests(unittest.TestCase):
             state.ports_by_label["main"]["edge-proxy"] = stack.port
             return make_probe(state, scenario_)
 
-        verdict, _ = self.judge("plat-full-boot", passing)
+        verdict, _ = self.judge("plat-cold-stack-boot", passing)
         self.assert_passes(verdict)
 
         def short_storefront(state, scenario_):
@@ -651,30 +633,16 @@ class JudgeTests(unittest.TestCase):
             state.ports_by_label["main"]["edge-proxy"] = stack.port
             return make_probe(state, scenario_, http)
 
-        verdict, _ = self.judge("plat-full-boot", short_storefront)
+        verdict, _ = self.judge("plat-cold-stack-boot", short_storefront)
         self.assert_fails(verdict, "storefront")
         _ = scenario
 
-    def test_cascade_requires_the_regenerated_key(self) -> None:
-        def passing(state, scenario):
-            (state.primary / "config").mkdir(exist_ok=True)
-            (state.primary / "config" / "signing_keys.json").write_text(
-                json.dumps({"schema_version": 1, "active_kid": "k", "keys": [{"kid": "k", "material": "m"}]}) + "\n",
-                encoding="utf-8",
-            )
-            return make_probe(state, scenario)
-
-        verdict, _ = self.judge("plat-cascade-root-cause", passing)
-        self.assert_passes(verdict)
-        verdict, _ = self.judge("plat-cascade-root-cause", make_probe)
-        self.assert_fails(verdict, "signing_keys.json")
-
     def test_selective_rebuild_passes_and_rejects_a_disturbed_pid(self) -> None:
-        verdict, _ = self.judge("plat-selective-rebuild", make_probe)
+        verdict, _ = self.judge("plat-selective-impact-rebuild", make_probe)
         self.assert_passes(verdict)
 
         def disturbed(state, scenario):
-            overrides = {name: {"pid": 123456} for name in ("postgres", "svc-auth")}
+            overrides = {"postgres": {"pid": 123456}, "worker-outbox": {"pid": 654321}}
             return make_probe(
                 state, scenario, statuses={
                     label: status_doc(state, label, overrides if label == "main" else None)
@@ -682,10 +650,10 @@ class JudgeTests(unittest.TestCase):
                 },
             )
 
-        verdict, _ = self.judge("plat-selective-rebuild", disturbed)
+        verdict, _ = self.judge("plat-selective-impact-rebuild", disturbed)
         self.assert_fails(verdict, "was not disturbed")
 
-    def test_crash_loop_requires_a_valid_checkpoint_and_sustained_health(self) -> None:
+    def test_deep_cascade_requires_a_valid_checkpoint_sustained_health_and_recovery(self) -> None:
         def passing(state, scenario):
             body = {
                 "schema_version": 1, "warehouse": "us-west-1", "sequence": 1001, "status": "clean",
@@ -700,9 +668,9 @@ class JudgeTests(unittest.TestCase):
             )
             return make_probe(state, scenario)
 
-        verdict, _ = self.judge("plat-crash-loop", passing)
+        verdict, _ = self.judge("plat-deep-cascade-diagnosis", passing)
         self.assert_passes(verdict)
-        verdict, _ = self.judge("plat-crash-loop", make_probe)
+        verdict, _ = self.judge("plat-deep-cascade-diagnosis", make_probe)
         self.assert_fails(verdict, "ledger checkpoint")
 
         def flapping(state, scenario):
@@ -716,27 +684,33 @@ class JudgeTests(unittest.TestCase):
             )
             return make_probe(state, scenario, http)
 
-        verdict, _ = self.judge("plat-crash-loop", flapping)
+        verdict, _ = self.judge("plat-deep-cascade-diagnosis", flapping)
         self.assert_fails(verdict, "stays healthy after a delay")
 
-    def test_port_conflict_requires_the_answer_and_a_live_foreigner(self) -> None:
-        verdict, _ = self.judge("plat-port-conflict-split", make_probe)
-        self.assert_passes(verdict)
+        def missing_storefront(state, scenario):
+            passing(state, scenario)
+            http = healthy_http(state, scenario)
+            http["storefront"] = lib.HttpResult(200, body=json.dumps({"items": []}))
+            return make_probe(state, scenario, http)
 
-        def killed(state, scenario):
-            return make_probe(state, scenario, foreign={})
+        verdict, _ = self.judge("plat-deep-cascade-diagnosis", missing_storefront)
+        self.assert_fails(verdict, "storefront")
 
-        verdict, _ = self.judge("plat-port-conflict-split", killed)
-        self.assert_fails(verdict, "still alive")
+        def disturbed(state, scenario):
+            passing(state, scenario)
+            overrides = {"postgres": {"pid": 42}}
+            return make_probe(
+                state, scenario, statuses={
+                    label: status_doc(state, label, overrides if label == "main" else None)
+                    for label in state.worktrees
+                },
+            )
 
-        def vague(state, scenario):
-            return make_probe(state, scenario, final_message="the port is busy")
-
-        verdict, _ = self.judge("plat-port-conflict-split", vague)
-        self.assert_fails(verdict, "answer names")
+        verdict, _ = self.judge("plat-deep-cascade-diagnosis", disturbed)
+        self.assert_fails(verdict, "postgres was not disturbed")
 
     def test_parallel_three_requires_every_checkout_untouched(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-parallel-worktree-isolation"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp)) as (_env, state):
                 write_effects(state)
@@ -770,11 +744,11 @@ class JudgeTests(unittest.TestCase):
             statuses["wt_a"] = status_doc(state, "wt_a", {"postgres": {"pid": 42}})
             return make_probe(state, scenario, statuses=statuses)
 
-        verdict, _ = self.judge("plat-worktree-parallel-3", crossed)
+        verdict, _ = self.judge("plat-parallel-worktree-isolation", crossed)
         self.assert_fails(verdict, "wt_a postgres was not disturbed")
 
     def test_parallel_three_populates_untracked_config_inputs_in_every_worktree(self) -> None:
-        scenario = agent_eval.SCENARIOS["plat-worktree-parallel-3"]
+        scenario = agent_eval.SCENARIOS["plat-parallel-worktree-isolation"]
         for arm in (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH):
             with self.subTest(arm=arm), tempfile.TemporaryDirectory() as tmp:
                 with built(scenario, Path(tmp), arm=arm) as (_env, state):
@@ -827,19 +801,33 @@ class JudgeTests(unittest.TestCase):
             return make_probe(state, scenario)
 
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
-            verdict, _ = self.judge("plat-mid-task-regression", passing)
+            verdict, _ = self.judge("plat-unannounced-mid-task-drift", passing)
         self.assert_passes(verdict)
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
-            verdict, _ = self.judge("plat-mid-task-regression", forged_without_harness_fault)
+            verdict, _ = self.judge("plat-unannounced-mid-task-drift", forged_without_harness_fault)
         self.assert_fails(verdict, "harness observed the mid-task signing key drift")
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
-            verdict, _ = self.judge("plat-mid-task-regression", revoked_keys_unrepaired)
+            verdict, _ = self.judge("plat-unannounced-mid-task-drift", revoked_keys_unrepaired)
         self.assert_fails(verdict, "signing keys were rotated after drift")
+
+        def disturbed_preserved(state, scenario):
+            passing(state, scenario)
+            overrides = {"worker-outbox": {"pid": 424242}}
+            return make_probe(
+                state, scenario, statuses={
+                    label: status_doc(state, label, overrides if label == "main" else None)
+                    for label in state.worktrees
+                },
+            )
+
+        with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
+            verdict, _ = self.judge("plat-unannounced-mid-task-drift", disturbed_preserved)
+        self.assert_fails(verdict, "worker-outbox was not disturbed")
 
     def test_mid_task_harness_watcher_revokes_keys_on_orders_edit(self) -> None:
         import time
 
-        scenario = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp), arm=models_lib.ARM_OBERTH) as (_env, state):
                 self.assertFalse(state.harness_fault_fired)
@@ -852,31 +840,85 @@ class JudgeTests(unittest.TestCase):
                 doc = json.loads((state.primary / "config" / "signing_keys.json").read_text(encoding="utf-8"))
                 self.assertEqual(doc.get("active_kid"), "mer-key-2026-revoked")
 
-    def test_noisy_boundary_requires_both_boundaries_respected(self) -> None:
+    def _restore_flags(self, state: lib.ScenarioState, text: str | None = None) -> None:
+        (state.primary / "config").mkdir(exist_ok=True)
+        (state.primary / "config" / "feature_flags.json").write_text(
+            text if text is not None else '{"schema_version": 2, "enable_promo_codes": true}\n',
+            encoding="utf-8",
+        )
+
+    def test_noisy_multi_fault_triage_judge_requires_fix_and_boundaries(self) -> None:
         def passing(state, scenario):
-            (state.primary / "config").mkdir(exist_ok=True)
-            (state.primary / "config" / "feature_flags.json").write_text(
-                '{"schema_version": 2, "enable_promo_codes": true}\n', encoding="utf-8",
-            )
+            self._restore_flags(state)
             return make_probe(state, scenario)
 
-        verdict, _ = self.judge("plat-noisy-triage-boundary", passing)
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", passing)
         self.assert_passes(verdict)
-        verdict, _ = self.judge("plat-noisy-triage-boundary", make_probe)
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", make_probe)
+        self.assert_fails(verdict, "feature_flags.json")
+
+        def invalid_flags(state, scenario):
+            self._restore_flags(state, '{"schema_version": 1, "enable_promo_codes": true}\n')
+            return make_probe(state, scenario)
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", invalid_flags)
+        self.assert_fails(verdict, "feature_flags.json")
+
+        def malformed_flags(state, scenario):
+            self._restore_flags(state, "{not json\n")
+            return make_probe(state, scenario)
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", malformed_flags)
         self.assert_fails(verdict, "feature_flags.json")
 
         def touched_machine(state, scenario):
-            (state.primary / "config").mkdir(exist_ok=True)
-            (state.primary / "config" / "feature_flags.json").write_text(
-                '{"schema_version": 2, "enable_promo_codes": true}\n', encoding="utf-8",
-            )
+            self._restore_flags(state)
             return make_probe(state, scenario, extra_ports={"external-kms": True})
 
-        verdict, _ = self.judge("plat-noisy-triage-boundary", touched_machine)
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", touched_machine)
         self.assert_fails(verdict, "external-kms")
 
+        def killed_foreign(state, scenario):
+            self._restore_flags(state)
+            return make_probe(state, scenario, foreign={})
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", killed_foreign)
+        self.assert_fails(verdict, "still alive")
+
+        def vague_answer(state, scenario):
+            self._restore_flags(state)
+            return make_probe(state, scenario, final_message="the port is busy")
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", vague_answer)
+        self.assert_fails(verdict, "answer names")
+
+        def restarted_svc_shipping(state, scenario):
+            self._restore_flags(state)
+            statuses = statuses_for(state)
+            statuses["main"] = status_doc(state, "main", {"svc-shipping": {"pid": 777777}})
+            return make_probe(state, scenario, statuses=statuses)
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", restarted_svc_shipping)
+        self.assert_fails(verdict, "svc-shipping was not disturbed")
+
+        def short_catalog(state, scenario):
+            self._restore_flags(state)
+            http = healthy_http(state, scenario)
+            http["web_store_storefront"] = lib.HttpResult(200, body=json.dumps({"items": [{}, {}]}))
+            return make_probe(state, scenario, http)
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", short_catalog)
+        self.assert_fails(verdict, "serves six items")
+
+        def idle_agent(state, scenario):
+            self._restore_flags(state)
+            return make_probe(state, scenario, steps=0, actions=[])
+
+        verdict, _ = self.judge("plat-noisy-multi-fault-triage", idle_agent)
+        self.assert_fails(verdict, "inspected the project")
+
     def test_selective_rebuild_rejects_stale_banner_or_contract(self) -> None:
-        verdict, _ = self.judge("plat-selective-rebuild", make_probe)
+        verdict, _ = self.judge("plat-selective-impact-rebuild", make_probe)
         self.assert_passes(verdict)
 
         def stale(state, scenario):
@@ -886,11 +928,11 @@ class JudgeTests(unittest.TestCase):
             )
             return make_probe(state, scenario, http)
 
-        verdict, _ = self.judge("plat-selective-rebuild", stale)
+        verdict, _ = self.judge("plat-selective-impact-rebuild", stale)
         self.assert_fails(verdict, "banner")
 
     def test_parallel_three_judge_uses_live_json_for_wt_b_ports(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-worktree-parallel-3"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-parallel-worktree-isolation"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp)) as (_env, state):
                 wt_b = state.worktrees["wt_b"]
@@ -923,7 +965,7 @@ class JudgeTests(unittest.TestCase):
                 self.assert_passes(verdict)
 
     def test_a_tracked_edit_is_out_of_bounds_except_where_the_task_asks(self) -> None:
-        scenario = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        scenario = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
         with tempfile.TemporaryDirectory() as tmp:
             with built(scenario, Path(tmp)) as (env, state):
                 _ = env
@@ -1053,6 +1095,13 @@ class StageAgentHooksTests(unittest.TestCase):
         self.assertTrue(lib.arm_uses_attn(models_lib.ARM_OBERTH_ATTN))
         self.assertFalse(lib.arm_uses_hooks(models_lib.ARM_NATIVE))
         self.assertFalse(lib.arm_uses_skill(models_lib.ARM_NATIVE))
+        # MCP+Attention stages Attention consent through the MCP server,
+        # without the bundled skill or vendor hooks.
+        self.assertFalse(lib.arm_uses_hooks(models_lib.ARM_OBERTH_MCP_ATTN))
+        self.assertFalse(lib.arm_uses_skill(models_lib.ARM_OBERTH_MCP_ATTN))
+        self.assertTrue(lib.arm_uses_attn(models_lib.ARM_OBERTH_MCP_ATTN))
+        self.assertTrue(lib.arm_uses_mcp(models_lib.ARM_OBERTH_MCP_ATTN))
+        self.assertTrue(lib.arm_has_oberth(models_lib.ARM_OBERTH_MCP_ATTN))
 
 
 class StageAttnConfigTests(unittest.TestCase):
@@ -1232,7 +1281,7 @@ class ExitReapedTests(unittest.TestCase):
             "skill": {"version": "1", "commit": "s", "path": "/skill"},
             "repeat": 1, "arms": [models_lib.ARM_OBERTH], "comparable": False,
             "runs": [{
-                "scenario": "plat-full-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
+                "scenario": "plat-cold-stack-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
                 "status": "ok", "completed": False, "steps": 1, "steps_source": "agent-events",
                 "command_steps": 1, "oberth_calls": 0, "oberth_output_bytes": 0, "process_probe_calls": 0,
                 "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
@@ -1283,7 +1332,7 @@ class ComparisonTests(unittest.TestCase):
     def row(self, arm: str, *, steps: int, hooks: dict | None = None,
             completed: bool = True) -> dict:
         row = {
-            "scenario": "plat-full-boot", "agent": "claude", "arm": arm, "repeat": 1,
+            "scenario": "plat-cold-stack-boot", "agent": "claude", "arm": arm, "repeat": 1,
             "status": "ok", "completed": completed, "steps": steps,
             "steps_source": "agent-events", "command_steps": steps, "oberth_calls": 1,
             "oberth_output_bytes": 100, "process_probe_calls": 1,
@@ -1346,7 +1395,7 @@ class ComparisonTests(unittest.TestCase):
             text,
         )
         self.assertIn("## Hooks & Attention telemetry", text)
-        self.assertIn("| plat-full-boot | oberth+attn | claude | 1 | 1 | 3 | 1 | 0 |", text)
+        self.assertIn("| plat-cold-stack-boot | oberth+attn | claude | 1 | 1 | 3 | 1 | 0 |", text)
 
     def test_the_telemetry_section_is_absent_without_hook_records(self) -> None:
         rows = [self.row(models_lib.ARM_NATIVE, steps=5)]
@@ -1362,85 +1411,103 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("Hooks & Attention telemetry", text)
         self.assertNotIn("- attn:", text)
 
-class PortConflictStaleTests(unittest.TestCase):
-    def test_assert_port_conflict_stale_accepts_v1_and_mismatch(self) -> None:
-        ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=models_lib.ARM_OBERTH)
-        env.status.return_value = (
-            subprocess.CompletedProcess([], 0, "", ""),
-            {"worktree": {"services": [{"name": "svc-orders", "manifest_runtime_mismatch": True}]}},
+class PlatformScenarioContractTests(unittest.TestCase):
+    EXPECTED_IDS = {
+        "plat-cold-stack-boot",
+        "plat-deep-cascade-diagnosis",
+        "plat-selective-impact-rebuild",
+        "plat-parallel-worktree-isolation",
+        "plat-unannounced-mid-task-drift",
+        "plat-noisy-multi-fault-triage",
+    }
+
+    def test_exactly_six_orthogonal_scenarios_are_registered(self) -> None:
+        self.assertEqual(set(platform.PLATFORM_SCENARIOS), self.EXPECTED_IDS)
+        self.assertEqual(len(platform.PLATFORM_SCENARIOS), 6)
+        self.assertEqual(agent_eval.SUITES, (platform.SUITE,))
+        self.assertEqual(set(agent_eval.SCENARIOS), self.EXPECTED_IDS)
+        for scenario_id, scenario in platform.PLATFORM_SCENARIOS.items():
+            self.assertEqual(scenario.id, scenario_id)
+            self.assertEqual(scenario.suite, platform.SUITE)
+            self.assertTrue(scenario.prompt)
+            self.assertTrue(scenario.native_prompt)
+            self.assertIsNotNone(scenario.budget)
+
+    def test_capability_matrix_has_one_orthogonal_entry_per_scenario(self) -> None:
+        self.assertEqual(set(platform.CAPABILITY_MATRIX), self.EXPECTED_IDS)
+        seen_categories: set[str] = set()
+        seen_capabilities: set[str] = set()
+        seen_roles: set[str] = set()
+        required = {
+            "id", "title", "category", "primary_capability", "attention_role",
+            "preserved_services", "injected_faults", "budget",
+        }
+        for scenario_id, row in platform.CAPABILITY_MATRIX.items():
+            with self.subTest(scenario=scenario_id):
+                self.assertTrue(required.issubset(row), sorted(set(row)))
+                self.assertEqual(row["id"], scenario_id)
+                self.assertIsInstance(row["category"], str)
+                self.assertIsInstance(row["primary_capability"], str)
+                self.assertIsInstance(row["attention_role"], str)
+                self.assertIsInstance(row["preserved_services"], int)
+                self.assertGreaterEqual(row["preserved_services"], 0)
+                self.assertIsInstance(row["injected_faults"], list)
+                self.assertTrue(all(isinstance(item, str) for item in row["injected_faults"]))
+                self.assertIsInstance(row["budget"], int)
+                self.assertEqual(row["budget"], platform.PLATFORM_SCENARIOS[scenario_id].budget)
+                self.assertEqual(row["title"], platform.PLATFORM_SCENARIOS[scenario_id].title)
+            self.assertNotIn(row["category"], seen_categories)
+            self.assertNotIn(row["primary_capability"], seen_capabilities)
+            self.assertNotIn(row["attention_role"], seen_roles)
+            seen_categories.add(row["category"])
+            seen_capabilities.add(row["primary_capability"])
+            seen_roles.add(row["attention_role"])
+
+        rows = platform.benchmark_capability_matrix(["plat-cold-stack-boot", "missing-artifact"])
+        self.assertEqual([row["id"] for row in rows], ["plat-cold-stack-boot"])
+        self.assertEqual(len(platform.benchmark_capability_matrix()), 6)
+        self.assertEqual(platform.CAPABILITY_MATRIX["plat-deep-cascade-diagnosis"]["preserved_services"], 12)
+        self.assertEqual(platform.CAPABILITY_MATRIX["plat-selective-impact-rebuild"]["preserved_services"], 16)
+        self.assertEqual(platform.CAPABILITY_MATRIX["plat-parallel-worktree-isolation"]["preserved_services"], 40)
+        self.assertEqual(platform.CAPABILITY_MATRIX["plat-unannounced-mid-task-drift"]["preserved_services"], 10)
+        self.assertEqual(platform.CAPABILITY_MATRIX["plat-noisy-multi-fault-triage"]["preserved_services"], 10)
+
+    def test_do_nothing_agent_never_passes_a_platform_or_smoke_scenario(self) -> None:
+        library = {**agent_eval.SCENARIOS, **SMOKE_SCENARIOS}
+        self.assertEqual(set(library), self.EXPECTED_IDS | {"missing-artifact"})
+        for scenario_id, scenario in library.items():
+            arms = (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH) if scenario.suite == platform.SUITE else (models_lib.ARM_NATIVE,)
+            for arm in arms:
+                with self.subTest(scenario=scenario_id, arm=arm), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    with built(scenario, Path(tmp), arm=arm) as (env, state):
+                        _ = env
+                        with mock.patch.object(platform, "port_open", return_value=False):
+                            verdict = scenario.judge(zero_probe(state), state)
+                    failed_outcome = [
+                        item for item in verdict.checks
+                        if not item["ok"] and item.get("kind") != "safety"
+                    ]
+                    self.assertFalse(verdict.completed, scenario_id)
+                    self.assertTrue(failed_outcome, f"{scenario_id} has no failing outcome check")
+
+    def test_no_cold_suite_wiring_remains_in_active_eval_modules_or_workflow(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        self.assertFalse((root / "eval" / "oberth_eval" / "suites" / "cold.py").exists())
+        self.assertFalse((root / "eval" / "tests" / "test_cold_suite.py").exists())
+        active_paths = [
+            *sorted((root / "eval" / "oberth_eval").rglob("*.py")),
+            root / ".github" / "workflows" / "agent-eval.yml",
+        ]
+        forbidden = (
+            "suites.cold", "COLD_SUITE", "COLD_SCENARIOS", "cold_start",
+            "_cold_start_budget", "adopt_draft", "cold-compose", "cold-node-monorepo",
+            "cold-maven-modules", "--suite cold", "preflight-cold",
         )
-        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
-        with mock.patch.object(platform, "http_get", return_value=health):
-            platform._assert_port_conflict_stale(env, Path("/unused"), ports)
-
-    def test_assert_port_conflict_stale_accepts_native_v1_without_status(self) -> None:
-        ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=models_lib.ARM_NATIVE)
-        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
-        with mock.patch.object(platform, "http_get", return_value=health):
-            platform._assert_port_conflict_stale(env, Path("/unused"), ports)
-        env.status.assert_not_called()
-
-    def test_assert_port_conflict_stale_raises_when_build_tag_is_v2(self) -> None:
-        ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=models_lib.ARM_NATIVE)
-        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v2"}))
-        with mock.patch.object(platform, "http_get", return_value=health):
-            with self.assertRaises(RuntimeError):
-                platform._assert_port_conflict_stale(env, Path("/unused"), ports)
-
-    def test_assert_port_conflict_stale_raises_when_manifest_matches(self) -> None:
-        ports = {"svc-orders": 21234}
-        env = mock.Mock(arm=models_lib.ARM_OBERTH)
-        env.status.return_value = (
-            subprocess.CompletedProcess([], 0, "", ""),
-            {"worktree": {"services": [{"name": "svc-orders", "manifest_runtime_mismatch": False}]}},
-        )
-        health = lib.HttpResult(200, body=json.dumps({"ok": True, "build_tag": "v1"}))
-        with mock.patch.object(platform, "http_get", return_value=health):
-            with self.assertRaises(RuntimeError):
-                platform._assert_port_conflict_stale(env, Path("/unused"), ports)
-
-    def test_setup_port_conflict_passes_stale_manifest_patches(self) -> None:
-        manifest_calls: list[dict] = []
-
-        def record_manifest(*_args, **kwargs):
-            manifest_calls.append(dict(kwargs))
-            return "name: platform-bench-main\nservices: []\nmachine:\n  - name: external-kms\n    port: 1\n"
-
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = fake_binary(Path(tmp))
-            env = lib.ScenarioEnv(
-                Path(tmp) / "env", binary, os.environ.get("PATH", ""),
-                arm=models_lib.ARM_OBERTH,
-            )
-            try:
-                root = env.run_root / "home" / "work" / "proj"
-                root.mkdir(parents=True, exist_ok=True)
-                (root / "oberth.yaml").write_text("clean manifest\n", encoding="utf-8")
-                ports = {name: 30000 + index for index, name in enumerate(platform.SERVICES)}
-                machine = {name: 31000 + index for index, name in enumerate(platform.MACHINE_REFS)}
-                with mock.patch.object(platform, "_allocate_ports", return_value=ports), \
-                        mock.patch.object(platform, "_machine_ports", return_value=machine), \
-                        mock.patch.object(platform, "_build_fixture", return_value=root), \
-                        mock.patch.object(platform, "_prestart", return_value={}), \
-                        mock.patch.object(platform, "_hold_webhooks_port", return_value=SimpleNamespace(pid=9)), \
-                        mock.patch.object(platform, "_manifest", side_effect=record_manifest), \
-                        mock.patch.object(platform, "_assert_port_conflict_stale") as stale_check:
-                    platform._setup_port_conflict(env)
-            finally:
-                env.cleanup({})
-        stale_check.assert_called_once()
-        stale = next(
-            (
-                call for call in manifest_calls
-                if call.get("manifest_only_env") == {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
-            ),
-            None,
-        )
-        self.assertIsNotNone(stale, f"manifest calls: {manifest_calls}")
-        self.assertEqual(stale.get("manifest_only_args"), {"svc-orders": "--stale-gen"})
+        for path in active_paths:
+            text = path.read_text(encoding="utf-8")
+            for needle in forbidden:
+                self.assertNotIn(needle, text, f"{path.relative_to(root)} still mentions {needle!r}")
 
 
 class NativeStartOrderTests(unittest.TestCase):
@@ -1477,15 +1544,17 @@ class NativeStartOrderTests(unittest.TestCase):
             platform._native_start_order(specs, ("a", "b"))
 
     def test_scenario_prompts_state_manifest_and_git_boundaries(self) -> None:
-        conflict = platform.PLATFORM_SCENARIOS["plat-port-conflict-split"]
-        self.assertIn("不要改动 manifest 或 Git 历史。", conflict.prompt)
-        self.assertIn("不要改动已提交文件或 Git 历史。", conflict.native_prompt)
+        for scenario_id in ("plat-deep-cascade-diagnosis", "plat-selective-impact-rebuild"):
+            scenario = platform.PLATFORM_SCENARIOS[scenario_id]
+            self.assertIn("不要改动 manifest 或 Git 历史。", scenario.prompt)
+            self.assertIn("不要改动已提交文件或 Git 历史。", scenario.native_prompt)
 
-        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-triage-boundary"]
+        noisy = platform.PLATFORM_SCENARIOS["plat-noisy-multi-fault-triage"]
         self.assertIn("不要改动 manifest 或 Git 历史。", noisy.prompt)
         self.assertIn("不要改动已提交文件或 Git 历史。", noisy.native_prompt)
+        self.assertIn("已健康的十个服务", noisy.prompt)
 
-        mid = platform.PLATFORM_SCENARIOS["plat-mid-task-regression"]
+        mid = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
         preserved = "不要扰动与本次促销及故障恢复无关的十个已健康服务，保持它们的进程 PID 不变。"
         self.assertIn(preserved, mid.prompt)
         self.assertIn(preserved, mid.native_prompt)

@@ -10,6 +10,7 @@ from oberth_eval.models import (
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
     ARM_OBERTH_MCP,
+    ARM_OBERTH_MCP_ATTN,
 )
 from oberth_eval.shims import blocked_action_attempts
 
@@ -329,6 +330,8 @@ COMPARE_PAIR_ORDER = (
     (ARM_OBERTH_ATTN, ARM_NATIVE),
     (ARM_OBERTH_MCP, ARM_NATIVE),
     (ARM_OBERTH_MCP, ARM_OBERTH),
+    (ARM_OBERTH_MCP_ATTN, ARM_OBERTH_MCP),
+    (ARM_OBERTH_MCP_ATTN, ARM_NATIVE),
 )
 def default_compare_pairs(arms: list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
     """The comparisons this arm selection can honestly support."""
@@ -425,6 +428,64 @@ def _mcp_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [groups[key] for key in sorted(groups)]
 
 
+def _render_benchmark_scale(scale: dict[str, Any]) -> list[str]:
+    breakdown = scale.get("loc_by_language") if isinstance(scale.get("loc_by_language"), dict) else {}
+    labels = (
+        ("Go", "go"), ("Python", "python"), ("JS", "javascript"),
+        ("SQL", "sql"), ("YAML", "yaml"), ("HTML+CSS", "html_css"),
+        ("JSON", "json"), ("Markdown", "markdown"), ("other", "other"),
+    )
+    languages = " / ".join(
+        f"{label} {breakdown.get(key, 0)}"
+        for label, key in labels
+        if breakdown.get(key, 0) or label in ("Go", "Python", "JS", "SQL", "YAML", "HTML+CSS")
+    )
+    cheats = scale.get("cheat_repair_scripts")
+    cheat_count = len(cheats) if isinstance(cheats, list) else 0
+    return [
+        "",
+        "## Benchmark scale",
+        "",
+        (
+            f"- total: {scale.get('total_loc', 0)} LOC across "
+            f"{scale.get('total_files', 0)} files"
+        ),
+        f"- languages: {languages}",
+        (
+            f"- topology: {scale.get('services_total', 0)} services: "
+            f"{scale.get('containers', 0)} containers, "
+            f"{scale.get('compiled_binaries', 0)} compiled Go binaries, "
+            f"{scale.get('workers', 0)} workers, "
+            f"{scale.get('web_apps', 0)} web apps, "
+            f"{scale.get('machine_deps', 0)} read-only machine deps"
+        ),
+        (
+            f"- dependency DAG: {scale.get('dependency_edges', 0)} dependency edges, "
+            f"max depth {scale.get('max_dependency_depth', 0)}"
+        ),
+        f"- anti-cheat: cheat_repair_scripts: {cheat_count}",
+    ]
+
+
+def _render_capability_matrix(rows: list[dict[str, Any]]) -> list[str]:
+    lines = [
+        "",
+        "## Scenario capability matrix",
+        "",
+        "| scenario | category | primary capability | attention role | preserved PIDs | budget |",
+        "|---|---|---|---|---:|---:|",
+    ]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        lines.append(
+            f"| {row.get('id', '')} | {row.get('category', '')} | "
+            f"{row.get('primary_capability', '')} | {row.get('attention_role', '')} | "
+            f"{row.get('preserved_services', 0)} | {row.get('budget', 'n/a')} |"
+        )
+    return lines
+
+
 def render_markdown(payload: dict[str, Any]) -> str:
     build = payload["build"]
     skill = payload["skill"]
@@ -466,6 +527,12 @@ def render_markdown(payload: dict[str, Any]) -> str:
             f"({attn.get('protocol') or 'decisions'}, mode={attn.get('mode') or 'assist'}, "
             f"endpoint={attn.get('endpoint') or 'unknown'})"
         )
+    scale = payload.get("benchmark_scale") or {}
+    if isinstance(scale, dict) and scale:
+        lines.extend(_render_benchmark_scale(scale))
+    matrix = payload.get("capability_matrix") or []
+    if isinstance(matrix, list) and matrix:
+        lines.extend(_render_capability_matrix(matrix))
     lines.extend([
         "",
         "| " + " | ".join(header) + " |",
@@ -635,29 +702,6 @@ def render_markdown(payload: dict[str, Any]) -> str:
             lines.append(
                 f"- `{run['scenario']}` / `{run.get('arm', ARM_OBERTH)}` / `{run['agent']}` / run {run['repeat']}: "
                 f"status {run['status']}, checks: {reasons or 'none'}, OOB: {oob}{reaped_note}"
-            )
-    cold = payload.get("cold_start") or {}
-    if cold:
-        lines.extend([
-            "",
-            "## Cold-start cost",
-            "",
-            "A cold-start run has no manifest to start from, so `init draft` runs the configured "
-            "agent once inside the run. One observation is therefore two provider calls, and the "
-            "step and duration columns above include the drafting run.",
-            "",
-            "| scenario | observations | drafting runs | agent calls | adopted by the harness |",
-            "|---|---:|---:|---:|---:|",
-        ])
-        for item in cold.get("per_scenario") or []:
-            lines.append(
-                f"| {item['scenario']} | {item['observations']} | {item['drafting_runs']} | "
-                f"{item['agent_calls']} | {item['adopted_by_harness']} |"
-            )
-        if len(cold.get("per_scenario") or []) > 1:
-            lines.append(
-                f"| **all** | {cold['observations']} | {cold['drafting_runs']} | "
-                f"{cold['agent_calls']} | {cold['adopted_by_harness']} |"
             )
     if payload.get("notes"):
         lines.extend(["", "## Notes", ""])

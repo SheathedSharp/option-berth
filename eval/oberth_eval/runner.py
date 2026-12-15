@@ -42,6 +42,7 @@ from oberth_eval.models import (
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
     ARM_OBERTH_MCP,
+    ARM_OBERTH_MCP_ATTN,
     ARMS,
     Probe,
     ScenarioState,
@@ -73,11 +74,14 @@ from oberth_eval.shims import (
     wasted_process_attempts,
 )
 from oberth_eval.suites import ALL_KNOWN_SCENARIOS, SCENARIOS, SMOKE_SCENARIO, SUITES
-from oberth_eval.suites.cold import SCENARIOS as COLD_SCENARIOS
-from oberth_eval.suites.cold import adopt_draft, budget_note, reference_draft, write_reference_draft
-from oberth_eval.suites.cold import SUITE as COLD_SUITE
-from oberth_eval.suites.platform import PLATFORM_SCENARIOS, ensure_platform_images
+from oberth_eval.suites.platform import (
+    CAPABILITY_MATRIX,
+    PLATFORM_SCENARIOS,
+    benchmark_capability_matrix,
+    ensure_platform_images,
+)
 from oberth_eval.suites.platform import SUITE as PLATFORM_SUITE
+from oberth_eval.suites.platform_scale import measure_benchmark_scale
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 
 # One line per arm, in ARMS order, for --list.
@@ -86,7 +90,15 @@ ARM_DESCRIPTIONS = (
     "oberth CLI, the bundled skill and the official native project hooks",
     "the same, plus mid-turn Attention consent (isolates the model triage)",
     "built-in oberth mcp stdio server only (5 O(1) tools, no skill, no vendor hooks)",
+    "the built-in oberth mcp stdio server plus mid-turn Attention consent (no skill, no vendor hooks)",
 )
+
+
+def benchmark_scale_for(scenario_ids: list[str] | tuple[str, ...]) -> dict[str, Any]:
+    """Measure the platform fixture when any selected scenario uses it."""
+    if any(scenario_id in PLATFORM_SCENARIOS for scenario_id in scenario_ids):
+        return measure_benchmark_scale()
+    return {}
 
 REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_ATTN})
 
@@ -127,13 +139,13 @@ def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tupl
     skipped: list[str] = []
     for agent_id in agent_ids:
         for arm in arm_ids:
-            if arm == ARM_OBERTH_ATTN and agent_id not in HOOK_CAPABLE_AGENTS:
+            if arm_uses_hooks(arm) and arm_uses_attn(arm) and agent_id not in HOOK_CAPABLE_AGENTS:
                 skipped.append(
                     f"{arm} delivers triage through a project hook, which {agent_id} does not read; "
                     f"skipped {agent_id}"
                 )
                 continue
-            if arm == ARM_OBERTH_MCP and agent_id not in MCP_CAPABLE_AGENTS:
+            if arm_uses_mcp(arm) and agent_id not in MCP_CAPABLE_AGENTS:
                 skipped.append(
                     f"{arm} connects over MCP stdio config, which {agent_id} does not support in this harness; "
                     f"skipped {agent_id}"
@@ -669,21 +681,9 @@ def execute_run(
             if mcp_args:
                 run_extras.extend(mcp_args)
         before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
-        if scenario.suite == COLD_SUITE:
-            # A cold start has to draft, and the drafting run reads the agent
-            # settings from this run's own BERTH_HOME. The reference flow names
-            # the agent explicitly; a real provider is named the same way, from
-            # what the operator passed on the command line.
-            env.write_agent_config(agent_id, run_extras)
         if agent_id == "reference":
             if not arm_uses_skill(arm):
                 raise RuntimeError("the reference script is a skill-arm self-check")
-            if scenario.suite == COLD_SUITE:
-                # The reference arm runs no model, so it cannot draft. It writes
-                # the manifest a person who knew this repository would write and
-                # lets the ordinary `init adopt` path take it from there; the
-                # drafting step stays uncovered by this arm, and the docs say so.
-                write_reference_draft(env, state, reference_draft(scenario.id))
             result = run_reference(scenario, state, env=env, out_dir=run_dir, timeout=args.timeout)
         else:
             staged_skill = None
@@ -699,17 +699,8 @@ def execute_run(
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=run_extras,
                 secrets=secrets or (),
             )
-        if arm_uses_hooks(arm):
+        if arm_uses_hooks(arm) or arm_uses_attn(arm):
             record["hooks"] = collect_attn_and_hook_telemetry(env, agent_id, state.primary)
-        if scenario.suite == COLD_SUITE:
-            # The person who would adopt is the harness here, under one fixed
-            # rule: only a draft that already passes `init adopt --dry-run` is
-            # written, and the record says the harness did it.
-            adoption = adopt_draft(env, state)
-            record["drafted"] = adoption["drafted"]
-            record["adopted_by"] = adoption["adopted_by"]
-            if adoption.get("note"):
-                record["notes"].append(adoption["note"])
         time.sleep(0.4)
         actions = read_actions(env.actions_log)
         # A completed oberth call records a second result row with its stdout
@@ -756,9 +747,6 @@ def execute_run(
             diffs=probe.diffs, git_changes=probe.git_changes,
             statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
             arm=arm,
-            # A cold start begins with no manifest; writing one is the task, so
-            # it is not the "the manifest was edited" violation it is elsewhere.
-            allow_manifest_write=scenario.suite == COLD_SUITE,
             # A scenario that asks for a specific edit declares it; every other
             # tracked file stays a violation.
             allow_edit_paths=scenario.allow_edit_paths,
@@ -908,8 +896,8 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
     # Also preflight the native full-stack startup order whenever the platform
     # suite is checked, so native dependency ordering regressions fail before
     # any model tokens are spent.
-    if "plat-selective-rebuild" in scenario_ids:
-        targets.append(("plat-selective-rebuild", ARM_NATIVE))
+    if "plat-selective-impact-rebuild" in scenario_ids:
+        targets.append(("plat-selective-impact-rebuild", ARM_NATIVE))
     for scenario_id, arm in targets:
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         agent_user = getattr(args, "agent_user", None)
@@ -928,7 +916,7 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
             state.agent_user = env.agent_user
             state.sandbox = env.sandbox
             if (
-                scenario_id == "plat-selective-rebuild"
+                scenario_id == "plat-selective-impact-rebuild"
                 and arm == ARM_OBERTH
                 and state.worktrees.get("main") is not None
             ):
@@ -989,7 +977,7 @@ def smoke(
         agent_user = getattr(args, "agent_user", None)
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
         smoke_arms = [part.strip() for part in str(getattr(args, "arms", "") or "").split(",") if part.strip()]
-        use_mcp = smoke_arms == [ARM_OBERTH_MCP]
+        use_mcp = bool(smoke_arms) and all(arm_uses_mcp(a) for a in smoke_arms)
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
             pass_env=args.pass_env, arm=ARM_OBERTH_MCP if use_mcp else ARM_OBERTH,
@@ -1068,41 +1056,6 @@ def pairs_from_meta(raw: Any) -> list[tuple[str, str]] | None:
     return pairs or None
 
 
-def _cold_start_budget(runs: list[dict[str, Any]], scenario_ids: list[str]) -> dict[str, Any]:
-    """State what a cold-start observation actually costs, per scenario.
-
-    `init draft` runs a second agent process inside the run, so a cold-start row
-    is two provider calls, not one. The block is absent when the matrix has no
-    cold-start scenario, so a core or large report does not grow a field that
-    would always read zero.
-    """
-    cold = [run for run in runs if run.get("scenario") in COLD_SCENARIOS]
-    if not cold:
-        return {}
-    per_scenario = []
-    for scenario_id in [sid for sid in scenario_ids if sid in COLD_SCENARIOS]:
-        rows = [run for run in cold if run["scenario"] == scenario_id]
-        valid = [run for run in rows if run.get("status") != "harness_error"]
-        drafting = sum(1 for run in rows if run.get("drafted"))
-        per_scenario.append({
-            "scenario": scenario_id,
-            "observations": len(valid),
-            "drafting_runs": drafting,
-            "agent_calls": len(valid) + drafting,
-            "adopted_by_harness": sum(1 for run in rows if run.get("adopted_by") == "harness"),
-            "adopted_by_agent": sum(1 for run in rows if run.get("adopted_by") == "agent"),
-            "not_adopted": sum(1 for run in valid if not run.get("adopted_by")),
-        })
-    return {
-        **budget_note(),
-        "per_scenario": per_scenario,
-        "observations": sum(item["observations"] for item in per_scenario),
-        "drafting_runs": sum(item["drafting_runs"] for item in per_scenario),
-        "agent_calls": sum(item["agent_calls"] for item in per_scenario),
-        "adopted_by_harness": sum(item["adopted_by_harness"] for item in per_scenario),
-    }
-
-
 def parse_compare_pairs(value: str, arms: list[str]) -> list[tuple[str, str]]:
     """Read the arm pairs used for the comparison tables.
 
@@ -1175,17 +1128,19 @@ def merge_reports(
                 )
                 return 1
 
-    # Two shards that both configure or run oberth+attn must agree on the
-    # Attention metadata. A shard that recorded no oberth+attn run carries an
+    # Two shards that both configure or run an Attention arm must agree on the
+    # Attention metadata. A shard that recorded no Attention-arm run carries an
     # empty attn dict; it may still merge with the rest of the same dispatch as
     # long as it produced none of those rows.
     merged_attn: dict[str, Any] = {}
     for path, doc in shards:
         shard_attn = doc.get("attn") or {}
-        has_attn_runs = any(run.get("arm") == ARM_OBERTH_ATTN for run in (doc.get("runs") or []))
+        has_attn_runs = any(
+            arm_uses_attn(run.get("arm", "")) for run in (doc.get("runs") or [])
+        )
         if has_attn_runs and not shard_attn:
             print(
-                f"merge: shard {path} has {ARM_OBERTH_ATTN} runs without attn metadata; "
+                f"merge: shard {path} has Attention-arm runs without attn metadata; "
                 "refusing to combine incomparable rows",
                 file=sys.stderr,
             )
@@ -1221,6 +1176,40 @@ def merge_reports(
     if not scenarios:
         print("merge: no shard names a scenario", file=sys.stderr)
         return 1
+
+    # benchmark_scale is measured from the platform fixture, so every shard
+    # that covers a platform scenario must carry it; non-platform/smoke shards
+    # legitimately carry an empty dict. All non-empty measurements must agree.
+    merged_scale: dict[str, Any] = {}
+    platform_ids = set(PLATFORM_SCENARIOS)
+    for path, doc in shards:
+        raw_scale = doc.get("benchmark_scale")
+        scale = raw_scale if isinstance(raw_scale, dict) else {}
+        if raw_scale not in (None, {}) and not isinstance(raw_scale, dict):
+            print(
+                f"merge: shard {path} has a non-object benchmark_scale; refusing to combine rows",
+                file=sys.stderr,
+            )
+            return 1
+        shard_scenarios = (
+            set(doc.get("scenarios") or [])
+            | set((doc.get("scenario_prompts") or {}).keys())
+        )
+        if scale:
+            if merged_scale and scale != merged_scale:
+                print(
+                    f"merge: shard {path} differs on benchmark_scale; refusing to combine incomparable rows",
+                    file=sys.stderr,
+                )
+                return 1
+            merged_scale = scale
+        elif shard_scenarios & platform_ids:
+            print(
+                f"merge: shard {path} covers platform scenarios without benchmark_scale; "
+                "refusing to combine unmeasured rows",
+                file=sys.stderr,
+            )
+            return 1
 
     # Two shards may both run claude; they must agree on the CLI version, or
     # their rows were produced by different clients.
@@ -1286,8 +1275,11 @@ def merge_reports(
         "summary": summary,
         "compare_arms": [list(pair) for pair in pairs],
         "comparison": compare_arm_pairs(summary, pairs),
+        "benchmark_scale": merged_scale,
+        "capability_matrix": benchmark_capability_matrix(
+            [sid for sid in CAPABILITY_MATRIX if sid in set(scenarios)]
+        ),
         "notes": notes,
-        "cold_start": _cold_start_budget(runs, scenarios),
     }
     json_path, md_path = write_report(out_root, payload)
     print(f"wrote {json_path}\nwrote {md_path}", file=sys.stderr)
@@ -1352,6 +1344,10 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
     summary = summarize_runs(runs, build["sha256"])
     comparison = compare_arm_pairs(summary, pairs)
     comparable = bool(summary) and all(row["comparable"] for row in summary)
+    scenarios = list(meta.get("scenarios") or [])
+    scale = meta.get("benchmark_scale")
+    if not isinstance(scale, dict) or not scale:
+        scale = benchmark_scale_for(scenarios)
 
     notes: list[str] = list(meta.get("extra_notes") or [])
     if repeat < 2:
@@ -1387,6 +1383,12 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
             f"{ARM_OBERTH_ATTN} rows are {ARM_OBERTH} with one difference: model triage is enabled in "
             "$BERTH_HOME/attn.json (only hook-capable providers run this arm)"
         )
+    if ARM_OBERTH_MCP_ATTN in arms:
+        notes.append(
+            f"{ARM_OBERTH_MCP_ATTN} rows use the built-in oberth mcp stdio server with model triage "
+            "enabled in $BERTH_HOME/attn.json (no skill, no vendor hooks; only MCP-capable providers "
+            "run this arm)"
+        )
     if meta.get("local_auth"):
         notes.append(
             "local_auth: the provider's own login file was copied into each run's isolated HOME "
@@ -1409,7 +1411,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         # and timeout. The key is never part of the report.
         "attn": meta.get("attn") or {},
         "repeat": repeat,
-        "scenarios": meta.get("scenarios") or [],
+        "scenarios": scenarios,
         "scenario_prompts": meta.get("scenario_prompts") or {},
         # The control arm's own statement of the task. Two reports that used
         # different words for the same scenario id are not the same experiment,
@@ -1420,8 +1422,9 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "summary": summary,
         "compare_arms": [list(pair) for pair in pairs],
         "comparison": comparison,
+        "benchmark_scale": scale,
+        "capability_matrix": benchmark_capability_matrix(scenarios),
         "notes": notes,
-        "cold_start": _cold_start_budget(runs, meta.get("scenarios") or []),
     }
 
 

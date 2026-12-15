@@ -227,6 +227,39 @@ class MCPEArmTests(unittest.TestCase):
             ["oberth", "native", export.ATTENTION_ARM, export.MCP_ARM],
         )
 
+    def test_mcp_attention_arm_is_published_when_it_ran(self) -> None:
+        payload = self.with_mcp()
+        for scenario in ("s1", "s2"):
+            for repeat, steps in ((1, 3), (2, 5)):
+                payload["runs"].append(run(scenario, export.MCP_ATTN_ARM, repeat, steps, duration=8.5))
+        snapshot = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
+        )
+        self.assertIn(export.MCP_ATTN_ARM, snapshot["arms"])
+        self.assertEqual(
+            snapshot["arms"],
+            ["oberth", "native", export.MCP_ARM, export.MCP_ATTN_ARM],
+        )
+        self.assertEqual(snapshot["metrics"][export.MCP_ATTN_ARM]["completed"], 4)
+        self.assertEqual(snapshot["metrics"][export.MCP_ATTN_ARM]["total"], 4)
+
+    def test_scale_and_capability_matrix_are_carried_when_present(self) -> None:
+        payload = report()
+        scale = {"total_loc": 100, "total_files": 2, "cheat_repair_scripts": []}
+        matrix = [{"id": "s1", "category": "Example"}]
+        payload["benchmark_scale"] = scale
+        payload["capability_matrix"] = matrix
+        snapshot = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
+        )
+        self.assertEqual(snapshot["benchmark_scale"], scale)
+        self.assertEqual(snapshot["capability_matrix"], matrix)
+        plain = export.build_snapshot(
+            report(), run_url="https://github.com/o/r/actions/runs/1", suite="platform",
+        )
+        self.assertNotIn("benchmark_scale", plain)
+        self.assertNotIn("capability_matrix", plain)
+
 
 class AgentSelectionTests(unittest.TestCase):
     def multi_agent(self) -> dict:

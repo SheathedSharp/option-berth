@@ -29,6 +29,7 @@ import oberth_eval.env  # noqa: E402
 import oberth_eval.models as models_lib
 import oberth_eval.suites.platform as platform  # noqa: E402
 import oberth_eval.suites.smoke as scenarios  # noqa: E402
+from oberth_eval.suites.platform_scale import measure_benchmark_scale  # noqa: E402
 
 
 def free_port() -> int:
@@ -1017,10 +1018,35 @@ class ArmPairTests(unittest.TestCase):
                 models_lib.ARM_OBERTH,
                 models_lib.ARM_OBERTH_ATTN,
                 models_lib.ARM_OBERTH_MCP,
+                models_lib.ARM_OBERTH_MCP_ATTN,
             },
         )
         for retired in ("oberth+hooks", "oberth-noskill", "oberth-cli-noskill"):
             self.assertNotIn(retired, lib.ARMS)
+
+    def test_the_mcp_attention_arm_predicates(self) -> None:
+        arm = models_lib.ARM_OBERTH_MCP_ATTN
+        self.assertTrue(lib.arm_has_oberth(arm))
+        self.assertTrue(lib.arm_uses_mcp(arm))
+        self.assertTrue(lib.arm_uses_attn(arm))
+        self.assertFalse(lib.arm_uses_hooks(arm))
+        self.assertFalse(lib.arm_uses_skill(arm))
+        import oberth_eval.runner as agent_eval
+
+        pairs, skipped = agent_eval.agent_arm_pairs(["claude", "custom", "reference"], [arm])
+        self.assertEqual(pairs, [("claude", arm)])
+        self.assertTrue(any("custom" in note and "MCP" in note for note in skipped))
+        self.assertTrue(any("reference" in note for note in skipped))
+
+        payload = agent_eval.assemble_payload(
+            {
+                "build": {"sha256": "abc", "version": "v", "commit": "c"},
+                "arms": [arm], "repeat": 1, "scenarios": [],
+                "agents": {}, "skill": {}, "attn": {"endpoint": "http://127.0.0.1:9", "model": "m"},
+            },
+            [],
+        )
+        self.assertTrue(any(arm in note and "attn.json" in note for note in payload["notes"]))
 
     def test_a_mixed_run_records_the_skipped_pair(self) -> None:
         import oberth_eval.cli as agent_eval_cli
@@ -1057,7 +1083,15 @@ class ArmPairTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 agent_eval_cli.main([
                     "--execute", "--agents", "claude", "--arms", "oberth+attn",
-                    "--scenarios", "plat-full-boot", "--skip-preflight",
+                    "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
+                    "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
+                ])
+        self.assertNotEqual(caught.exception.code, 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                agent_eval_cli.main([
+                    "--execute", "--agents", "claude", "--arms", "oberth-mcp+attn",
+                    "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
                     "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                 ])
         self.assertNotEqual(caught.exception.code, 0)
@@ -1160,9 +1194,9 @@ class PresetAndLocalAuthTests(unittest.TestCase):
 
         # The parsed namespace already holds the caller's values; the preset
         # must not overwrite a flag that appears in argv.
-        args = argparse.Namespace(suite="cold", agents="", arms="oberth", repeat=3, preset="local")
-        agent_eval.apply_preset(args, ["--preset", "local", "--suite", "cold", "--repeat=3"])
-        self.assertEqual(args.suite, "cold")
+        args = argparse.Namespace(suite="all", agents="", arms="oberth", repeat=3, preset="local")
+        agent_eval.apply_preset(args, ["--preset", "local", "--suite", "all", "--repeat=3"])
+        self.assertEqual(args.suite, "all")
         self.assertEqual(args.repeat, 3)
         self.assertEqual(args.agents, "claude,codex")
         self.assertEqual(args.arms, "native,oberth,oberth+attn")
@@ -2080,7 +2114,7 @@ class MergeTests(unittest.TestCase):
         for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
             for index in (1, repeat):
                 rows.append({
-                    "scenario": "plat-full-boot", "agent": agent, "arm": arm, "repeat": index,
+                    "scenario": "plat-cold-stack-boot", "agent": agent, "arm": arm, "repeat": index,
                     "status": "ok", "completed": True, "steps": 10, "steps_source": "agent-events",
                     "command_steps": 10, "oberth_calls": 1, "oberth_output_bytes": 0,
                     "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -2094,7 +2128,8 @@ class MergeTests(unittest.TestCase):
         return {
             "schema": lib.REPORT_SCHEMA, "build": {"sha256": sha}, "skill": {"version": "1"},
             "agents": {agent: "1"}, "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE], "repeat": repeat,
-            "scenarios": ["plat-full-boot"], "runs": rows,
+            "scenarios": ["plat-cold-stack-boot"], "runs": rows,
+            "benchmark_scale": measure_benchmark_scale(),
         }
 
     def write(self, payload: dict, name: str) -> Path:
@@ -2211,15 +2246,15 @@ class JournalTests(unittest.TestCase):
             "skill": {}, "agents": {"claude": "1"},
             "arms": [models_lib.ARM_OBERTH], "passed_env": [], "agent_args": {},
             "models": {"claude": "model-a"},
-            "repeat": 2, "scenarios": ["plat-full-boot"],
-            "scenario_prompts": {"plat-full-boot": "do it"},
+            "repeat": 2, "scenarios": ["plat-cold-stack-boot"],
+            "scenario_prompts": {"plat-cold-stack-boot": "do it"},
             "compare_arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE],
             "require_complete": False, "skill_present": False, "extra_notes": [],
         }
 
     def run_record(self) -> dict:
         return {
-            "scenario": "plat-full-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
+            "scenario": "plat-cold-stack-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
             "status": "ok", "completed": True, "steps": 7, "steps_source": "agent-events",
             "command_steps": 7, "oberth_calls": 1, "oberth_output_bytes": 0,
             "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -2245,6 +2280,13 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(len(report["runs"]), 1)
             self.assertTrue(report["summary"])
             self.assertEqual(report["models"], {"claude": "model-a"})
+            # A platform scenario brings the measured scale and capability row.
+            self.assertGreater(report["benchmark_scale"]["total_loc"], 20_000)
+            self.assertEqual(
+                [row["id"] for row in report["capability_matrix"]],
+                ["plat-cold-stack-boot"],
+            )
+            self.assertNotIn("cold_start", report)
 
 
 class MergeUnionTests(unittest.TestCase):
@@ -2270,6 +2312,9 @@ class MergeUnionTests(unittest.TestCase):
             "agents": {agent: version}, "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE], "repeat": 2,
             "scenarios": scenario_ids,
             "scenario_prompts": {sid: f"prompt {sid}" for sid in scenario_ids},
+            "benchmark_scale": measure_benchmark_scale() if any(
+                sid in platform.PLATFORM_SCENARIOS for sid in scenario_ids
+            ) else {},
             "passed_env": [], "agent_args": {}, "models": {agent: model}, "runs": rows,
         }
 
@@ -2284,14 +2329,59 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-cascade-root-cause"]), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-cold-stack-boot"]), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"]), "b.json", root)
             out = root / "merged"
             code = agent_eval.merge_reports([str(a), str(b)], out, require_comparable=True)
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["scenarios"], ["plat-cascade-root-cause", "plat-full-boot"])
-            self.assertEqual({row["scenario"] for row in report["summary"]}, {"plat-full-boot", "plat-cascade-root-cause"})
+            self.assertEqual(report["scenarios"], ["plat-cold-stack-boot", "plat-deep-cascade-diagnosis"])
+            self.assertEqual({row["scenario"] for row in report["summary"]}, {"plat-cold-stack-boot", "plat-deep-cascade-diagnosis"})
+            self.assertEqual(report["benchmark_scale"], measure_benchmark_scale())
+            self.assertEqual(
+                [row["id"] for row in report["capability_matrix"]],
+                ["plat-cold-stack-boot", "plat-deep-cascade-diagnosis"],
+            )
+
+    def test_merge_validates_benchmark_scale_consistency(self) -> None:
+        import oberth_eval.runner as agent_eval
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = self.shard("claude", ["plat-cold-stack-boot"])
+            other = self.shard("claude", ["plat-deep-cascade-diagnosis"])
+            a = self.write(good, "a.json", root)
+            b = self.write(other, "b.json", root)
+            self.assertEqual(
+                agent_eval.merge_reports([str(a), str(b)], root / "ok", require_comparable=False), 0,
+            )
+
+            mismatched = self.shard("claude", ["plat-deep-cascade-diagnosis"])
+            mismatched["benchmark_scale"] = {**mismatched["benchmark_scale"], "total_loc": 1}
+            c = self.write(mismatched, "c.json", root)
+            self.assertEqual(
+                agent_eval.merge_reports([str(a), str(c)], root / "bad-scale", require_comparable=False), 1,
+            )
+
+            missing = self.shard("claude", ["plat-deep-cascade-diagnosis"])
+            missing["benchmark_scale"] = {}
+            d = self.write(missing, "d.json", root)
+            self.assertEqual(
+                agent_eval.merge_reports([str(a), str(d)], root / "missing-scale", require_comparable=False), 1,
+            )
+
+            # Non-platform/smoke shards may carry an empty dict and still merge.
+            smoke_a = self.shard("claude", ["missing-artifact"])
+            smoke_b = self.shard("claude", ["missing-artifact"])
+            smoke_a["runs"] = [row for row in smoke_a["runs"] if row["scenario"] == "missing-artifact"]
+            smoke_b["runs"] = [row for row in smoke_b["runs"] if row["scenario"] == "missing-artifact"]
+            e = self.write(smoke_a, "e.json", root)
+            f = self.write(smoke_b, "f.json", root)
+            code = agent_eval.merge_reports([str(e), str(f)], root / "smoke", require_comparable=False)
+            self.assertEqual(code, 0)
+            smoke_report = json.loads((root / "smoke" / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(smoke_report["benchmark_scale"], {})
+            self.assertEqual(smoke_report["capability_matrix"], [])
 
     def test_coverage_gate_names_the_missing_scenario(self) -> None:
         import oberth_eval.cli as agent_eval_cli
@@ -2299,11 +2389,11 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
+            a = self.write(self.shard("claude", ["plat-cold-stack-boot"]), "a.json", root)
             out = root / "merged"
             code = agent_eval.merge_reports(
                 [str(a)], out, require_comparable=False,
-                expect_scenarios=["plat-cascade-root-cause", "plat-full-boot"], require_coverage=True,
+                expect_scenarios=["plat-deep-cascade-diagnosis", "plat-cold-stack-boot"], require_coverage=True,
             )
             self.assertEqual(code, 1)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
@@ -2315,8 +2405,8 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-full-boot"], model="model-a"), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-cascade-root-cause"], model="model-b"), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-cold-stack-boot"], model="model-a"), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"], model="model-b"), "b.json", root)
             code = agent_eval.merge_reports(
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
@@ -2330,13 +2420,13 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-full-boot"]), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-cascade-root-cause"]), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-cold-stack-boot"]), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"]), "b.json", root)
             out = root / "merged"
             code = agent_eval_cli.main(["--merge", str(a), "--merge", str(b), "--out", str(out)])
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["scenarios"], ["plat-cascade-root-cause", "plat-full-boot"])
+            self.assertEqual(report["scenarios"], ["plat-cold-stack-boot", "plat-deep-cascade-diagnosis"])
 
     def test_two_cli_versions_for_one_agent_are_refused(self) -> None:
         import oberth_eval.cli as agent_eval_cli
@@ -2344,8 +2434,8 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-full-boot"], version="1"), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-cascade-root-cause"], version="2"), "b.json", root)
+            a = self.write(self.shard("claude", ["plat-cold-stack-boot"], version="1"), "a.json", root)
+            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"], version="2"), "b.json", root)
             code = agent_eval.merge_reports(
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
@@ -2359,7 +2449,7 @@ class MergeUnionTests(unittest.TestCase):
             root = Path(tmp)
             attn_cfg = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-latest", "protocol": "decisions"}
             models = {"claude": "m-c", "custom": "m-o"}
-            claude = self.shard("claude", ["plat-full-boot"])
+            claude = self.shard("claude", ["plat-cold-stack-boot"])
             claude["arms"] = list(lib.ARMS)
             claude["models"] = models
             claude["attn"] = attn_cfg
@@ -2369,7 +2459,7 @@ class MergeUnionTests(unittest.TestCase):
             ]
             claude["runs"].extend(attn_rows)
 
-            custom = self.shard("custom", ["plat-full-boot"])
+            custom = self.shard("custom", ["plat-cold-stack-boot"])
             custom["arms"] = list(lib.ARMS)
             custom["models"] = models
             custom["attn"] = {}
@@ -2391,7 +2481,7 @@ class MergeUnionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             models = {"claude": "m-c", "codex": "m-x"}
-            claude = self.shard("claude", ["plat-full-boot"])
+            claude = self.shard("claude", ["plat-cold-stack-boot"])
             claude["arms"] = list(lib.ARMS)
             claude["models"] = models
             claude["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-a"}
@@ -2400,7 +2490,7 @@ class MergeUnionTests(unittest.TestCase):
                 for row in claude["runs"] if row["arm"] == models_lib.ARM_OBERTH
             )
 
-            codex_diff = self.shard("codex", ["plat-full-boot"])
+            codex_diff = self.shard("codex", ["plat-cold-stack-boot"])
             codex_diff["arms"] = list(lib.ARMS)
             codex_diff["models"] = models
             codex_diff["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-b"}
@@ -2409,7 +2499,7 @@ class MergeUnionTests(unittest.TestCase):
                 for row in codex_diff["runs"] if row["arm"] == models_lib.ARM_OBERTH
             )
 
-            codex_missing = self.shard("codex", ["plat-full-boot"])
+            codex_missing = self.shard("codex", ["plat-cold-stack-boot"])
             codex_missing["arms"] = list(lib.ARMS)
             codex_missing["models"] = models
             codex_missing["attn"] = {}
@@ -2429,7 +2519,7 @@ class TurnPercentileTests(unittest.TestCase):
     def rows(self, count: int) -> list[dict]:
         return [
             {
-                "scenario": "plat-full-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH,
+                "scenario": "plat-cold-stack-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH,
                 "repeat": index + 1, "status": "ok", "completed": True, "steps": 5 + index,
                 "steps_source": "agent-events", "command_steps": 5 + index,
                 "oberth_calls": 1, "oberth_output_bytes": 0, "process_probe_calls": 0,
@@ -3156,19 +3246,19 @@ class HardeningAndIsolationTests(unittest.TestCase):
             return type("Sc", (), {"id": sid, "setup": staticmethod(setup)})()
 
         fake_scenarios = {
-            "plat-full-boot": make_scenario("plat-full-boot"),
-            "plat-selective-rebuild": make_scenario("plat-selective-rebuild"),
+            "plat-cold-stack-boot": make_scenario("plat-cold-stack-boot"),
+            "plat-selective-impact-rebuild": make_scenario("plat-selective-impact-rebuild"),
         }
         args = type("Args", (), {"pass_env": [], "keep": False, "agent_user": None})()
         with unittest.mock.patch.object(agent_eval, "ALL_KNOWN_SCENARIOS", fake_scenarios), \
                 unittest.mock.patch.object(agent_eval, "ScenarioEnv", DummyEnv):
             rc = agent_eval.dry_run(
-                ["plat-full-boot", "plat-selective-rebuild"],
+                ["plat-cold-stack-boot", "plat-selective-impact-rebuild"],
                 out_root=Path("/tmp"), binary=Path("/bin/true"), args=args,
             )
         self.assertEqual(rc, 0)
-        self.assertIn(("plat-selective-rebuild", models_lib.ARM_OBERTH), seen)
-        self.assertIn(("plat-selective-rebuild", models_lib.ARM_NATIVE), seen)
+        self.assertIn(("plat-selective-impact-rebuild", models_lib.ARM_OBERTH), seen)
+        self.assertIn(("plat-selective-impact-rebuild", models_lib.ARM_NATIVE), seen)
         self.assertEqual(started_runtime_for, [models_lib.ARM_OBERTH, models_lib.ARM_OBERTH])
 
     def test_agent_eval_workflow_embedded_python_and_isolation_contract(self) -> None:
@@ -3198,9 +3288,13 @@ class HardeningAndIsolationTests(unittest.TestCase):
             'chmod 700 "$GITHUB_WORKSPACE/source"',
             "test_linux_isolation.py",
             "--dry-run --suite platform \\\n            --agent-user evalagent",
-            "--dry-run --suite cold \\\n            --agent-user evalagent",
+            "native,oberth,oberth+attn,oberth-mcp,oberth-mcp+attn",
+            'any(a in ("oberth+attn", "oberth-mcp+attn") for a in arms)',
         ):
             self.assertIn(required, workflow)
+        self.assertNotIn("--suite cold", workflow)
+        self.assertNotIn("preflight-cold", workflow)
+        self.assertNotIn("cold-start fixtures", workflow)
 
         self.assertIn('TMPDIR="$RUNNER_TEMP" python3 -c', workflow)
         self.assertIsNone(
@@ -3274,7 +3368,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             cfg = root / "shard.json"
             cfg.write_text(
                 json.dumps({
-                    "scenarios": "plat-full-boot",
+                    "scenarios": "plat-cold-stack-boot",
                     "arms": "native,oberth",
                     "retry_agent_errors": True,
                     "pass_env": ["FOO", "BAR"],
@@ -3289,10 +3383,10 @@ class HardeningAndIsolationTests(unittest.TestCase):
             # Stdin config (`--config -`) keeps host config paths out of `ps`.
             import io
             with unittest.mock.patch.object(
-                agent_eval.sys, "stdin", io.StringIO(json.dumps({"scenarios": "plat-crash-loop", "repeat": 2})),
+                agent_eval.sys, "stdin", io.StringIO(json.dumps({"scenarios": "plat-deep-cascade-diagnosis", "repeat": 2})),
             ):
                 stdin_expanded = agent_eval._expand_config_argv(["--execute", "--config", "-"])
-            self.assertEqual(stdin_expanded, ["--scenarios", "plat-crash-loop", "--repeat", "2", "--execute"])
+            self.assertEqual(stdin_expanded, ["--scenarios", "plat-deep-cascade-diagnosis", "--repeat", "2", "--execute"])
 
             # Verify full 4-status resume matrix (ok, not_completed, agent_error, harness_error)
             # both with and without --retry-agent-errors, plus build_sha mismatch refusal.
