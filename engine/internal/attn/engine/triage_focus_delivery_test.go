@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -356,5 +357,571 @@ func TestCoveragePartialAllowsAuthoritativeRunFailure(t *testing.T) {
 	note = Note{Kind: runtimecore.DriftHealthFailing}
 	if noteEligibleForCoverage(note, runtimecore.CoveragePartial) {
 		t.Fatal("health failing should not triage under partial coverage")
+	}
+}
+
+// gatedTriageServer blocks every answer until release is called, so a test can
+// observe a note while asynchronous triage is still in flight.
+func gatedTriageServer(t *testing.T, calls *atomic.Int32) (server *httptest.Server, release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		<-gate
+		_, _ = io.Copy(io.Discard, r.Body)
+		body, _ := json.Marshal(standardReadOnlyTriageJSON)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(body) + `}}]}`))
+	}))
+	t.Cleanup(func() {
+		release()
+		server.Close()
+	})
+	return server, release
+}
+
+func TestTriagePendingHoldbackHoldsUntriagedNoteAndNeverExtends(t *testing.T) {
+	var calls atomic.Int32
+	server, release := gatedTriageServer(t, &calls)
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now:                clock.now,
+		Resolve:            func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:         server.Client(),
+		Workers:            1,
+		TriagePendingGrace: 8 * time.Second,
+	})
+	engine.Start(context.Background())
+	world := healthFailingOnlyWorld("rev-1")
+	engine.Observe(world)
+
+	doc, err := store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ActiveNotes(doc)) != 1 {
+		t.Fatalf("active notes = %+v, want 1", ActiveNotes(doc))
+	}
+	note := ActiveNotes(doc)[0]
+	if note.Triage != nil {
+		t.Fatalf("triage attached while provider is gated: %+v", note.Triage)
+	}
+	wantDeadline := clock.now().Add(8 * time.Second).Format(time.RFC3339Nano)
+	if note.TriagePendingUntil != wantDeadline {
+		t.Fatalf("pending deadline = %q, want %q", note.TriagePendingUntil, wantDeadline)
+	}
+	if !ShouldDeferMidTurnAt(note, clock.now().Add(7*time.Second)) {
+		t.Fatal("pending note must be held back before its deadline")
+	}
+	if ShouldDeferMidTurnAt(note, clock.now().Add(8*time.Second)) {
+		t.Fatal("pending note must fail open at its deadline")
+	}
+	if ShouldDeferMidTurnAt(note, clock.now().Add(9*time.Second)) {
+		t.Fatal("pending note must fail open past its deadline")
+	}
+	critical := note
+	critical.Severity = runtimecore.SeverityCritical
+	if ShouldDeferMidTurnAt(critical, clock.now()) {
+		t.Fatal("critical note must never defer on the pending holdback")
+	}
+	human := note
+	human.Safety = runtimecore.SafetyHumanDecision
+	if ShouldDeferMidTurnAt(human, clock.now()) {
+		t.Fatal("human_decision note must never defer on the pending holdback")
+	}
+
+	// A rolling observation keeps the original deadline instead of extending it.
+	clock.advance(3 * time.Second)
+	engine.Observe(world)
+	doc, err = store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := ActiveNotes(doc)[0]
+	if again.TriagePendingUntil != wantDeadline {
+		t.Fatalf("rolling observe extended pending deadline: %q -> %q", wantDeadline, again.TriagePendingUntil)
+	}
+
+	release()
+	waitFor(t, "triage attached after holdback", func() bool {
+		doc, err := store.Load(testRoot)
+		return err == nil && len(ActiveNotes(doc)) == 1 && ActiveNotes(doc)[0].Triage != nil
+	})
+	doc, err = store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	triaged := ActiveNotes(doc)[0]
+	if triaged.TriagePendingUntil != "" {
+		t.Fatalf("pending deadline survived triage attach: %q", triaged.TriagePendingUntil)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1 after coalesced follow-up saw nothing left to triage", got)
+	}
+}
+
+func TestTriagePendingSkipsCriticalAndHumanDecisionNotes(t *testing.T) {
+	var calls atomic.Int32
+	server, _ := gatedTriageServer(t, &calls)
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now:                clock.now,
+		Resolve:            func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:         server.Client(),
+		Workers:            1,
+		TriagePendingGrace: 8 * time.Second,
+	})
+	engine.Start(context.Background())
+	world := runtimecore.World{
+		Schema:   runtimecore.WorldSchema,
+		Revision: "rev-pending-mixed",
+		Worktree: runtimecore.WorldIdentity{Group: "repo", Root: testRoot, Branch: "feat/attention"},
+		Coverage: runtimecore.CoverageObservable,
+		Health:   runtimecore.WorldBroken,
+		Services: []runtimecore.ServiceRuntime{
+			{Name: "api", State: runtimecore.ServiceCrashed},
+			{Name: "webhooks", State: runtimecore.ServicePortConflict},
+			{Name: "worker", State: runtimecore.ServiceReady},
+		},
+		Diagnosis: runtimecore.CausalDiagnosis{
+			Healthy: false,
+			RootCauses: []runtimecore.RootCause{
+				{
+					ID: "crash-api", Service: "api", Kind: runtimecore.DriftServiceCrashed,
+					Severity: runtimecore.SeverityCritical, Summary: "api crashed",
+					Command: "oberth logs api --once",
+				},
+				{
+					ID: "port-webhooks", Service: "webhooks", Kind: runtimecore.DriftPortOccupied,
+					Severity: runtimecore.SeverityHigh, Summary: "port held by foreign process",
+					Command: "oberth status --json",
+				},
+				{
+					ID: "health-worker", Service: "worker", Kind: runtimecore.DriftHealthFailing,
+					Severity: runtimecore.SeverityHigh, Summary: "health check failing",
+					Command: "oberth logs worker --once",
+				},
+			},
+		},
+	}
+	engine.Observe(world)
+
+	doc, err := store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Note{}
+	for _, note := range ActiveNotes(doc) {
+		byID[note.ID] = note
+	}
+	if byID["cause:crash-api"].TriagePendingUntil != "" {
+		t.Fatalf("critical note marked pending: %+v", byID["cause:crash-api"])
+	}
+	if byID["cause:port-webhooks"].TriagePendingUntil != "" {
+		t.Fatalf("human_decision note marked pending: %+v", byID["cause:port-webhooks"])
+	}
+	if byID["cause:health-worker"].TriagePendingUntil == "" {
+		t.Fatalf("ordinary untriaged note was not marked pending: %+v", byID["cause:health-worker"])
+	}
+}
+
+func TestTriagePendingClearsWhenAttentionTurnsOff(t *testing.T) {
+	var calls atomic.Int32
+	server, _ := gatedTriageServer(t, &calls)
+	var disabled atomic.Bool
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now: clock.now,
+		Resolve: func() model.Resolved {
+			r := assistResolved(server.URL)
+			if disabled.Load() {
+				r.Enabled = false
+			}
+			return r
+		},
+		HTTPClient:         server.Client(),
+		Workers:            1,
+		TriagePendingGrace: 8 * time.Second,
+	})
+	engine.Start(context.Background())
+	world := healthFailingOnlyWorld("rev-1")
+	engine.Observe(world)
+
+	doc, err := store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ActiveNotes(doc)[0].TriagePendingUntil == "" {
+		t.Fatal("pending deadline was not set while Attention was enabled")
+	}
+
+	disabled.Store(true)
+	engine.Observe(world)
+	doc, err = store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ActiveNotes(doc)[0].TriagePendingUntil; got != "" {
+		t.Fatalf("pending deadline = %q after Attention turned off, want cleared", got)
+	}
+}
+
+func TestTriagePendingClearsWhenTransportFails(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now:                clock.now,
+		Resolve:            func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:         server.Client(),
+		Workers:            1,
+		TriagePendingGrace: 8 * time.Second,
+	})
+	engine.Start(context.Background())
+	engine.Observe(healthFailingOnlyWorld("rev-1"))
+
+	waitFor(t, "pending deadline released after transport failure", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil || len(ActiveNotes(doc)) != 1 {
+			return false
+		}
+		note := ActiveNotes(doc)[0]
+		return note.Triage == nil && note.TriagePendingUntil == ""
+	})
+}
+
+func TestTakeMidTurnBriefHoldsPendingNoteOnlyUntilDeadline(t *testing.T) {
+	store := NoteStore{Home: t.TempDir()}
+	future := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+	doc := WorktreeNotes{
+		Schema: NotesSchema, WorktreeID: WorktreeID(testRoot), WorktreeRoot: testRoot,
+		WorldRevision: "rev-1", WorldHealth: runtimecore.WorldBroken,
+		Notes: []Note{{
+			ID: "cause:health-worker", WorktreeID: WorktreeID(testRoot), WorktreeRoot: testRoot,
+			Status: NoteOpen, Severity: runtimecore.SeverityHigh, Service: "worker",
+			Kind: runtimecore.DriftHealthFailing, Summary: "health check failing",
+			Safety: runtimecore.SafetyReadOnly, Command: "oberth logs worker --once",
+			FirstSeen: future, LastSeen: future, TriagePendingUntil: future,
+		}},
+	}
+	if err := store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.TakeMidTurnBrief(testRoot); ok {
+		t.Fatal("pending note was delivered before its deadline")
+	}
+
+	doc.Notes[0].TriagePendingUntil = time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)
+	if err := store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	brief, ok := store.TakeMidTurnBrief(testRoot)
+	if !ok || !strings.Contains(brief.Text, "health check failing") {
+		t.Fatalf("past-deadline note did not fail open: ok=%v text=%q", ok, brief.Text)
+	}
+}
+
+func TestNoteTriageDeliverySignatureIgnoresSummaryProse(t *testing.T) {
+	relevant, needs := 0.9, 0.2
+	note := Note{
+		Severity: runtimecore.SeverityWarning, Service: "api", Status: NoteDelivered,
+		Summary: "health check failing",
+		Triage: &TriageResult{
+			Mode: string(model.ModeAssist), NeedsHuman: &needs,
+			TaskRelevant: &relevant, NextOption: "inspect_logs",
+			Summary: "first wording of the assessment",
+		},
+	}
+	note.DeliveredRev = "rev-1"
+	note.DeliveredSig = NoteDeliverySignature(note)
+	note.DeliveredTriageSig = NoteTriageDeliverySignature(note)
+
+	note.Triage.Summary = "entirely reworded assessment"
+	if NoteNeedsDelivery(note, "rev-1") {
+		t.Fatal("summary-only triage change must not re-deliver the note")
+	}
+	if got := NoteTriageDeliverySignature(note); got != note.DeliveredTriageSig {
+		t.Fatalf("triage signature changed on prose edit: %q -> %q", note.DeliveredTriageSig, got)
+	}
+
+	note.Triage.NextOption = "ask_user_for_context"
+	if !NoteNeedsDelivery(note, "rev-1") {
+		t.Fatal("structured decision change must still re-deliver the note")
+	}
+}
+
+func TestNoteWantsTriageFollowsFocusDigest(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	triaged := Note{Triage: &TriageResult{FocusDigest: "api"}}
+	if noteWantsTriage(triaged, "api", now) {
+		t.Fatal("note triaged under the current focus should not re-triage")
+	}
+	if !noteWantsTriage(triaged, "web", now) {
+		t.Fatal("focus change must request triage again")
+	}
+	if !noteWantsTriage(triaged, "api,web", now) {
+		t.Fatal("added focus must request triage again")
+	}
+	if noteWantsTriage(triaged, "", now) {
+		t.Fatal("an untargeted observation must not invalidate a targeted answer")
+	}
+	if !noteWantsTriage(Note{}, "", now) {
+		t.Fatal("untriaged note must always want triage")
+	}
+
+	unavailable := Note{Triage: &TriageResult{
+		UnavailableReason: model.ReasonProvider,
+		TriagedAt:         now.Add(-10 * time.Second).Format(time.RFC3339Nano),
+		FocusDigest:       "api",
+	}}
+	if noteWantsTriage(unavailable, "web", now) {
+		t.Fatal("unavailable answer retried before the failure backoff elapsed")
+	}
+	if !noteWantsTriage(unavailable, "web", now.Add(retriageAfterFailure)) {
+		t.Fatal("unavailable answer was not retried after the failure backoff")
+	}
+}
+
+func TestFocusChangeRetriggersAttachedTriage(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string { return standardReadOnlyTriageJSON })
+	defer server.Close()
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now:        clock.now,
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    1,
+	})
+	engine.Start(context.Background())
+	world := healthFailingOnlyWorld("rev-1")
+	engine.Observe(world)
+
+	waitFor(t, "initial untargeted triage", func() bool {
+		doc, err := store.Load(testRoot)
+		return err == nil && len(ActiveNotes(doc)) == 1 && ActiveNotes(doc)[0].Triage != nil
+	})
+	doc, err := store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ActiveNotes(doc)[0].Triage.FocusDigest; got != "" {
+		t.Fatalf("initial triage focus digest = %q, want empty", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("initial provider calls = %d, want 1", calls.Load())
+	}
+
+	if err := store.RecordFocus(testRoot, []string{"api"}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.Observe(world)
+	waitFor(t, "retriage under the new focus", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil || len(ActiveNotes(doc)) != 1 {
+			return false
+		}
+		triage := ActiveNotes(doc)[0].Triage
+		return triage != nil && triage.FocusDigest == "api"
+	})
+	if calls.Load() != 2 {
+		t.Fatalf("provider calls = %d, want 2 after focus change", calls.Load())
+	}
+
+	engine.Observe(world)
+	time.Sleep(50 * time.Millisecond)
+	if calls.Load() != 2 {
+		t.Fatalf("provider calls = %d after stable focus, want 2 (no retriage loop)", calls.Load())
+	}
+}
+
+func TestNoteEligibleForLLMTriageScopesStalenessToFocusInAssist(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	focused := &WorktreeFocus{Services: []string{"web"}}
+	empty := &WorktreeFocus{}
+	for _, kind := range []runtimecore.DriftKind{
+		runtimecore.DriftCodeStale, runtimecore.DriftBinaryStale, runtimecore.DriftManifestStale,
+	} {
+		note := Note{Kind: kind, Service: "web"}
+		if noteEligibleForLLMTriage(note, nil, now, string(model.ModeAssist)) {
+			t.Fatalf("%s eligible in assist without focus", kind)
+		}
+		if noteEligibleForLLMTriage(note, empty, now, string(model.ModeAssist)) {
+			t.Fatalf("%s eligible in assist with empty focus", kind)
+		}
+		if !noteEligibleForLLMTriage(note, focused, now, string(model.ModeAssist)) {
+			t.Fatalf("%s not eligible in assist with active focus", kind)
+		}
+		if noteEligibleForLLMTriage(note, focused, now, string(model.ModeStrict)) {
+			t.Fatalf("%s eligible in strict even with focus", kind)
+		}
+		if !noteEligibleForLLMTriage(note, nil, now, string(model.ModeReconcile)) {
+			t.Fatalf("%s not eligible in reconcile", kind)
+		}
+	}
+}
+
+func TestFocusScopedStalenessGetsTriagedInAssistMode(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.1,"urgency":0.5,"next_option":"restart_service","confidence":0.9,"probabilities":{"continue_without_action":0.1,"inspect_logs":0.1,"restart_service":0.8},"summary":"Restart web."}`
+	})
+	defer server.Close()
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now:        clock.now,
+		Resolve:    func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient: server.Client(),
+		Workers:    1,
+	})
+	engine.Start(context.Background())
+	world := staleOnlyWorld("rev-1")
+	engine.Observe(world)
+	time.Sleep(50 * time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("provider calls = %d without focus, want 0", got)
+	}
+
+	if err := store.RecordFocus(testRoot, []string{"web"}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.Observe(world)
+	waitFor(t, "focus-scoped staleness triaged in assist", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		for _, note := range ActiveNotes(doc) {
+			if note.Kind != runtimecore.DriftCodeStale {
+				continue
+			}
+			return note.Triage != nil && note.Triage.FocusDigest == "web" &&
+				note.Triage.NextOption == "restart_service"
+		}
+		return false
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("provider calls = %d, want 1 after focus made staleness eligible", calls.Load())
+	}
+}
+
+func TestStopDeliveryDoesNotDropPendingHighNote(t *testing.T) {
+	note := Note{
+		Severity:           runtimecore.SeverityHigh,
+		TriagePendingUntil: time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
+	}
+	if !ShouldDeferMidTurn(note) {
+		t.Fatal("expected mid-turn holdback for pending high note")
+	}
+	if !NoteEligibleForStopDelivery(note) {
+		t.Fatal("session Stop must not drop an untriaged high-severity note in pending holdback")
+	}
+}
+
+func TestSettleTimerProceedsWithFreshFocusWrittenBeforeExpiry(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(int32) string {
+		return `{"task_relevant":0.9,"needs_human":0.1,"urgency":0.7,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"inspect_logs":0.9,"continue_without_action":0.1},"summary":"Check api."}`
+	})
+	defer server.Close()
+
+	engine, store := newTestEngine(t, Options{
+		Resolve:                     func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:                  server.Client(),
+		Workers:                     1,
+		TransientTriageSettleWindow: 120 * time.Millisecond,
+		TriagePendingGrace:          5 * time.Second,
+	})
+	engine.Start(context.Background())
+	engine.Observe(healthFailingOnlyWorld("rev-sick"))
+	// Simulate PostToolUse updating focus on disk while the settle timer is ticking.
+	if err := store.RecordFocus(testRoot, []string{"api"}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "settled triage completes with updated focus", func() bool {
+		doc, err := store.Load(testRoot)
+		if err != nil {
+			return false
+		}
+		notes := ActiveNotes(doc)
+		return len(notes) == 1 && notes[0].Triage != nil &&
+			notes[0].Triage.FocusDigest == "api" && notes[0].TriagePendingUntil == ""
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestReattachCachedTriageAppliesSynchronouslyOnFocusSwitch(t *testing.T) {
+	var calls atomic.Int32
+	server := triageServer(t, &calls, func(n int32) string {
+		if n == 1 {
+			return `{"task_relevant":0.9,"needs_human":0.1,"urgency":0.8,"next_option":"inspect_logs","confidence":0.9,"probabilities":{"inspect_logs":0.9,"continue_without_action":0.1},"summary":"Relevant to api."}`
+		}
+		return `{"task_relevant":0.1,"needs_human":0.1,"urgency":0.2,"next_option":"continue_without_action","confidence":0.9,"probabilities":{"continue_without_action":0.9,"inspect_logs":0.1},"summary":"Unrelated to web."}`
+	})
+	defer server.Close()
+
+	clock := newFakeClock()
+	engine, store := newTestEngine(t, Options{
+		Now:            clock.now,
+		Resolve:        func() model.Resolved { return assistResolved(server.URL) },
+		HTTPClient:     server.Client(),
+		Workers:        1,
+		TriageCacheTTL: 2 * time.Hour,
+	})
+	engine.Start(context.Background())
+	world := healthFailingOnlyWorld("rev-1")
+
+	if err := store.RecordFocus(testRoot, []string{"api"}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.Observe(world)
+	waitFor(t, "api focus cached", func() bool {
+		doc, _ := store.Load(testRoot)
+		notes := ActiveNotes(doc)
+		return len(notes) == 1 && notes[0].Triage != nil && notes[0].Triage.FocusDigest == "api"
+	})
+
+	clock.advance(FocusTTL + time.Minute)
+	if err := store.RecordFocus(testRoot, []string{"web"}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.Observe(world)
+	waitFor(t, "web focus cached", func() bool {
+		doc, _ := store.Load(testRoot)
+		notes := ActiveNotes(doc)
+		return len(notes) == 1 && notes[0].Triage != nil && notes[0].Triage.FocusDigest == "web"
+	})
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2 before cached switch back", calls.Load())
+	}
+
+	// Switching focus back to api must reattach cached triage synchronously without a 3rd LLM call.
+	clock.advance(FocusTTL + time.Minute)
+	if err := store.RecordFocus(testRoot, []string{"api"}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.Observe(world)
+	doc, err := store.Load(testRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := ActiveNotes(doc)
+	if len(notes) != 1 || notes[0].Triage == nil || notes[0].Triage.FocusDigest != "api" || notes[0].Triage.NextOption != "inspect_logs" {
+		t.Fatalf("expected synchronous cache reattach for api focus, got %+v", notes)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d after cached focus switch, want 2", calls.Load())
 	}
 }

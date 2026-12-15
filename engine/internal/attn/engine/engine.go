@@ -34,6 +34,9 @@ const (
 	triageTaskSummary    = "Triage this worktree's runtime state for a coding agent."
 	triageCacheMax       = 256
 	maxNotesPerTriageJob = 3
+	// maxTriagePendingHold caps how long an untriaged note may be held back,
+	// whatever the triage interval or settle window says.
+	maxTriagePendingHold = 15 * time.Second
 )
 
 // Options is everything the engine needs. Resolve is a callback rather than a
@@ -63,6 +66,12 @@ type Options struct {
 	// TriageCacheTTL caches triage answers keyed by note delivery signature.
 	// Zero disables reuse (tests).
 	TriageCacheTTL time.Duration
+	// TriagePendingGrace holds an untriaged note back from mid-turn delivery
+	// for this long past the moment triage is expected to run, so the agent
+	// sees a triaged note once instead of raw noise followed by a repeat. The
+	// holdback is always bounded (maxTriagePendingHold) and fails open. Zero
+	// disables the holdback (tests stay instant).
+	TriagePendingGrace time.Duration
 }
 
 // Engine tracks one note document per worktree and optionally triages it.
@@ -211,6 +220,9 @@ func (e *Engine) Observe(world runtimecore.World) {
 		if e.reattachCachedTriage(root, world, &doc, now) {
 			changed = true
 		}
+		if e.applyTriagePending(root, world, &doc, now) {
+			changed = true
+		}
 		// A revision or health move is news even when the note set is identical,
 		// but only worth a write while something is live: a healthy worktree with
 		// no notes costs no disk at all.
@@ -242,9 +254,10 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 	}
 	now := e.now()
 	active := ActiveNotes(doc)
+	fDigest := focusDigest(doc.Focus)
 	anyWants := false
 	for _, note := range active {
-		if noteWantsTriage(note, now) {
+		if noteWantsTriage(note, fDigest, now) {
 			anyWants = true
 			break
 		}
@@ -266,7 +279,7 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 		if !noteEligibleForCoverage(note, world.Coverage) {
 			continue
 		}
-		if noteEligibleForLLMTriage(note, now, resolved.Mode) {
+		if noteEligibleForLLMTriage(note, doc.Focus, now, resolved.Mode) {
 			eligible = append(eligible, note)
 		}
 	}
@@ -278,6 +291,19 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 	job := triageJob{root: root, world: world, resolved: resolved}
 	job.scopeDigest = triageScopeDigest(active)
 
+	delay := e.triageDelay(root, eligible, now)
+	if delay <= 0 {
+		e.cancelSettleTimer(root)
+		e.enqueue(job)
+		return
+	}
+	e.scheduleSettleTimer(root, job, delay)
+}
+
+// triageDelay is how long triage waits before it may run for an eligible set:
+// the remaining per-worktree minimum interval and, when every eligible note is
+// transient, the rest of the settle window.
+func (e *Engine) triageDelay(root string, eligible []Note, now time.Time) time.Duration {
 	onlyTransient := true
 	var earliestTransient time.Time
 	for _, note := range eligible {
@@ -309,12 +335,81 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 			delay = settleDelay
 		}
 	}
-	if delay <= 0 {
-		e.cancelSettleTimer(root)
-		e.enqueue(job)
-		return
+	return delay
+}
+
+// triagePendingResolved reports whether this observation can expect triage to
+// run shortly, and under which resolved settings.
+func (e *Engine) triagePendingResolved(world runtimecore.World, now time.Time) (model.Resolved, bool) {
+	if e.opts.TriagePendingGrace <= 0 || e.opts.Resolve == nil {
+		return model.Resolved{}, false
 	}
-	e.scheduleSettleTimer(root, job, delay)
+	if world.Coverage == runtimecore.CoverageBlind {
+		return model.Resolved{}, false
+	}
+	e.mu.Lock()
+	started := e.started
+	e.mu.Unlock()
+	if !started {
+		return model.Resolved{}, false
+	}
+	if e.breakerOpen(now) {
+		return model.Resolved{}, false
+	}
+	resolved := e.opts.Resolve()
+	if !resolved.Enabled || resolved.Reason != "" {
+		return model.Resolved{}, false
+	}
+	return resolved, true
+}
+
+// applyTriagePending marks live untriaged notes that are about to be triaged
+// with a bounded holdback deadline, and clears the mark from every note that is
+// triaged or no longer eligible. An existing deadline is never extended, so a
+// rolling observer cannot starve delivery.
+func (e *Engine) applyTriagePending(root string, world runtimecore.World, doc *WorktreeNotes, now time.Time) bool {
+	resolved, willTriage := e.triagePendingResolved(world, now)
+	var deadline string
+	if willTriage {
+		var eligible []Note
+		for _, note := range ActiveNotes(*doc) {
+			if !noteEligibleForCoverage(note, world.Coverage) {
+				continue
+			}
+			if noteEligibleForLLMTriage(note, doc.Focus, now, resolved.Mode) {
+				eligible = append(eligible, note)
+			}
+		}
+		if len(eligible) == 0 {
+			willTriage = false
+		} else {
+			until := now.Add(e.triageDelay(root, eligible, now) + e.opts.TriagePendingGrace)
+			if limit := now.Add(maxTriagePendingHold); until.After(limit) {
+				until = limit
+			}
+			deadline = until.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	changed := false
+	for i := range doc.Notes {
+		note := &doc.Notes[i]
+		wantPending := willTriage && note.live() && note.Triage == nil &&
+			note.Severity != runtimecore.SeverityCritical &&
+			note.Safety != runtimecore.SafetyHumanDecision &&
+			noteEligibleForCoverage(*note, world.Coverage) &&
+			noteEligibleForLLMTriage(*note, doc.Focus, now, resolved.Mode)
+		switch {
+		case !wantPending:
+			if note.TriagePendingUntil != "" {
+				note.TriagePendingUntil = ""
+				changed = true
+			}
+		case strings.TrimSpace(note.TriagePendingUntil) == "":
+			note.TriagePendingUntil = deadline
+			changed = true
+		}
+	}
+	return changed
 }
 
 func noteEligibleForCoverage(note Note, coverage string) bool {
@@ -363,12 +458,22 @@ func isPureMechanicalStaleness(note Note) bool {
 	}
 }
 
-func noteEligibleForLLMTriage(note Note, now time.Time, mode string) bool {
-	if !noteWantsTriage(note, now) {
+func noteEligibleForLLMTriage(note Note, focus *WorktreeFocus, now time.Time, mode string) bool {
+	if !noteWantsTriage(note, focusDigest(focus), now) {
 		return false
 	}
-	if isPureMechanicalStaleness(note) && mode != string(model.ModeReconcile) {
-		return false
+	if isPureMechanicalStaleness(note) {
+		switch mode {
+		case string(model.ModeReconcile):
+		case string(model.ModeAssist):
+			// Staleness is ordinary noise until an agent is actually working
+			// in this worktree; a focused service makes it worth triaging.
+			if focus == nil || len(focus.Services) == 0 {
+				return false
+			}
+		default:
+			return false
+		}
 	}
 	return true
 }
@@ -446,7 +551,7 @@ func (e *Engine) fireSettleTimer(root string, entry *settleEntry) {
 		if !noteEligibleForCoverage(note, job.world.Coverage) {
 			continue
 		}
-		if noteEligibleForLLMTriage(note, now, resolved.Mode) {
+		if noteEligibleForLLMTriage(note, doc.Focus, now, resolved.Mode) {
 			still = true
 			break
 		}
@@ -457,18 +562,18 @@ func (e *Engine) fireSettleTimer(root string, entry *settleEntry) {
 	e.enqueue(job)
 }
 
-func noteWantsTriage(note Note, now time.Time) bool {
+func noteWantsTriage(note Note, currentFocusDigest string, now time.Time) bool {
 	if note.Triage == nil {
 		return true
 	}
-	if note.Triage.UnavailableReason == "" {
-		return false
+	if note.Triage.UnavailableReason != "" {
+		at, err := time.Parse(time.RFC3339Nano, note.Triage.TriagedAt)
+		if err != nil {
+			return true
+		}
+		return now.Sub(at) >= retriageAfterFailure
 	}
-	at, err := time.Parse(time.RFC3339Nano, note.Triage.TriagedAt)
-	if err != nil {
-		return true
-	}
-	return now.Sub(at) >= retriageAfterFailure
+	return currentFocusDigest != "" && note.Triage.FocusDigest != currentFocusDigest
 }
 
 // enqueue coalesces by worktree: while a job for this root is queued or
@@ -570,7 +675,7 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 		if !noteEligibleForCoverage(note, job.world.Coverage) {
 			continue
 		}
-		if !noteEligibleForLLMTriage(note, now, job.resolved.Mode) {
+		if !noteEligibleForLLMTriage(note, doc.Focus, now, job.resolved.Mode) {
 			continue
 		}
 		targets = append(targets, note)
@@ -611,6 +716,7 @@ func (e *Engine) triageSingleNote(
 ) (stop bool) {
 	slot, ok := e.breaker.Acquire(e.now())
 	if !ok {
+		e.clearTriagePending(job.root)
 		return true
 	}
 	if slot.Probe {
@@ -633,6 +739,7 @@ func (e *Engine) triageSingleNote(
 		e.recordNoteTriageTelemetry(job, note, nil, err, elapsed)
 		if model.IsTransportFailure(err) {
 			e.recordFailure(slot, err)
+			e.clearTriagePending(job.root)
 			return true
 		}
 		e.breaker.RecordOutcome(e.now(), slot, err)
@@ -796,7 +903,7 @@ func primaryService(world runtimecore.World) string {
 
 func (e *Engine) attachNoteTriage(job triageJob, noteID, expectedSig, fDigest string, result model.WorldTriageResult) {
 	e.attachNoteTriaged(job, noteID, expectedSig, fDigest, func(note *Note) *TriageResult {
-		return triageResultFor(note, job, result, e.now())
+		return triageResultFor(note, job, result, fDigest, e.now())
 	})
 }
 
@@ -826,7 +933,9 @@ func (e *Engine) attachNoteTriaged(job triageJob, noteID, expectedSig, fDigest s
 				return nil
 			}
 			attached = build(note)
+			attached.FocusDigest = fDigest
 			note.Triage = attached
+			note.TriagePendingUntil = ""
 			if note.Status == NoteOpen {
 				note.Status = NoteTriaged
 			}
@@ -869,6 +978,7 @@ func (e *Engine) attachNoteUnavailable(job triageJob, noteID, expectedSig string
 				Mode: string(job.resolved.Mode), Model: job.resolved.Model,
 				TriagedAt: stamp, UnavailableReason: reason,
 			}
+			note.TriagePendingUntil = ""
 			doc.UpdatedAt = stamp
 			return e.store.Save(doc)
 		}
@@ -931,10 +1041,11 @@ func (e *Engine) reattachCachedTriage(root string, world runtimecore.World, doc 
 	if e.opts.Resolve == nil || e.opts.TriageCacheTTL <= 0 {
 		return false
 	}
+	fDigest := focusDigest(doc.Focus)
 	anyCandidate := false
 	for i := range doc.Notes {
 		note := &doc.Notes[i]
-		if note.Triage == nil && note.live() && noteWantsTriage(*note, now) {
+		if note.live() && noteWantsTriage(*note, fDigest, now) {
 			anyCandidate = true
 			break
 		}
@@ -955,15 +1066,17 @@ func (e *Engine) reattachCachedTriage(root string, world runtimecore.World, doc 
 	changed := false
 	for i := range doc.Notes {
 		note := &doc.Notes[i]
-		if note.Triage != nil || !note.live() || !noteWantsTriage(*note, now) {
+		if !note.live() || !noteWantsTriage(*note, fDigest, now) {
 			continue
 		}
-		cached, ok := e.lookupTriageCache(root, NoteDeliverySignature(*note), focusDigest(doc.Focus), resolved, now)
+		cached, ok := e.lookupTriageCache(root, NoteDeliverySignature(*note), fDigest, resolved, now)
 		if !ok {
 			continue
 		}
 		copied := cached
+		copied.FocusDigest = fDigest
 		note.Triage = &copied
+		note.TriagePendingUntil = ""
 		if note.Status == NoteOpen {
 			note.Status = NoteTriaged
 		}
@@ -1002,6 +1115,7 @@ func (e *Engine) attachUnavailable(job triageJob, cause error) {
 				Mode: string(job.resolved.Mode), Model: job.resolved.Model,
 				TriagedAt: stamp, UnavailableReason: reason,
 			}
+			note.TriagePendingUntil = ""
 			changed = true
 		}
 		if !changed {
@@ -1014,7 +1128,7 @@ func (e *Engine) attachUnavailable(job triageJob, cause error) {
 	}
 }
 
-func triageResultFor(note *Note, job triageJob, result model.WorldTriageResult, now time.Time) *TriageResult {
+func triageResultFor(note *Note, job triageJob, result model.WorldTriageResult, fDigest string, now time.Time) *TriageResult {
 	taskRelevant, needsHuman, urgency, confidence := result.TaskRelevant, result.NeedsHuman, result.Urgency, result.Confidence
 	tr := &TriageResult{
 		Mode:                  string(job.resolved.Mode),
@@ -1027,6 +1141,7 @@ func triageResultFor(note *Note, job triageJob, result model.WorldTriageResult, 
 		Summary:               result.Summary,
 		TriagedAt:             now.UTC().Format(time.RFC3339Nano),
 		AutoReconcileEligible: reconcileEligible(*note, job, result),
+		FocusDigest:           fDigest,
 	}
 	if note.Safety == runtimecore.SafetyHumanDecision {
 		floor := 0.85
@@ -1196,11 +1311,13 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 			note.ResolvedAt = ""
 			note.DeliveredAt, note.DeliveredRev, note.DeliveredSig, note.DeliveredTriageSig = "", "", "", ""
 			note.Triage = nil
+			note.TriagePendingUntil = ""
 			changed = true
 		}
 		note.LastSeen = stamp
 		if NoteDeliverySignature(note) != NoteDeliverySignature(before) {
 			note.Triage = nil
+			note.TriagePendingUntil = ""
 			note.DeliveredTriageSig = ""
 			if note.Status == NoteTriaged {
 				note.Status = NoteOpen
@@ -1225,6 +1342,7 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 			resolved.ResolvedAt = stamp
 			resolved.WorldRevision = world.Revision
 			resolved.Loop = nil
+			resolved.TriagePendingUntil = ""
 			merged = append(merged, resolved)
 			changed = true
 		}
@@ -1332,8 +1450,9 @@ func safetyFor(kind runtimecore.DriftKind, command string) string {
 }
 
 // triageScopeDigest fingerprints the active causal findings a triage job is
-// about. An unrelated world revision that leaves them unchanged must not drop
-// an in-flight answer.
+// about. An unrelated world revision or a fresh worktree focus update that
+// leaves the findings unchanged must not drop a settled job (runTriage reloads
+// the latest focus from disk before calling the provider).
 func triageScopeDigest(notes []Note) string {
 	if len(notes) == 0 {
 		return ""
@@ -1345,6 +1464,33 @@ func triageScopeDigest(notes []Note) string {
 		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", note.ID, NoteDeliverySignature(note))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// clearTriagePending releases the delivery holdback on every note of a
+// worktree so a stalled or broken triage fails open immediately.
+func (e *Engine) clearTriagePending(root string) {
+	if err := e.store.withLock(root, func() error {
+		doc, err := e.store.Load(root)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for i := range doc.Notes {
+			note := &doc.Notes[i]
+			if note.TriagePendingUntil == "" {
+				continue
+			}
+			note.TriagePendingUntil = ""
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		doc.UpdatedAt = e.now().Format(time.RFC3339Nano)
+		return e.store.Save(doc)
+	}); err != nil {
+		e.logger.Warn("attention triage holdback not released", "worktree", root, "error", err)
+	}
 }
 
 // noteSignature is the content a change is measured against. LastSeen and the

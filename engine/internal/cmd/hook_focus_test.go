@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
+	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 )
 
 func TestTouchedFocusServicesMatchesPathsAndTokensPrecisely(t *testing.T) {
@@ -96,5 +98,137 @@ func TestNotesObservedForRootDistinguishesFocusOnlyFromObservedWorld(t *testing.
 	}
 	if !notesObservedForRoot(root) {
 		t.Fatal("notes file with world_revision was not reported as observed")
+	}
+}
+
+func TestTouchedFocusServicesRootCwdServicesDoNotSwallowUnrelatedFiles(t *testing.T) {
+	root := t.TempDir()
+	manifest := `name: root-cwd-focus
+services:
+  - name: gateway
+    cwd: .
+    sources: [gateway]
+    prepare: echo build-gw
+    prepare_inputs: [shared/schema.json]
+    cmd: echo gw
+  - name: worker
+    cwd: ""
+    sources: [worker]
+    prepare: echo build-worker
+    prepare_inputs: [shared/schema.json]
+    cmd: echo worker
+  - name: billing
+    cwd: services
+    sources: [../contracts/domain.json]
+    cmd: echo billing
+`
+	if err := os.WriteFile(filepath.Join(root, "oberth.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// An unrelated root file matches nothing: root-cwd services are not
+	// catch-alls that tie on every path in the checkout.
+	got := touchedFocusServices(root, agenthooks.NormalizedEvent{
+		FilePaths: []string{filepath.Join(root, "README.md")},
+	})
+	if len(got) != 0 {
+		t.Fatalf("unrelated root file focus = %v, want empty", got)
+	}
+
+	// Editing a root-cwd service's declared source focuses only that service.
+	got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+		FilePaths: []string{filepath.Join(root, "gateway", "main.go")},
+	})
+	if !reflect.DeepEqual(got, []string{"gateway"}) {
+		t.Fatalf("gateway source focus = %v, want [gateway]", got)
+	}
+
+	// A shared prepare input ties at the longest prefix and focuses both
+	// services that declare it.
+	got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+		FilePaths: []string{filepath.Join(root, "shared", "schema.json")},
+	})
+	if !reflect.DeepEqual(got, []string{"gateway", "worker"}) {
+		t.Fatalf("shared prepare input focus = %v, want [gateway worker]", got)
+	}
+
+	// A subdirectory service resolves sources relative to its own cwd, not
+	// the repo root; editing that file focuses only it and never makes the
+	// repo root a catch-all.
+	got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+		FilePaths: []string{filepath.Join(root, "contracts", "domain.json")},
+	})
+	if !reflect.DeepEqual(got, []string{"billing"}) {
+		t.Fatalf("billing source focus = %v, want [billing]", got)
+	}
+	got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+		FilePaths: []string{filepath.Join(root, "contracts", "other.json")},
+	})
+	if len(got) != 0 {
+		t.Fatalf("undeclared contract file focus = %v, want empty", got)
+	}
+	got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+		FilePaths: []string{filepath.Join(root, "services", "main.go")},
+	})
+	if !reflect.DeepEqual(got, []string{"billing"}) {
+		t.Fatalf("billing cwd focus = %v, want [billing]", got)
+	}
+}
+
+func TestRecordWorktreeFocusIsNoOpWithoutRootOrServices(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BERTH_HOME", home)
+
+	recordWorktreeFocus("", []string{"api"})
+	recordWorktreeFocus(t.TempDir(), nil)
+
+	entries, err := os.ReadDir(attnengine.NotesDir(home))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("focus recorded with empty input: %v", entries)
+	}
+}
+
+func TestMCPBackendInspectRecordsWorktreeFocus(t *testing.T) {
+	berthHome := t.TempDir()
+	t.Setenv("BERTH_HOME", berthHome)
+	isolateScan(t)
+
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	writeMinimalManifest(t, root, "mcp-focus")
+	backend := newCmdMCPBackend(true)
+	ctx := context.Background()
+	store := attnengine.NoteStore{Home: berthHome}
+
+	if _, err := backend.Inspect(ctx, mcp.InspectRequest{WorktreeRoot: root}); err != nil {
+		t.Fatalf("Inspect without services: %v", err)
+	}
+	doc, err := store.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Focus != nil {
+		t.Fatalf("focus recorded without named services: %+v", doc.Focus)
+	}
+
+	if _, err := backend.Inspect(ctx, mcp.InspectRequest{
+		WorktreeRoot: root, Services: []string{"api"},
+	}); err != nil {
+		t.Fatalf("Inspect with services: %v", err)
+	}
+	doc, err = store.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Focus == nil || !reflect.DeepEqual(doc.Focus.Services, []string{"api"}) {
+		t.Fatalf("focus after MCP inspect = %+v, want [api]", doc.Focus)
 	}
 }

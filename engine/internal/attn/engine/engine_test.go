@@ -29,7 +29,7 @@ func llmEligibleNotes(world runtimecore.World) int {
 	mode := string(model.ModeAssist)
 	now := time.Now()
 	for _, note := range candidateNotes(world, testRoot) {
-		if noteEligibleForCoverage(note, world.Coverage) && noteEligibleForLLMTriage(note, now, mode) {
+		if noteEligibleForCoverage(note, world.Coverage) && noteEligibleForLLMTriage(note, nil, now, mode) {
 			n++
 		}
 	}
@@ -305,7 +305,7 @@ func TestObserveAttachesAsyncTriage(t *testing.T) {
 			return false
 		}
 		for _, note := range doc.Notes {
-			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+			if !noteEligibleForLLMTriage(note, nil, time.Now(), string(model.ModeAssist)) {
 				continue
 			}
 			if note.Triage == nil {
@@ -319,7 +319,7 @@ func TestObserveAttachesAsyncTriage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, note := range doc.Notes {
-		if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+		if !noteEligibleForLLMTriage(note, nil, time.Now(), string(model.ModeAssist)) {
 			continue
 		}
 		if note.Status != NoteTriaged {
@@ -380,7 +380,7 @@ func TestTriageAttachesWhenWorldRevisionMovesButFindingsUnchanged(t *testing.T) 
 		t.Fatalf("revision = %q, want rev-2", doc.WorldRevision)
 	}
 	for _, note := range ActiveNotes(doc) {
-		if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+		if !noteEligibleForLLMTriage(note, nil, time.Now(), string(model.ModeAssist)) {
 			continue
 		}
 		if note.Triage == nil || note.Triage.Summary == "" {
@@ -611,7 +611,7 @@ func TestCircuitBreakerSuccessfulProbeClosesBreaker(t *testing.T) {
 			return false
 		}
 		for _, note := range doc.Notes {
-			if !noteEligibleForLLMTriage(note, clock.now(), string(model.ModeAssist)) {
+			if !noteEligibleForLLMTriage(note, nil, clock.now(), string(model.ModeAssist)) {
 				continue
 			}
 			if note.Triage == nil || note.Triage.UnavailableReason != "" {
@@ -668,7 +668,7 @@ func TestSuccessfulTriageRecordsQualityTelemetry(t *testing.T) {
 			return false
 		}
 		for _, note := range doc.Notes {
-			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+			if !noteEligibleForLLMTriage(note, nil, time.Now(), string(model.ModeAssist)) {
 				continue
 			}
 			if note.Triage == nil || note.Triage.UnavailableReason != "" {
@@ -727,7 +727,7 @@ func TestBadResponseIsRecordedWithoutOpeningTheBreaker(t *testing.T) {
 			return false
 		}
 		for _, note := range doc.Notes {
-			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+			if !noteEligibleForLLMTriage(note, nil, time.Now(), string(model.ModeAssist)) {
 				continue
 			}
 			if note.Triage == nil || note.Triage.UnavailableReason == "" {
@@ -1221,7 +1221,7 @@ func TestNonTransientFindingCancelsSettleTimerAndTriagesImmediately(t *testing.T
 			return false
 		}
 		for _, note := range ActiveNotes(doc) {
-			if !noteEligibleForLLMTriage(note, time.Now(), string(model.ModeAssist)) {
+			if !noteEligibleForLLMTriage(note, nil, time.Now(), string(model.ModeAssist)) {
 				continue
 			}
 			if note.Triage == nil || note.Triage.Summary == "" {

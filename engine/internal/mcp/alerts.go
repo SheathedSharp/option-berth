@@ -3,6 +3,7 @@ package mcp
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 )
@@ -45,25 +46,43 @@ type Alert struct {
 }
 
 func deferMCPAlert(note attn.LiveNote) bool {
-	if note.Triage == nil || note.Triage.UnavailableReason != "" {
-		return false
-	}
-	if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
-		return false
-	}
+	return deferMCPAlertAt(note, time.Now().UTC())
+}
+
+// deferMCPAlertAt applies the same bounded triage-first holdback as the
+// mid-turn hook: low-relevance triage noise is hidden, an untriaged note waits
+// only until its TriagePendingUntil deadline and fails open afterwards, and
+// critical or human-decision notes never defer.
+func deferMCPAlertAt(note attn.LiveNote, now time.Time) bool {
 	if note.Severity == "critical" {
 		return false
 	}
 	if note.Safety == "human_decision" {
 		return false
 	}
-	if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+	if note.Triage != nil {
+		if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
+			return false
+		}
+		if note.Triage.AutoReconcileEligible {
+			return false
+		}
+		if note.Triage.UnavailableReason != "" {
+			return false
+		}
+		if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
+			return false
+		}
+		return true
+	}
+	if strings.TrimSpace(note.TriagePendingUntil) == "" {
 		return false
 	}
-	if note.Triage.AutoReconcileEligible {
+	deadline, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(note.TriagePendingUntil))
+	if err != nil {
 		return false
 	}
-	return true
+	return now.Before(deadline)
 }
 
 func mcpAlertDedupeKey(rev string, note attn.LiveNote) string {
@@ -78,9 +97,6 @@ func mcpAlertDedupeKey(rev string, note attn.LiveNote) string {
 		}
 		if note.Triage.AutoReconcileEligible {
 			parts = append(parts, "reconcile")
-		}
-		if note.Triage.Summary != "" {
-			parts = append(parts, "sum:"+note.Triage.Summary)
 		}
 	}
 	return strings.Join(parts, "\x00")

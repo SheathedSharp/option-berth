@@ -126,6 +126,7 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 		TransientTriageSettleWindow: 4 * time.Second,
 		TriageMinInterval:           12 * time.Second,
 		TriageCacheTTL:              5 * time.Minute,
+		TriagePendingGrace:          8 * time.Second,
 	})
 	attention.Start(ctx)
 	defer attention.Stop()

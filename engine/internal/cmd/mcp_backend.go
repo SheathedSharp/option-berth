@@ -43,6 +43,9 @@ func (b *cmdMCPBackend) Inspect(ctx context.Context, req mcp.InspectRequest) (mc
 	} else if res.World.Worktree.Root != "" {
 		root = res.World.Worktree.Root
 	}
+	if len(req.Services) > 0 && root != "" {
+		recordWorktreeFocus(root, req.Services)
+	}
 
 	declared := make(map[string]struct{}, len(res.World.Services))
 	claimedPorts := make(map[int]struct{}, len(res.World.Services))
@@ -152,6 +155,9 @@ func (b *cmdMCPBackend) Logs(ctx context.Context, req mcp.LogsRequest) (mcp.Logs
 	if service == "" {
 		service = req.Service
 	}
+	if service != "" && req.WorktreeRoot != "" {
+		recordWorktreeFocus(req.WorktreeRoot, []string{service})
+	}
 	return mcp.LogsSnapshot{
 		Service:         service,
 		RunID:           doc.RunID,
@@ -189,6 +195,9 @@ func (b *cmdMCPBackend) Up(ctx context.Context, req mcp.UpRequest, onProgress fu
 	})
 	if err != nil {
 		return mcp.UpSnapshot{}, mcpError(err)
+	}
+	if len(req.Services) > 0 && req.WorktreeRoot != "" {
+		recordWorktreeFocus(req.WorktreeRoot, req.Services)
 	}
 	doc := res.Document
 	errs := append([]string(nil), doc.Errors...)
@@ -250,6 +259,9 @@ func (b *cmdMCPBackend) Restart(ctx context.Context, req mcp.RestartRequest, onP
 	waitTimeout, waitTimeoutSet, err := parseOptionalDuration(req.WaitTimeout)
 	if err != nil {
 		return mcp.RestartSnapshot{}, mcpError(err)
+	}
+	if len(req.Services) > 0 && req.WorktreeRoot != "" {
+		recordWorktreeFocus(req.WorktreeRoot, req.Services)
 	}
 	res, err := execRestart(ctx, restartExecOpts{
 		WorktreeDir:      req.WorktreeRoot,

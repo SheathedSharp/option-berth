@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
@@ -17,6 +18,16 @@ func notesObservedForRoot(root string) bool {
 	return err == nil && strings.TrimSpace(doc.WorldRevision) != ""
 }
 
+// recordWorktreeFocus merges touched service names into the worktree's note
+// document. It is best effort: a hook or MCP call never fails because the
+// focus could not be recorded.
+func recordWorktreeFocus(root string, services []string) {
+	if strings.TrimSpace(root) == "" || len(services) == 0 {
+		return
+	}
+	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocus(root, services, time.Now())
+}
+
 func touchedFocusServices(root string, ev agenthooks.NormalizedEvent) []string {
 	cfg := manifestConfig(root)
 	if cfg == nil {
@@ -28,6 +39,19 @@ func touchedFocusServices(root string, ev agenthooks.NormalizedEvent) []string {
 		prefix string
 	}
 	var matches []match
+	// A root-cwd service owns no directory prefix of its own: adding the
+	// worktree root would make every such service tie on every file in the
+	// checkout and poison focus. Root-cwd services match only through their
+	// declared sources and prepare inputs; a resolved path that lands on the
+	// worktree root (for example `../` from a subdirectory service) is skipped
+	// for the same reason.
+	addPrefix := func(name, path string) {
+		path = filepath.Clean(path)
+		if path == cleanRoot {
+			return
+		}
+		matches = append(matches, match{name: name, prefix: path})
+	}
 	for _, svc := range cfg.Services {
 		name := strings.TrimSpace(svc.Name)
 		if name == "" {
@@ -38,16 +62,19 @@ func touchedFocusServices(root string, ev agenthooks.NormalizedEvent) []string {
 			cwd = "."
 		}
 		base := filepath.Clean(filepath.Join(cleanRoot, cwd))
-		prefixes := []string{base}
-		for _, rel := range svc.Sources {
+		if base != cleanRoot {
+			addPrefix(name, base)
+		}
+		declared := append(append([]string(nil), svc.Sources...), svc.PrepareInputs...)
+		for _, rel := range declared {
 			rel = strings.TrimSpace(rel)
 			if rel == "" {
 				continue
 			}
-			prefixes = append(prefixes, filepath.Clean(filepath.Join(base, rel)))
-		}
-		for _, p := range prefixes {
-			matches = append(matches, match{name: name, prefix: p})
+			if !filepath.IsAbs(rel) {
+				rel = filepath.Join(base, rel)
+			}
+			addPrefix(name, rel)
 		}
 	}
 	sort.SliceStable(matches, func(i, j int) bool {

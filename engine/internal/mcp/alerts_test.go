@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 )
@@ -70,5 +71,98 @@ func TestAlertSessionDefersLowRelevanceNoiseAndRespectsSafetyAndStrictMode(t *te
 	}
 	if alerts[0].NextOption != "" || alerts[0].Assessment != "" {
 		t.Fatalf("strict mode leaked recommendations: %+v", alerts[0])
+	}
+}
+
+func TestDeferMCPAlertHoldsPendingNotesOnlyUntilDeadlineAndNeverCritical(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	future := now.Add(8 * time.Second).Format(time.RFC3339Nano)
+	note := attn.LiveNote{ID: "n1", Severity: "warning", Summary: "health failing", TriagePendingUntil: future}
+	if !deferMCPAlertAt(note, now) {
+		t.Fatal("pending note should be held back before its deadline")
+	}
+	if deferMCPAlertAt(note, now.Add(8*time.Second)) {
+		t.Fatal("pending note must fail open at its deadline")
+	}
+	if deferMCPAlertAt(note, now.Add(9*time.Second)) {
+		t.Fatal("pending note must fail open past its deadline")
+	}
+
+	critical := note
+	critical.Severity = "critical"
+	if deferMCPAlertAt(critical, now) {
+		t.Fatal("critical note must never defer on the pending holdback")
+	}
+
+	human := note
+	human.Safety = "human_decision"
+	if deferMCPAlertAt(human, now) {
+		t.Fatal("human_decision note must never defer on the pending holdback")
+	}
+
+	malformed := note
+	malformed.TriagePendingUntil = "not-a-time"
+	if deferMCPAlertAt(malformed, now) {
+		t.Fatal("unparseable pending deadline must fail open")
+	}
+
+	low, needs := 0.1, 0.2
+	triaged := attn.LiveNote{
+		ID: "n2", Severity: "warning", TriagePendingUntil: future,
+		Triage: &attn.LiveNoteTriage{Mode: "assist", TaskRelevant: &low, NeedsHuman: &needs},
+	}
+	if !deferMCPAlertAt(triaged, now) {
+		t.Fatal("low relevance triage should still defer")
+	}
+	triaged.Safety = "human_decision"
+	if deferMCPAlertAt(triaged, now) {
+		t.Fatal("human_decision must bypass low relevance deferral")
+	}
+}
+
+func TestAlertSessionHoldsPendingNoteUntilDeadline(t *testing.T) {
+	sess := newAlertSession()
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+	doc := attn.LiveNotesDocument{
+		WorldRevision: "rev-1",
+		Notes: []attn.LiveNote{{
+			ID: "n-pending", Severity: "warning", Service: "web",
+			Summary: "health check failing", TriagePendingUntil: future,
+		}},
+	}
+	if got := sess.collect("/repo", doc); len(got) != 0 {
+		t.Fatalf("pending note emitted before triage settled: %+v", got)
+	}
+
+	past := time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)
+	doc.Notes[0].TriagePendingUntil = past
+	if got := sess.collect("/repo", doc); len(got) != 1 || got[0].ID != "n-pending" {
+		t.Fatalf("past-deadline note did not fail open: %+v", got)
+	}
+}
+
+func TestAlertSessionDedupeIgnoresSummaryOnlyTriageChange(t *testing.T) {
+	sess := newAlertSession()
+	relevant, needs := 0.9, 0.2
+	doc := attn.LiveNotesDocument{
+		WorldRevision: "rev-1",
+		Notes: []attn.LiveNote{{
+			ID: "n1", Severity: "high", Service: "api", Summary: "api crashed",
+			Triage: &attn.LiveNoteTriage{
+				Mode: "assist", TaskRelevant: &relevant, NeedsHuman: &needs,
+				NextOption: "inspect_logs", Summary: "first wording",
+			},
+		}},
+	}
+	if got := sess.collect("/repo", doc); len(got) != 1 {
+		t.Fatalf("initial alert not emitted: %+v", got)
+	}
+	doc.Notes[0].Triage.Summary = "entirely reworded assessment"
+	if got := sess.collect("/repo", doc); len(got) != 0 {
+		t.Fatalf("summary-only triage change re-delivered the alert: %+v", got)
+	}
+	doc.Notes[0].Triage.NextOption = "ask_user_for_context"
+	if got := sess.collect("/repo", doc); len(got) != 1 {
+		t.Fatalf("structured triage change was not delivered: %+v", got)
 	}
 }
