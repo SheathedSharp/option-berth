@@ -168,9 +168,10 @@ var catalog = []check{
 	{id: "docker", ask: checkDocker},
 	// The hooks and MCP rows only read committable project files (and, for MCP,
 	// user-global launchers when the project registers nothing), never write
-	// hooks or MCP config. The skill row only reads what a user already installed,
-	// and a single copy is never called outdated; the integration row only
-	// reads the worktree's own instruction files.
+	// hooks or MCP config. The skill row reads installed skill copies and
+	// compares them with the bundled version embedded in this binary, without
+	// writing anything; the integration row only reads the worktree's own
+	// instruction files.
 	{id: "agent_skill", ask: checkSkillVersion},
 	// The optional assessment goes last: it is enrichment, and its row must
 	// never push a fact or a control check off the table.

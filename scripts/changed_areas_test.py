@@ -49,10 +49,17 @@ class AreasTests(unittest.TestCase):
     def test_ci_change_runs_every_area(self):
         self.assertEqual(needed(areas.areas_for([".github/workflows/ci.yml"])), set(areas.AREAS))
 
-    def test_skill_pin_change_runs_the_engine_check_that_reads_it(self):
-        # The pin lives in ci.yml. A workflow change already runs every area,
-        # so bumping it cannot skip `Skill covers the agent contract`.
-        self.assertEqual(needed(areas.areas_for([".github/workflows/ci.yml"])), set(areas.AREAS))
+    def test_skill_change_runs_engine(self):
+        # The canonical skill lives in the repository and the engine check reads it.
+        for path in ("skills/option-berth/SKILL.md", "skills/option-berth/references/operations.md"):
+            with self.subTest(path=path):
+                self.assertEqual(needed(areas.areas_for([path])), {"engine"})
+
+    def test_plugin_manifest_change_runs_engine(self):
+        self.assertEqual(
+            needed(areas.areas_for([".claude-plugin/marketplace.json"])),
+            {"engine"},
+        )
 
     def test_site_change_only_runs_the_site_area(self):
         self.assertEqual(needed(areas.areas_for(["site/index.html"])), {"site"})
