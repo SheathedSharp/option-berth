@@ -31,7 +31,7 @@ services:
     cmd: python3 -u services/svc-identity/server.py
     port: auto
     ready_timeout: 30s
-    sources: [services/svc-identity/server.py]
+    sources: [services/svc-identity, packages/py_kit]
     health: /health
     depends_on: [redis]
     env:
@@ -43,11 +43,11 @@ services:
 
   - name: svc-catalog
     prepare: python3 scripts/migrate_postgres.py
-    prepare_inputs: [migrations/001_schema_migrations.sql, migrations/002_catalog.sql, migrations/003_inventory.sql, migrations/004_orders_and_outbox.sql, migrations/005_payments_shipping_webhooks.sql]
+    prepare_inputs: [scripts/migrate_postgres.py, packages/py_kit/pgwire.py, migrations/001_schema_migrations.sql, migrations/002_catalog.sql, migrations/003_inventory.sql, migrations/004_orders_and_outbox.sql, migrations/005_payments_shipping_webhooks.sql, migrations/006_inventory_payments_and_outbox_state.sql, migrations/007_shipment_webhook_audit_and_indexes.sql]
     cmd: python3 -u services/svc-catalog/server.py
     port: auto
     ready_timeout: 30s
-    sources: [services/svc-catalog/server.py]
+    sources: [services/svc-catalog, packages/py_kit]
     health: /health
     depends_on: [postgres, redis, svc-identity]
     env:
@@ -63,11 +63,11 @@ services:
   - name: svc-pricing
     cwd: services
     prepare: python3 ../scripts/build_go_service.py svc-pricing
-    prepare_inputs: [../contracts/domain.json, go.mod, svc-pricing/main.go, svc-pricing/pricing.go, go-shared/contracts/generated.go, go-shared/kit/live.go, go-shared/kit/logging.go]
+    prepare_inputs: [../contracts/domain.json, ../scripts/codegen.py, ../scripts/build_go_service.py, go.mod, go-shared/contracts/generated.go, go-shared/contracts/money.go, go-shared/contracts/validation.go, go-shared/kit/chatter.go, go-shared/kit/config.go, go-shared/kit/health.go, go-shared/kit/http.go, go-shared/kit/live.go, go-shared/kit/logging.go, go-shared/kit/server.go, svc-pricing/main.go, svc-pricing/internal/domain/cart.go, svc-pricing/internal/domain/currency.go, svc-pricing/internal/domain/discount.go, svc-pricing/internal/domain/promo.go, svc-pricing/internal/domain/shipping.go, svc-pricing/internal/domain/tax.go, svc-pricing/internal/policy/engine.go, svc-pricing/internal/policy/promo.go, svc-pricing/internal/policy/stacking.go, svc-pricing/internal/policy/tax.go, svc-pricing/internal/store/price_cache.go, svc-pricing/internal/store/tax_store.go, svc-pricing/internal/store/watcher.go, svc-pricing/internal/httpapi/app.go, svc-pricing/internal/httpapi/clients.go]
     cmd: ./bin/svc-pricing
     port: auto
     ready_timeout: 60s
-    sources: [../contracts/domain.json, svc-pricing/main.go, svc-pricing/pricing.go, go-shared/contracts/generated.go, go-shared/kit]
+    sources: [../contracts/domain.json, svc-pricing, go-shared, go.mod]
     health: /health
     depends_on: [svc-catalog, svc-identity]
     env:
@@ -78,11 +78,11 @@ services:
 
   - name: svc-inventory
     prepare: python3 scripts/migrate_postgres.py
-    prepare_inputs: [migrations/001_schema_migrations.sql, migrations/002_catalog.sql, migrations/003_inventory.sql, migrations/004_orders_and_outbox.sql, migrations/005_payments_shipping_webhooks.sql]
+    prepare_inputs: [scripts/migrate_postgres.py, packages/py_kit/pgwire.py, migrations/001_schema_migrations.sql, migrations/002_catalog.sql, migrations/003_inventory.sql, migrations/004_orders_and_outbox.sql, migrations/005_payments_shipping_webhooks.sql, migrations/006_inventory_payments_and_outbox_state.sql, migrations/007_shipment_webhook_audit_and_indexes.sql]
     cmd: python3 -u services/svc-inventory/server.py
     port: auto
     ready_timeout: 30s
-    sources: [services/svc-inventory/server.py]
+    sources: [services/svc-inventory, packages/py_kit]
     health: /health
     depends_on: [postgres, redis]
     env:
@@ -98,7 +98,7 @@ services:
     cmd: node services/svc-payments/server.mjs
     port: auto
     ready_timeout: 30s
-    sources: [services/svc-payments/server.mjs]
+    sources: [services/svc-payments, packages/js-kit, config/rates.json]
     health: /health
     depends_on: [postgres, nats]
     env:
@@ -113,11 +113,11 @@ services:
 
   - name: svc-orders
     prepare: python3 scripts/codegen.py
-    prepare_inputs: [contracts/domain.json]
+    prepare_inputs: [contracts/domain.json, scripts/codegen.py]
     cmd: node services/svc-orders/server.mjs
     port: auto
     ready_timeout: 30s
-    sources: [contracts/domain.json, services/svc-orders/server.mjs, packages/js-contracts/generated.mjs]
+    sources: [contracts/domain.json, services/svc-orders, packages/js-kit, packages/js-contracts]
     health: /health
     depends_on: [postgres, nats, svc-identity, svc-catalog, svc-pricing, svc-inventory, svc-payments]
     env:
@@ -136,11 +136,11 @@ services:
   - name: svc-shipping
     cwd: services
     prepare: go build -o bin/svc-shipping ./svc-shipping
-    prepare_inputs: [svc-shipping/main.go]
+    prepare_inputs: [go.mod, go-shared/kit/chatter.go, go-shared/kit/config.go, go-shared/kit/health.go, go-shared/kit/http.go, go-shared/kit/live.go, go-shared/kit/logging.go, go-shared/kit/server.go, go-shared/natswire/client.go, go-shared/natswire/natswire.go, go-shared/pgwire/builder.go, go-shared/pgwire/pgwire.go, go-shared/pgwire/pool.go, svc-shipping/main.go, svc-shipping/internal/carriers/dimweight.go, svc-shipping/internal/carriers/selection.go, svc-shipping/internal/carriers/sla.go, svc-shipping/internal/carriers/tracking.go, svc-shipping/internal/carriers/zones.go, svc-shipping/internal/events/publisher.go, svc-shipping/internal/httpapi/app.go, svc-shipping/internal/repository/idempotency.go, svc-shipping/internal/repository/labels.go, svc-shipping/internal/repository/shipments.go]
     cmd: ./bin/svc-shipping
     port: auto
     ready_timeout: 60s
-    sources: [svc-shipping/main.go]
+    sources: [svc-shipping, go-shared/kit, go-shared/natswire, go-shared/pgwire, go.mod]
     health: /health
     depends_on: [postgres, nats]
     env:
@@ -155,7 +155,7 @@ services:
     cmd: python3 -u services/svc-webhooks/server.py
     port: auto
     ready_timeout: 30s
-    sources: [services/svc-webhooks/server.py]
+    sources: [services/svc-webhooks, packages/py_kit]
     health: /health
     depends_on: [postgres, nats, svc-identity]
     env:
@@ -171,7 +171,7 @@ services:
     cmd: node services/bff-store/server.mjs
     port: auto
     ready_timeout: 30s
-    sources: [services/bff-store/server.mjs]
+    sources: [services/bff-store, packages/js-kit]
     health: /health
     depends_on: [svc-identity, svc-catalog, svc-pricing, svc-orders, redis]
     env:
@@ -186,11 +186,11 @@ services:
   - name: bff-admin
     cwd: services
     prepare: go build -o bin/bff-admin ./bff-admin
-    prepare_inputs: [bff-admin/main.go]
+    prepare_inputs: [go.mod, go-shared/kit/chatter.go, go-shared/kit/config.go, go-shared/kit/health.go, go-shared/kit/http.go, go-shared/kit/live.go, go-shared/kit/logging.go, go-shared/kit/server.go, go-shared/pgwire/builder.go, go-shared/pgwire/pgwire.go, go-shared/pgwire/pool.go, bff-admin/main.go, bff-admin/internal/aggregator/client.go, bff-admin/internal/aggregator/dashboard.go, bff-admin/internal/aggregator/errors.go, bff-admin/internal/aggregator/reconciliation.go, bff-admin/internal/aggregator/sla.go, bff-admin/internal/httpapi/export.go, bff-admin/internal/httpapi/handlers.go]
     cmd: ./bin/bff-admin
     port: auto
     ready_timeout: 60s
-    sources: [bff-admin/main.go]
+    sources: [bff-admin, go-shared/kit, go-shared/pgwire, go.mod]
     health: /health
     depends_on: [postgres, svc-inventory, svc-payments, svc-shipping, svc-webhooks]
     env:
@@ -206,11 +206,11 @@ services:
   - name: edge-proxy
     cwd: services
     prepare: go build -o bin/edge-proxy ./edge-proxy
-    prepare_inputs: [edge-proxy/main.go]
+    prepare_inputs: [go.mod, go-shared/kit/chatter.go, go-shared/kit/config.go, go-shared/kit/health.go, go-shared/kit/http.go, go-shared/kit/live.go, go-shared/kit/logging.go, go-shared/kit/server.go, edge-proxy/main.go, edge-proxy/internal/httpapi/proxy.go, edge-proxy/internal/router/breaker.go, edge-proxy/internal/router/headers.go, edge-proxy/internal/router/health.go, edge-proxy/internal/router/metrics.go, edge-proxy/internal/router/retry.go, edge-proxy/internal/router/table.go]
     cmd: ./bin/edge-proxy
     port: auto
     ready_timeout: 60s
-    sources: [edge-proxy/main.go]
+    sources: [edge-proxy, go-shared/kit, go.mod]
     health: /health
     depends_on: [bff-store, bff-admin, web-store, web-admin]
     env:
@@ -223,11 +223,11 @@ services:
   - name: web-store
     cwd: apps/web-store
     prepare: node build.mjs
-    prepare_inputs: [build.mjs, src/banner.js, src/catalog.js, src/cart.js, src/checkout.js, src/styles.css, src/index.html]
+    prepare_inputs: [build.mjs, src/banner.js, src/api.js, src/promos.js, src/filters.js, src/state.js, src/catalog.js, src/cart.js, src/checkout.js, src/styles.css, src/index.html]
     cmd: node server.mjs
     port: auto
     ready_timeout: 30s
-    sources: [build.mjs, src/banner.js, src/catalog.js, src/cart.js, src/checkout.js, src/styles.css, src/index.html, server.mjs]
+    sources: [build.mjs, src, server.mjs]
     health: /health
     depends_on: [bff-store]
     env:
@@ -237,11 +237,11 @@ services:
   - name: web-admin
     cwd: apps/web-admin
     prepare: node build.mjs
-    prepare_inputs: [build.mjs, src/theme.js, src/metrics.js, src/orders.js, src/health.js, src/index.html]
+    prepare_inputs: [build.mjs, src/theme.js, src/api.js, src/metrics.js, src/orders.js, src/inventory.js, src/webhooks.js, src/health.js, src/styles.css, src/index.html]
     cmd: node server.mjs
     port: auto
     ready_timeout: 30s
-    sources: [build.mjs, src/theme.js, src/metrics.js, src/orders.js, src/health.js, src/index.html, server.mjs]
+    sources: [build.mjs, src, server.mjs]
     health: /health
     depends_on: [bff-admin]
     env:
@@ -250,7 +250,7 @@ services:
 
   - name: worker-outbox
     cmd: python3 -u workers/worker_outbox.py
-    sources: [workers/worker_outbox.py]
+    sources: [workers/worker_outbox.py, workers/outbox_processor.py, packages/py_kit]
     depends_on: [postgres, nats]
     env:
       BENCH_ROOT: .
@@ -263,7 +263,7 @@ services:
 
   - name: worker-fulfillment
     cmd: python3 -u workers/worker_fulfillment.py
-    sources: [workers/worker_fulfillment.py]
+    sources: [workers/worker_fulfillment.py, workers/fulfillment_processor.py, packages/py_kit]
     depends_on: [nats, postgres, svc-identity, svc-shipping]
     env:
       BENCH_ROOT: .
@@ -278,7 +278,7 @@ services:
 
   - name: worker-notifier
     cmd: node workers/worker_notifier.mjs
-    sources: [workers/worker_notifier.mjs]
+    sources: [workers/worker_notifier.mjs, packages/js-kit]
     depends_on: [nats]
     env:
       BENCH_ROOT: .
@@ -290,7 +290,7 @@ services:
 
   - name: worker-telemetry
     cmd: python3 -u workers/worker_telemetry.py
-    sources: [workers/worker_telemetry.py]
+    sources: [workers/worker_telemetry.py, workers/telemetry_collector.py, packages/py_kit]
     depends_on: [edge-proxy]
     env:
       BENCH_ROOT: .

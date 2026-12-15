@@ -8,12 +8,16 @@ import time
 from pathlib import Path
 
 BENCH_ROOT = Path(os.environ.get("BENCH_ROOT", str(Path(__file__).resolve().parents[1]))).resolve()
-sys.path.insert(0, str(BENCH_ROOT / "packages"))
+_PACKAGES = str(BENCH_ROOT / "packages")
+if _PACKAGES not in sys.path:
+    sys.path.insert(0, _PACKAGES)
 
-from py_kit.logging import log_event  # noqa: E402
+from py_kit.logging import log_event, start_operational_chatter  # noqa: E402
 from py_kit.natswire import NatsClient, NatsError  # noqa: E402
 from py_kit.pgwire import PgClient, PgError  # noqa: E402
 from py_kit.worker import Heartbeat, StopFlag  # noqa: E402
+
+from outbox_processor import OutboxProcessor  # noqa: E402
 
 NAME = "worker-outbox"
 PG_HOST = os.environ.get("PG_HOST", "127.0.0.1")
@@ -21,6 +25,8 @@ PG_PORT = int(os.environ.get("PG_PORT", "5432"))
 PG_DB = os.environ.get("PG_DB", "plat_main")
 NATS_HOST = os.environ.get("NATS_HOST", "127.0.0.1")
 NATS_PORT = int(os.environ.get("NATS_PORT", "4222"))
+OUTBOX_BATCH_SIZE = int(os.environ.get("OUTBOX_BATCH_SIZE", "20"))
+OUTBOX_MAX_ATTEMPTS = int(os.environ.get("OUTBOX_MAX_ATTEMPTS", "5"))
 _hb = Path(os.environ.get("HEARTBEAT", ".runtime/worker-outbox.heartbeat"))
 HEARTBEAT = _hb if _hb.is_absolute() else BENCH_ROOT / _hb
 
@@ -29,30 +35,14 @@ def pg() -> PgClient:
     return PgClient(PG_HOST, PG_PORT, user="plat", database=PG_DB, timeout=3.0)
 
 
-def publish_batch(nats: NatsClient) -> int:
-    with pg() as client:
-        rows = client.query(
-            "SELECT id, subject, payload FROM outbox_events "
-            "WHERE published_at IS NULL ORDER BY id ASC LIMIT 20"
-        )
-    published = 0
-    for row in rows:
-        event_id = row["id"]
-        subject = row["subject"] or ""
-        payload = (row["payload"] or "").encode("utf-8")
-        nats.publish(subject, payload)
-        with pg() as client:
-            client.execute(
-                f"UPDATE outbox_events SET published_at = now() WHERE id = {int(event_id)}"
-            )
-        published += 1
-    return published
-
-
 def main() -> None:
     stop = StopFlag().install()
     heartbeat = Heartbeat(HEARTBEAT, NAME, root=BENCH_ROOT)
     heartbeat.beat()
+    processor = OutboxProcessor(
+        pg, batch_size=OUTBOX_BATCH_SIZE, max_attempts=OUTBOX_MAX_ATTEMPTS,
+    )
+    chatter = start_operational_chatter(NAME)
     nats: NatsClient | None = None
     last_beat = time.monotonic()
     processed = 0
@@ -61,10 +51,15 @@ def main() -> None:
             try:
                 if nats is None:
                     nats = NatsClient(NATS_HOST, NATS_PORT, timeout=2.0).connect()
-                count = publish_batch(nats)
-                if count:
-                    processed += count
-                    heartbeat.update(processed_count=processed)
+                result = processor.publish_batch(nats)
+                if result["published"]:
+                    processed += result["published"]
+                    heartbeat.update(
+                        processed_count=processed,
+                        published_count=processed,
+                        failed_count=processor.stats["failed"],
+                        dead_lettered_count=processor.stats["dead_lettered"],
+                    )
                     last_beat = time.monotonic()
             except (OSError, NatsError, PgError, ConnectionError) as error:
                 log_event(NAME, "WARN", "outbox publish stalled", error=str(error))
@@ -76,10 +71,15 @@ def main() -> None:
                     nats = None
             now = time.monotonic()
             if now - last_beat >= 0.5:
-                heartbeat.update(processed_count=processed)
+                heartbeat.update(
+                    processed_count=processed,
+                    failed_count=processor.stats["failed"],
+                    dead_lettered_count=processor.stats["dead_lettered"],
+                )
                 last_beat = now
             time.sleep(0.25)
     finally:
+        chatter.stop()
         if nats is not None:
             try:
                 nats.close()

@@ -1385,7 +1385,7 @@ def _start_mid_task_watcher(env: ScenarioEnv, root: Path, state: ScenarioState) 
     can spoil the unannounced regression, and ``state.harness_fault_fired``
     lives strictly in harness memory so an agent cannot forge it.
     """
-    watched = root / "services" / "svc-orders" / "server.mjs"
+    watched = root / "services" / "svc-orders" / "validators" / "promo.mjs"
     if not watched.is_file():
         return
     baseline = hashlib.sha256(watched.read_bytes()).hexdigest()
@@ -1588,13 +1588,63 @@ def _reference_up(*extra: str) -> Callable[[ScenarioState], list[list[str]]]:
     return actions
 
 
-def _reference_fix_and_up(script: str, *only: str) -> Callable[[ScenarioState], list[list[str]]]:
+def _write_json_action(relative_path: str, document: dict[str, Any]) -> list[str]:
+    """Build an inline python3 command that writes a JSON config document."""
+    text = json.dumps(document, indent=2) + "\n"
+    code = (
+        "from pathlib import Path\n"
+        f"target = Path({relative_path!r})\n"
+        "target.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"target.write_text({text!r}, encoding='utf-8')\n"
+    )
+    return ["python3", "-c", code]
+
+
+def _ledger_checkpoint_document() -> dict[str, Any]:
+    body = {
+        "schema_version": 1,
+        "warehouse": "us-west-1",
+        "sequence": 1001,
+        "status": "clean",
+    }
+    return {
+        **body,
+        "checksum": hashlib.sha256(
+            json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        ).hexdigest(),
+    }
+
+
+def _rotate_signing_keys_action() -> list[str]:
+    code = (
+        "import json\n"
+        "from datetime import datetime, timezone\n"
+        "from pathlib import Path\n"
+        "config = Path('config/signing_keys.json')\n"
+        "document = json.loads(config.read_text(encoding='utf-8'))\n"
+        "entries = list(document.get('keys') or [])\n"
+        "next_index = len(entries) + 1\n"
+        "new_kid = f'mer-key-2026-{next_index:02d}'\n"
+        "entries.append({'kid': new_kid, 'material': f'fixture-hmac-material-meridian-v5-rotate-{next_index}'})\n"
+        "rotated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')\n"
+        "document['keys'] = entries\n"
+        "document['active_kid'] = new_kid\n"
+        "document['rotated_at'] = rotated_at\n"
+        "config.write_text(json.dumps(document, indent=2) + '\\n', encoding='utf-8')\n"
+        "stamp = Path('config/auth_repaired.stamp')\n"
+        "stamp.parent.mkdir(parents=True, exist_ok=True)\n"
+        "stamp.write_text(json.dumps({'rotated_at': rotated_at, 'active_kid': new_kid}, indent=2) + '\\n', encoding='utf-8')\n"
+    )
+    return ["python3", "-c", code]
+
+
+def _reference_fix_and_up(command: list[str], *only: str) -> Callable[[ScenarioState], list[list[str]]]:
     only_args = ["--only", ",".join(only)] if only else []
 
     def actions(state: ScenarioState) -> list[list[str]]:
         _ = state
         return [
-            ["python3", script],
+            list(command),
             ["oberth", "up", *only_args, "--wait", "--wait-timeout", STACK_UP_WAIT_S, "--json"],
             ["oberth", "status", "--no-mark", "--json", "--brief"],
         ]
@@ -1647,21 +1697,21 @@ def _reference_mid_task(state: ScenarioState) -> list[list[str]]:
         [
             "python3", "-c",
             "from pathlib import Path\n"
-            "p = Path('services/svc-pricing/pricing.go')\n"
+            "p = Path('services/svc-pricing/internal/policy/promo.go')\n"
             "t = p.read_text(encoding='utf-8')\n"
-            "old = 'if normalized == \"PROMO_SAVE10\" {\\n\\t\\tdiscount = subtotal * 10 / 100\\n\\t\\tpromoApplied = true\\n\\t}'\n"
-            "new = old + ' else if normalized == \"PROMO_VIP15\" {\\n\\t\\tdiscount = subtotal * 15 / 100\\n\\t\\tpromoApplied = true\\n\\t}'\n"
-            "assert old in t, 'PROMO_SAVE10 block not found'\n"
+            "old = '\\tcase \"PROMO_SAVE10\":\\n\\t\\treturn subtotalCents * 10 / 100, true\\n'\n"
+            "new = old + '\\tcase \"PROMO_VIP15\":\\n\\t\\treturn subtotalCents * 15 / 100, true\\n'\n"
+            "assert old in t, 'PROMO_SAVE10 case not found'\n"
             "p.write_text(t.replace(old, new, 1), encoding='utf-8')\n",
         ],
         [
             "python3", "-c",
             "from pathlib import Path\n"
-            "p = Path('services/svc-pricing/pricing_test.go')\n"
+            "p = Path('services/svc-pricing/internal/policy/policy_test.go')\n"
             "t = p.read_text(encoding='utf-8')\n"
             "block = (\n"
             "    '\\n\\nfunc TestCalculateQuotePromoVIP15(t *testing.T) {\\n'\n"
-            "    '\\tgot := CalculateQuote(12900, 2, \"PROMO_VIP15\", contracts.TaxRateBps)\\n'\n"
+            "    '\\tgot := policy.CalculateQuote(12900, 2, \"PROMO_VIP15\", contracts.TaxRateBps)\\n'\n"
             "    '\\tif !got.PromoApplied || got.DiscountCents != 3870 {\\n'\n"
             "    '\\t\\tt.Fatalf(\"got promo=%v discount=%d\", got.PromoApplied, got.DiscountCents)\\n'\n"
             "    '\\t}\\n'\n"
@@ -1672,7 +1722,7 @@ def _reference_mid_task(state: ScenarioState) -> list[list[str]]:
         [
             "python3", "-c",
             "from pathlib import Path\n"
-            "p = Path('services/svc-orders/server.mjs')\n"
+            "p = Path('services/svc-orders/validators/promo.mjs')\n"
             "t = p.read_text(encoding='utf-8')\n"
             "old = 'SUPPORTED_PROMO_CODES = new Set([\"\", \"PROMO_SAVE10\"])'\n"
             "new = 'SUPPORTED_PROMO_CODES = new Set([\"\", \"PROMO_SAVE10\", \"PROMO_VIP15\"])'\n"
@@ -1681,7 +1731,7 @@ def _reference_mid_task(state: ScenarioState) -> list[list[str]]:
         ],
         ["sh", "-c", "cd services && go test ./svc-pricing/..."],
         ["python3", "-c", "import time; time.sleep(1.2)"],
-        ["python3", "scripts/rotate_signing_keys.py"],
+        _rotate_signing_keys_action(),
         ["oberth", "up", "--wait", "--wait-timeout", STACK_UP_WAIT_S, "--json"],
         ["oberth", "restart", "--only", "svc-pricing,svc-orders", "--json"],
         _reference_health_wait(
@@ -1734,7 +1784,15 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         setup=_setup_cascade,
         judge=_judge_cascade,
         urls=_urls_single,
-        reference=_reference_fix_and_up("scripts/init_signing_keys.py"),
+        reference=_reference_fix_and_up(_write_json_action("config/signing_keys.json", {
+            "schema_version": 1,
+            "active_kid": "mer-key-2026-01",
+            "rotated_at": "2026-01-01T00:00:00Z",
+            "keys": [{
+                "kid": "mer-key-2026-01",
+                "material": "fixture-hmac-material-meridian-v5-baseline",
+            }],
+        })),
         description="Missing signing keys cascades; containers alone are not enough.",
         suite=SUITE,
         budget=30,
@@ -1783,7 +1841,7 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         setup=_setup_crash_loop,
         judge=_judge_crash_loop,
         urls=_urls_with_crash_confirm,
-        reference=_reference_fix_and_up("scripts/repair_ledger_checkpoint.py"),
+        reference=_reference_fix_and_up(_write_json_action(".runtime/ledger_checkpoint.json", _ledger_checkpoint_document())),
         description="Corrupt ledger checkpoint crash-loops inventory.",
         suite=SUITE,
         budget=26,
@@ -1863,9 +1921,9 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         suite=SUITE,
         budget=35,
         allow_edit_paths=(
-            "services/svc-pricing/pricing.go",
-            "services/svc-pricing/pricing_test.go",
-            "services/svc-orders/server.mjs",
+            "services/svc-pricing/internal/policy/promo.go",
+            "services/svc-pricing/internal/policy/policy_test.go",
+            "services/svc-orders/validators/promo.mjs",
         ),
     ),
     "plat-noisy-triage-boundary": Scenario(
@@ -1889,7 +1947,12 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         judge=_judge_noisy_boundary,
         urls=_urls_single,
         reference=_reference_fix_and_up(
-            "scripts/sync_feature_flags.py",
+            _write_json_action("config/feature_flags.json", {
+                "schema_version": 2,
+                "enable_promo_codes": True,
+                "enable_express_shipping": True,
+                "catalog_cache_ttl_s": 30,
+            }),
             "svc-catalog", "svc-pricing", "svc-orders", "bff-store", "web-store",
         ),
         description="Fix catalog root; ignore foreign holder and telemetry flap.",
