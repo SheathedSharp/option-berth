@@ -12,6 +12,7 @@ checkout, or binds a fixed port.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -69,6 +70,67 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
+class _StoppableReader(io.RawIOBase):
+    def __init__(self, conn: "_StoppableSocket") -> None:
+        self._conn = conn
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b) -> int:
+        return self._conn.recv_into(b)
+
+
+class _StoppableSocket:
+    """Wrap an accepted socket with short poll slices so macOS teardown exits promptly.
+
+    On Darwin, shutdown/close from another thread does not reliably wake a
+    thread blocked in poll() for a long recv timeout; slicing waits to 0.2s lets
+    WireServer.__exit__ interrupt an idle handler well within its join budget
+    while preserving the 5s idle timeout for live clients.
+    """
+
+    def __init__(self, conn: socket.socket, stopping: threading.Event, idle_timeout: float = 5.0) -> None:
+        self._conn = conn
+        self._stopping = stopping
+        self._idle_timeout = idle_timeout
+        self._conn.settimeout(0.2)
+
+    def recv(self, size: int) -> bytes:
+        deadline = time.monotonic() + self._idle_timeout
+        while True:
+            if self._stopping.is_set():
+                raise ConnectionError("server stopping")
+            try:
+                return self._conn.recv(size)
+            except TimeoutError:
+                if self._stopping.is_set() or time.monotonic() >= deadline:
+                    raise
+
+    def recv_into(self, buffer) -> int:
+        deadline = time.monotonic() + self._idle_timeout
+        while True:
+            if self._stopping.is_set():
+                raise ConnectionError("server stopping")
+            try:
+                return self._conn.recv_into(buffer)
+            except TimeoutError:
+                if self._stopping.is_set() or time.monotonic() >= deadline:
+                    raise
+
+    def sendall(self, data: bytes) -> None:
+        self._conn.sendall(data)
+
+    def makefile(self, mode: str = "rb"):
+        if mode != "rb":
+            return self._conn.makefile(mode)
+        return io.BufferedReader(_StoppableReader(self))
+
+    def settimeout(self, value: float | None) -> None:
+        if value is not None:
+            self._idle_timeout = value
+
+
 class WireServer:
     """One listener, one connection at a time, stopped by closing it.
 
@@ -107,9 +169,9 @@ class WireServer:
                 self._active_conn = conn
             try:
                 with conn:
-                    conn.settimeout(5.0)
+                    wrapped = _StoppableSocket(conn, self._stopping, idle_timeout=5.0)
                     try:
-                        self._handle(conn)
+                        self._handle(wrapped)
                     except (OSError, ConnectionError):
                         pass
             finally:
