@@ -9,7 +9,6 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
-    ARM_OBERTH_CLI_NOSKILL,
     ARM_OBERTH_MCP,
 )
 from oberth_eval.shims import blocked_action_attempts
@@ -263,8 +262,8 @@ def compare_arms(
         control_interval = control.get("completion_interval")
         # The historical key names stay as they are: a reader diffing an old
         # report against a new one should not have to relearn the columns. The
-        # arm pair is named explicitly next to them so an oberth-vs-noskill
-        # comparison cannot be mistaken for oberth-vs-native.
+        # arm pair is named explicitly next to them so one control arm cannot
+        # be mistaken for another.
         separated = None
         if treated_interval and control_interval:
             separated = (
@@ -330,9 +329,6 @@ COMPARE_PAIR_ORDER = (
     (ARM_OBERTH_ATTN, ARM_NATIVE),
     (ARM_OBERTH_MCP, ARM_NATIVE),
     (ARM_OBERTH_MCP, ARM_OBERTH),
-    (ARM_OBERTH_MCP, ARM_OBERTH_CLI_NOSKILL),
-    (ARM_OBERTH, ARM_OBERTH_CLI_NOSKILL),
-    (ARM_OBERTH_CLI_NOSKILL, ARM_NATIVE),
 )
 def default_compare_pairs(arms: list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
     """The comparisons this arm selection can honestly support."""
@@ -361,7 +357,7 @@ def _group_comparisons(
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Group comparison rows by arm pair, keeping one table per pair.
 
-    A report can carry both oberth-vs-native and oberth-vs-oberth-noskill rows.
+    A report can carry comparisons against more than one control arm.
     Printing them in one table would put two different meanings under the same
     column headers, so the markdown writer renders a section per pair.
     """

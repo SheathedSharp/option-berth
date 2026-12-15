@@ -1012,6 +1012,8 @@ class StageAgentHooksTests(unittest.TestCase):
             self.assertEqual(len(hook_calls), 1)
             dir_arg = hook_calls[0][hook_calls[0].index("--dir") + 1]
             self.assertEqual(Path(dir_arg).resolve(), primary.resolve())
+            self.assertIn("--no-mcp", hook_calls[0])
+            self.assertIn("--no-skill", hook_calls[0])
             status_calls = [argv for argv in calls if argv[:1] == ["status"]]
             self.assertGreaterEqual(len(status_calls), 2)
             self.assertTrue((linked / ".codex").is_dir())
