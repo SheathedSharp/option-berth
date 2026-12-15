@@ -7,18 +7,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const outDir = resolve(here, "dist");
 const srcDir = join(here, "src");
-const names = ["banner.js", "catalog.js", "cart.js", "checkout.js", "styles.css", "index.html"];
+const jsNames = [
+  "banner.js",
+  "api.js",
+  "promos.js",
+  "filters.js",
+  "state.js",
+  "catalog.js",
+  "cart.js",
+  "checkout.js",
+];
+const names = [...jsNames, "styles.css", "index.html"];
 
 const parts = await Promise.all(names.map((name) => readFile(join(srcDir, name), "utf8")));
 const { STORE_BANNER } = await import(pathToFileURL(join(srcDir, "banner.js")).href);
 const css = parts[names.indexOf("styles.css")];
 const template = parts[names.indexOf("index.html")];
-const jsBundle = [
-  parts[names.indexOf("banner.js")],
-  parts[names.indexOf("catalog.js")],
-  parts[names.indexOf("cart.js")],
-  parts[names.indexOf("checkout.js")],
-].join("\n");
+const jsBundle = jsNames.map((name) => parts[names.indexOf(name)]).join("\n");
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });

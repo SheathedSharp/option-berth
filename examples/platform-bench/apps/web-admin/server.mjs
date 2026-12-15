@@ -9,7 +9,7 @@ import { healthOf, proxyRequest, sendJSON, startServer } from "../../packages/js
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const benchRoot = path.resolve(process.env.BENCH_ROOT || path.join(here, "../.."));
-const distDir = path.join(here, "dist");
+const distDir = process.env.OUT_DIR ? path.resolve(process.env.OUT_DIR) : path.join(here, "dist");
 const service = "web-admin";
 const bff = process.env.BFF_ADMIN_URL;
 
