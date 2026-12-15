@@ -72,7 +72,7 @@ services:
     depends_on: [svc-catalog, svc-identity]
     env:
       BENCH_ROOT: ..
-      TAX_TABLES_FILE: ../config/tax_tables.json
+      TAX_TABLES_FILE: config/tax_tables.json
       CATALOG_URL: ${svc-catalog.url}
       IDENTITY_URL: ${svc-identity.url}
 

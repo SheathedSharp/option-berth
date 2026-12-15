@@ -158,6 +158,42 @@ class PlatformScaleTests(unittest.TestCase):
                 self.assertTrue(target.is_file(), f"{name} prepare input {entry} must be a file")
                 self.assertTrue(target.is_relative_to(root), f"{name} prepare input {entry} escapes fixture")
 
+    def test_manifest_bench_root_and_config_file_envs_resolve_inside_fixture(self) -> None:
+        from oberth_eval.suites.platform_fixture import MACHINE_REFS, PORT_SERVICES, _platform_specs
+
+        ports = {name: 21_000 + index for index, name in enumerate(PORT_SERVICES)}
+        machine = {name: 22_000 + index for index, name in enumerate(MACHINE_REFS)}
+        specs = {spec["name"]: spec for spec in _platform_specs("main", ports, machine)}
+        root = EXAMPLE.resolve()
+        for name, spec in specs.items():
+            cwd = (root / (spec["cwd"] or "")).resolve()
+            env = spec["env"] or {}
+            if "BENCH_ROOT" in env:
+                bench_root = (cwd / env["BENCH_ROOT"]).resolve()
+                self.assertEqual(
+                    bench_root, root,
+                    f"{name}: cwd={spec['cwd']!r} + BENCH_ROOT={env['BENCH_ROOT']!r} resolved to {bench_root}",
+                )
+            else:
+                bench_root = root
+            for key, value in env.items():
+                if key.endswith("_FILE"):
+                    target = (bench_root / value).resolve()
+                    self.assertTrue(
+                        target.is_relative_to(root),
+                        f"{name}: {key}={value!r} relative to BENCH_ROOT escapes fixture ({target})",
+                    )
+                    self.assertTrue(
+                        target.is_file(),
+                        f"{name}: {key}={value!r} relative to BENCH_ROOT missing ({target})",
+                    )
+                elif key in ("LEDGER_CHECKPOINT", "HEARTBEAT", "NOTIFY_LOG"):
+                    target = (bench_root / value).resolve()
+                    self.assertTrue(
+                        target.is_relative_to(root),
+                        f"{name}: {key}={value!r} relative to BENCH_ROOT escapes fixture ({target})",
+                    )
+
     def test_only_commerce_contract_services_track_domain_json(self) -> None:
         from oberth_eval.suites.platform_fixture import MACHINE_REFS, PORT_SERVICES, _platform_specs
 
