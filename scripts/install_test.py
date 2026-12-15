@@ -715,6 +715,34 @@ class InstallTests(unittest.TestCase):
         self.assertNotIn("oberth attn on", calls)
         self.assertIn("oberth feedback off", calls)
 
+    def test_interactive_install_renders_tui_cards_and_honors_no_color(self):
+        self.start()
+        rc, colored = self.install_with_pty(
+            replies=[
+                ("Enable Attention now?", "n"),
+                ("Enable feedback and show how to report with your coding agent?", "n"),
+            ],
+            extra_env={"TERM": "xterm-256color", "BERTH_FIXTURE_FB_CHANNEL": "prefilled"},
+        )
+        self.assertEqual(rc, 0, colored)
+        self.assertIn("╭─", colored)
+        self.assertIn("╰─", colored)
+        self.assertIn("1/2 · Attention", colored)
+        self.assertIn("2/2 · Help improve option-berth", colored)
+        self.assertIn("Ready", colored)
+        self.assertIn("\x1b[", colored)
+
+        rc_plain, plain = self.install_with_pty(
+            replies=[
+                ("Enable Attention now?", "n"),
+                ("Enable feedback and show how to report with your coding agent?", "n"),
+            ],
+            extra_env={"TERM": "xterm-256color", "NO_COLOR": "1", "BERTH_FIXTURE_FB_CHANNEL": "prefilled"},
+        )
+        self.assertEqual(rc_plain, 0, plain)
+        self.assertIn("╭─", plain)
+        self.assertNotIn("\x1b[", plain)
+
     def test_uninstall_without_a_supervisor_is_not_a_failure(self):
         self.start()
         self.assertEqual(self.install().returncode, 0)

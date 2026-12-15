@@ -1,20 +1,21 @@
 package cmd
 
-// The guided half of `oberth attn config`: a person at a terminal picks a
-// provider, then a model, then types the key, instead of remembering three
-// flags. The flag form stays the script and CI path — this file only chooses
-// the same fields, and both forms end in attnCommitConfig, so neither can skip
-// the probe that proves the key answers.
+// The guided half of `oberth attn config`: a person at a terminal walks through
+// a framed, in-place TUI page (Provider -> Model -> Mode -> Key -> Verify)
+// with back navigation, live summary, masked secret feedback, and in-page retry
+// if the connectivity probe fails.
 //
-// The two extra rows (a custom endpoint and a custom model) exist because no
-// catalog is complete: a vendor list is a convenience, and the person must
-// always be able to point the adapter somewhere it has never heard of.
+// The flag form stays the script and CI path — both forms validate the same
+// fields, prove the endpoint with model.ProbeOnce, and finish in
+// attnFinalizeConfig so neither can skip verification.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
@@ -27,6 +28,19 @@ const (
 	attnCustomEndpoint = "custom-endpoint"
 	attnCustomModel    = "custom-model"
 )
+
+var attnWizardSteps = []string{"Provider", "Model", "Mode", "Key", "Verify"}
+
+// tuiPrompter is the minimal surface driven by multi-step terminal flows,
+// backed by *terminal.Session in production and by a scripted fake in tests.
+type tuiPrompter interface {
+	Select(page terminal.Page, choices []terminal.Choice, initial int) (int, error)
+	Input(page terminal.Page, label, initial string) (string, error)
+	Secret(page terminal.Page, label string, hasStored bool) (string, error)
+	Status(page terminal.Page, statusLine string)
+	Finish(page terminal.Page, body []string)
+	Clear()
+}
 
 // attnConfigWizardApplies is the whole gate for the guided form: a person at a
 // terminal, no explicit field, and no JSON. Any flag means the caller already
@@ -42,21 +56,464 @@ func runAttnConfigWizard(cmd *cobra.Command) error {
 		// way the flag form treats it.
 		current = model.LocalConfig{}
 	}
-	next, err := attnAskProvider(current)
-	if err != nil {
-		return attnWizardStop(cmd, err)
+	session := terminal.NewSession(os.Stderr)
+	return runAttnConfigWizardWith(cmd, current, session, model.ProbeOnce, attnFinalizeConfig)
+}
+
+type wizardStep int
+
+const (
+	stepProvider wizardStep = iota
+	stepCustomEndpoint
+	stepCustomProtocol
+	stepModel
+	stepCustomModel
+	stepMode
+	stepKey
+	stepVerify
+)
+
+func runAttnConfigWizardWith(
+	cmd *cobra.Command,
+	current model.LocalConfig,
+	ui tuiPrompter,
+	probeFn func(context.Context, model.LocalConfig) model.ProbeResult,
+	commitFn func(*cobra.Command, model.LocalConfig, model.ProbeResult) error,
+) error {
+	next := current
+	next.Schema = model.LocalConfigSchema
+	var selectedVendor model.Vendor
+	usingCustomEndpoint := false
+	usingCustomModel := false
+	var notice *terminal.Notice
+
+	if strings.TrimSpace(current.Endpoint) != "" && strings.TrimSpace(current.Model) != "" {
+		state := "off"
+		if current.Enabled {
+			state = "on"
+		}
+		notice = &terminal.Notice{
+			Kind:  terminal.NoticeInfo,
+			Title: fmt.Sprintf("Current config: %s (%s)", current.Model, state),
+			Detail: fmt.Sprintf("Endpoint %s · mode %s",
+				current.Endpoint, model.NormalizeMode(current.Mode)),
+		}
 	}
-	// Check the shape before asking for the secret: typing a key only to be
-	// told the URL is wrong is the round trip the guided form exists to remove.
-	if err := attnValidateSelection(next); err != nil {
-		return attnWizardStop(cmd, err)
+
+	step := stepProvider
+	for {
+		switch step {
+		case stepProvider:
+			choices, initial := attnProviderChoices(next)
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 0,
+				Notice:     notice,
+				Prompt:     "Choose a model provider",
+				Help:       "Used only to triage background service issues. Never sends source code or secrets.",
+				AllowBack:  false,
+			}
+			picked, err := ui.Select(page, choices, initial)
+			notice = nil
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			if choices[picked].Value == attnCustomEndpoint {
+				usingCustomEndpoint = true
+				next.Preset = ""
+				step = stepCustomEndpoint
+				continue
+			}
+			vendor, ok := model.VendorByName(choices[picked].Value)
+			if !ok {
+				ui.Clear()
+				return fmt.Errorf("attn: provider %q is not in the catalog", choices[picked].Value)
+			}
+			usingCustomEndpoint = false
+			selectedVendor = vendor
+			next.Preset = vendor.Name
+			next.Endpoint = vendor.Endpoint
+			next.Protocol = model.NormalizeProtocol(model.PresetProtocol(vendor.Name))
+			step = stepModel
+
+		case stepCustomEndpoint:
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 0,
+				Summary:    attnWizardSummary(next, false, false, false),
+				Notice:     notice,
+				Prompt:     "Enter the custom endpoint URL",
+				Help:       "Supports OpenAI chat, Anthropic messages, or Decisions endpoints (including local loopback).",
+				AllowBack:  true,
+			}
+			endpoint, err := ui.Input(page, "Endpoint URL", next.Endpoint)
+			notice = nil
+			if errors.Is(err, terminal.ErrBack) {
+				step = stepProvider
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			endpoint = strings.TrimSpace(endpoint)
+			if endpoint == "" {
+				notice = &terminal.Notice{
+					Kind:   terminal.NoticeErr,
+					Title:  "An endpoint URL is required",
+					Detail: "Enter an https:// URL or a local loopback address like http://127.0.0.1:11434/v1/chat/completions.",
+				}
+				continue
+			}
+			next.Endpoint = endpoint
+			step = stepCustomProtocol
+
+		case stepCustomProtocol:
+			choices, initial := attnProtocolChoices(next.Endpoint, next.Protocol)
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 0,
+				Summary:    attnWizardSummary(next, true, false, false),
+				Notice:     notice,
+				Prompt:     "Choose the wire protocol this endpoint speaks",
+				AllowBack:  true,
+			}
+			picked, err := ui.Select(page, choices, initial)
+			notice = nil
+			if errors.Is(err, terminal.ErrBack) {
+				step = stepCustomEndpoint
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			next.Protocol = choices[picked].Value
+			usingCustomModel = true
+			step = stepCustomModel
+
+		case stepModel:
+			choices, initial := attnModelChoices(selectedVendor, next)
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 1,
+				Summary:    attnWizardSummary(next, true, false, false),
+				Notice:     notice,
+				Prompt:     fmt.Sprintf("Choose a model for %s", selectedVendor.Label),
+				AllowBack:  true,
+			}
+			picked, err := ui.Select(page, choices, initial)
+			notice = nil
+			if errors.Is(err, terminal.ErrBack) {
+				step = stepProvider
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			if choices[picked].Value == attnCustomModel {
+				usingCustomModel = true
+				step = stepCustomModel
+				continue
+			}
+			usingCustomModel = false
+			next.Model = choices[picked].Value
+			step = stepMode
+
+		case stepCustomModel:
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 1,
+				Summary:    attnWizardSummary(next, true, false, false),
+				Notice:     notice,
+				Prompt:     "Enter the model identifier",
+				Help:       "Exact model name expected by the endpoint.",
+				AllowBack:  true,
+			}
+			modelName, err := ui.Input(page, "Model name", next.Model)
+			notice = nil
+			if errors.Is(err, terminal.ErrBack) {
+				if usingCustomEndpoint {
+					step = stepCustomProtocol
+				} else {
+					step = stepModel
+				}
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			modelName = strings.TrimSpace(modelName)
+			if modelName == "" {
+				notice = &terminal.Notice{
+					Kind:   terminal.NoticeErr,
+					Title:  "A model name is required",
+					Detail: "Type the exact model ID your endpoint expects, or press Esc to go back.",
+				}
+				continue
+			}
+			next.Model = modelName
+			step = stepMode
+
+		case stepMode:
+			choices, initial := attnModeChoices(next.Mode)
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 2,
+				Summary:    attnWizardSummary(next, true, true, false),
+				Notice:     notice,
+				Prompt:     "Choose autonomy mode",
+				Help:       "Controls how Attention reacts when a background service drifts or fails.",
+				AllowBack:  true,
+			}
+			picked, err := ui.Select(page, choices, initial)
+			notice = nil
+			if errors.Is(err, terminal.ErrBack) {
+				if usingCustomEndpoint || usingCustomModel {
+					step = stepCustomModel
+				} else {
+					step = stepModel
+				}
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			next.Mode = choices[picked].Value
+			// Validate shape before asking for credentials.
+			if err := attnValidateSelection(next); err != nil {
+				notice = &terminal.Notice{
+					Kind:   terminal.NoticeErr,
+					Title:  "Invalid configuration",
+					Detail: err.Error(),
+				}
+				if usingCustomEndpoint {
+					step = stepCustomEndpoint
+				} else {
+					step = stepProvider
+				}
+				continue
+			}
+			if reusableStoredKey(current, next) == "" && model.LoopbackEndpoint(next.Endpoint) {
+				next.APIKey = model.LoopbackKeyPlaceholder
+				step = stepVerify
+				continue
+			}
+			step = stepKey
+
+		case stepKey:
+			stored := reusableStoredKey(current, next)
+			help := "Stored in owner-only attn.json (0600). Input is masked and never echoed."
+			if stored != "" {
+				help = "Press Enter to keep the stored key for this endpoint, or paste a new key."
+			}
+			page := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 3,
+				Summary:    attnWizardSummary(next, true, true, true),
+				Notice:     notice,
+				Prompt:     "Enter API key",
+				Help:       help,
+				AllowBack:  true,
+			}
+			key, err := ui.Secret(page, "API key", stored != "")
+			notice = nil
+			if errors.Is(err, terminal.ErrBack) {
+				step = stepMode
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			if strings.TrimSpace(key) == "" {
+				if stored != "" {
+					next.APIKey = stored
+					step = stepVerify
+					continue
+				}
+				notice = &terminal.Notice{
+					Kind:   terminal.NoticeErr,
+					Title:  "An API key is required for this endpoint",
+					Detail: "Paste a key and press Enter, or press Esc to pick a local loopback provider.",
+				}
+				continue
+			}
+			next.APIKey = strings.TrimSpace(key)
+			step = stepVerify
+
+		case stepVerify:
+			if strings.TrimSpace(next.APIKey) == "" && model.LoopbackEndpoint(next.Endpoint) {
+				next.APIKey = model.LoopbackKeyPlaceholder
+			}
+			if err := attnValidateSelection(next); err != nil {
+				notice = &terminal.Notice{
+					Kind:   terminal.NoticeErr,
+					Title:  "Invalid configuration",
+					Detail: err.Error(),
+				}
+				step = stepProvider
+				continue
+			}
+			probingPage := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 4,
+				Summary:    attnWizardSummary(next, true, true, true),
+				Notice: &terminal.Notice{
+					Kind:   terminal.NoticeInfo,
+					Title:  fmt.Sprintf("Verifying %s...", next.Model),
+					Detail: "Sending one synthetic redacted event to prove the endpoint answers.",
+				},
+			}
+			ui.Status(probingPage, "")
+
+			ctx, cancel := context.WithTimeout(cmd.Context(), next.Timeout()+time.Second)
+			probe := probeFn(ctx, next)
+			cancel()
+
+			if probe.OK {
+				donePage := terminal.Page{
+					Title:      "Attention setup",
+					Subtitle:   "oberth",
+					Steps:      attnWizardSteps,
+					ActiveStep: len(attnWizardSteps),
+					Summary:    attnWizardSummary(next, true, true, true),
+					Notice: &terminal.Notice{
+						Kind:  terminal.NoticeOK,
+						Title: fmt.Sprintf("Connected to %s (%dms)", firstNonEmptyString(probe.Model, next.Model), probe.Latency.Milliseconds()),
+						Detail: "Configuration verified and saved to attn.json.",
+					},
+				}
+				ui.Finish(donePage, nil)
+				return commitFn(cmd, next, probe)
+			}
+
+			// Probe failed: keep every chosen setting intact and let the person
+			// retry, swap the key, edit settings, or cancel right inside the card.
+			retryChoices := []terminal.Choice{
+				{Value: "retry", Label: "Retry verification", Detail: "send the synthetic check again"},
+			}
+			if !model.LoopbackEndpoint(next.Endpoint) {
+				retryChoices = append(retryChoices, terminal.Choice{
+					Value: "key", Label: "Change API key", Detail: "re-enter the secret for this endpoint",
+				})
+			}
+			retryChoices = append(retryChoices,
+				terminal.Choice{Value: "edit", Label: "Edit provider & model", Detail: "return to step 1 with current values kept"},
+				terminal.Choice{Value: "cancel", Label: "Cancel without saving", Detail: "leave existing attn.json untouched"},
+			)
+			failDetail := strings.TrimSpace(probe.Text)
+			if failDetail == "" {
+				failDetail = "Check the endpoint URL, model name, network access, or API key."
+			}
+			failPage := terminal.Page{
+				Title:      "Attention setup",
+				Subtitle:   "oberth",
+				Steps:      attnWizardSteps,
+				ActiveStep: 4,
+				Summary:    attnWizardSummary(next, true, true, true),
+				Notice: &terminal.Notice{
+					Kind:   terminal.NoticeErr,
+					Title:  fmt.Sprintf("Connection check failed (%s)", firstNonEmptyString(probe.Reason, "probe_failed")),
+					Detail: failDetail,
+				},
+				Prompt:    "What would you like to do?",
+				AllowBack: true,
+			}
+			picked, err := ui.Select(failPage, retryChoices, 0)
+			if errors.Is(err, terminal.ErrBack) {
+				if model.LoopbackEndpoint(next.Endpoint) {
+					step = stepMode
+				} else {
+					step = stepKey
+				}
+				continue
+			}
+			if err != nil {
+				return attnWizardStop(cmd, ui, err)
+			}
+			switch retryChoices[picked].Value {
+			case "retry":
+				continue
+			case "key":
+				step = stepKey
+			case "edit":
+				step = stepProvider
+			default:
+				return attnWizardStop(cmd, ui, terminal.ErrCancelled)
+			}
+		}
 	}
-	key, err := attnAskKey(reusableStoredKey(current, next), next.Endpoint)
-	if err != nil {
-		return attnWizardStop(cmd, err)
+}
+
+func attnWizardSummary(cfg model.LocalConfig, showEndpoint, showModel, showMode bool) []terminal.Field {
+	var fields []terminal.Field
+	if showEndpoint {
+		providerLabel := cfg.Preset
+		if providerLabel != "" {
+			if v, ok := model.VendorByName(providerLabel); ok {
+				providerLabel = v.Label
+			}
+		} else {
+			providerLabel = "Custom"
+		}
+		fields = append(fields, terminal.Field{Label: "provider", Value: providerLabel})
+		if cfg.Endpoint != "" {
+			fields = append(fields, terminal.Field{Label: "endpoint", Value: cfg.Endpoint})
+		}
+		if cfg.Protocol != "" && cfg.Preset == "" {
+			fields = append(fields, terminal.Field{Label: "protocol", Value: cfg.Protocol})
+		}
 	}
-	next.APIKey = key
-	return attnCommitConfig(cmd, next)
+	if showModel && cfg.Model != "" {
+		fields = append(fields, terminal.Field{Label: "model", Value: cfg.Model})
+	}
+	if showMode {
+		fields = append(fields, terminal.Field{Label: "mode", Value: model.NormalizeMode(cfg.Mode)})
+	}
+	return fields
+}
+
+func attnModeChoices(currentMode string) ([]terminal.Choice, int) {
+	choices := []terminal.Choice{
+		{
+			Value:  string(model.ModeAssist),
+			Label:  "assist (recommended)",
+			Detail: "alerts your agent on issues; never edits files or stops services on its own",
+		},
+		{
+			Value:  string(model.ModeStrict),
+			Label:  "strict",
+			Detail: "observe and log notes only; lowest interruption",
+		},
+		{
+			Value:  string(model.ModeReconcile),
+			Label:  "reconcile",
+			Detail: "fuller recovery guidance when services drift or fail",
+		},
+	}
+	want := model.NormalizeMode(currentMode)
+	initial := 0
+	for i, c := range choices {
+		if c.Value == want {
+			initial = i
+			break
+		}
+	}
+	return choices, initial
 }
 
 // attnValidateSelection requires a complete endpoint and model even when the
@@ -77,7 +534,10 @@ func attnValidateSelection(cfg model.LocalConfig) error {
 
 // attnWizardStop turns a cancelled question into "nothing was changed" rather
 // than an error: walking away from a setup prompt is a choice, not a failure.
-func attnWizardStop(cmd *cobra.Command, err error) error {
+func attnWizardStop(cmd *cobra.Command, ui tuiPrompter, err error) error {
+	if ui != nil {
+		ui.Clear()
+	}
 	if errors.Is(err, terminal.ErrCancelled) {
 		fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was changed")
 		return nil
@@ -116,52 +576,6 @@ func attnProviderChoices(current model.LocalConfig) ([]terminal.Choice, int) {
 	return choices, initial
 }
 
-func attnAskProvider(current model.LocalConfig) (model.LocalConfig, error) {
-	next := current
-	next.Schema = model.LocalConfigSchema
-
-	choices, initial := attnProviderChoices(current)
-	picked, err := terminal.Select(os.Stderr, "Provider", choices, initial)
-	if err != nil {
-		return next, err
-	}
-
-	if choices[picked].Value == attnCustomEndpoint {
-		endpoint, err := terminal.Line(os.Stderr, "Endpoint URL", current.Endpoint)
-		if err != nil {
-			return next, err
-		}
-		next.Preset = ""
-		next.Endpoint = strings.TrimSpace(endpoint)
-		protocol, err := attnAskProtocol(next.Endpoint, current.Protocol)
-		if err != nil {
-			return next, err
-		}
-		next.Protocol = protocol
-		modelName, err := terminal.Line(os.Stderr, "Model name", current.Model)
-		if err != nil {
-			return next, err
-		}
-		next.Model = strings.TrimSpace(modelName)
-		return next, nil
-	}
-
-	vendor, ok := model.VendorByName(choices[picked].Value)
-	if !ok {
-		return next, fmt.Errorf("attn: provider %q is not in the catalog", choices[picked].Value)
-	}
-	next.Preset, next.Endpoint = vendor.Name, vendor.Endpoint
-	// The preset carries the wire shape its endpoint speaks; a stored protocol
-	// from a previous endpoint is not carried over to a different one.
-	next.Protocol = model.NormalizeProtocol(model.PresetProtocol(vendor.Name))
-	modelName, err := attnAskModel(vendor, current)
-	if err != nil {
-		return next, err
-	}
-	next.Model = modelName
-	return next, nil
-}
-
 // attnModelChoices is the model list for one vendor plus the custom row. A
 // stored model that this vendor does not list starts on the custom row, so
 // opening the setup never silently replaces a working choice.
@@ -184,18 +598,6 @@ func attnModelChoices(vendor model.Vendor, current model.LocalConfig) ([]termina
 		initial = len(choices) - 1
 	}
 	return choices, initial
-}
-
-func attnAskModel(vendor model.Vendor, current model.LocalConfig) (string, error) {
-	choices, initial := attnModelChoices(vendor, current)
-	picked, err := terminal.Select(os.Stderr, "Model", choices, initial)
-	if err != nil {
-		return "", err
-	}
-	if choices[picked].Value == attnCustomModel {
-		return terminal.Line(os.Stderr, "Model name", current.Model)
-	}
-	return choices[picked].Value, nil
 }
 
 // attnProtocolChoices offers the three wire shapes a custom endpoint may speak,
@@ -241,15 +643,6 @@ func attnProtocolChoices(endpoint, currentProtocol string) ([]terminal.Choice, i
 	return choices, initial
 }
 
-func attnAskProtocol(endpoint, currentProtocol string) (string, error) {
-	choices, initial := attnProtocolChoices(endpoint, currentProtocol)
-	picked, err := terminal.Select(os.Stderr, "Protocol", choices, initial)
-	if err != nil {
-		return "", err
-	}
-	return choices[picked].Value, nil
-}
-
 func vendorHasModel(vendor model.Vendor, id string) bool {
 	for _, candidate := range vendor.Models {
 		if candidate.ID == id {
@@ -257,31 +650,6 @@ func vendorHasModel(vendor model.Vendor, id string) bool {
 		}
 	}
 	return false
-}
-
-// attnAskKey reads the secret, keeping a stored one on an empty answer. The
-// label says which of the two it will do, so Enter is never a surprise. A local
-// runtime with no stored key is not asked at all: it usually has none to give,
-// and the probe still proves it answers.
-func attnAskKey(stored, endpoint string) (string, error) {
-	if strings.TrimSpace(stored) == "" && model.LoopbackEndpoint(endpoint) {
-		return "", nil
-	}
-	label := "API key (input hidden, enter keeps the stored key)"
-	if strings.TrimSpace(stored) == "" {
-		label = "API key (input hidden)"
-	}
-	key, err := terminal.ReadSecret(os.Stderr, label)
-	if err != nil {
-		return "", err
-	}
-	if key == "" {
-		if strings.TrimSpace(stored) == "" {
-			return "", usageError{errors.New("no key was entered; rerun `oberth attn config` when you have one")}
-		}
-		return stored, nil
-	}
-	return key, nil
 }
 
 // attnProviderList is what the non-interactive path shows when nothing is

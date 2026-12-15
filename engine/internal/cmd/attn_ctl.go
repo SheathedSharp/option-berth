@@ -360,6 +360,13 @@ func attnCommitConfig(cmd *cobra.Command, next model.LocalConfig) error {
 		return failHint("attn_probe_failed",
 			fmt.Sprintf("the endpoint did not accept this key (%s)", probe.Reason), probe.Text)
 	}
+	return attnFinalizeConfig(cmd, next, probe)
+}
+
+// attnFinalizeConfig writes a probe-verified config and prints the standard
+// machine or human confirmation to stdout. Both the flag path and the TUI
+// wizard finish here so credentials and output share one implementation.
+func attnFinalizeConfig(cmd *cobra.Command, next model.LocalConfig, probe model.ProbeResult) error {
 	path := paths.AttnConfigPath()
 	if err := model.WriteSettings(path, next); err != nil {
 		return err

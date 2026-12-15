@@ -1,6 +1,7 @@
 package display
 
 import (
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -14,7 +15,11 @@ type Style []int
 // Paint wraps s in this style. Colour that is off, or a style that names
 // nothing, leaves the text exactly as it was.
 func (st Style) Paint(s string) string {
-	if NoColor || len(st) == 0 {
+	return st.paintIf(s, !NoColor)
+}
+
+func (st Style) paintIf(s string, enabled bool) string {
+	if !enabled || len(st) == 0 {
 		return s
 	}
 	params := make([]string, len(st))
@@ -23,6 +28,45 @@ func (st Style) Paint(s string) string {
 	}
 	return "\033[" + strings.Join(params, ";") + "m" + s + "\033[0m"
 }
+
+// Palette paints text using this package's visual vocabulary with a per-stream
+// colour toggle. Stdout callers keep the package-level helpers; interactive
+// stderr prompts use PaletteForWriter so capturing stdout (for example in
+// install.sh) does not strip colour from an interactive stderr terminal while
+// NO_COLOR and non-terminal writers remain plain.
+type Palette struct {
+	Enabled bool
+}
+
+// PaletteForWriter enables colour iff w is a character device and the
+// environment allows colour (NO_COLOR unset, TERM set and not "dumb").
+func PaletteForWriter(w io.Writer) Palette {
+	_, hasNoColor := os.LookupEnv("NO_COLOR")
+	isTTY := false
+	if f, ok := w.(*os.File); ok && f.Name() != os.DevNull {
+		if fi, err := f.Stat(); err == nil {
+			isTTY = fi.Mode()&os.ModeCharDevice != 0
+		}
+	}
+	return Palette{Enabled: ColorEnabled(hasNoColor, isTTY, os.Getenv("TERM"))}
+}
+
+func (p Palette) Bold(s string) string   { return Style{1}.paintIf(s, p.Enabled) }
+func (p Palette) Dim(s string) string    { return Style{2}.paintIf(s, p.Enabled) }
+func (p Palette) Red(s string) string    { return Style{31}.paintIf(s, p.Enabled) }
+func (p Palette) Green(s string) string  { return Style{32}.paintIf(s, p.Enabled) }
+func (p Palette) Yellow(s string) string { return Style{33}.paintIf(s, p.Enabled) }
+func (p Palette) Cyan(s string) string   { return Style{36}.paintIf(s, p.Enabled) }
+func (p Palette) Ink(s string) string    { return brandPaintIf(s, ink, p.Enabled) }
+func (p Palette) Accent(s string) string { return brandPaintIf(s, accent, p.Enabled) }
+
+func (p Palette) GlyphOK() string     { return p.Green("●") }
+func (p Palette) GlyphActive() string { return p.Accent("◉") }
+func (p Palette) GlyphWarn() string   { return p.Yellow("▲") }
+func (p Palette) GlyphErr() string    { return p.Red("✗") }
+func (p Palette) GlyphIdle() string   { return p.Dim("○") }
+func (p Palette) GlyphInfo() string   { return p.Cyan("◆") }
+func (p Palette) GlyphAccent() string { return p.Accent("◈") }
 
 // painter is Paint with the style already chosen: it is what each exported name
 // below is.
@@ -100,7 +144,11 @@ func Ink(s string) string { return brandPaint(s, ink) }
 func Accent(s string) string { return brandPaint(s, accent) }
 
 func brandPaint(s, sequence string) string {
-	if NoColor || sequence == "" {
+	return brandPaintIf(s, sequence, !NoColor)
+}
+
+func brandPaintIf(s, sequence string, enabled bool) string {
+	if !enabled || sequence == "" {
 		return s
 	}
 	return sequence + s + "\033[0m"

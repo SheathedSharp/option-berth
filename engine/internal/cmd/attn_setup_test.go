@@ -1,10 +1,15 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
+	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
+	"github.com/spf13/cobra"
 )
 
 // The guided setup exists to give the choice back to the person: every list
@@ -164,5 +169,234 @@ func TestProtocolChoicesInferCustomEndpointShape(t *testing.T) {
 		if got := choices[initial].Value; got != tc.want {
 			t.Errorf("attnProtocolChoices(%q, %q) = %q, want %q", tc.endpoint, tc.stored, got, tc.want)
 		}
+	}
+}
+
+type fakeTUIStep struct {
+	kind   string // "select", "input", "secret"
+	choice string // value to match in Select (or "" to pick index)
+	index  int
+	text   string
+	err    error
+}
+
+type fakeTUIPrompter struct {
+	steps    []fakeTUIStep
+	pos      int
+	pages    []terminal.Page
+	statuses int
+	finished int
+	cleared  int
+}
+
+func (f *fakeTUIPrompter) next(kind string) fakeTUIStep {
+	if f.pos >= len(f.steps) {
+		return fakeTUIStep{kind: kind, err: terminal.ErrCancelled}
+	}
+	step := f.steps[f.pos]
+	f.pos++
+	return step
+}
+
+func (f *fakeTUIPrompter) Select(page terminal.Page, choices []terminal.Choice, initial int) (int, error) {
+	f.pages = append(f.pages, page)
+	step := f.next("select")
+	if step.err != nil {
+		return 0, step.err
+	}
+	if step.choice != "" {
+		for i, c := range choices {
+			if c.Value == step.choice {
+				return i, nil
+			}
+		}
+	}
+	return step.index, nil
+}
+
+func (f *fakeTUIPrompter) Input(page terminal.Page, label, initial string) (string, error) {
+	f.pages = append(f.pages, page)
+	step := f.next("input")
+	if step.err != nil {
+		return "", step.err
+	}
+	return step.text, nil
+}
+
+func (f *fakeTUIPrompter) Secret(page terminal.Page, label string, hasStored bool) (string, error) {
+	f.pages = append(f.pages, page)
+	step := f.next("secret")
+	if step.err != nil {
+		return "", step.err
+	}
+	return step.text, nil
+}
+
+func (f *fakeTUIPrompter) Status(page terminal.Page, _ string) {
+	f.pages = append(f.pages, page)
+	f.statuses++
+}
+
+func (f *fakeTUIPrompter) Finish(page terminal.Page, _ []string) {
+	f.pages = append(f.pages, page)
+	f.finished++
+}
+
+func (f *fakeTUIPrompter) Clear() { f.cleared++ }
+
+func newWizardTestCmd(out *bytes.Buffer) *cobra.Command {
+	c := &cobra.Command{}
+	c.SetContext(context.Background())
+	c.SetOut(out)
+	return c
+}
+
+func TestAttnWizardProbeFailRetryKeyAndSave(t *testing.T) {
+	ui := &fakeTUIPrompter{
+		steps: []fakeTUIStep{
+			{kind: "select", choice: "openai"},
+			{kind: "select", index: 0},               // first OpenAI model
+			{kind: "select", choice: "strict"},       // autonomy mode
+			{kind: "secret", text: ""},               // empty key -> inline error notice
+			{kind: "secret", text: "sk-bad-key"},     // probe fails
+			{kind: "select", choice: "key"},          // in-page retry -> Change API key
+			{kind: "secret", text: "sk-good-key"},    // probe succeeds
+		},
+	}
+	var probes []string
+	probeFn := func(_ context.Context, cfg model.LocalConfig) model.ProbeResult {
+		probes = append(probes, cfg.APIKey)
+		if cfg.APIKey == "sk-bad-key" {
+			return model.ProbeResult{OK: false, Reason: "unauthorized", Text: "401 invalid API key"}
+		}
+		return model.ProbeResult{OK: true, Model: cfg.Model, Latency: 120 * time.Millisecond}
+	}
+	var committed *model.LocalConfig
+	commitFn := func(_ *cobra.Command, cfg model.LocalConfig, _ model.ProbeResult) error {
+		copyCfg := cfg
+		committed = &copyCfg
+		return nil
+	}
+	var stdout bytes.Buffer
+	if err := runAttnConfigWizardWith(newWizardTestCmd(&stdout), model.LocalConfig{}, ui, probeFn, commitFn); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if committed == nil {
+		t.Fatal("expected commitFn to be called after successful retry")
+	}
+	if committed.Preset != "openai" || committed.Mode != "strict" || committed.APIKey != "sk-good-key" {
+		t.Fatalf("committed = %+v", committed)
+	}
+	if len(probes) != 2 || probes[0] != "sk-bad-key" || probes[1] != "sk-good-key" {
+		t.Fatalf("probes = %v, want [sk-bad-key sk-good-key]", probes)
+	}
+	if ui.statuses != 2 || ui.finished != 1 {
+		t.Fatalf("statuses=%d finished=%d, want 2 and 1", ui.statuses, ui.finished)
+	}
+	// Verify empty key produced an inline error notice instead of exiting.
+	sawEmptyKeyNotice := false
+	for _, p := range ui.pages {
+		if p.Notice != nil && p.Notice.Kind == terminal.NoticeErr && strings.Contains(p.Notice.Title, "API key is required") {
+			sawEmptyKeyNotice = true
+			break
+		}
+	}
+	if !sawEmptyKeyNotice {
+		t.Fatal("expected inline error notice when empty key was submitted")
+	}
+}
+
+func TestAttnWizardBackNavigationAndCustomLoopbackSkipsKey(t *testing.T) {
+	ui := &fakeTUIPrompter{
+		steps: []fakeTUIStep{
+			{kind: "select", choice: "openai"},
+			{kind: "select", err: terminal.ErrBack}, // back from Model to Provider
+			{kind: "select", choice: attnCustomEndpoint},
+			{kind: "input", text: "http://127.0.0.1:11434/v1/chat/completions"},
+			{kind: "select", choice: string(model.ProtocolOpenAIChat)},
+			{kind: "input", text: "qwen2.5:7b"},
+			{kind: "select", choice: "assist"},
+		},
+	}
+	var committed *model.LocalConfig
+	probeFn := func(_ context.Context, cfg model.LocalConfig) model.ProbeResult {
+		return model.ProbeResult{OK: true, Model: cfg.Model, Latency: 15 * time.Millisecond}
+	}
+	commitFn := func(_ *cobra.Command, cfg model.LocalConfig, _ model.ProbeResult) error {
+		copyCfg := cfg
+		committed = &copyCfg
+		return nil
+	}
+	var stdout bytes.Buffer
+	if err := runAttnConfigWizardWith(newWizardTestCmd(&stdout), model.LocalConfig{}, ui, probeFn, commitFn); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if committed == nil {
+		t.Fatal("expected loopback custom config to commit")
+	}
+	if committed.APIKey != model.LoopbackKeyPlaceholder || committed.Model != "qwen2.5:7b" {
+		t.Fatalf("committed = %+v", committed)
+	}
+}
+
+func TestAttnWizardCancelAfterProbeFailurePrintsCancelledAndSkipsCommit(t *testing.T) {
+	ui := &fakeTUIPrompter{
+		steps: []fakeTUIStep{
+			{kind: "select", choice: "ollama"},
+			{kind: "select", index: 0},
+			{kind: "select", choice: "assist"},
+			{kind: "select", choice: "cancel"}, // cancel at probe-failed screen
+		},
+	}
+	probeFn := func(_ context.Context, _ model.LocalConfig) model.ProbeResult {
+		return model.ProbeResult{OK: false, Reason: "unreachable", Text: "connection refused"}
+	}
+	commitCalled := false
+	commitFn := func(_ *cobra.Command, _ model.LocalConfig, _ model.ProbeResult) error {
+		commitCalled = true
+		return nil
+	}
+	var stdout bytes.Buffer
+	if err := runAttnConfigWizardWith(newWizardTestCmd(&stdout), model.LocalConfig{}, ui, probeFn, commitFn); err != nil {
+		t.Fatalf("cancel should return nil, got %v", err)
+	}
+	if commitCalled {
+		t.Fatal("commitFn must not be called on cancel")
+	}
+	if !strings.Contains(stdout.String(), "cancelled; nothing was changed") {
+		t.Fatalf("stdout = %q, want cancelled message", stdout.String())
+	}
+	if ui.cleared == 0 {
+		t.Fatal("expected Clear() on cancel")
+	}
+}
+
+func TestFeedbackComposeWizardSupportsBackNavigation(t *testing.T) {
+	t.Cleanup(func() {
+		feedbackKindFlag = ""
+		feedbackCommandFlag = ""
+		feedbackNoteFlag = ""
+	})
+	feedbackKindFlag = ""
+	feedbackCommandFlag = ""
+	feedbackNoteFlag = ""
+
+	ui := &fakeTUIPrompter{
+		steps: []fakeTUIStep{
+			{kind: "select", index: 0},              // Issue
+			{kind: "select", err: terminal.ErrBack}, // Back to Issue
+			{kind: "select", index: 1},              // Pick 2nd Issue
+			{kind: "select", index: 0},              // Command
+			{kind: "input", text: "hung on up"},     // Details
+		},
+	}
+	if err := composeFeedbackWith(ui); err != nil {
+		t.Fatalf("composeFeedbackWith error: %v", err)
+	}
+	if feedbackKindFlag == "" || feedbackCommandFlag == "" || feedbackNoteFlag != "hung on up" {
+		t.Fatalf("flags = (%q, %q, %q)", feedbackKindFlag, feedbackCommandFlag, feedbackNoteFlag)
+	}
+	if ui.cleared == 0 {
+		t.Fatal("expected Clear() after compose completes")
 	}
 }
