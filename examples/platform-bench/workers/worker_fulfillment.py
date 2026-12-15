@@ -2,23 +2,29 @@
 """Fulfill orders by dispatching shipments when orders are created."""
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
 from pathlib import Path
 
 BENCH_ROOT = Path(os.environ.get("BENCH_ROOT", str(Path(__file__).resolve().parents[1]))).resolve()
-sys.path.insert(0, str(BENCH_ROOT / "packages"))
+_PACKAGES = str(BENCH_ROOT / "packages")
+if _PACKAGES not in sys.path:
+    sys.path.insert(0, _PACKAGES)
 
-from py_kit.logging import log_event  # noqa: E402
+from py_kit.logging import log_event, start_operational_chatter  # noqa: E402
 from py_kit.natswire import NatsClient, NatsError  # noqa: E402
-from py_kit.pgwire import PgClient, PgError, sql_quote  # noqa: E402
+from py_kit.pgwire import PgClient  # noqa: E402
 from py_kit.service import http_json, http_ok  # noqa: E402
 from py_kit.worker import Heartbeat, StopFlag  # noqa: E402
 
-NAME = "worker-fulfillment"
-SUBJECT = "meridian.orders.created"
+from fulfillment_processor import (  # noqa: E402
+    NAME,
+    SUBJECT,
+    FulfillmentProcessor,
+    OrderEventError,
+)
+
 NATS_HOST = os.environ.get("NATS_HOST", "127.0.0.1")
 NATS_PORT = int(os.environ.get("NATS_PORT", "4222"))
 PG_HOST = os.environ.get("PG_HOST", "127.0.0.1")
@@ -34,25 +40,6 @@ def pg() -> PgClient:
     return PgClient(PG_HOST, PG_PORT, user="plat", database=PG_DB, timeout=3.0)
 
 
-def fulfill(order_id: str, priority: str) -> str:
-    status, body = http_json(
-        f"{SHIPPING_URL}/dispatch",
-        method="POST",
-        payload={"order_id": order_id, "priority": priority or "standard"},
-        timeout=3.0,
-    )
-    if status not in (200, 201):
-        raise RuntimeError(f"shipping answered {status}")
-    shipment_id = str(body.get("shipment_id") or "")
-    with pg() as client:
-        client.execute(
-            "INSERT INTO fulfillment_receipts (order_id, shipment_id, worker_pid) VALUES ("
-            f"{sql_quote(order_id)}, {sql_quote(shipment_id)}, {os.getpid()}) "
-            "ON CONFLICT (order_id) DO NOTHING"
-        )
-    return shipment_id
-
-
 def connect_nats() -> NatsClient:
     client = NatsClient(NATS_HOST, NATS_PORT, timeout=2.0).connect()
     client.subscribe(SUBJECT, sid="fulfillment")
@@ -63,6 +50,8 @@ def main() -> None:
     stop = StopFlag().install()
     heartbeat = Heartbeat(HEARTBEAT, NAME, root=BENCH_ROOT)
     heartbeat.beat()
+    processor = FulfillmentProcessor(pg, http_json, SHIPPING_URL)
+    chatter = start_operational_chatter(NAME)
     nats: NatsClient | None = None
     processed = 0
     last_beat = time.monotonic()
@@ -95,20 +84,22 @@ def main() -> None:
             if subject != SUBJECT:
                 continue
             try:
-                record = json.loads(payload.decode("utf-8"))
-                order_id = str(record["order_id"])
-                priority = str(record.get("priority") or "standard")
-            except (json.JSONDecodeError, KeyError, UnicodeDecodeError):
+                order_id = processor.process_message(subject, payload)
+            except OrderEventError:
                 continue
-            try:
-                fulfill(order_id, priority)
-            except (RuntimeError, PgError, OSError) as error:
-                log_event(NAME, "WARN", "fulfillment failed", order_id=order_id, error=str(error))
+            if order_id is None:
+                heartbeat.update(failed_count=processor.stats["failed"])
                 continue
             processed += 1
-            heartbeat.update(processed_count=processed, last_order_id=order_id)
+            heartbeat.update(
+                processed_count=processed,
+                last_order_id=order_id,
+                failed_count=processor.stats["failed"],
+                dispatch_retries=processor.stats["dispatch_retries"],
+            )
             last_beat = time.monotonic()
     finally:
+        chatter.stop()
         if nats is not None:
             try:
                 nats.close()
