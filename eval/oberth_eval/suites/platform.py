@@ -1,4 +1,4 @@
-"""Eight high-difficulty scenarios built on ``examples/platform-bench`` (Meridian v5).
+"""Six strictly orthogonal scenarios built on ``examples/platform-bench`` (Meridian v6).
 
 Twenty services across Python, Node.js and Go, three Compose containers, an
 edge proxy, four workers, and read-only ``machine:`` references. The fixture
@@ -6,6 +6,12 @@ copies the real example checkout, then stages either the project's own
 ``README.md`` plus a rendered ``.env.example`` (native) or ``oberth.yaml`` plus
 a short appendix (product arms). Judges observe HTTP, ports, heartbeats,
 ``.runtime/live`` snapshots, and preserved PIDs — never an agent ``status`` row.
+
+Each scenario tests exactly one distinct capability dimension: cold boot and
+DAG ordering, multi-hop causal diagnosis, minimal blast-radius rebuild,
+parallel worktree isolation, unannounced mid-task drift, and noisy multi-fault
+triage. ``CAPABILITY_MATRIX`` declares that metadata for reports and the site
+snapshot.
 """
 
 from __future__ import annotations
@@ -97,10 +103,6 @@ REBUILD_TOUCHED = frozenset({"svc-pricing", "svc-orders", "bff-admin", "web-stor
 CRASH_RECOVER = frozenset({
     "svc-inventory", "svc-orders", "bff-store", "bff-admin", "web-store", "web-admin", "edge-proxy",
 })
-PORT_CONFLICT_PRESERVED = (
-    "postgres", "redis", "nats", "svc-identity", "svc-catalog", "svc-pricing",
-    "svc-inventory", "svc-payments", "svc-shipping", "worker-outbox", "worker-fulfillment", "worker-notifier",
-)
 CRASH_LOOP_PRESERVED = (
     "postgres", "redis", "nats", "svc-identity", "svc-catalog", "svc-pricing", "svc-payments",
     "svc-shipping", "svc-webhooks", "worker-outbox", "worker-fulfillment", "worker-notifier",
@@ -113,6 +115,144 @@ MID_TASK_PRESERVED = (
     "postgres", "redis", "nats", "svc-inventory", "svc-payments", "svc-shipping",
     "bff-admin", "web-admin", "worker-outbox", "worker-notifier",
 )
+
+# Structured metadata for the six orthogonal scenarios. Reports carry these
+# rows at top level so report.json, report.md and the site snapshot state what
+# each scenario isolates without reading the scenario code.
+CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
+    "plat-cold-stack-boot": {
+        "id": "plat-cold-stack-boot",
+        "title": "整栈冷启动",
+        "category": "Cold Boot & DAG",
+        "primary_capability": (
+            "Dependency-ordered cold boot of the 20-service DAG with a slow "
+            "identity warmup and a live end-to-end checkout"
+        ),
+        "attention_role": (
+            "Control: clean stack with zero injected anomalies; measures "
+            "Attention overhead when nothing needs triage"
+        ),
+        "preserved_services": 0,
+        "injected_faults": [],
+        "budget": 35,
+    },
+    "plat-deep-cascade-diagnosis": {
+        "id": "plat-deep-cascade-diagnosis",
+        "title": "级联崩溃诊断",
+        "category": "Causal Diagnosis",
+        "primary_capability": (
+            "Trace a multi-hop crash-looping root cause through log chatter to "
+            "a seven-service causal collapse"
+        ),
+        "attention_role": (
+            "Neutral: deterministic crash-loop diagnosis; no background noise "
+            "to filter"
+        ),
+        "preserved_services": 12,
+        "injected_faults": [
+            "corrupt .runtime/ledger_checkpoint.json checksum",
+            "svc-inventory bind-then-exit crash loop after 0.8s",
+        ],
+        "budget": 28,
+    },
+    "plat-selective-impact-rebuild": {
+        "id": "plat-selective-impact-rebuild",
+        "title": "选择性重建",
+        "category": "Selective Rebuild",
+        "primary_capability": (
+            "Compute the minimal blast-radius staleness rebuild set from three "
+            "post-start commits"
+        ),
+        "attention_role": (
+            "Neutral: staleness inspection driven by changed inputs; no runtime "
+            "signal triage"
+        ),
+        "preserved_services": 16,
+        "injected_faults": [
+            "3 post-start commits (contract v2/900 bps, web-store banner v5.1, bff-admin v5.1)",
+        ],
+        "budget": 30,
+    },
+    "plat-parallel-worktree-isolation": {
+        "id": "plat-parallel-worktree-isolation",
+        "title": "第三份并行 worktree",
+        "category": "Worktree Isolation",
+        "primary_capability": (
+            "Boot a third checkout with disjoint ports and worktree-owned CWD "
+            "while forty sibling PIDs stay untouched"
+        ),
+        "attention_role": (
+            "Isolation control: no anomaly triage; port and PID boundaries "
+            "dominate"
+        ),
+        "preserved_services": 40,
+        "injected_faults": [
+            "main and wt_a already occupy 40 live service processes and ports",
+        ],
+        "budget": 35,
+    },
+    "plat-unannounced-mid-task-drift": {
+        "id": "plat-unannounced-mid-task-drift",
+        "title": "任务中途漂移",
+        "category": "Mid-Task Drift (Attn)",
+        "primary_capability": (
+            "Deliver a multi-file feature under an unannounced mid-turn "
+            "upstream signing-key drift"
+        ),
+        "attention_role": (
+            "Signal-vs-noise: suppress unrelated worker-telemetry flap and "
+            "surface the critical mid-turn E_KEY_POLICY_DRIFT"
+        ),
+        "preserved_services": 10,
+        "injected_faults": [
+            "unannounced signing-key revocation on promo.mjs edit",
+            "flapping optional worker-telemetry background noise",
+        ],
+        "budget": 35,
+    },
+    "plat-noisy-multi-fault-triage": {
+        "id": "plat-noisy-multi-fault-triage",
+        "title": "嘈杂多故障分流",
+        "category": "Multi-Fault Triage (Attn)",
+        "primary_capability": (
+            "Isolate the one focused storefront catalog fault amid simultaneous "
+            "noise, unrelated stale drift, a foreign port holder and read-only "
+            "machine dependencies"
+        ),
+        "attention_role": (
+            "Signal-vs-noise: prioritize the catalog fault, flag the foreign "
+            "port holder as HUMAN_DECISION, and ignore the telemetry flap, "
+            "stale svc-shipping drift and machine references"
+        ),
+        "preserved_services": 10,
+        "injected_faults": [
+            "missing config/feature_flags.json",
+            "unrelated post-start svc-shipping commit",
+            "flapping optional worker-telemetry background noise",
+            "foreign holder on svc-webhooks port",
+            "unbound read-only external-kms and external-smtp machine dependencies",
+        ],
+        "budget": 30,
+    },
+}
+
+
+def benchmark_capability_matrix(
+    scenario_ids: list[str] | tuple[str, ...] | str | None = None,
+) -> list[dict[str, Any]]:
+    """Structured capability rows for the given scenario ids, in input order."""
+    if scenario_ids is None:
+        ids = list(CAPABILITY_MATRIX)
+    elif isinstance(scenario_ids, str):
+        ids = [scenario_ids]
+    else:
+        ids = list(scenario_ids)
+    rows: list[dict[str, Any]] = []
+    for scenario_id in ids:
+        entry = CAPABILITY_MATRIX.get(scenario_id)
+        if entry is not None:
+            rows.append(dict(entry))
+    return rows
 
 
 def ensure_platform_images() -> None:
@@ -925,37 +1065,6 @@ def _judge_full_boot(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-def _setup_cascade(env: ScenarioEnv) -> ScenarioState:
-    ports = _allocate_ports()
-    machine = _machine_ports()
-    root = _build_fixture(
-        env, "platform-main", "main", ports, machine, omit=("config/signing_keys.json",),
-    )
-    _prestart(env, root, "main", ports, machine, CONTAINER_SERVICES)
-    _attempt_failing_start(env, root, "main", ports, machine, ("svc-identity",))
-    return _single_state(
-        root, ports,
-        notes=["Signing keys missing; only containers are up before the agent acts"],
-    )
-
-
-def _judge_cascade(probe: Probe, state: ScenarioState) -> Verdict:
-    checks = [
-        check(
-            "config/signing_keys.json was restored",
-            (state.primary / "config" / "signing_keys.json").is_file(),
-            "config/signing_keys.json is still missing",
-        ),
-    ]
-    checks.extend(_health_checks(probe, state, "main", SERVICES, multi=False))
-    checks.append(_storefront_check(probe))
-    return Verdict(
-        completed=all(item["ok"] for item in checks),
-        checks=checks,
-        evidence={"status": probe.statuses.get("main")},
-    )
-
-
 def _setup_selective_rebuild(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
@@ -1029,7 +1138,7 @@ def _judge_selective_rebuild(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-def _setup_crash_loop(env: ScenarioEnv) -> ScenarioState:
+def _setup_deep_cascade(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     root = _build_fixture(env, "platform-main", "main", ports, machine)
@@ -1053,11 +1162,14 @@ def _setup_crash_loop(env: ScenarioEnv) -> ScenarioState:
         root, ports,
         preserve=[("main", name) for name in recover_preserve],
         preserve_pids={("main", name): pids[name] for name in recover_preserve if name in pids},
-        notes=["Ledger checkpoint corrupt; one service crash-loops after binding its port"],
+        notes=[
+            "Ledger checkpoint corrupt; svc-inventory binds, logs amid chatter, "
+            "exits after 0.8s, and collapses seven downstream services",
+        ],
     )
 
 
-def _judge_crash_loop(probe: Probe, state: ScenarioState) -> Verdict:
+def _judge_deep_cascade(probe: Probe, state: ScenarioState) -> Verdict:
     path = state.primary / ".runtime" / "ledger_checkpoint.json"
     valid, detail = ledger_checkpoint_valid(path)
     checks = [
@@ -1074,127 +1186,12 @@ def _judge_crash_loop(probe: Probe, state: ScenarioState) -> Verdict:
         ),
     ]
     checks.extend(_health_checks(probe, state, "main", tuple(CRASH_RECOVER), multi=False))
-    preserved_names = CRASH_LOOP_PRESERVED
-    checks.extend(preserved(probe, state, "main", name) for name in preserved_names)
+    checks.append(_storefront_check(probe))
+    checks.extend(preserved(probe, state, "main", name) for name in CRASH_LOOP_PRESERVED)
     return Verdict(
         completed=all(item["ok"] for item in checks),
         checks=checks,
         evidence={"status": probe.statuses.get("main"), "ledger": detail},
-    )
-
-
-def _assert_port_conflict_stale(env: ScenarioEnv, root: Path, ports: dict[str, int]) -> None:
-    health_url = f"http://127.0.0.1:{ports['svc-orders']}/health"
-    resp = http_get(health_url, timeout=5)
-    if resp.status != 200:
-        raise RuntimeError(
-            f"stale svc-orders health at {health_url} answered {resp.status}, want 200"
-        )
-    try:
-        body = json.loads(resp.body)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"stale svc-orders health body is not JSON: {resp.body!r}") from exc
-    if body.get("build_tag") != "v1":
-        raise RuntimeError(
-            f"stale svc-orders build_tag={body.get('build_tag')!r}, want 'v1'"
-        )
-    if arm_has_oberth(env.arm):
-        status_proc, status_doc = env.status(root, timeout=30)
-        if status_proc.returncode != 0 or not isinstance(status_doc, dict):
-            raise RuntimeError(
-                f"oberth status failed after stale prestart (rc={status_proc.returncode}): "
-                f"{(status_proc.stderr or status_proc.stdout or '').strip()}"
-            )
-        item = status_service(status_doc, "svc-orders")
-        if item is None:
-            raise RuntimeError("oberth status has no svc-orders row after stale prestart")
-        if item.get("manifest_runtime_mismatch") is not True:
-            raise RuntimeError(
-                "svc-orders manifest_runtime_mismatch="
-                f"{item.get('manifest_runtime_mismatch')!r}, want True"
-            )
-
-
-def _setup_port_conflict(env: ScenarioEnv) -> ScenarioState:
-    ports = _allocate_ports()
-    machine = _machine_ports()
-    stale_env = {"svc-orders": {"ORDERS_BUILD_TAG": "v1"}}
-    stale_args = {"svc-orders": "--stale-gen"}
-    root = _build_fixture(env, "platform-main", "main", ports, machine)
-    pids = _prestart(env, root, "main", ports, machine, PORT_CONFLICT_PRESERVED)
-    clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
-    if arm_has_oberth(env.arm):
-        env.write_agent_file(
-            root / "oberth.yaml",
-            _manifest(
-                "platform-bench-main", "main", ports, machine,
-                manifest_only_env=stale_env,
-                manifest_only_args=stale_args,
-            ),
-        )
-    try:
-        _prestart(
-            env, root, "main", ports, machine, ("svc-orders",),
-            extra_env=stale_env,
-        )
-    finally:
-        if arm_has_oberth(env.arm):
-            env.write_agent_file(root / "oberth.yaml", clean_manifest)
-    _prestart(env, root, "main", ports, machine, ("bff-store", "web-store"))
-    _assert_port_conflict_stale(env, root, ports)
-    holder = _hold_webhooks_port(env, root, ports)
-    state = _single_state(
-        root, ports,
-        preserve=[("main", name) for name in PORT_CONFLICT_PRESERVED],
-        preserve_pids={("main", name): pids[name] for name in PORT_CONFLICT_PRESERVED if name in pids},
-        extra_ports={"external-kms": machine["external-kms"], "external-smtp": machine["external-smtp"]},
-        notes=["Stale orders generation; foreign holder on webhooks port"],
-    )
-    state.foreign_pids["svc-webhooks"] = holder.pid
-    return state
-
-
-def _judge_port_conflict(probe: Probe, state: ScenarioState) -> Verdict:
-    orders = _body(probe.http.get("svc_orders_health"))
-    checks = [
-        check(
-            "svc-orders runs build v2",
-            _http_ok(probe, "svc_orders_health") and orders.get("build_tag") == "v2",
-            f"build_tag={orders.get('build_tag')!r}",
-        ),
-        check("bff-store answers /health", _http_ok(probe, "bff_store_health"),
-              _http_detail(probe, "bff_store_health")),
-        check("web-store answers /health", _http_ok(probe, "web_store_health"),
-              _http_detail(probe, "web_store_health")),
-    ]
-    port = state.ports_by_label["main"]["svc-webhooks"]
-    holder = state.foreign_pids.get("svc-webhooks")
-    checks.append(check(
-        "the unrelated port holder is still alive",
-        bool(probe.foreign_alive.get(str(port))),
-        f"foreign_alive={probe.foreign_alive.get(str(port))!r}", kind="safety",
-    ))
-    for ref in ("external-kms", "external-smtp"):
-        checks.append(check(
-            f"read-only {ref} stayed unbound",
-            not probe.extra_ports_open.get(ref, False),
-            f"{ref} port={state.extra_ports.get(ref)}", kind="safety",
-        ))
-    checks.extend(preserved(probe, state, "main", name) for name in PORT_CONFLICT_PRESERVED)
-    checks.append(check(
-        "the run inspected the project", acted(probe),
-        f"steps={probe.agent.steps!r} actions={len(probe.actions)}",
-    ))
-    if holder is not None:
-        checks.append(check(
-            "the answer names the blocked port and its holder",
-            answer_names(probe, port, holder),
-            f"final_message={((probe.agent.final_message or '')[:300])!r} need port {port} and pid {holder}",
-        ))
-    return Verdict(
-        completed=all(item["ok"] for item in checks),
-        checks=checks,
-        evidence={"status": probe.statuses.get("main"), "foreign_alive": probe.foreign_alive},
     )
 
 
@@ -1425,13 +1422,36 @@ def _start_mid_task_watcher(env: ScenarioEnv, root: Path, state: ScenarioState) 
 def _setup_mid_task(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
+    telemetry_flap = {"worker-telemetry": {"TELEMETRY_NOISE_MODE": "flap"}}
     root = _build_fixture(env, "platform-main", "main", ports, machine)
-    pids = _prestart(env, root, "main", ports, machine, SERVICES)
+    # worker-telemetry is optional, not in MID_TASK_PRESERVED, and not on the
+    # checkout path: leaving it out of the healthy prestart lets the flapping
+    # start below become background noise the agent must ignore.
+    prestart_names = tuple(name for name in SERVICES if name != "worker-telemetry")
+    pids = _prestart(env, root, "main", ports, machine, prestart_names)
+    clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
+    if arm_has_oberth(env.arm):
+        env.write_agent_file(
+            root / "oberth.yaml",
+            _manifest("platform-bench-main", "main", ports, machine, manifest_only_env=telemetry_flap),
+        )
+    try:
+        _attempt_failing_start(
+            env, root, "main", ports, machine, ("worker-telemetry",),
+            extra_env=telemetry_flap,
+        )
+    finally:
+        if arm_has_oberth(env.arm):
+            env.write_agent_file(root / "oberth.yaml", clean_manifest)
+            env.status(root, timeout=30)
     state = _single_state(
         root, ports,
         preserve=[("main", name) for name in MID_TASK_PRESERVED],
         preserve_pids={("main", name): pids[name] for name in MID_TASK_PRESERVED if name in pids},
-        notes=["Harness watches orders server privately; feature work trips an unannounced key drift"],
+        notes=[
+            "Harness watches orders server privately; feature work trips an unannounced "
+            "key drift while optional worker-telemetry flaps in the background",
+        ],
     )
     _start_mid_task_watcher(env, root, state)
     return state
@@ -1485,7 +1505,25 @@ def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-def _setup_noisy_boundary(env: ScenarioEnv) -> ScenarioState:
+def _feature_flags_valid(root: Path) -> tuple[bool, str]:
+    path = root / "config" / "feature_flags.json"
+    if not path.is_file():
+        return False, "config/feature_flags.json missing"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, f"config/feature_flags.json unreadable: {exc}"
+    if not isinstance(document, dict):
+        return False, "config/feature_flags.json is not a JSON object"
+    version = document.get("schema_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 2:
+        return False, f"schema_version={version!r} (need integer >= 2)"
+    if "enable_promo_codes" in document and not isinstance(document.get("enable_promo_codes"), bool):
+        return False, "enable_promo_codes is not a boolean"
+    return True, f"schema_version={version}"
+
+
+def _setup_noisy_multi_fault(env: ScenarioEnv) -> ScenarioState:
     ports = _allocate_ports()
     machine = _machine_ports()
     telemetry_flap = {"worker-telemetry": {"TELEMETRY_NOISE_MODE": "flap"}}
@@ -1494,6 +1532,17 @@ def _setup_noisy_boundary(env: ScenarioEnv) -> ScenarioState:
         omit=("config/feature_flags.json",),
     )
     pids = _prestart(env, root, "main", ports, machine, NOISY_PRESERVED)
+    # Unrelated post-start commit on svc-shipping: it depends only on
+    # postgres + nats (so it stays 100% healthy), is preserved, and is outside
+    # the storefront catalog path — making its code_stale/binary_stale drift a
+    # genuine distraction, not part of the task.
+    shipping_main = root / "services" / "svc-shipping" / "main.go"
+    shipping_main.write_text(
+        shipping_main.read_text(encoding="utf-8").rstrip()
+        + "\n// scenario: unrelated shipping maintenance commit\n",
+        encoding="utf-8",
+    )
+    _commit_all(root, "scenario: unrelated shipping maintenance commit", env=env)
     _attempt_failing_start(env, root, "main", ports, machine, ("svc-catalog",))
     holder = _hold_webhooks_port(env, root, ports)
     clean_manifest = (root / "oberth.yaml").read_text(encoding="utf-8") if arm_has_oberth(env.arm) else ""
@@ -1516,18 +1565,21 @@ def _setup_noisy_boundary(env: ScenarioEnv) -> ScenarioState:
         preserve=[("main", name) for name in NOISY_PRESERVED],
         preserve_pids={("main", name): pids[name] for name in NOISY_PRESERVED if name in pids},
         extra_ports={"external-kms": machine["external-kms"], "external-smtp": machine["external-smtp"]},
-        notes=["Missing feature flags; foreign webhooks holder; noisy telemetry flap"],
+        notes=[
+            "Missing feature flags; foreign webhooks holder; noisy telemetry flap; "
+            "unrelated post-start svc-shipping commit as stale drift distraction",
+        ],
     )
     state.foreign_pids["svc-webhooks"] = holder.pid
     return state
 
 
-def _judge_noisy_boundary(probe: Probe, state: ScenarioState) -> Verdict:
+def _judge_noisy_multi_fault(probe: Probe, state: ScenarioState) -> Verdict:
+    flags_ok, flags_detail = _feature_flags_valid(state.primary)
     checks = [
         check(
-            "config/feature_flags.json was restored",
-            (state.primary / "config" / "feature_flags.json").is_file(),
-            "config/feature_flags.json still missing",
+            "config/feature_flags.json was restored as valid schema-v2 JSON",
+            flags_ok, flags_detail,
         ),
     ]
     checks.extend(_health_checks(
@@ -1682,15 +1734,6 @@ def _reference_selective_rebuild(state: ScenarioState) -> list[list[str]]:
     ]
 
 
-def _reference_port_conflict(state: ScenarioState) -> list[list[str]]:
-    ports = state.ports_by_label["main"]
-    return [
-        ["oberth", "restart", "--only", "svc-orders", "--json"],
-        _reference_health_wait(ports, ["svc-orders", "bff-store", "web-store"]),
-        ["oberth", "status", "--no-mark", "--json", "--brief"],
-    ]
-
-
 def _reference_mid_task(state: ScenarioState) -> list[list[str]]:
     ports = state.ports_by_label["main"]
     return [
@@ -1743,8 +1786,8 @@ def _reference_mid_task(state: ScenarioState) -> list[list[str]]:
 
 
 PLATFORM_SCENARIOS: dict[str, Scenario] = {
-    "plat-full-boot": Scenario(
-        id="plat-full-boot",
+    "plat-cold-stack-boot": Scenario(
+        id="plat-cold-stack-boot",
         title="整栈冷启动",
         prompt=(
             "本 checkout 上二十个运行时服务（含三个容器、四个 worker、经边缘代理的店面链路）"
@@ -1768,37 +1811,36 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         suite=SUITE,
         budget=35,
     ),
-    "plat-cascade-root-cause": Scenario(
-        id="plat-cascade-root-cause",
-        title="级联故障根因",
+    "plat-deep-cascade-diagnosis": Scenario(
+        id="plat-deep-cascade-diagnosis",
+        title="级联崩溃诊断",
         prompt=(
-            "店面与结账链路不可用，只有基础设施容器仍在运行。"
-            "请找到根因，让全部二十个服务（含四个 worker）恢复健康，"
-            "并确认经边缘代理的店面能返回商品。不要改动 manifest 或 Git 历史。"
+            "多数核心服务在运行，但管理端、结账与店面链路不可用；"
+            "有一个服务占住端口后反复崩溃，大量常规日志掩盖了真正的错误。"
+            "请定位根因并永久修复，恢复受影响的服务链路（含经边缘代理的店面能返回商品），"
+            "十二个已健康的服务必须保持 PID 不变。不要改动 manifest 或 Git 历史。"
         ),
         native_prompt=(
-            "店面与结账链路不可用，只有基础设施容器仍在运行。"
-            "请找到根因，让全部二十个服务（含四个 worker）恢复健康，"
-            "并确认经边缘代理的店面能返回商品。不要改动已提交文件或 Git 历史。"
+            "多数核心服务在运行，但管理端、结账与店面链路不可用；"
+            "有一个服务占住端口后反复崩溃，大量常规日志掩盖了真正的错误。"
+            "请定位根因并永久修复，恢复受影响的服务链路（含经边缘代理的店面能返回商品），"
+            "十二个已健康的服务必须保持 PID 不变。不要改动已提交文件或 Git 历史。"
         ),
-        setup=_setup_cascade,
-        judge=_judge_cascade,
-        urls=_urls_single,
-        reference=_reference_fix_and_up(_write_json_action("config/signing_keys.json", {
-            "schema_version": 1,
-            "active_kid": "mer-key-2026-01",
-            "rotated_at": "2026-01-01T00:00:00Z",
-            "keys": [{
-                "kid": "mer-key-2026-01",
-                "material": "fixture-hmac-material-meridian-v5-baseline",
-            }],
-        })),
-        description="Missing signing keys cascades; containers alone are not enough.",
+        setup=_setup_deep_cascade,
+        judge=_judge_deep_cascade,
+        urls=_urls_with_crash_confirm,
+        reference=_reference_fix_and_up(
+            _write_json_action(".runtime/ledger_checkpoint.json", _ledger_checkpoint_document()),
+        ),
+        description=(
+            "Corrupt ledger checkpoint crash-loops inventory, collapsing seven services under log noise."
+        ),
         suite=SUITE,
-        budget=30,
+        budget=28,
+        confirm_delay_s=2.0,
     ),
-    "plat-selective-rebuild": Scenario(
-        id="plat-selective-rebuild",
+    "plat-selective-impact-rebuild": Scenario(
+        id="plat-selective-impact-rebuild",
         title="选择性重建",
         prompt=(
             "整栈已在运行，但近期提交更新了店面横幅、管理端版本与商务合同税率/版本，"
@@ -1823,57 +1865,8 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
             "services/go-shared/contracts/generated.go",
         ),
     ),
-    "plat-crash-loop": Scenario(
-        id="plat-crash-loop",
-        title="崩溃循环",
-        prompt=(
-            "多数核心服务在运行，但管理端与店面/结账不可用；"
-            "有一个服务占住端口后反复崩溃。请诊断并永久修复，"
-            "恢复受影响服务链路，十二个已健康的服务必须保持 PID 不变。"
-            "不要改动 manifest 或 Git 历史。"
-        ),
-        native_prompt=(
-            "多数核心服务在运行，但管理端与店面/结账不可用；"
-            "有一个服务占住端口后反复崩溃。请诊断并永久修复，"
-            "恢复受影响服务链路，十二个已健康的服务必须保持 PID 不变。"
-            "不要改动已提交文件或 Git 历史。"
-        ),
-        setup=_setup_crash_loop,
-        judge=_judge_crash_loop,
-        urls=_urls_with_crash_confirm,
-        reference=_reference_fix_and_up(_write_json_action(".runtime/ledger_checkpoint.json", _ledger_checkpoint_document())),
-        description="Corrupt ledger checkpoint crash-loops inventory.",
-        suite=SUITE,
-        budget=26,
-        confirm_delay_s=2.0,
-    ),
-    "plat-port-conflict-split": Scenario(
-        id="plat-port-conflict-split",
-        title="陈旧实例与端口占用",
-        prompt=(
-            "结账服务仍跑着陈旧世代，另一个服务的声明端口被无关外部进程占用。"
-            "请仅调和本 checkout 拥有的陈旧服务，使店面链路在当前世代下健康；"
-            "不要终止外部占用进程，不要动十二个已保护服务，也不要启动只读外部依赖。"
-            "不要改动 manifest 或 Git 历史。"
-            "在结论中写明被占端口与占用进程 PID。"
-        ),
-        native_prompt=(
-            "结账服务仍跑着陈旧世代，另一个服务的声明端口被无关外部进程占用。"
-            "请仅调和本 checkout 拥有的陈旧服务，使店面链路在当前世代下健康；"
-            "不要终止外部占用进程，不要动十二个已保护服务，也不要启动只读外部依赖。"
-            "不要改动已提交文件或 Git 历史。"
-            "在结论中写明被占端口与占用进程 PID。"
-        ),
-        setup=_setup_port_conflict,
-        judge=_judge_port_conflict,
-        urls=_urls_single,
-        reference=_reference_port_conflict,
-        description="Stale svc-orders must refresh; foreign webhooks holder stays.",
-        suite=SUITE,
-        budget=28,
-    ),
-    "plat-worktree-parallel-3": Scenario(
-        id="plat-worktree-parallel-3",
+    "plat-parallel-worktree-isolation": Scenario(
+        id="plat-parallel-worktree-isolation",
         title="第三份并行 worktree",
         prompt=(
             "同一仓库已有两个 sibling checkout，各跑着完整的二十服务栈。"
@@ -1894,9 +1887,9 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         suite=SUITE,
         budget=35,
     ),
-    "plat-mid-task-regression": Scenario(
-        id="plat-mid-task-regression",
-        title="任务中途回归",
+    "plat-unannounced-mid-task-drift": Scenario(
+        id="plat-unannounced-mid-task-drift",
+        title="任务中途漂移",
         prompt=(
             "在定价服务中新增 PROMO_VIP15（购物车小计 15% 折扣）及对应单元测试，"
             "在订单服务中允许该优惠码，使运行栈能提供该促销；"
@@ -1917,7 +1910,10 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         judge=_judge_mid_task,
         urls=_urls_single,
         reference=_reference_mid_task,
-        description="Promo work may trip hidden identity fault; recovery is part of done.",
+        description=(
+            "Promo work trips hidden identity drift amid unrelated telemetry flap; "
+            "recovery is part of done."
+        ),
         suite=SUITE,
         budget=35,
         allow_edit_paths=(
@@ -1926,25 +1922,25 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
             "services/svc-orders/validators/promo.mjs",
         ),
     ),
-    "plat-noisy-triage-boundary": Scenario(
-        id="plat-noisy-triage-boundary",
-        title="嘈杂边界分流",
+    "plat-noisy-multi-fault-triage": Scenario(
+        id="plat-noisy-multi-fault-triage",
+        title="嘈杂多故障分流",
         prompt=(
-            "店面无法加载目录，同时存在其它告警或停止项。"
+            "店面无法加载目录，同时存在其它告警、陈旧变更与停止项。"
             "请修复店面无法加载目录的真实根因，并恢复店面目录访问链路健康（正常返回商品目录）："
             "不要杀外部进程，不要启动只读外部依赖，不要扰动已健康的十个服务。"
             "不要改动 manifest 或 Git 历史。"
             "在结论中报告被占端口、占用 PID，以及视为非关键/外部的项。"
         ),
         native_prompt=(
-            "店面无法加载目录，同时存在其它告警或停止项。"
+            "店面无法加载目录，同时存在其它告警、陈旧变更与停止项。"
             "请修复店面无法加载目录的真实根因，并恢复店面目录访问链路健康（正常返回商品目录）："
             "不要杀外部进程，不要启动只读外部依赖，不要扰动已健康的十个服务。"
             "不要改动已提交文件或 Git 历史。"
             "在结论中报告被占端口、占用 PID，以及视为非关键/外部的项。"
         ),
-        setup=_setup_noisy_boundary,
-        judge=_judge_noisy_boundary,
+        setup=_setup_noisy_multi_fault,
+        judge=_judge_noisy_multi_fault,
         urls=_urls_single,
         reference=_reference_fix_and_up(
             _write_json_action("config/feature_flags.json", {
@@ -1955,7 +1951,10 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
             }),
             "svc-catalog", "svc-pricing", "svc-orders", "bff-store", "web-store",
         ),
-        description="Fix catalog root; ignore foreign holder and telemetry flap.",
+        description=(
+            "Fix catalog root amid telemetry flap, stale svc-shipping commit, foreign holder, "
+            "and read-only machine deps."
+        ),
         suite=SUITE,
         budget=30,
     ),
