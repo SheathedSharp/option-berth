@@ -28,6 +28,7 @@
 #   --no-modify-path   leave shell startup files alone
 #   --no-service       do not register the user-level runtime service
 #   --no-hooks         do not run oberth init-hooks after install
+#   --no-setup         skip the interactive post-install prompts
 #
 # Environment:
 #   BERTH_INSTALL_MIRRORS  space-separated GitHub proxy prefixes, tried after the
@@ -38,6 +39,8 @@
 #   BERTH_INSTALL_QUIET=1  no progress bar
 #   BERTH_INSTALL_NO_SERVICE=1  same as --no-service
 #   BERTH_INSTALL_NO_HOOKS=1     same as --no-hooks
+#   BERTH_INSTALL_NO_SETUP=1     same as --no-setup
+#   CI                     skips the interactive setup step when set
 set -eu
 
 REPO="${BERTH_INSTALL_REPO:-SheathedSharp/option-berth}"
@@ -55,6 +58,7 @@ DATA_DIR="${BERTH_INSTALL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/option-
 MODIFY_PATH=1
 NO_SERVICE=0
 NO_HOOKS=${BERTH_INSTALL_NO_HOOKS:-0}
+NO_SETUP=0
 CHECKSUM=""
 
 if [ -t 2 ] && [ "${BERTH_INSTALL_QUIET:-0}" != 1 ]; then
@@ -79,12 +83,17 @@ Flags:
   --version TAG      install a pinned release instead of the latest
   --no-modify-path   leave shell startup files alone
   --no-service       do not register the user-level runtime service
+  --no-hooks         do not run oberth init-hooks after install
+  --no-setup         skip the interactive post-install prompts
 
 Environment:
   BERTH_INSTALL_MIRRORS  space-separated GitHub proxy prefixes tried after the
                          official host. Empty disables the fallback.
   BERTH_INSTALL_QUIET=1  no progress bar
   BERTH_INSTALL_NO_SERVICE=1  same as --no-service
+  BERTH_INSTALL_NO_HOOKS=1     same as --no-hooks
+  BERTH_INSTALL_NO_SETUP=1     same as --no-setup
+  CI                     skips the interactive setup step when set
 EOF
 }
 
@@ -112,6 +121,10 @@ while [ $# -gt 0 ]; do
 		NO_HOOKS=1
 		shift
 		;;
+	--no-setup)
+		NO_SETUP=1
+		shift
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -129,6 +142,11 @@ esac
 case "${BERTH_INSTALL_NO_SERVICE:-0}" in
 0 | "") ;;
 *) NO_SERVICE=1 ;;
+esac
+
+case "${BERTH_INSTALL_NO_SETUP:-0}" in
+0 | "") ;;
+*) NO_SETUP=1 ;;
 esac
 
 os=$(uname -s)
@@ -595,6 +613,137 @@ supports_init_hooks() {
 	"$DIR/oberth" init-hooks --help 2>/dev/null | grep -q -- 'detected'
 }
 
+ask_yes_no() {
+	printf '%s [y/N] ' "$1" >/dev/tty
+	if ! IFS= read -r answer </dev/tty; then
+		return 2
+	fi
+	case "$answer" in
+	y | Y | yes | YES | Yes) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+run_post_install_setup() {
+	has_attn=0
+	has_feedback=0
+	"$DIR/oberth" attn --help >/dev/null 2>&1 && has_attn=1 || true
+	"$DIR/oberth" feedback --help >/dev/null 2>&1 && has_feedback=1 || true
+	if [ "$has_attn" = 0 ] && [ "$has_feedback" = 0 ]; then
+		return 0
+	fi
+
+	echo
+	echo "Two quick optional choices (press Ctrl-C to stop anytime):"
+	echo
+
+	if [ "$has_attn" = 1 ]; then
+		attn_json=$("$DIR/oberth" attn status --json 2>/dev/null || true)
+		if printf '%s\n' "$attn_json" | grep -q '^  "enabled": true'; then
+			attn_model=$(printf '%s\n' "$attn_json" | sed -n 's/^  "model": "\([^"]*\)".*/\1/p' | head -n 1)
+			echo "[1/2] Attention"
+			if [ -n "$attn_model" ]; then
+				echo "  Already on ($attn_model). Run 'oberth attn' anytime to change."
+			else
+				echo "  Already on. Run 'oberth attn' anytime to change."
+			fi
+		else
+			echo "[1/2] Attention (optional, off by default)"
+			echo "  Uses a small model to watch background services and alert your coding agent"
+			echo "  only when an issue affects its work. Never sends source code or secrets."
+			rc=0
+			ask_yes_no "Enable Attention now?" || rc=$?
+			if [ "$rc" = 2 ]; then
+				echo
+				echo "Skipped remaining prompts. Run 'oberth attn' or 'oberth feedback' anytime."
+				return 0
+			elif [ "$rc" = 0 ]; then
+				while :; do
+					attn_out=""
+					attn_rc=0
+					attn_out=$("$DIR/oberth" attn config </dev/tty) || attn_rc=$?
+					if [ "$attn_rc" = 0 ]; then
+						if printf '%s\n' "$attn_out" | grep -q 'cancelled; nothing was changed'; then
+							echo "  Skipped Attention (run 'oberth attn' anytime)."
+							break
+						fi
+						if "$DIR/oberth" attn on >/dev/null 2>&1; then
+							echo "  Attention is on."
+						else
+							echo "  Attention configured; run 'oberth attn on' to enable it."
+						fi
+						break
+					fi
+					retry_rc=0
+					ask_yes_no "Connection check failed. Try setting up Attention again?" || retry_rc=$?
+					if [ "$retry_rc" != 0 ]; then
+						echo "  Skipped Attention (run 'oberth attn' anytime)."
+						break
+					fi
+				done
+			else
+				echo "  Skipped Attention (run 'oberth attn' anytime)."
+			fi
+		fi
+		echo
+	fi
+
+	if [ "$has_feedback" = 1 ]; then
+		echo "[2/2] Help improve option-berth (optional, off by default)"
+		fb_json=$("$DIR/oberth" feedback status --json 2>/dev/null || true)
+		if printf '%s\n' "$fb_json" | grep -q '^  "disabled_by_env": true'; then
+			echo "  Disabled by BERTH_NO_FEEDBACK."
+		elif printf '%s\n' "$fb_json" | grep -q '^  "decision": "enabled"'; then
+			echo "  Already enabled. Run 'oberth feedback' anytime to change."
+		elif printf '%s\n' "$fb_json" | grep -q '^  "channel": "gh"'; then
+			gh_account=$(printf '%s\n' "$fb_json" | sed -n 's/^    "account": "\([^"]*\)".*/\1/p' | head -n 1)
+			if [ -n "$gh_account" ]; then
+				echo "  Found GitHub CLI (@$gh_account)."
+			else
+				echo "  Found GitHub CLI (gh)."
+			fi
+			echo "  When oberth itself hits a bug, it can file a short, redacted GitHub issue"
+			echo "  under your account — it always shows the exact text and asks first."
+			rc=0
+			ask_yes_no "Allow bug reports via gh?" || rc=$?
+			if [ "$rc" = 2 ]; then
+				echo
+				echo "Skipped remaining prompts. Run 'oberth feedback' anytime."
+				return 0
+			elif [ "$rc" = 0 ]; then
+				"$DIR/oberth" feedback on >/dev/null 2>&1 || true
+				echo "  Enabled improvement reports via gh."
+			else
+				"$DIR/oberth" feedback off >/dev/null 2>&1 || true
+				echo "  Kept improvement reports off."
+			fi
+		else
+			echo "  GitHub CLI (gh) isn't set up here — no need to install it."
+			echo "  You can still send a redacted report through your coding agent or a browser link."
+			rc=0
+			ask_yes_no "Enable feedback and show how to report with your coding agent?" || rc=$?
+			if [ "$rc" = 2 ]; then
+				echo
+				echo "Skipped remaining prompts. Run 'oberth feedback' anytime."
+				return 0
+			elif [ "$rc" = 0 ]; then
+				"$DIR/oberth" feedback on >/dev/null 2>&1 || true
+				echo "  Report a bug with your coding agent (Claude Code, Codex, Cursor, ...):"
+				echo '    Ask it: "Run '\''oberth feedback report --dry-run'\'' (redacted only) and give me the prefilled GitHub issue link for SheathedSharp/option-berth."'
+				echo "  Or open a prefilled issue in your browser anytime:"
+				echo "    oberth feedback report --open"
+			else
+				"$DIR/oberth" feedback off >/dev/null 2>&1 || true
+				echo "  Kept improvement reports off."
+			fi
+		fi
+		echo
+	fi
+
+	echo "Ready. cd into a project and run 'oberth up'."
+	echo "Change optional settings anytime with 'oberth attn' or 'oberth feedback'."
+}
+
 build_sources
 resolve_version
 
@@ -688,4 +837,17 @@ elif "$DIR/oberth" doctor --only listener_observation >/dev/null 2>&1; then
 else
 	echo "service    not registered: \`$DIR/oberth doctor --only listener_observation\` did not pass," >&2
 	echo "service    so a unit started here would be blind; fix that check and rerun, or pass --no-service" >&2
+fi
+
+# Post-install onboarding runs right inside this installer when attached to a
+# real terminal, composing the existing `oberth attn` and `oberth feedback`
+# commands instead of adding another CLI subcommand.
+if [ "$NO_SETUP" = 1 ]; then
+	echo "setup      skipped (--no-setup)"
+elif [ -n "${CI:-}" ]; then
+	echo "setup      skipped (CI); run 'oberth attn' or 'oberth feedback' anytime"
+elif [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+	run_post_install_setup || echo "setup      did not complete (installation still succeeded); run 'oberth attn' or 'oberth feedback' anytime" >&2
+else
+	echo "setup      skipped (non-interactive); run 'oberth attn' or 'oberth feedback' anytime"
 fi

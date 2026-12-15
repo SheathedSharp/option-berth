@@ -1,14 +1,19 @@
 """Exercise install.sh against a local fixture release, with no real network or user install."""
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import platform
+import pty
+import select
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import termios
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,10 +100,11 @@ def serve(root: Path, latest_available=True, fail_download=False, checksum_overr
     return server
 
 
-# FIXTURE_BINARY is the oberth the archive contains. It answers the three questions the
-# installer asks a CLI — version, whether this process can see listeners, and whether a
-# runtime service is running — and appends every invocation to $BERTH_TEST_LOG, so a test
-# can order the installer's own steps against the supervisor's.
+# FIXTURE_BINARY is the oberth the archive contains. It answers the questions the
+# installer asks a CLI — version, whether this process can see listeners, whether a
+# runtime service is running, and existing attn/feedback subcommands — and appends
+# every invocation to $BERTH_TEST_LOG, so tests can verify the exact commands and
+# interactive post-install flows run by install.sh.
 FIXTURE_BINARY = """#!/bin/sh
 if [ -n "${BERTH_TEST_LOG:-}" ]; then printf 'oberth %s\\n' "$*" >>"$BERTH_TEST_LOG"; fi
 if [ "$1" = version ]; then
@@ -112,6 +118,32 @@ if [ "$1" = runtime ] && [ "$3" = stop ]; then
 fi
 if [ "$1" = runtime ] && [ "$3" = run ] && [ "$4" = --help ]; then
 	echo '{persistent_help}'
+fi
+if [ "$1" = attn ] && [ "$2" = status ] && [ "$3" = --json ]; then
+	if [ "${BERTH_FIXTURE_ATTN_ENABLED:-0}" = 1 ]; then
+		printf '{\\n  "enabled": true,\\n  "model": "gpt-4.1-mini"\\n}\\n'
+	else
+		printf '{\\n  "enabled": false,\\n  "model": ""\\n}\\n'
+	fi
+fi
+if [ "$1" = attn ] && [ "$2" = config ]; then
+	if [ "${BERTH_FIXTURE_ATTN_CONFIG_FAIL:-0}" = 1 ]; then
+		echo 'probe failed' >&2
+		exit 1
+	fi
+	if [ "${BERTH_FIXTURE_ATTN_CONFIG_CANCEL:-0}" = 1 ]; then
+		echo 'cancelled; nothing was changed'
+		exit 0
+	fi
+	echo 'Attention: configured (gpt-4.1-mini)'
+fi
+if [ "$1" = feedback ] && [ "$2" = status ] && [ "$3" = --json ]; then
+	channel="${BERTH_FIXTURE_FB_CHANNEL:-prefilled}"
+	account="${BERTH_FIXTURE_FB_ACCOUNT:-}"
+	decision="${BERTH_FIXTURE_FB_DECISION:-unasked}"
+	disabled="${BERTH_FIXTURE_FB_DISABLED:-false}"
+	printf '{\\n  "decision": "%s",\\n  "disabled_by_env": %s,\\n  "channel": "%s",\\n  "github": {\\n    "account": "%s"\\n  }\\n}\\n' \
+		"$decision" "$disabled" "$channel" "$account"
 fi
 exit 0
 """
@@ -243,6 +275,8 @@ class InstallTests(unittest.TestCase):
         )
         env.pop("NO_MODIFY_PATH", None)
         env.pop("BERTH_INSTALL_NO_SERVICE", None)
+        env.pop("BERTH_INSTALL_NO_SETUP", None)
+        env.pop("CI", None)
         if version:
             env["BERTH_INSTALL_VERSION"] = version
         else:
@@ -531,6 +565,155 @@ class InstallTests(unittest.TestCase):
             self.assertIn("systemctl --user disable --now option-berth-runtime.service", removal)
         # The state directory is still the user's decision, not the uninstaller's.
         self.assertTrue(self.installed("oberth").parent.is_dir())
+
+    # ---------------------------------------------------- post-install setup ---
+    # Post-install onboarding lives directly inside install.sh and composes the
+    # existing `oberth attn` and `oberth feedback` commands without introducing
+    # another CLI subcommand.
+
+    def install_with_pty(self, replies, extra_env=None):
+        """Run install.sh attached to a real controlling PTY to test /dev/tty prompts."""
+        master, slave = pty.openpty()
+        port = self.server.server_address[1]
+        env = self.install_env()
+        env.update(
+            BERTH_INSTALL_BASE_URL=f"http://127.0.0.1:{port}/download",
+            BERTH_INSTALL_LATEST_URL=f"http://127.0.0.1:{port}/latest",
+            BERTH_INSTALL_RAW_URL=f"http://127.0.0.1:{port}/raw",
+            BERTH_INSTALL_MIRRORS="",
+            BERTH_INSTALL_DIR=str(self.home / ".local" / "bin"),
+            BERTH_INSTALL_VERSION=TAG,
+        )
+        env.pop("NO_MODIFY_PATH", None)
+        env.pop("BERTH_INSTALL_NO_SERVICE", None)
+        env.pop("BERTH_INSTALL_NO_SETUP", None)
+        env.pop("CI", None)
+        env.update(extra_env or {})
+        cmd = ["sh", str(INSTALLER), "--no-modify-path", "--no-service", "--no-hooks"]
+
+        def attach_tty():
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            preexec_fn=attach_tty,
+            close_fds=True,
+        )
+        os.close(slave)
+        chunks = []
+        pending = list(replies)
+        deadline = time.monotonic() + 20.0
+        try:
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        data = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data.decode("utf-8", errors="replace"))
+                    combined = "".join(chunks)
+                    while pending and pending[0][0] in combined:
+                        _, reply = pending.pop(0)
+                        os.write(master, (reply + "\n").encode("utf-8"))
+                elif proc.poll() is not None:
+                    break
+            proc.wait(timeout=5)
+        finally:
+            os.close(master)
+        return proc.returncode, "".join(chunks)
+
+    def test_non_interactive_install_skips_prompts_and_points_to_existing_commands(self):
+        self.start()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "setup      skipped (non-interactive); run 'oberth attn' or 'oberth feedback' anytime",
+            result.stdout,
+        )
+        calls = self.calls()
+        self.assertFalse(any("oberth setup" in c for c in calls), calls)
+        self.assertNotIn("oberth attn config", calls)
+        self.assertNotIn("oberth feedback on", calls)
+
+    def test_no_setup_flag_and_environment_skip_the_step(self):
+        self.start()
+        result = self.install("--no-setup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("setup      skipped (--no-setup)", result.stdout)
+        self.assertNotIn("oberth attn config", self.calls())
+
+        before = len(self.calls())
+        result = self.install(extra_env={"BERTH_INSTALL_NO_SETUP": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("setup      skipped (--no-setup)", result.stdout)
+        self.assertNotIn("oberth attn config", self.calls(before))
+
+    def test_ci_skips_the_interactive_setup_step(self):
+        self.start()
+        result = self.install(extra_env={"CI": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("setup      skipped (CI); run 'oberth attn' or 'oberth feedback' anytime", result.stdout)
+        self.assertNotIn("oberth attn config", self.calls())
+
+    def test_interactive_install_enables_attn_and_feedback_via_gh(self):
+        self.start()
+        rc, output = self.install_with_pty(
+            replies=[
+                ("Enable Attention now?", "y"),
+                ("Allow bug reports via gh?", "y"),
+            ],
+            extra_env={
+                "BERTH_FIXTURE_FB_CHANNEL": "gh",
+                "BERTH_FIXTURE_FB_ACCOUNT": "octocat",
+            },
+        )
+        self.assertEqual(rc, 0, output)
+        calls = self.calls()
+        self.assertIn("oberth attn config", calls)
+        self.assertIn("oberth attn on", calls)
+        self.assertIn("oberth feedback on", calls)
+        self.assertIn("Found GitHub CLI (@octocat).", output)
+        self.assertIn("Attention is on.", output)
+
+    def test_interactive_install_without_gh_prints_coding_agent_guide(self):
+        self.start()
+        rc, output = self.install_with_pty(
+            replies=[
+                ("Enable Attention now?", "n"),
+                ("Enable feedback and show how to report with your coding agent?", "y"),
+            ],
+            extra_env={"BERTH_FIXTURE_FB_CHANNEL": "prefilled"},
+        )
+        self.assertEqual(rc, 0, output)
+        calls = self.calls()
+        self.assertNotIn("oberth attn config", calls)
+        self.assertIn("oberth feedback on", calls)
+        self.assertIn("no need to install it", output)
+        self.assertIn("oberth feedback report --dry-run", output)
+        self.assertIn("oberth feedback report --open", output)
+
+    def test_interactive_install_cancelled_attn_config_does_not_enable_attn(self):
+        self.start()
+        rc, output = self.install_with_pty(
+            replies=[
+                ("Enable Attention now?", "y"),
+                ("Enable feedback and show how to report with your coding agent?", "n"),
+            ],
+            extra_env={"BERTH_FIXTURE_ATTN_CONFIG_CANCEL": "1"},
+        )
+        self.assertEqual(rc, 0, output)
+        calls = self.calls()
+        self.assertIn("oberth attn config", calls)
+        self.assertNotIn("oberth attn on", calls)
+        self.assertIn("oberth feedback off", calls)
 
     def test_uninstall_without_a_supervisor_is_not_a_failure(self):
         self.start()
