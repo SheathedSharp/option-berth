@@ -33,6 +33,7 @@ SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
 ATTENTION_ARM = "oberth+attn"
 MCP_ARM = "oberth-mcp"
+MCP_ATTN_ARM = "oberth-mcp+attn"
 
 
 class ExportError(RuntimeError):
@@ -105,6 +106,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
     by_arm[ATTENTION_ARM] = []
     by_arm[MCP_ARM] = []
+    by_arm[MCP_ATTN_ARM] = []
     for run in runs:
         arm = run.get("arm")
         if arm in by_arm:
@@ -119,6 +121,8 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         published_arms.append(ATTENTION_ARM)
     if by_arm[MCP_ARM]:
         published_arms.append(MCP_ARM)
+    if by_arm[MCP_ATTN_ARM]:
+        published_arms.append(MCP_ATTN_ARM)
 
     # The workflow records the model for every provider so that shards can be
     # merged without guessing; the snapshot needs the model of the one agent in
@@ -199,7 +203,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     except ValueError as exc:
         raise ExportError(f"generated_at is not an ISO timestamp: {measured_at!r}") from exc
 
-    return {
+    snapshot = {
         "schema": SCHEMA,
         "measured_at": measured_at,
         "run_url": run_url,
@@ -214,6 +218,13 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         "scenarios_with_fewer_turns": fewer,
         "comparable_scenarios": comparable_scenarios,
     }
+    scale = report.get("benchmark_scale")
+    if isinstance(scale, dict):
+        snapshot["benchmark_scale"] = scale
+    matrix = report.get("capability_matrix")
+    if isinstance(matrix, list):
+        snapshot["capability_matrix"] = matrix
+    return snapshot
 
 
 def load_report(path: Path) -> dict[str, Any]:

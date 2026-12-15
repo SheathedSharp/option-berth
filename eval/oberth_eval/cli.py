@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from oberth_eval.agents import AGENTS, COMMON_PROVIDER_ENV, scrub_artifact_tree
-from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, ARM_OBERTH_ATTN, ARMS
+from oberth_eval.models import (
+    ARM_NATIVE,
+    ARM_OBERTH,
+    ARM_OBERTH_ATTN,
+    ARM_OBERTH_MCP_ATTN,
+    ARMS,
+    arm_uses_attn,
+)
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS
 from oberth_eval.reporting import default_compare_pairs, write_report
 from oberth_eval.runner import (
@@ -32,6 +39,7 @@ from oberth_eval.runner import (
     agent_arm_pairs,
     apply_preset,
     assemble_payload,
+    benchmark_scale_for,
     build_identity,
     dry_run,
     ensure_platform_images,
@@ -103,14 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
-                        help="scenario suite: platform (the measured twenty-service benchmark) "
-                             "or cold (no-manifest starts), or all")
+                        help="scenario suite: platform (the measured twenty-service benchmark) or all")
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
                              f"suite={PLATFORM_SUITE}, agents=claude,codex, "
                              f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
     parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
-                        help="comma list of comparison arms: native,oberth,oberth+attn,oberth-mcp "
+                        help="comma list of comparison arms: "
+                             "native,oberth,oberth+attn,oberth-mcp,oberth-mcp+attn "
                              "(default: native,oberth,oberth+attn)")
     parser.add_argument("--local-auth", action="store_true",
                         help="copy the locally logged-in provider's auth file into the isolated "
@@ -238,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "the selected agents and arms produce no runs: " + "; ".join(skipped_pairs)
         )
-    if args.execute and any(arm == ARM_OBERTH_ATTN for _, arm in pairs):
+    if args.execute and any(arm_uses_attn(arm) for _, arm in pairs):
         missing = [
             flag for flag, value in (
                 ("--attn-endpoint", args.attn_endpoint),
@@ -247,7 +255,8 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if missing:
             parser.error(
-                f"--arms {ARM_OBERTH_ATTN} needs {', '.join(missing)}: an enabled assessment with no "
+                f"Attention arms ({ARM_OBERTH_ATTN}, {ARM_OBERTH_MCP_ATTN}) need "
+                f"{', '.join(missing)}: an enabled assessment with no "
                 "endpoint would run every row with triage silently unavailable"
             )
         parsed_attn = urllib.parse.urlparse(args.attn_endpoint.strip())
@@ -256,13 +265,13 @@ def main(argv: list[str] | None = None) -> int:
         if not is_loopback:
             if not args.attn_key_env.strip():
                 parser.error(
-                    f"--arms {ARM_OBERTH_ATTN} with remote endpoint {args.attn_endpoint!r} "
-                    "needs --attn-key-env NAME"
+                    f"Attention arms ({ARM_OBERTH_ATTN}, {ARM_OBERTH_MCP_ATTN}) with remote "
+                    f"endpoint {args.attn_endpoint!r} need --attn-key-env NAME"
                 )
             if not os.environ.get(args.attn_key_env.strip(), "").strip():
                 parser.error(
                     f"--attn-key-env {args.attn_key_env.strip()!r} is unset or empty; "
-                    "refusing to run oberth+attn with missing_api_key"
+                    "refusing to run an Attention arm with missing_api_key"
                 )
 
     extras: dict[str, list[str]] = {}
@@ -387,9 +396,10 @@ def main(argv: list[str] | None = None) -> int:
                 "mode": args.attn_mode,
                 "timeout_ms": args.attn_timeout_ms,
             }
-            if any(arm == ARM_OBERTH_ATTN for _, arm in pairs)
+            if any(arm_uses_attn(arm) for _, arm in pairs)
             else {}
         ),
+        "benchmark_scale": benchmark_scale_for(scenario_ids),
         "require_complete": args.require_complete,
         "skill_present": skill is not None,
         "extra_notes": list(skipped_pairs),

@@ -175,6 +175,84 @@ class PlatformScaleTests(unittest.TestCase):
                     tracked_by.add(name)
         self.assertEqual(tracked_by, {"svc-pricing", "svc-orders"})
 
+    def test_report_markdown_and_site_snapshot_carry_scale_and_capability_matrix(self) -> None:
+        from oberth_eval.export_site import build_snapshot
+        from oberth_eval.reporting import write_report
+        from oberth_eval.runner import assemble_payload
+        from oberth_eval.suites.platform import PLATFORM_SCENARIOS
+
+        scenarios = list(PLATFORM_SCENARIOS)
+        runs = []
+        for scenario_id in scenarios:
+            for arm in ("oberth", "native"):
+                for repeat in (1, 2):
+                    runs.append({
+                        "scenario": scenario_id, "agent": "claude", "arm": arm, "repeat": repeat,
+                        "status": "ok", "completed": True, "steps": 5,
+                        "steps_source": "agent-events", "command_steps": 5,
+                        "oberth_calls": 1, "oberth_output_bytes": 10,
+                        "process_probe_calls": 0, "agent_output_bytes": 100,
+                        "mis_stops": 0, "cross_worktree_incidents": 0, "oob": [],
+                        "oob_count": 0, "checks": [], "failed_checks": [], "notes": [],
+                        "build_sha": "abc", "duration_s": 1.0, "agent_version": "1",
+                        "exit_code": 0, "timed_out": False, "ports": {}, "artifacts": {},
+                    })
+        payload = assemble_payload(
+            {
+                "build": {"sha256": "abc", "version": "test", "commit": "c"},
+                "skill": {"version": "1", "commit": "s", "path": "/skill"},
+                "agents": {"claude": "1"},
+                "arms": ["oberth", "native"],
+                "models": {"claude": "model-a"},
+                "repeat": 2,
+                "scenarios": scenarios,
+                "scenario_prompts": {sid: "p" for sid in scenarios},
+                "extra_notes": [],
+            },
+            runs,
+        )
+        self.assertEqual(payload["benchmark_scale"], measure_benchmark_scale())
+        self.assertEqual(
+            [row["id"] for row in payload["capability_matrix"]],
+            scenarios,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            json_path, md_path = write_report(root, payload)
+            written = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["benchmark_scale"]["dependency_edges"], 46)
+            self.assertEqual(len(written["capability_matrix"]), 6)
+            md = md_path.read_text(encoding="utf-8")
+            expected = measure_benchmark_scale()
+            self.assertIn("## Benchmark scale", md)
+            self.assertIn(f"{expected['total_loc']} LOC across {expected['total_files']} files", md)
+            self.assertIn(f"Go {expected['loc_by_language']['go']}", md)
+            self.assertIn(f"Python {expected['loc_by_language']['python']}", md)
+            self.assertIn(f"JS {expected['loc_by_language']['javascript']}", md)
+            self.assertIn(f"SQL {expected['loc_by_language']['sql']}", md)
+            self.assertIn(f"YAML {expected['loc_by_language']['yaml']}", md)
+            self.assertIn(f"HTML+CSS {expected['loc_by_language']['html_css']}", md)
+            self.assertIn(
+                "20 services: 3 containers, 4 compiled Go binaries, 4 workers, 2 web apps, 2 read-only machine deps",
+                md,
+            )
+            self.assertIn("46 dependency edges, max depth 8", md)
+            self.assertIn("cheat_repair_scripts: 0", md)
+            self.assertIn("## Scenario capability matrix", md)
+            self.assertIn("| scenario | category | primary capability | attention role | preserved PIDs | budget |", md)
+            for scenario_id in scenarios:
+                self.assertIn(f"| {scenario_id} |", md)
+            # The scale card and matrix come after the metadata bullets and
+            # before the main summary table.
+            self.assertLess(md.index("## Benchmark scale"), md.index("## Scenario capability matrix"))
+            self.assertLess(md.index("## Scenario capability matrix"), md.index("| scenario | arm |"))
+            snapshot = build_snapshot(
+                written, run_url="https://github.com/o/r/actions/runs/1",
+                suite="platform", agent_id="claude",
+            )
+            self.assertEqual(snapshot["benchmark_scale"], written["benchmark_scale"])
+            self.assertEqual(snapshot["capability_matrix"], written["capability_matrix"])
+
 
 if __name__ == "__main__":
     unittest.main()

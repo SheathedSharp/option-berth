@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from oberth_eval.env import ScenarioEnv
 from oberth_eval.isolation import _REAL_SUDO, _signal_pid, shared_temp_dir, under
-from oberth_eval.models import AgentResult, ScenarioState, arm_uses_mcp
+from oberth_eval.models import AgentResult, ScenarioState, arm_uses_hooks, arm_uses_mcp
 from oberth_eval.traces import AgentTrace, parse_claude, parse_codex, sum_tokens
 
 HOOK_CAPABLE_AGENTS = frozenset({"claude", "codex", "reference"})
@@ -328,7 +328,7 @@ def collect_attn_and_hook_telemetry(
 ) -> dict[str, Any]:
     """Summarize what the hook and triage paths actually did during one run."""
     telemetry: dict[str, Any] = {
-        "staged": agent_id in HOOK_CAPABLE_AGENTS,
+        "staged": arm_uses_hooks(env.arm) and (agent_id in HOOK_CAPABLE_AGENTS),
         "active_notes": 0,
         "resolved_notes": 0,
         "delivered_notes": 0,

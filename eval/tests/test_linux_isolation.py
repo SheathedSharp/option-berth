@@ -10,7 +10,7 @@ Every assertion here corresponds to a real production isolation pitfall:
      or ``sudoers`` resetting ``HOME`` / ``PATH`` / ``TMPDIR``.
   2. ``oberth runtime service`` tightening ``BERTH_HOME`` to ``0700`` owned by
      ``agent_user`` and subsequent harness writes/reads (``attn.json``,
-     ``config.yaml``, cold-start drafts, delivery ``lease.json``).
+     ``config.yaml``, delivery ``lease.json``).
   3. Harness running from a ``0700`` private ``cwd`` (e.g., locked ``source/``)
      while spawning ``sudo -n -u <agent_user>`` helpers.
   4. OS-enforced ``0700`` denial on harness files, ``actions.ndjson``, ``logs/``,
@@ -447,7 +447,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     self.assertEqual(write_in_claude.returncode, 0, write_in_claude.stderr)
 
                     # Project setup + sibling git worktree creation under evalagent
-                    # (regression guard for plat-worktree-parallel-3 EACCES on home/work).
+                    # (regression guard for plat-parallel-worktree-isolation EACCES on home/work).
                     project = env.write_project("iso-app", {"oberth.yaml": "name: iso-app\nservices: []\n"})
                     lo_doc = env.run(
                         ["oberth", "doctor", "--only", "listener_observation", "--json"],
