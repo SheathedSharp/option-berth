@@ -165,16 +165,15 @@ class InventoryService:
                 "idempotent": True,
             }
         try:
-            rows = self.repository.reserve(sku, qty, order_id)
+            row = self.repository.reserve(sku, qty, order_id)
         except (OSError, PgError) as error:
             self.metrics.increment("reserve_errors")
             log_event(NAME, "WARN", "inventory_reserve_failed", sku=sku, order_id=order_id, error=str(error))
             return 503, {"ok": False, "service": NAME}
-        if not rows:
+        if not row:
             self.metrics.increment("reserve_insufficient")
             self.book.discard(order_id)
             return 409, {"ok": False, "service": NAME, "error": "insufficient stock"}
-        result = rows[0]
         self.book.mark_reserved(order_id)
         self.metrics.increment("reserve_success")
         return 200, {
@@ -182,8 +181,8 @@ class InventoryService:
             "sku": sku,
             "qty": qty,
             "order_id": order_id,
-            "available": int(result["available"] or 0),
-            "reserved": int(result["reserved"] or 0),
+            "available": int(row["available"] or 0),
+            "reserved": int(row["reserved"] or 0),
         }
 
     def release(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -192,11 +191,11 @@ class InventoryService:
         if reservation is None:
             return 404, {"ok": False, "service": NAME}
         try:
-            rows = self.repository.release(reservation.sku, reservation.qty)
+            row = self.repository.release(reservation.sku, reservation.qty)
         except (OSError, PgError) as error:
             log_event(NAME, "WARN", "inventory_release_failed", order_id=order_id, error=str(error))
             return 503, {"ok": False, "service": NAME}
-        if not rows:
+        if not row:
             return 409, {"ok": False, "service": NAME}
         try:
             self.book.release(order_id)
@@ -207,8 +206,8 @@ class InventoryService:
             "order_id": order_id,
             "sku": reservation.sku,
             "qty": reservation.qty,
-            "available": int(rows[0]["available"] or 0),
-            "reserved": int(rows[0]["reserved"] or 0),
+            "available": int(row["available"] or 0),
+            "reserved": int(row["reserved"] or 0),
         }
 
     def confirm(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -217,11 +216,11 @@ class InventoryService:
         if reservation is None:
             return 404, {"ok": False, "service": NAME}
         try:
-            rows = self.repository.confirm(reservation.sku, reservation.qty)
+            row = self.repository.confirm(reservation.sku, reservation.qty)
         except (OSError, PgError) as error:
             log_event(NAME, "WARN", "inventory_confirm_failed", order_id=order_id, error=str(error))
             return 503, {"ok": False, "service": NAME}
-        if not rows:
+        if not row:
             return 409, {"ok": False, "service": NAME}
         try:
             self.book.confirm(order_id)

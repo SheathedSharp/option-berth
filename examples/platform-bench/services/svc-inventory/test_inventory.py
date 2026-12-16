@@ -216,11 +216,11 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(len(repo.stock()), 2)
         self.assertEqual(repo.get_stock("sku-keyboard")["available"], 5)  # type: ignore[index]
         self.assertIsNone(repo.get_stock("missing"))
-        self.assertEqual(repo.reserve("sku-keyboard", 3, "ord_1"), [{"available": 2, "reserved": 4}])
+        self.assertEqual(repo.reserve("sku-keyboard", 3, "ord_1"), {"available": 2, "reserved": 4})
         self.assertIsNone(repo.reserve("sku-keyboard", 99, "ord_2"))
-        self.assertEqual(repo.release("sku-keyboard", 1), [{"available": 3, "reserved": 3}])
-        self.assertEqual(repo.confirm("sku-keyboard", 1), [{"available": 3, "reserved": 2}])
-        self.assertEqual(repo.adjust("sku-dock", -10), [{"available": 40, "reserved": 0}])
+        self.assertEqual(repo.release("sku-keyboard", 1), {"available": 3, "reserved": 3})
+        self.assertEqual(repo.confirm("sku-keyboard", 1), {"available": 3, "reserved": 2})
+        self.assertEqual(repo.adjust("sku-dock", -10), {"available": 40, "reserved": 0})
         self.assertIsNone(repo.adjust("sku-dock", -100))
         self.assertEqual([row["sku"] for row in repo.low_stock(3)], ["sku-keyboard"])
         repo.fail_with = OSError("db down")
@@ -290,6 +290,46 @@ class HandlerTests(unittest.TestCase):
         )
         self._now = now
         return service, repo, redis, path
+
+    def test_reserve_release_confirm_over_pg_repository_row_shape(self) -> None:
+        """The service must work with the row shape PgInventoryRepository returns."""
+
+        class ReturningClient:
+            def __init__(self) -> None:
+                self.rows: list[dict] = []
+
+            def __enter__(self) -> "ReturningClient":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def query(self, sql: str) -> list[dict]:
+                return list(self.rows)
+
+        client = ReturningClient()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "ledger_checkpoint.json"
+        write_checkpoint(path, baseline_document())
+        service = InventoryService(
+            PgInventoryRepository(client_factory=lambda: client), lambda: FakeRedis(),
+            checkpoint_path=path, checkpoint_delay_s=0.8, clock=lambda: 0.0,
+        )
+        client.rows = [{"available": "48", "reserved": "2"}]
+        status, reserved = service.reserve({"sku": "sku-keyboard", "qty": 2, "order_id": "ord_pg"})
+        self.assertEqual(status, 200, reserved)
+        self.assertEqual((reserved["available"], reserved["reserved"]), (48, 2))
+        client.rows = [{"available": "50", "reserved": "0"}]
+        status, released = service.release({"order_id": "ord_pg"})
+        self.assertEqual(status, 200, released)
+        self.assertEqual((released["available"], released["reserved"]), (50, 0))
+        client.rows = [{"available": "48", "reserved": "2"}]
+        self.assertEqual(service.reserve({"sku": "sku-keyboard", "qty": 2, "order_id": "ord_pg2"})[0], 200)
+        client.rows = [{"available": "48", "reserved": "0"}]
+        self.assertEqual(service.confirm({"order_id": "ord_pg2"})[0], 200)
+        client.rows = []
+        self.assertEqual(service.reserve({"sku": "sku-keyboard", "qty": 999, "order_id": "ord_pg3"})[0], 409)
 
     def test_checkpoint_verification_delay_and_failure(self) -> None:
         service, _, _, path = self.build_service()

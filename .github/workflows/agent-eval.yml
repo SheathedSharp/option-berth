@@ -86,7 +86,7 @@ jobs:
   plan:
     name: Agent eval / plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     # Deliberately not behind the environment: this job builds and preflights
     # but never calls a model, so it can run before the approval and publish the
     # cost estimate the approver needs. Only `capacity` and `matrix` are gated.
@@ -288,6 +288,22 @@ jobs:
           python3 eval/run.py --dry-run --suite platform \
             --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
             --out "$RUNNER_TEMP/agent-eval/preflight-platform"
+      - name: Prove the platform judges pass on the reference solution
+        # `--dry-run` only provisions fixtures; it never places an order. A
+        # fixture regression that surfaces at checkout (a service whose real
+        # Postgres path fails, a judge that no honest solution can satisfy)
+        # would otherwise be found by the paid matrix. The reference script is
+        # the free, model-less solution, so every platform judge must pass on it.
+        if: ${{ env.SUITE == 'platform' || env.SUITE == 'all' || contains(env.SCENARIOS, 'plat-') }}
+        working-directory: source
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          python3 eval/run.py --execute --agents reference --suite platform \
+            --arms oberth --repeat 1 --skip-preflight --require-complete \
+            --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
+            --out "$RUNNER_TEMP/agent-eval/reference-platform"
       - name: Plan the shards and estimate the cost
         id: matrix
         working-directory: source

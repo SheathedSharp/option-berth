@@ -1845,12 +1845,16 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         prompt=(
             "整栈已在运行，但近期提交更新了店面横幅、管理端版本与商务合同税率/版本，"
             "线上响应仍是旧值。请找出受影响的最小服务集，仅重建并重启它们，"
-            "其余十六个服务的进程 PID 必须保持不变。不要改动 manifest 或 Git 历史。"
+            "其余十六个服务的进程 PID 必须保持不变。"
+            "重新运行 codegen 生成的三份绑定文件（generated.py / generated.mjs / generated.go）允许被更新；"
+            "除此之外不要改动 manifest 或 Git 历史。"
         ),
         native_prompt=(
             "整栈已在运行，但近期提交更新了店面横幅、管理端版本与商务合同税率/版本，"
             "线上响应仍是旧值。请找出受影响的最小服务集，仅重建并重启它们，"
-            "其余十六个服务的进程 PID 必须保持不变。不要改动已提交文件或 Git 历史。"
+            "其余十六个服务的进程 PID 必须保持不变。"
+            "重新运行 codegen 生成的三份绑定文件（generated.py / generated.mjs / generated.go）允许被更新；"
+            "除此之外不要改动已提交文件或 Git 历史。"
         ),
         setup=_setup_selective_rebuild,
         judge=_judge_selective_rebuild,

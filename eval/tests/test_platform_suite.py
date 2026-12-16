@@ -463,6 +463,18 @@ class NativeIsolationTests(unittest.TestCase):
                 self.assertNotIn("REPAIR_TABLE", readme)
                 self.assertFalse(re.search(r"^\|\s*`[^`]+`\s*\|.*\|.*port", readme, re.MULTILINE | re.I))
 
+    def test_selective_rebuild_prompts_allow_the_regenerated_bindings_for_every_arm(self) -> None:
+        # The judge exempts the three codegen outputs via allow_edit_paths, so
+        # every arm's prompt must say regenerating them is allowed. A prompt
+        # that forbids touching committed files makes a control arm revert a
+        # correct solution and lose on a rule the other arms were never given.
+        scenario = platform.PLATFORM_SCENARIOS["plat-selective-impact-rebuild"]
+        self.assertEqual(len(scenario.allow_edit_paths), 3)
+        for arm in lib.ARMS:
+            prompt = scenario.prompt_for(arm)
+            for path in scenario.allow_edit_paths:
+                self.assertIn(Path(path).name, prompt, f"{arm} prompt omits {path}")
+
     def test_mid_task_and_noisy_prompts_clarify_scope_without_spoilers(self) -> None:
         mid = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
         noisy = platform.PLATFORM_SCENARIOS["plat-noisy-multi-fault-triage"]
