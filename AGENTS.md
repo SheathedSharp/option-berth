@@ -1,111 +1,28 @@
-# Engineering rules
+# AGENTS.md
 
-This file holds only the boundaries specific to this repository that you must know before touching it.
-The general delivery rules (Chinese `type(scope): subject` commit messages, one topic per commit,
-branching and merging, never changing a check threshold on your own) come from this machine's global
-rules and are not repeated here.
+本仓库（`option-berth` / `oberth`）给 coding agent 的根入口，遵循渐进式披露。
 
-## Delivery
+## 通用原则
 
-Merging happens through a remote PR: push the topic branch to `origin`, wait for every required check
-on that PR (the list is [`.github/quality-gate-checks.json`](.github/quality-gate-checks.json), with
-`main`'s ruleset as the authority), and merge with a merge commit once the user confirms. Never merge a
-topic branch into `main` locally and push it. The release script's atomic push is the exception.
-When a change touches a workflow, the race list or a release/check script, `Gate integrity` requires
-the PR author to be a repository maintainer; do not work around it. Commands, failure handling
-and cleanup are in the project skill
-[`option-berth-delivery`](.agents/skills/option-berth-delivery/SKILL.md).
+1. **第一性原理**：先查真实代码与运行事实，再拆解问题和规划；不基于猜测设计，不叠补丁掩盖错误前提。
+2. **用户体验优先**：设计取舍以**用户体验（UX）优雅简洁**为第一前提，其次才是系统健壮性与可扩展性。
+3. **清干净历史遗留**：方案确认并编码完成后，同步删除被替代的旧路径、死分支、兼容垫片和过期文档，保持仓库干净整洁。
 
-## Versions and releases
+## 仓库红线
 
-The engine version is the single value in [`VERSION`](VERSION). What a version step means, which tags a
-release creates, which gates must pass and how a release is cut are in
-[docs/agent/releasing.md](docs/agent/releasing.md); do not restate or improvise them here.
+- **单一事实链**：`worktree → manifest → service → run → runtime facts` 是唯一运行时真相；绝不另建第二份状态源或缓存来绕过失败路径。
+- **远端 PR 合并**：`main` 只能经主题分支推到 `origin`、通过 required checks 并经用户确认后用 merge commit 合并，禁止本地合入 `main` 后直推。
+- **严格环境隔离**：测试、运行服务与验收必须使用独立临时 `HOME` / `BERTH_HOME` 和临时项目，结束后回收自启进程；绝不碰用户日常运行服务、账本或真实仓库写操作。
+- **资产与许可边界**：禁止提交凭据、真实用户日志/截图或缓存；保留根 MIT 许可与内置字体 OFL，不将字体改标 MIT。
 
-Contracts and practices each have a home; when they conflict, the contract wins:
+## 渐进式路由
 
-| What you need | Where to go |
+按任务直达对应 Layer 1 文档（涉及具体模块时再读该目录下的 `AGENTS.md`）：
+
+| 任务 | 先读 |
 |---|---|
-| Product definition, whether to build something at all | [docs/product.md](docs/product.md) |
-| CLI / RPC / JSON / manifest fields | [docs/cli.md](docs/cli.md) |
-| Work records and handoff | [docs/workplace.md](docs/workplace.md) |
-| Production implementation boundaries, the chain of facts | [docs/agent/architecture.md](docs/agent/architecture.md) |
-| Integrating orchestrators, writing an AGENTS.md recipe | [docs/integrations.md](docs/integrations.md) |
-| Build, run, and what to run after which change | [docs/agent/develop.md](docs/agent/develop.md) |
-| What each check proves and its platform scope | [docs/agent/validation.md](docs/agent/validation.md) |
-| Versions, tags, pre-release gates | [docs/agent/releasing.md](docs/agent/releasing.md) |
-| Agent scenario library and release matrix | [docs/agent/agent-eval.md](docs/agent/agent-eval.md) |
-| Optional attention adapter | [docs/agent/attn-adapter.md](docs/agent/attn-adapter.md) |
-| Changing the coding-agent skill | [skills/option-berth](skills/option-berth/SKILL.md); embedded from `engine/internal/skill/bundle/` and kept in sync by `TestEmbeddedSkillMatchesCanonical` |
-
-Past designs, temporary debugging and requirements from older iterations are not the current contract;
-do not build implementations to match them.
-
-## One chain of facts
-
-`worktree → manifest → service → run → runtime facts` is the only source of runtime truth.
-Attach new capabilities to this chain; never stand up a second source of state, and never cache a second
-copy of runtime results to route around a failure path.
-
-- A person confirms the manifest; a model only drafts it. `machine:` dependencies are read-only, and the
-  product CLI's Git operations are read-only.
-- Cancellation, unknown and observation failure are not success; a signal receipt does not mean the
-  process exited; results from an older generation cannot overwrite a newer snapshot.
-- Locks, caches and queues must state their ownership and release boundaries; do not fake a hard timeout
-  with a detached task.
-
-Details in [docs/agent/architecture.md](docs/agent/architecture.md).
-
-## Interface
-
-The `oberth` CLI, RPC, JSON and manifest are this project's external interface: a change must update the
-schema, the documentation and the regression together. JSON stdout never mixes in diagnostics. Mage is
-only a development tool; its targets and logs are not part of product semantics.
-
-## Validation
-
-Run what you changed; entry points are in [docs/agent/develop.md](docs/agent/develop.md), and what each
-check proves is in [docs/agent/validation.md](docs/agent/validation.md).
-
-- Full service scenarios are verified only on macOS/Linux; Windows evidence is a separate native
-  build/smoke plus an arm64 cross-build.
-- GUI changes must distinguish frozen rendering from real interaction: an offscreen image does not prove
-  the mouse, input methods or long-running load work.
-- Performance conclusions need comparable measurements; numbers from different baselines are not
-  conclusions.
-- Tests, real services and screenshots use an isolated `HOME`/`BERTH_HOME` and throwaway projects, and
-  you reclaim the processes you started afterwards. Never touch the user's everyday runtime service, ledger or
-  real repository writes; installing, releasing, Git writes and repository-visibility changes require
-  explicit authorization.
-
-Report only inputs and results you actually executed. Formatting checks, regression definitions and a
-green light on an older commit do not substitute for a test; state plainly any validation you did not
-run.
-
-## Assets
-
-Examples, fixtures and screenshots use synthetic identities and paths. Never commit credentials, private
-logs, real-user screenshots, caches, raw scan reports or historical backups. Keep the root MIT license,
-the upstream copyright and the bundled fonts' OFL: do not modify system fonts and do not relicense the
-fonts as MIT.
-
-## Documentation
-
-新增功能、变更用户行为或整理文档/第三方材料时，先读项目
-[option-berth-docs](.agents/skills/option-berth-docs/SKILL.md)：按实际影响更新，不机械全改，
-README 保持上手入口，不删现行合同；不新增文档专用脚本、机器锁清单或 CI 门禁。
-
-Keep only the contracts, evidence and real gaps that are useful now; once a landed plan is merged into
-the contract documents, delete it from the plan.
-
-Human-facing documents under `docs/` are bilingual pairs: `foo.md` (English, authoritative) and
-`foo.zh.md`. Both sides carry equal authority and must say the same thing; a change to one updates the
-other in the same PR. `scripts/check_docs.py` enforces pair completeness, matching heading structure,
-byte-identical code blocks and the language switcher.
-
-Documents under `docs/agent/` are read by coding agents and are English only. They are process and
-engineering material, not the contract. A fact that belongs to the CLI, RPC, JSON or manifest contract
-has exactly one home in `docs/`; never copy it into `docs/agent/`.
-
-The documentation standard — where a fact belongs, what each tier must not contain — is
-[docs/AGENTS.md](docs/AGENTS.md).
+| 修改代码、构建、验证、提交 | [.agents/docs/dev.md](.agents/docs/dev.md) |
+| 定位模块、架构边界与单点事实归属 | [.agents/docs/project.md](.agents/docs/project.md) |
+| 修改对外文档（`README*`、`docs/`、`CONTRIBUTING*`、`examples/`） | [.agents/docs/human-read.md](.agents/docs/human-read.md) |
+| 执行 PR 交付、合并与发版 | [.agents/skills/option-berth-delivery/SKILL.md](.agents/skills/option-berth-delivery/SKILL.md) |
+| 执行对外文档维护步骤 | [.agents/skills/option-berth-docs/SKILL.md](.agents/skills/option-berth-docs/SKILL.md) |
