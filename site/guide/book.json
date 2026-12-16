@@ -187,7 +187,6 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/architecture.md#one-chain-of-facts", "label": {"en": "Architecture · the chain of facts", "zh": "架构 · 事实链"}},
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#object-model", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}}
       ]
     },
@@ -209,8 +208,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#object-model", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/architecture.md#start-stop-and-port-reservations", "label": {"en": "Architecture · start, stop and port reservations", "zh": "架构 · 启动、停止与端口预留"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#object-model", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}}
       ]
     },
     {
@@ -275,8 +273,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-status-path---json---no-mark---only-services---brief", "label": {"en": "CLI contract · status", "zh": "CLI 契约 · status"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/architecture.md#one-chain-of-facts", "label": {"en": "Architecture · the chain of facts", "zh": "架构 · 事实链"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-status-path---json---no-mark---only-services---brief", "label": {"en": "CLI contract · status", "zh": "CLI 契约 · status"}}
       ]
     },
     {
@@ -406,8 +403,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#infrastructure-commands", "label": {"en": "CLI contract · infrastructure commands", "zh": "CLI 契约 · 基础设施命令"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/validation.md", "label": {"en": "What each check proves", "zh": "每种检查证明了什么"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#infrastructure-commands", "label": {"en": "CLI contract · infrastructure commands", "zh": "CLI 契约 · 基础设施命令"}}
       ]
     },
     {
@@ -428,8 +424,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#explicitly-not-done", "label": {"en": "Product definition · explicitly not done", "zh": "产品定义 · 明确不做"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/architecture.md", "label": {"en": "Architecture and support boundaries", "zh": "架构与支持边界"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#explicitly-not-done", "label": {"en": "Product definition · explicitly not done", "zh": "产品定义 · 明确不做"}}
       ]
     }
   ]

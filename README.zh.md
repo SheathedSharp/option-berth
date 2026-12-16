@@ -67,7 +67,7 @@ oberth attn on
 
 ## 参与开发
 
-提交代码前请先阅读 [AGENTS.md](AGENTS.md) 与[开发指南](docs/agent/develop.md)，再对照[架构边界](docs/agent/architecture.md)和[验证范围](docs/agent/validation.md)运行对应检查。所有测试都在隔离的临时 `HOME` 与 `BERTH_HOME` 目录中执行，不会影响你的日常服务状态。版本发布与打包流程以[发布流程](docs/agent/releasing.md)为准。
+提交代码前请先阅读 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md) 与 [AGENTS.md](AGENTS.md)。所有测试都在隔离的临时 `HOME` 与 `BERTH_HOME` 目录中执行，不会影响你的日常服务状态。
 
 ## 许可与来源
 

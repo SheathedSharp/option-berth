@@ -10,9 +10,8 @@ own repository; changes to it do not belong here.
 
 1. Confirm the change belongs to this product. [docs/product.md](docs/product.md)
    says what the project is for and what it deliberately does not do.
-2. Read the entry points first: [docs/agent/develop.md](docs/agent/develop.md) for
-   build and check commands, [docs/agent/architecture.md](docs/agent/architecture.md)
-   for the chain of facts a change has to attach to.
+2. Read [AGENTS.md](AGENTS.md) first for engineering principles, module
+   boundaries, build/check commands and the chain of facts.
 3. A change to the CLI, RPC, JSON or manifest is a contract change: update the
    generated schema, the reference in [docs/cli.md](docs/cli.md) and the
    regression in the same pull request.
@@ -20,8 +19,6 @@ own repository; changes to it do not belong here.
 ## Checks
 
 Run what you changed, and report the inputs and results you actually had.
-[docs/agent/validation.md](docs/agent/validation.md) says what each check proves
-and where it is safe to run.
 
 Anything that starts a service needs an isolated `HOME` and `BERTH_HOME` and
 throwaway projects; reclaim the processes you started. Never point a test at an

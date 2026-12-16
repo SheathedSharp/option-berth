@@ -828,7 +828,6 @@ def _llms_txt(book: dict) -> str:
         f"- [Install and uninstall]({REPO_URL}/blob/main/docs/install.md): every installation channel, upgrade, removal and platform boundary.",
         f"- [Integrating orchestration tools]({REPO_URL}/blob/main/docs/integrations.md): recipes for Conductor, Cursor, Claude Code and Codex, plus the AGENTS.md section.",
         f"- [Work records]({REPO_URL}/blob/main/docs/workplace.md): the workplace commands, block fields and their boundaries.",
-        f"- [Architecture]({REPO_URL}/blob/main/docs/agent/architecture.md): implementation boundaries and the chain of facts.",
         "",
         "## Project",
         f"- [Source]({REPO_URL}): the engine, examples and site in one repository.",

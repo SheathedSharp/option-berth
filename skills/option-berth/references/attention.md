@@ -26,8 +26,8 @@ Do not assess a normally stopped service, an unrelated listener, an unreferenced
 deterministic next step, perform the already-authorized inspection and refresh
 facts instead of buying an assessment merely to increase call counts.
 
-The complete adapter contract is in
-[`docs/agent/attn-adapter.md`](https://github.com/SheathedSharp/option-berth/blob/main/docs/agent/attn-adapter.md).
+User setup and consent rules are in
+[`docs/attention.md`](https://github.com/SheathedSharp/option-berth/blob/main/docs/attention.md).
 
 ## Deterministic notes (`oberth attn notes`)
 
@@ -242,9 +242,8 @@ metric means there are too few labeled cases. Read `labeled_cases`,
 `sessions` object explains whether a quiet ledger came from an armed session
 with no events, or from no session at all.
 
-The runner's fixed vocabulary, preflight rules, settings, and exact feedback
-schema are maintained in `docs/agent/attn-adapter.md`. Read that document before
-you change or evaluate those interfaces.
+The runner's CLI contract, fixed reasons, settings, and feedback interface are
+documented in `docs/cli/handoff.md`.
 
 ## Reading quiet status correctly
 

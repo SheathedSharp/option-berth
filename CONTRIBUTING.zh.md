@@ -9,15 +9,13 @@ macOS 客户端是独立仓库里的另一款产品，它的改动不属于这�
 
 1. 先确认改动属于这个产品。[docs/product.md](docs/product.md) 写明了项目负责什么、
    有意不做什么。
-2. 先读入口文档：[docs/agent/develop.md](docs/agent/develop.md) 是构建与检查命令，
-   [docs/agent/architecture.md](docs/agent/architecture.md) 是改动必须挂上去的那条事实链。
+2. 先读根入口 [AGENTS.md](AGENTS.md)，按路由查看开发规范、模块地图与单一事实链边界。
 3. 改 CLI、RPC、JSON 或 manifest 属于合同变更：生成的 schema、[docs/cli.md](docs/cli.md)
    里的说明和对应回归要在同一个 PR 里一起更新。
 
 ## 检查
 
-跑你改动的那部分，并如实报告输入与结果。[docs/agent/validation.md](docs/agent/validation.md)
-说明每项检查证明了什么、在哪里跑才安全。
+跑你改动的那部分，并如实报告输入与结果。
 
 任何会启动服务的检查都要用隔离的 `HOME` 与 `BERTH_HOME`，配一次性项目；自己起的进程
 自己收干净。永远不要把测试指向日常的运行时服务、账本或真实仓库。

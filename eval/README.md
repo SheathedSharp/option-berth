@@ -1,7 +1,7 @@
 # oberth-eval
 
-Stdlib-only agent scenario harness for option-berth. Contract and metrics:
-[docs/agent/agent-eval.md](../docs/agent/agent-eval.md).
+Stdlib-only agent scenario harness for option-berth. Local conventions and
+commands: [eval/AGENTS.md](AGENTS.md).
 
 ## Suites and scenarios
 
