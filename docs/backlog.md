@@ -2,7 +2,7 @@
 
 English | [中文](backlog.zh.md)
 
-Use the current [CLI reference](cli.md) and actual help to determine implemented behavior, not an old plan. Earlier statements that cold scenarios and the MCP arm did not exist are obsolete; see the [benchmark methodology](agent/agent-eval.md). The [old planning snapshot](agent/history/backlog-20261114.md) is retained only for traceability.
+Use the current [CLI reference](cli.md) and actual help to determine implemented behavior, not an old plan.
 
 ## Evidence to keep obtaining
 
@@ -14,7 +14,7 @@ Use the current [CLI reference](cli.md) and actual help to determine implemented
 | Observation and event recovery | Successful system scans, real changes and cursor replay; a restricted-sandbox connection smoke is insufficient |
 | Version switching and storage | Pinned released writer versus candidate ownership, failure release and read-path evidence |
 
-These are acceptance requirements, not an assertion that a particular release omitted them: inspect its revision's CI and reports. [Verification](agent/validation.md) defines evidence levels; [release policy](agent/releasing.md) defines gates. This documentation task does not run real services or models or manufacture those results.
+These are acceptance requirements, not an assertion that a particular release omitted them: inspect its revision's CI and reports. This documentation does not run real services or models or manufacture those results.
 
 ## Scope does not grow with the checklist
 

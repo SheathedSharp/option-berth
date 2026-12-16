@@ -101,9 +101,8 @@ enable the model; `BERTH_ATTN=1` enables it for one process. Each unavailable an
 reason (`no_key`, `disabled`, `invalid_config`, `unauthorized`, `rate_limited`, `timeout`, `network`,
 `provider_error`, `bad_response`, `stale`) rather than a provider's error text. `assess` and
 `assess --follow` must be given `authorized_options` explicitly; the artifact's `options` is only a
-candidate set and does not automatically become the agent's authorization. Full arguments and the
-privacy boundary are in
-[`attn-adapter.md`](../agent/attn-adapter.md).
+candidate set and does not automatically become the agent's authorization. User setup and the
+privacy boundary are in [Attention](../attention.md).
 
 `oberth attn assess` / `assess --follow` leave redacted local quality observations in
 `$BERTH_HOME/quality/events.ndjson`. Native runtime triage appends the same assessment records to that

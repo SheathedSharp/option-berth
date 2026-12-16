@@ -25,6 +25,4 @@ Pick the task you have; the protocol can wait. `oberth` runs the services a loca
 
 ## Develop or extend the project
 
-Start with [development](agent/develop.md), then [architecture](agent/architecture.md) for package boundaries and [verification](agent/validation.md) for the right checks. [Release process](agent/releasing.md) governs publishing, not the quick start. [Third-party sources](third-party.md) explains the source archives and license checks.
-
-Engineering pages under `agent/` are English-only. Dated material under `agent/history/` records earlier inputs and results; it is not a test pass for today's revision. The [writing rules](AGENTS.md) govern changes to these pages.
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md) for contributor setup, module boundaries and checks. [Third-party sources](third-party.md) explains the source archives and license checks.

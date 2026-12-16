@@ -83,9 +83,7 @@ oberth attn assess --project "$PWD" \
 `invalid_config`、`unauthorized`、`rate_limited`、`timeout`、`network`、`provider_error`、
 `bad_response`、`stale`），而不是 provider 的错误原文。
 `assess` 与 `assess --follow` 必须显式提供 `authorized_options`；artifact 的 `options` 只是候选集，
-不会自动变成 agent 的授权。
-完整参数和隐私边界见
-[`attn-adapter.md`](../agent/attn-adapter.md)。
+不会自动变成 agent 的授权。用户配置与隐私边界见 [Attention](../attention.zh.md)。
 
 `oberth attn assess` / `assess --follow` 会在 `$BERTH_HOME/quality/events.ndjson`
 留下脱敏的本地质量观测。原生运行时分诊也会往这本账追加同样的评估记录——成功时是状态，

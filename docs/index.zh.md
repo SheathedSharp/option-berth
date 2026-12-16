@@ -25,6 +25,4 @@
 
 ## 开发或扩展项目
 
-先读[开发指南](agent/develop.md)，再按需要看[架构](agent/architecture.md)中的包职责和[验证指南](agent/validation.md)中的检查选择。[发布流程](agent/releasing.md)管发布，不是初次使用的步骤。[第三方源码](third-party.zh.md)说明源码归档和许可校验方法。
-
-`agent/` 下的工程资料只维护英文。`agent/history/` 下带日期的记录只说明当时的输入与结果，不能当作当前版本已经通过测试。[文档规范](AGENTS.md)规定这些页面的维护方式。
+先读 [CONTRIBUTING.zh.md](../CONTRIBUTING.zh.md) 与 [AGENTS.md](../AGENTS.md) 了解贡献入口、模块边界与验证方式。[第三方源码](third-party.zh.md)说明源码归档和许可校验方法。

@@ -176,8 +176,7 @@ form gives better control over quoting and PATH.
 }
 ```
 
-Full service scenarios on Windows are outside this repo's validation scope, see the
-[validation notes](agent/validation.md); this page does not provide a Windows version of the setup
+Full service scenarios on Windows are outside this repo's validation scope; this page does not provide a Windows version of the setup
 script.
 
 ```sh
@@ -475,5 +474,4 @@ The `oberth` commands, fields, and error semantics on this page follow this repo
 [CLI contract](cli.md); third-party configuration comes from each tool's official docs as of
 2026-10-31. These scripts have **not** actually been run end to end in every combination of
 Conductor, Cursor, Claude Code, and Codex; after tools upgrade, the official docs take precedence.
-Agent sessions inside a sandbox may not see the listener table; that is not a service failure, see the
-observation boundaries in the [validation notes](agent/validation.md).
+Agent sessions inside a sandbox may not see the listener table; that is an observation boundary, not a service failure.
