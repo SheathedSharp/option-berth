@@ -16,7 +16,7 @@ class ReadmeTests(unittest.TestCase):
             # The entry page routes to the home of each contract instead of restating it.
             for target in ("docs/product.", "docs/cli.", "docs/install.",
                            "docs/integrations.", "docs/workplace.",
-                           "docs/agent/architecture.md", "docs/agent/releasing.md"):
+                           "CONTRIBUTING.", "AGENTS.md"):
                 self.assertIn(target, text, (name, target))
             for match in re.finditer(r'\]\(([^)]+)\)|(?:src|srcset|href)="([^"]+)"', text):
                 target = next(value for value in match.groups() if value)

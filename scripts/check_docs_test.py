@@ -213,13 +213,6 @@ class NestedCorpusTests(unittest.TestCase):
                 docs_check.check_pair(root / "docs" / "cli" / "facts.md", root / "docs"), []
             )
 
-    def test_agent_pages_are_english_only_and_not_paired(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            write(root, "docs/agent/develop.md", "# Develop\n")
-            write(root, "docs/agent/history/trace.md", "# Trace\n")
-            self.assertEqual(docs_check.paired_documents(root / "docs"), [])
-
     def test_an_orphan_in_a_subdirectory_is_reported(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -249,20 +242,6 @@ class NestedCorpusTests(unittest.TestCase):
             )
             problems = docs_check.check_pair(root / "docs" / "cli" / "facts.md", root / "docs")
             self.assertTrue(any("should target the .zh.md" in p for p in problems))
-
-    def test_a_link_into_the_agent_subtree_is_not_locale_checked(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            write(root, "docs/agent/develop.md", "# Develop\n")
-            self.pair(
-                root,
-                "cli/facts",
-                GOOD_EN + "\nSee [development](../agent/develop.md).\n",
-                GOOD_ZH + "\n见[开发](../agent/develop.md)。\n",
-            )
-            self.assertEqual(
-                docs_check.check_pair(root / "docs" / "cli" / "facts.md", root / "docs"), []
-            )
 
 
 class ConflictMarkerTests(unittest.TestCase):
@@ -298,15 +277,6 @@ class LiveCorpusTests(unittest.TestCase):
         problems.extend(docs_check.check_orphans(docs_check.DOCS))
         problems.extend(docs_check.check_conflict_markers(docs_check.DOCS))
         self.assertEqual(problems, [])
-
-    def test_agent_documents_are_english_only(self):
-        problems = docs_check.check_orphans(docs_check.DOCS)
-        self.assertEqual(problems, [])
-        for path in sorted((docs_check.DOCS / "agent").glob("*.md")):
-            self.assertIsNone(
-                docs_check.re.search(r"[一-鿿]", path.read_text(encoding="utf-8")),
-                f"{path.name} must be English only",
-            )
 
 
 if __name__ == "__main__":
