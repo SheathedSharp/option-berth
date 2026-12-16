@@ -67,7 +67,7 @@ Browse the full [documentation index](docs/index.md) to explore every topic, or 
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) and the [development guide](docs/agent/develop.md) before making changes, then check [architecture](docs/agent/architecture.md) and [validation scope](docs/agent/validation.md) for module boundaries and test commands. Tests run against isolated temporary `HOME` and `BERTH_HOME` directories so your everyday runtime state stays untouched. Release tagging and packaging follow the [release process](docs/agent/releasing.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Tests run against isolated temporary `HOME` and `BERTH_HOME` directories so your everyday runtime state stays untouched.
 
 ## License and provenance
 

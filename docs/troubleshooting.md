@@ -22,4 +22,4 @@ Run `oberth doctor`, then `oberth status --json` in the affected worktree. Keep 
 
 ## Report only what you can establish
 
-Do not run `doctor --fix`, replace binaries, reset state or restart a user's services just to gather a report. A failed observation is not an empty system. Compilation and synthetic tests are not full platform acceptance; [verification scope](agent/validation.md) explains the distinction.
+Do not run `doctor --fix`, replace binaries, reset state or restart a user's services just to gather a report. A failed observation is not an empty system. Compilation and synthetic tests are not full platform acceptance.

@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """Check the human-facing documentation pairs and their links.
 
-Documents under `docs/` are written for people and are maintained in English
+Every document under `docs/` is written for people and is maintained in English
 (`foo.md`) and Simplified Chinese (`foo.zh.md`). A pair may live in a
-subdirectory; `docs/agent/` is the one subtree written for coding agents and
-stays English only. This check enforces the parts of that contract a machine can
+subdirectory. This check enforces the parts of that contract a machine can
 judge: both sides exist, their Markdown structure mirrors one to one, code
 blocks are byte-identical, each side carries its language switcher, every
 relative link resolves, and no page still carries a leftover merge conflict
 marker.
 
 It cannot judge whether the two sides say the same thing, or whether the
-wording is accurate. That stays a reviewer's job — see docs/AGENTS.md.
+wording is accurate. That stays a reviewer's job — see .agents/docs/human-read.md.
 """
 from __future__ import annotations
 
@@ -22,18 +21,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
-
-# Documents that are deliberately English-only: agent instructions, this
-# checker's own standard. Everything else under docs/ must be a complete pair.
-EXEMPT = {
-    "AGENTS.md",
-}
-
-# Subtrees that are written for coding agents, not for people. They are not
-# part of the paired corpus and carry no language switcher.
-ENGLISH_ONLY = {
-    "agent",
-}
 
 SWITCHER_EN = "English | [中文]({stem}.zh.md)"
 SWITCHER_ZH = "[English]({stem}.md) | 中文"
@@ -149,18 +136,11 @@ def relative_to_docs(path: Path, docs: Path) -> Path:
     return path.resolve().relative_to(docs.resolve())
 
 
-def is_english_only(path: Path, docs: Path) -> bool:
-    """Whether a document lives in an English-only subtree under docs/."""
-    return any(part in ENGLISH_ONLY for part in relative_to_docs(path, docs).parts[:-1])
-
-
 def paired_documents(docs: Path) -> list[Path]:
     """English-side documents under docs/ that must have a Chinese counterpart."""
     out = []
     for path in sorted(docs.resolve().rglob("*.md")):
-        if path.name.endswith(".zh.md") or path.name in EXEMPT:
-            continue
-        if is_english_only(path, docs):
+        if path.name.endswith(".zh.md"):
             continue
         out.append(path)
     return out
@@ -242,8 +222,8 @@ def check_links(doc: Document, docs_root: Path) -> list[str]:
     """Relative link targets that do not resolve, including locale pairing.
 
     Both sides of a pair link to the same files; only the language of a link
-    into the paired corpus differs. Everywhere else — `docs/agent/`, the repo
-    root, another repository — both sides carry the identical target.
+    into the paired corpus differs. Everywhere else — the repo root, another
+    repository — both sides carry the identical target.
     """
     problems: list[str] = []
     docs_root = docs_root.resolve()
@@ -263,9 +243,7 @@ def check_links(doc: Document, docs_root: Path) -> list[str]:
             continue
         if not resolved.is_relative_to(docs_root):
             continue
-        if is_english_only(resolved, docs_root):
-            continue
-        if resolved.name.endswith(".zh.md") or resolved.name in EXEMPT:
+        if resolved.name.endswith(".zh.md"):
             continue
         if not resolved.name.endswith(".md"):
             continue
@@ -284,12 +262,6 @@ def check_orphans(docs: Path) -> list[str]:
         if not english.is_file():
             problems.append(
                 f"{relative_to_docs(path, docs)}: no English counterpart {english.name}"
-            )
-    for path in sorted(docs.resolve().rglob("*.md")):
-        if path.name.endswith(".zh.md") and path.name[: -len(".zh.md")] + ".md" in EXEMPT:
-            problems.append(
-                f"{relative_to_docs(path, docs)}: "
-                f"{path.name} is an exempt document and must not be paired"
             )
     return problems
 
@@ -343,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         print(
-            "Fix the pair; see docs/AGENTS.md for the contract.",
+            "Fix the pair; see .agents/docs/human-read.md for the contract.",
             file=sys.stderr,
         )
         return 1

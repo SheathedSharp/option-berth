@@ -143,8 +143,8 @@ oberth up --wait --json
 
 每 PR 的冒烟只跑最小示例 `hello-worktree`，不跑这里，也不碰 Docker。这个复杂示例是
 **手动基准**的输入：基准在 Linux、需要 Docker，比较装了 oberth 与不装 oberth 的 agent
-在同一个整栈上的完成情况，不是合并门禁。怎么发起、看什么数，见
-[`docs/agent/agent-eval.md`](../../docs/agent/agent-eval.md)。
+在同一个整栈上的完成情况，不是合并门禁。运行与套件说明见
+[`eval/README.md`](../../eval/README.md)。
 
 手工跑通本示例仍然用上面的 `oberth up --wait --json` / `status --json` / 普通 `down --json`；
 验收脚本不负责它，避免把 Docker 和 token 成本带进每 PR 的门禁。

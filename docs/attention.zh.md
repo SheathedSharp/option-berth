@@ -59,7 +59,7 @@ oberth attn config
 oberth attn on
 ```
 
-`config` 发一次合成探测，只有探测成功才写 `attn.json`；失败时已有配置保持不变。探测请求的就是原生分诊所用的多选决策——`next_option`、每个候选选项的概率和置信度——所以答不了这套结构的服务商会在密钥落盘之前就失败；`oberth attn test` 发的也是同一个请求。探测不含工作树信息，但仍会连接服务商，也可能产生费用。随后 `on` 翻转唯一的同意布尔值；模式取自 `config` 与 `on` 上的 `--mode`（或 `BERTH_ATTN_MODE`），默认 `assist`。`BERTH_ATTN_KEY`、`BERTH_ATTN_ENDPOINT` 和 `BERTH_ATTN_MODEL` 只提供字段，永远不表示同意。显式的进程级开关 `BERTH_ATTN=1` 与持久化 `enabled` 的优先级见[适配器参考](agent/attn-adapter.md#an-environment-key-is-a-secret-not-consent)。
+`config` 发一次合成探测，只有探测成功才写 `attn.json`；失败时已有配置保持不变。探测请求的就是原生分诊所用的多选决策——`next_option`、每个候选选项的概率和置信度——所以答不了这套结构的服务商会在密钥落盘之前就失败；`oberth attn test` 发的也是同一个请求。探测不含工作树信息，但仍会连接服务商，也可能产生费用。随后 `on` 翻转唯一的同意布尔值；模式取自 `config` 与 `on` 上的 `--mode`（或 `BERTH_ATTN_MODE`），默认 `assist`。`BERTH_ATTN_KEY`、`BERTH_ATTN_ENDPOINT` 和 `BERTH_ATTN_MODEL` 只提供字段，永远不表示同意。显式进程级开关 `BERTH_ATTN=1` 与持久化 `enabled` 的优先级见 [CLI 交接参考](cli/handoff.zh.md)。
 
 不要把密钥放进命令参数、Git、任务上下文 JSON、服务日志或反馈里。无人值守配置请读 `attn config --help` 中的标准输入与环境变量形式，不要把密钥复制进 shell 历史。模型名或端点预设只是填写便利，不保证你的账号有访问权。
 
@@ -81,7 +81,7 @@ oberth attn on
 
 缺密钥、拒绝请求、限流、网络故障、超时（含 HTTP 524 源站读超时）、答复格式错误或修订过期，都不会妨碍只读事实这条路径，助手可以说明缺少建议的原因，必要时直接问人。分诊跑在一个小的异步池上：两个 worker、按工作树合并、按工作树最小分诊间隔与有界签名缓存（让短时抖动复用近期分诊结果而不再突发调用模型）、对过期修订做比较交换；连续三次传输失败后熔断 60 秒，之后每个冷却窗口最多放行一次半开探测，探测失败则按指数退避拉长冷却（最长八分钟），避免所有 worker 成批重试。修订已经变化的提示不会被更旧的答案覆盖。每次原生分诊还会往本地质量账本追加一条评估记录——成功时是状态，无法答复时是固定原因——因此 `oberth attn status --quality` 会把内置引擎和适配器评估按同一套账统计，并按固定原因码汇总 `unavailable_reasons`；这本账只留在本机。
 
-概率没有经过校准的保证，也不是安全承诺。事件连接只安排符合条件的事实读取，不是全局监听器，也不保证每个事件都调用模型。实现、固定原因码与质量记录见[适配器参考](agent/attn-adapter.md)。
+概率没有经过校准的保证，也不是安全承诺。事件连接只安排符合条件的事实读取，不是全局监听器，也不保证每个事件都调用模型。固定原因码与质量记录见 [CLI 交接参考](cli/handoff.zh.md)。
 
 ## 关闭
 

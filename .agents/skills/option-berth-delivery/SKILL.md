@@ -14,8 +14,7 @@ worktree、提交信息与用户确认的规则不变。
 
 ## 适用范围
 
-任何要进入 `main` 的改动：feat、fix、docs、ci、chore。发布提交、标签与发布脚本的原子
-推送是例外，见 [docs/releasing.md](../../../docs/agent/releasing.md)。
+任何要进入 `main` 的改动：feat、fix、docs、ci、chore。发布提交与注释标签遵循下方「发布」一节。
 
 ## 本仓库的范式（个人仓库）
 
@@ -36,7 +35,7 @@ worktree、提交信息与用户确认的规则不变。
 ## 流程
 
 1. 在独立 worktree 的主题分支上完成改动（全局 `git-workflow`）。本地验证按
-   [docs/develop.md](../../../docs/agent/develop.md) 执行，输入与结果如实记录；没跑的检查写清楚。
+   [开发规范](../../docs/dev.md) 执行，输入与结果如实记录；没跑的检查写清楚。
 2. 一个主题一个提交，提交信息按全局 `git-commit`（中文 `type(scope): 主题`）。
 3. 推送分支：
 
@@ -86,13 +85,12 @@ worktree、提交信息与用户确认的规则不变。
 - 不在本地合并后直接推送 `main`；这会绕过 PR 上的自动门槛。
 - 不 force push、不删除 `main`、不修改 required status checks 或分支保护。
 - 不把多个主题塞进一个 PR；不替用户决定合并时机。
-- 不把 PR 绿灯当成完整验收：发版前仍按 [docs/validation.md](../../../docs/agent/validation.md)
-  与 [docs/releasing.md](../../../docs/agent/releasing.md) 执行完整门槛。
+- 不把 PR 绿灯当成完整验收：发版前仍按 [开发规范](../../docs/dev.md) 与下方发版门槛执行完整验证。
 
 ## 发布
 
-发布和普通改动走同一条 PR 路径：版本 PR 只改 `VERSION`（协议版本发布同时改
-`ProtocolVersion` 与生成的 schema），合并后在合并提交上创建注释标签 `vX.Y.Z` 并推送。
-`Verified release` 在 runner 上跑完整门槛，通过后才构建和发布资产。
-本机不再有创建版本提交、打标签或推送的快捷入口；`scripts/release.py` 只保留
-`--verify-only` 与 `--validate-tag`。打标签仍是发布动作，需要单独授权。
+本仓库只发布 `oberth` 引擎与内嵌 skill，版本唯一真源为根 `VERSION`（`X1.X2.X3`：协议变更升 X1 并同步 `ProtocolVersion` 与 `mage schema`；功能升 X2；修复升 X3）。
+
+- **唯一路径**：版本 PR（只改 `VERSION`，协议发布同步改 `ProtocolVersion` 与 schema，提交 `chore(release): vX.Y.Z`）→ PR checks 绿灯并确认后 merge commit 合并 → 在合并提交上创建并推送注释标签 `vX.Y.Z`（需单独授权）→ `Verified release` 在 runner 上跑完整门槛并构建、校验、发布资产。
+- **只读预检**：`python3 scripts/release.py --verify-only`（与 runner 等价的完整本地门槛）与 `--validate-tag vX.Y.Z`；本机不再有自动创建版本提交、打标签或推送的快捷脚本。
+- **不可变与恢复**：已推送的 `v*` 标签永不移动、删除或覆盖资产；发版验证/发布失败后不要手工推广 draft，修复问题后发下一版本号。同 build 的 draft 上传中断可直接重跑该 tag workflow 续传（`--resume`），哈希不一致时必须人工决策。

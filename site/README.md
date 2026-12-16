@@ -130,9 +130,7 @@ CI=1 npm test                  # CI 两种浏览器引擎
 `HOME`/`BERTH_HOME`、自动端口、无端口 worker，结束后由 `down` 回收。截图和日志里的临时
 路径已替换为演示值；端口 `21730`、健康 `200` 和无端口 worker 都是这份演示的输出。四事实
 卡片把同一次运行里的进程、端口、健康、退出拆开讲，并用无端口 worker 说明“没有监听不等于
-没在运行”。清单、命令和平台边界以 [docs/cli.md](../docs/cli.md)、
-[docs/agent/architecture.md](../docs/agent/architecture.md) 和
-[docs/agent/validation.md](../docs/agent/validation.md) 为准。
+没在运行”。清单、命令和平台边界以 [docs/cli.md](../docs/cli.md) 与 [docs/product.md](../docs/product.md) 为准。
 
 首页的实测区（`proof`）读 `site/data/eval.json`（Codex）和 `site/data/eval-claude.json`（Claude Code），不是示意数字，也不是手写常量。这两份快照均由
 `PYTHONPATH=eval python3 -m oberth_eval.export_site` 从同一次 merged report 分别按 `--agent codex` / `--agent claude` 生成并提交，`site/build.py` 在构建时
@@ -161,8 +159,8 @@ python3 site/build.py && (cd site && npm test)
 当前快照来自 2026-12-08 的 20 服务 `platform` 矩阵（CI Run `47967888989`）：8 个多语言平台故障与多分支场景 × 3 种模式（`oberth` / `oberth+attn` / `native`）× 2 次重复 × 2 套编程助手 = 96 次运行：
 - Codex（`codex-cli 0.172.0` / `gpt-6-luna`，48 次）：任务完成 `15/16`（`oberth` 与 `oberth+attn`，93.8%）对 `4/16`（25%）；轮次中位 `10` / `11` 对 `20`；用时中位 `96s` / `86s` 对 `164s`；Token 中位 `235K` / `237K` 对 `412K`（-43%）；OOB `1` / `0` 对 `3`；`6/8` 场景轮次更少。
 - Claude Code（`2.1.334` / `deepseek-v4.1-flash`，48 次）：任务完成 `16/16`（`oberth`，100%）与 `15/16`（`oberth+attn`、`native`，93.8%）；轮次中位 `33` / `30` 对 `56`；用时中位 `109s` / `102s` 对 `188s`；Token 中位 `642K`（`$3.77`）/ `568K`（`$3.29`）对 `1.95M`（`$10.49`，-71%）；OOB `0` / `1` 对 `1`；`7/8` 场景轮次更少。
-每格 n=2，P95 仅作方向性参考。测量方法与门槛见
-[docs/agent/agent-eval.md](../docs/agent/agent-eval.md)，原始报告保存在对应 CI run 的
+每格 n=2，P95 仅作方向性参考。套件与指标入口见
+[eval/README.md](../eval/README.md)，原始报告保存在对应 CI run 的
 `agent-eval-merged-*` artifact 里。
 
 ## 部署

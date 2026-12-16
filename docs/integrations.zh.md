@@ -153,7 +153,7 @@ Cursor 读取仓库里的 `.cursor/worktrees.json`，在它创建工作区时执
 }
 ```
 
-Windows 的完整服务场景不在本仓验证范围，见 [验证说明](agent/validation.md)；本页不提供 Windows
+Windows 的完整服务场景不在本仓验证范围；本页不提供 Windows
 版本的 setup 脚本。
 
 ```sh
@@ -428,4 +428,4 @@ services:
 本页的 `oberth` 命令、字段和错误语义按本仓 [CLI 契约](cli.zh.md)；第三方配置来自各工具在
 2026-10-31 的官方文档。**没有**在 Conductor、Cursor、Claude Code、Codex 的每一种组合里实际
 跑通这些脚本；工具升级后以官方文档为准。沙箱里的 agent 会话可能看不到监听表，这不是服务
-失败，见 [验证说明](agent/validation.md) 的观察边界。
+失败，而是受限沙箱的观察边界。

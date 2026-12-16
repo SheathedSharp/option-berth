@@ -48,7 +48,7 @@ Declare services, start them in dependency order, wait for readiness, read logs 
 | Use a model | Optional, separately consented advice; never a prerequisite for control |
 | Send feedback | Opt-in with the stated collection and redaction boundaries |
 
-Cancellation, failure and partial progress stay distinct. A successful stop request is not proof of exit; failures preserve per-item receipts. Recovery validates records before publishing them. Implementation boundaries belong to [architecture](agent/architecture.md), not to a second state cache.
+Cancellation, failure and partial progress stay distinct. A successful stop request is not proof of exit; failures preserve per-item receipts. Recovery validates records before publishing them without relying on a second state cache.
 
 ## Attention is optional, and layered
 
@@ -66,4 +66,4 @@ External agent sessions remain the external provider's responsibility: login, mo
 
 It is not OS-level isolation: service commands run with the user's permissions and can reach shared files, databases and containers. It is not a production scheduler, remote-host manager, public port-sharing service, whole-machine radar or autonomous cleanup agent.
 
-Attention can judge task relevance but cannot establish process truth or authorize side effects. The engine stays usable without keys, network access or a model. [Open work](backlog.md) and [verification scope](agent/validation.md) limit claims to evidence actually obtained.
+Attention can judge task relevance but cannot establish process truth or authorize side effects. The engine stays usable without keys, network access or a model. [Open work](backlog.md) limits claims to evidence actually obtained.
