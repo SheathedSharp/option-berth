@@ -135,7 +135,7 @@ class MemoryInventoryRepository:
             row = self._rows.get(sku)
             return dict(row) if row else None
 
-    def reserve(self, sku: str, qty: int, order_id: str) -> list[dict[str, Any]] | None:
+    def reserve(self, sku: str, qty: int, order_id: str) -> dict[str, Any] | None:
         self._check()
         with self._lock:
             row = self._rows.get(sku)
@@ -143,9 +143,9 @@ class MemoryInventoryRepository:
                 return None
             row["available"] -= qty
             row["reserved"] += qty
-            return [{"available": row["available"], "reserved": row["reserved"]}]
+            return {"available": row["available"], "reserved": row["reserved"]}
 
-    def release(self, sku: str, qty: int) -> list[dict[str, Any]] | None:
+    def release(self, sku: str, qty: int) -> dict[str, Any] | None:
         self._check()
         with self._lock:
             row = self._rows.get(sku)
@@ -153,25 +153,25 @@ class MemoryInventoryRepository:
                 return None
             row["available"] += qty
             row["reserved"] -= qty
-            return [{"available": row["available"], "reserved": row["reserved"]}]
+            return {"available": row["available"], "reserved": row["reserved"]}
 
-    def confirm(self, sku: str, qty: int) -> list[dict[str, Any]] | None:
+    def confirm(self, sku: str, qty: int) -> dict[str, Any] | None:
         self._check()
         with self._lock:
             row = self._rows.get(sku)
             if row is None or row["reserved"] < qty:
                 return None
             row["reserved"] -= qty
-            return [{"available": row["available"], "reserved": row["reserved"]}]
+            return {"available": row["available"], "reserved": row["reserved"]}
 
-    def adjust(self, sku: str, available_delta: int) -> list[dict[str, Any]] | None:
+    def adjust(self, sku: str, available_delta: int) -> dict[str, Any] | None:
         self._check()
         with self._lock:
             row = self._rows.get(sku)
             if row is None or row["available"] + available_delta < 0:
                 return None
             row["available"] += available_delta
-            return [{"available": row["available"], "reserved": row["reserved"]}]
+            return {"available": row["available"], "reserved": row["reserved"]}
 
     def low_stock(self, threshold: int) -> list[dict[str, Any]]:
         self._check()
