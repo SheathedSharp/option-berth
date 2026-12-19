@@ -153,7 +153,7 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 		if !attnengine.NoteNeedsDelivery(note, doc.WorldRevision) {
 			continue
 		}
-		if !attnengine.NoteEligibleForStopDelivery(note) {
+		if !attnengine.NoteEligibleForStopDeliveryWithFocus(note, doc.Focus) {
 			continue
 		}
 		if len(scopeSet) > 0 && note.Service != "" && !scopeSet[note.Service] {

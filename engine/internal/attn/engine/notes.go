@@ -382,11 +382,12 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 			return nil
 		}
 		var fresh []Note
+		nowTime := time.Now().UTC()
 		for _, note := range ActiveNotes(doc) {
 			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
-			if ShouldDeferMidTurn(note) {
+			if ShouldDeferMidTurnWithFocus(note, doc.Focus, nowTime) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
@@ -748,7 +749,7 @@ func (s NoteStore) TakeStopFeedbackFor(root string, services []string) (StopHook
 		active := ActiveNotes(doc)
 		var candidates []Note
 		for _, note := range active {
-			if !noteEligibleForStopDelivery(note) {
+			if !NoteEligibleForStopDeliveryWithFocus(note, doc.Focus) {
 				continue
 			}
 			if !NoteNeedsDelivery(note, doc.WorldRevision) {
