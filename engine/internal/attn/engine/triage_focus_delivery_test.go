@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -1023,5 +1024,57 @@ func TestReattachCachedTriageAppliesSynchronouslyOnFocusSwitch(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d after cached focus switch, want 2", calls.Load())
+	}
+}
+
+func TestLiveNoteSignaturesMatchEngineAndShareDeliveryCursor(t *testing.T) {
+	store := NoteStore{Home: t.TempDir()}
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339Nano)
+	high := 0.85
+	note := Note{
+		ID: "cause:api", WorktreeID: WorktreeID(testRoot), WorktreeRoot: testRoot,
+		WorldRevision: "rev-1", Status: NoteTriaged,
+		Severity: runtimecore.SeverityCritical, Service: "api",
+		Kind: runtimecore.DriftServiceCrashed, Summary: "crashed with exit code 1",
+		Impacted: []string{"web", "gateway"}, FirstError: "ECONNREFUSED",
+		Loop:    &runtimecore.LoopSignal{Service: "api", Kind: runtimecore.LoopCrashLoop, Count: 3},
+		Command: "oberth logs api --once", Safety: runtimecore.SafetyReadOnly,
+		FirstSeen: stamp, LastSeen: stamp,
+		Triage: &TriageResult{
+			Mode: string(model.ModeAssist), NeedsHuman: &high, NextOption: "ask_user_for_context",
+		},
+	}
+	doc := WorktreeNotes{
+		Schema: NotesSchema, WorktreeID: WorktreeID(testRoot), WorktreeRoot: testRoot,
+		WorldRevision: "rev-1", WorldHealth: runtimecore.WorldBroken, UpdatedAt: stamp,
+		Notes: []Note{note},
+	}
+	if err := store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	liveDoc := attn.ReadLiveNotes(store.Home, testRoot)
+	if len(liveDoc.Notes) != 1 {
+		t.Fatalf("ReadLiveNotes = %+v, want 1 note", liveDoc.Notes)
+	}
+	live := liveDoc.Notes[0]
+	if got, want := attn.LiveNoteContentSignature(live), NoteDeliverySignature(note); got != want {
+		t.Fatalf("content signature mismatch:\n got  %q\n want %q", got, want)
+	}
+	if got, want := attn.LiveNoteTriageEscalationSignature(live), NoteTriageDeliverySignature(note); got != want {
+		t.Fatalf("triage signature mismatch:\n got  %q\n want %q", got, want)
+	}
+
+	// Marking delivered via MCP cursor prevents PostToolUse hook from re-delivering.
+	if err := store.MarkNotesDelivered(testRoot, []attn.DeliveredNoteMark{{
+		ID:            live.ID,
+		WorldRevision: live.WorldRevision,
+		ContentSig:    attn.LiveNoteContentSignature(live),
+		TriageSig:     attn.LiveNoteTriageEscalationSignature(live),
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if brief, ok := store.TakeMidTurnBrief(testRoot); ok {
+		t.Fatalf("hook re-delivered MCP-marked note: %+v", brief)
 	}
 }

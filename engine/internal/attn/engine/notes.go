@@ -253,6 +253,70 @@ func (s NoteStore) Save(doc WorktreeNotes) error {
 	return nil
 }
 
+// MarkNotesDelivered persists per-note delivery cursors (for example from MCP
+// piggybacked alerts) under the same per-worktree lock hooks use, so hooks and
+// MCP never deliver the same unchanged alert twice. A mark whose content
+// signature no longer matches the live note is skipped so a newer finding is
+// never silently suppressed.
+func (s NoteStore) MarkNotesDelivered(root string, marks []attn.DeliveredNoteMark, at time.Time) error {
+	if strings.TrimSpace(root) == "" || len(marks) == 0 {
+		return nil
+	}
+	if _, err := os.Stat(NotesPath(s.Home, root)); err != nil {
+		return nil
+	}
+	byID := make(map[string]attn.DeliveredNoteMark, len(marks))
+	for _, m := range marks {
+		if strings.TrimSpace(m.ID) != "" && m.ContentSig != "" {
+			byID[m.ID] = m
+		}
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+	return s.withLock(root, func() error {
+		doc, err := s.Load(root)
+		if err != nil {
+			return err
+		}
+		stamp := at.UTC().Format(time.RFC3339Nano)
+		changed := false
+		for i := range doc.Notes {
+			note := &doc.Notes[i]
+			if !note.live() {
+				continue
+			}
+			mark, ok := byID[note.ID]
+			if !ok {
+				continue
+			}
+			if NoteDeliverySignature(*note) != mark.ContentSig {
+				continue
+			}
+			if note.DeliveredSig == mark.ContentSig && note.DeliveredTriageSig == mark.TriageSig {
+				continue
+			}
+			rev := mark.WorldRevision
+			if rev == "" {
+				rev = doc.WorldRevision
+			}
+			note.DeliveredRev = rev
+			note.DeliveredSig = mark.ContentSig
+			note.DeliveredTriageSig = mark.TriageSig
+			note.DeliveredAt = stamp
+			if note.Status == NoteOpen || note.Status == NoteTriaged {
+				note.Status = NoteDelivered
+			}
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		doc.UpdatedAt = stamp
+		return s.Save(doc)
+	})
+}
+
 // MarkDelivered records that the notes active at revision were shown to an
 // agent turn. It is a read-modify-write, so it runs under the same file lock the
 // hook and the runtime service share.

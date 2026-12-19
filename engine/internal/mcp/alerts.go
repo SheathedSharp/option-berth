@@ -45,18 +45,27 @@ type Alert struct {
 	TaskRelevant          *float64 `json:"task_relevant,omitempty"`
 }
 
-func deferMCPAlert(note attn.LiveNote) bool {
-	return deferMCPAlertAt(note, time.Now().UTC())
+// alertDeliveryMarker is an optional backend capability that persists MCP alert
+// delivery cursors to the shared notes store so hooks and MCP never duplicate
+// the same finding.
+type alertDeliveryMarker interface {
+	MarkAlertsDelivered(worktreeRoot string, marks []attn.DeliveredNoteMark)
 }
 
-// deferMCPAlertAt applies the same bounded triage-first holdback as the
-// mid-turn hook: low-relevance triage noise is hidden, an untriaged note waits
-// only until its TriagePendingUntil deadline and fails open afterwards, and
-// critical or human-decision notes never defer.
+func deferMCPAlert(note attn.LiveNote, focus *attn.LiveWorktreeFocus) bool {
+	return deferMCPAlertWithFocusAt(note, focus, time.Now().UTC())
+}
+
 func deferMCPAlertAt(note attn.LiveNote, now time.Time) bool {
-	if note.Severity == "critical" {
-		return false
-	}
+	return deferMCPAlertWithFocusAt(note, nil, now)
+}
+
+// deferMCPAlertWithFocusAt applies the same bounded triage-first holdback and
+// low-relevance suppression as the mid-turn hook: human decisions, cascading
+// critical faults, and focused critical faults never defer, while an isolated
+// leaf service outside the active focus may defer once judged low relevance or
+// while triage is briefly in flight.
+func deferMCPAlertWithFocusAt(note attn.LiveNote, focus *attn.LiveWorktreeFocus, now time.Time) bool {
 	if note.Safety == "human_decision" {
 		return false
 	}
@@ -73,7 +82,18 @@ func deferMCPAlertAt(note attn.LiveNote, now time.Time) bool {
 		if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
 			return false
 		}
+		if note.Severity == "critical" {
+			if len(note.Impacted) > 0 {
+				return false
+			}
+			return attn.LiveNoteFocusRelation(note, focus) == "unrelated" || note.Triage.FocusDigest == "unrelated"
+		}
 		return true
+	}
+	if note.Severity == "critical" {
+		if len(note.Impacted) > 0 || attn.LiveNoteFocusRelation(note, focus) != "unrelated" {
+			return false
+		}
 	}
 	if strings.TrimSpace(note.TriagePendingUntil) == "" {
 		return false
@@ -85,21 +105,20 @@ func deferMCPAlertAt(note attn.LiveNote, now time.Time) bool {
 	return now.Before(deadline)
 }
 
-func mcpAlertDedupeKey(rev string, note attn.LiveNote) string {
-	var parts []string
-	parts = append(parts, rev)
-	if note.Triage != nil && note.Triage.UnavailableReason == "" && note.Triage.Mode != "strict" {
-		if note.Triage.NextOption != "" {
-			parts = append(parts, "next:"+note.Triage.NextOption)
-		}
-		if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
-			parts = append(parts, "human")
-		}
-		if note.Triage.AutoReconcileEligible {
-			parts = append(parts, "reconcile")
-		}
+func mcpAlertDedupeKey(note attn.LiveNote) (contentSig, triageSig, key string) {
+	contentSig = attn.LiveNoteContentSignature(note)
+	triageSig = attn.LiveNoteTriageEscalationSignature(note)
+	if triageSig == "" {
+		return contentSig, "", contentSig
 	}
-	return strings.Join(parts, "\x00")
+	return contentSig, triageSig, contentSig + "\x01" + triageSig
+}
+
+func noteAlreadyDeliveredOnDisk(note attn.LiveNote, contentSig, triageSig string) bool {
+	if note.DeliveredSig == "" || note.DeliveredSig != contentSig {
+		return false
+	}
+	return triageSig == "" || note.DeliveredTriageSig == triageSig
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -114,9 +133,9 @@ func truncateUTF8(s string, maxBytes int) string {
 	return string(b[:n])
 }
 
-func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Alert {
+func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) ([]Alert, []attn.DeliveredNoteMark) {
 	if worktree == "" || len(doc.Notes) == 0 {
-		return nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,17 +146,22 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 	}
 	docRev := strings.TrimSpace(doc.WorldRevision)
 	var out []Alert
+	var marks []attn.DeliveredNoteMark
 	var summaryBytes int
 	for _, note := range doc.Notes {
-		if deferMCPAlert(note) {
+		if deferMCPAlert(note, doc.Focus) {
 			continue
 		}
 		rev := strings.TrimSpace(note.WorldRevision)
 		if rev == "" {
 			rev = docRev
 		}
-		dedupeKey := mcpAlertDedupeKey(rev, note)
+		contentSig, triageSig, dedupeKey := mcpAlertDedupeKey(note)
 		if prev, ok := bucket[note.ID]; ok && prev == dedupeKey {
+			continue
+		}
+		if noteAlreadyDeliveredOnDisk(note, contentSig, triageSig) {
+			bucket[note.ID] = dedupeKey
 			continue
 		}
 		sum := truncateUTF8(strings.TrimSpace(note.Summary), maxSingleAlertBytes)
@@ -187,11 +211,17 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) []Al
 			Urgency:               urgency,
 			TaskRelevant:          taskRelevant,
 		})
+		marks = append(marks, attn.DeliveredNoteMark{
+			ID:            note.ID,
+			WorldRevision: rev,
+			ContentSig:    contentSig,
+			TriageSig:     triageSig,
+		})
 		summaryBytes += rowBytes
 		bucket[note.ID] = dedupeKey
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, marks
 }

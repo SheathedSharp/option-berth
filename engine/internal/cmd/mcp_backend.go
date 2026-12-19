@@ -338,6 +338,10 @@ func (b *cmdMCPBackend) LiveNotes(worktreeRoot string) attn.LiveNotesDocument {
 	return attn.ReadLiveNotes(paths.Dir(), worktreeRoot)
 }
 
+func (b *cmdMCPBackend) MarkAlertsDelivered(worktreeRoot string, marks []attn.DeliveredNoteMark) {
+	markWorktreeNotesDelivered(worktreeRoot, marks)
+}
+
 type subscribedGroupMeta struct {
 	identity string
 	root     string

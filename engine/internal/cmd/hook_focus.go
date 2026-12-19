@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
@@ -26,6 +27,16 @@ func recordWorktreeFocus(root string, services []string) {
 		return
 	}
 	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocus(root, services, time.Now())
+}
+
+// markWorktreeNotesDelivered persists MCP piggybacked alert delivery cursors
+// under the same per-worktree lock hooks use, so hooks and MCP never repeat an
+// already-delivered finding. Best effort: never fails a tool call.
+func markWorktreeNotesDelivered(root string, marks []attn.DeliveredNoteMark) {
+	if strings.TrimSpace(root) == "" || len(marks) == 0 {
+		return
+	}
+	_ = attnengine.NoteStore{Home: paths.Dir()}.MarkNotesDelivered(root, marks, time.Now())
 }
 
 func touchedFocusServices(root string, ev agenthooks.NormalizedEvent) []string {
