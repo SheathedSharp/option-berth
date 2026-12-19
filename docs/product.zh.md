@@ -58,7 +58,7 @@
 
 ## 编程助手与其他界面
 
-给人看的 CLI 输出、JSON 与内置 stdio MCP 服务器（`oberth mcp`）描述同一份运行状态；MCP 合同见 [MCP](mcp.zh.md)。编程助手从[内置 skill](../skills/option-berth/SKILL.md)学习操作规则；编排工具按[接入指南](integrations.zh.md)显式调用 setup/run/cleanup 命令。`oberth init-hooks` 为已检测到的编程助手幂等接入被动运行 hooks、MCP 注册并安装内置 skill（可用 `oberth uninit-hooks` 干净移除），不改动无关配置，也不绕过清单的人工确认。
+CLI 与内置 stdio MCP 服务器（`oberth mcp`）暴露同一份运行状态，但分工明确。MCP 承担编程助手的日常 inspect、logs、up、restart、down 闭环，提供增量读取、固定五工具目录与共享去重的 Attention 告警（见 [MCP](mcp.zh.md)）；CLI 承担人类终端体验、交互式配置（`init`、`init-hooks`、`attn config`）、自检（`doctor`）、破坏性端口接管（`up --replace`）、临时进程控制（`start`/`kill`），以及面向无 MCP 助手与编排器的 `--json` 入口（见[接入指南](integrations.zh.md)）。编程助手从[内置 skill](../skills/option-berth/SKILL.md)学习操作规则。`oberth init-hooks` 为已检测到的编程助手幂等接入被动运行 hooks、MCP 注册并安装内置 skill（可用 `oberth uninit-hooks` 干净移除），不改动无关配置，也不绕过清单的人工确认。
 
 外部编程助手的登录、模型、审批、工具执行和会话恢复仍由对方负责。消息通过精确参数或原生终端输入传递，不隐藏拼接 shell 命令。Oberth 不自动批准、不放宽权限，也不恢复另一份工作树的最近会话。当前可用 provider 看 `agent list --json`，不以一份静态名单作保证。
 

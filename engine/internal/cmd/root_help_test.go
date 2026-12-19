@@ -31,6 +31,7 @@ func TestRootHelpShowsHowAnAgentReads(t *testing.T) {
 
 	for _, want := range []string{
 		"For agents:",
+		"oberth mcp",
 		"oberth status --json --brief",
 		"runtime facts only",
 		"--only <service>",

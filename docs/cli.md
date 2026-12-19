@@ -111,10 +111,11 @@ command's options.
 | Handoff | `workplace` · `agent` · `attn` · `mcp` | Work records, handing the session to an external coding agent, the stdio MCP server, and the optional model assessment (off by default) |
 | Infrastructure | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | Background collector, install and agent-hook configuration, self-check and optional improvement reports |
 
-`oberth --help` ends with a **For agents** section that gives a reading pattern, not commands: the
-three reads a session opens with (`status --json --brief`, `up --wait --json`,
+`oberth --help` ends with a **For agents** section that points MCP-capable assistants to
+`oberth mcp` first (five O(1) tools with delta reads and shared Attention alerts), followed by the
+three CLI `--json` fallback reads (`status --json --brief`, `up --wait --json`,
 `logs <service> --once --json --run current --first-error`). It adds no command and does not change
-the layer table above; the `--help` of `status`, `up` and `logs` carries the reasoning behind the
-same reads.
+the layer table above; the `--help` of `mcp`, `status`, `up` and `logs` carries the reasoning behind
+the same split.
 
 <a id="core-loop"></a>

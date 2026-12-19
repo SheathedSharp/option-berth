@@ -566,11 +566,14 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 stderr_path.write_text("", encoding="utf-8")
-                # Simulate MCP server launch + shutdown wire bytes recorded by shim.
+                # Simulate MCP server launch + streamed wire bytes (even if killed before exit)
+                # plus final 0-byte exit marker recorded by shim.
                 env.actions_log.parent.mkdir(parents=True, exist_ok=True)
                 env.actions_log.write_text(
                     json.dumps({"cmd": "oberth", "argv": ["mcp", "--worktree", str(cwd)]}) + "\n"
-                    + json.dumps({"cmd": "oberth.result", "argv": ["mcp", "--worktree", str(cwd)], "bytes": 777, "exit": 0}) + "\n",
+                    + json.dumps({"cmd": "oberth.result", "argv": ["mcp", "--worktree", str(cwd)], "bytes": 400, "stream": True}) + "\n"
+                    + json.dumps({"cmd": "oberth.result", "argv": ["mcp", "--worktree", str(cwd)], "bytes": 377, "stream": True}) + "\n"
+                    + json.dumps({"cmd": "oberth.result", "argv": ["mcp", "--worktree", str(cwd)], "bytes": 0, "exit": 0}) + "\n",
                     encoding="utf-8",
                 )
                 return models_lib.AgentResult(

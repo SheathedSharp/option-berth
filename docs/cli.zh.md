@@ -107,9 +107,10 @@ CLI 按 **agent 想做的事**分层，不按内部模块分：事实是「现�
 | 交接 | `workplace` · `agent` · `attn` · `mcp` | 工作记录，把会话交给外部 coding agent，stdio MCP 服务器，以及可选的模型评估（默认关闭） |
 | 基础设施 | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | 后台采集器、安装与助手 hooks 配置、自检与可选的改进报告 |
 
-`oberth --help` 末尾另有一节 **For agents**，给的是读法而不是命令：一次会话开头的三条读
-（`status --json --brief`、`up --wait --json`、`logs <service> --once --json --run current
---first-error`）。它不新增命令，也不改变上面这张层表；`status`、`up`、`logs` 自己的
-`--help` 里写着同一套读法的理由。
+`oberth --help` 末尾另有一节 **For agents**，先指引支持 MCP 的编程助手接入
+`oberth mcp`（固定五工具、增量读取与共享去重告警），再列出未启用 MCP 时的三条 CLI `--json`
+回退读法（`status --json --brief`、`up --wait --json`、`logs <service> --once --json --run current
+--first-error`）。它不新增命令，也不改变上面这张层表；`mcp`、`status`、`up`、`logs` 各自的
+`--help` 里写着同一套分工理由。
 
 <a id="核心闭环"></a>

@@ -13,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestEmbeddedConfigRoundTrip(t *testing.T) {
@@ -91,7 +93,12 @@ func TestCompiledShimEndToEnd(t *testing.T) {
 	}
 
 	shimDir := t.TempDir()
-	sockPath := filepath.Join(t.TempDir(), "s")
+	sockDir, err := os.MkdirTemp("/tmp", "obshim-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "s")
 	var mu sync.Mutex
 	var events []map[string]any
 	ln, err := net.Listen("unix", sockPath)
@@ -345,5 +352,138 @@ func TestParseProcStatPPid(t *testing.T) {
 		if ok != tc.ok || (tc.ok && got != tc.want) {
 			t.Fatalf("parseProcStatPPid(%q) = %d,%v want %d,%v", tc.stat, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestMCPShimStreamsWireBytesBeforeHardKill(t *testing.T) {
+	template := buildShimTemplate(t)
+	helperDir := t.TempDir()
+	src := filepath.Join(helperDir, "main.go")
+	body := `package main
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
+func main() {
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n")
+	}
+}
+`
+	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeMCP := filepath.Join(helperDir, "fake-mcp")
+	if out, err := exec.Command("go", "build", "-o", fakeMCP, src).CombinedOutput(); err != nil {
+		t.Fatalf("go build fake-mcp: %v\n%s", err, out)
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "obshim-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "s")
+	var mu sync.Mutex
+	var events []map[string]any
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			sc := bufio.NewScanner(conn)
+			for sc.Scan() {
+				var ev map[string]any
+				if json.Unmarshal(sc.Bytes(), &ev) == nil {
+					mu.Lock()
+					events = append(events, ev)
+					mu.Unlock()
+				}
+			}
+			_, _ = conn.Write([]byte("1"))
+			_ = conn.Close()
+		}
+	}()
+
+	shimDir := t.TempDir()
+	berthHome := filepath.Join(t.TempDir(), "berth")
+	runtimeSock := filepath.Join(berthHome, "runtime-service.sock")
+	installPatchedShim(t, template, shimDir, ".oberth-mcp", shimConfig{
+		Sock:          sockPath,
+		ShimDir:       shimDir,
+		BerthHome:     berthHome,
+		RuntimeSock:   runtimeSock,
+		McpOnlyOberth: true,
+		Commands:      map[string]string{"oberth": fakeMCP},
+	})
+
+	cmd := exec.Command(filepath.Join(shimDir, ".oberth-mcp"), "mcp", "--worktree", "/tmp/demo")
+	cmd.Env = append(os.Environ(),
+		"BERTH_HOME="+berthHome,
+		"BERTH_RUNTIME_SERVICE_SOCKET="+runtimeSock,
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n"
+	rd := bufio.NewReader(stdout)
+	for range 2 {
+		if _, err := stdin.Write([]byte("ping\n")); err != nil {
+			t.Fatal(err)
+		}
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read mcp line: %v", err)
+		}
+		if line != wantLine {
+			t.Fatalf("line = %q, want %q", line, wantLine)
+		}
+	}
+	// Wait briefly for the final stream record to land, then SIGKILL the shim
+	// directly (mirroring an agent host killing its MCP child without closing stdin).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := 0
+		for _, ev := range events {
+			if ev["cmd"] == "oberth.result" {
+				got += int(ev["bytes"].(float64))
+			}
+		}
+		mu.Unlock()
+		if got == 2*len(wantLine) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = cmd.Process.Signal(syscall.SIGKILL)
+	_ = cmd.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	total := 0
+	for _, ev := range events {
+		if ev["cmd"] == "oberth.result" {
+			total += int(ev["bytes"].(float64))
+		}
+	}
+	if total != 2*len(wantLine) {
+		t.Fatalf("streamed MCP wire bytes = %d, want %d (events=%+v)", total, 2*len(wantLine), events)
 	}
 }

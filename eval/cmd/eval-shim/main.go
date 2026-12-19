@@ -290,13 +290,21 @@ func main() {
 		}()
 		defer close(done)
 
+		isMCP := isMCPServerLaunch(cmdName, args)
 		total := 0
+		reported := 0
 		buf := make([]byte, 65536)
 		for {
 			n, readErr := stdout.Read(buf)
 			if n > 0 {
-				_, writeErr := os.Stdout.Write(buf[:n])
-				total += n
+				written, writeErr := os.Stdout.Write(buf[:n])
+				total += written
+				if isMCP && written > 0 {
+					record(cfg, map[string]any{
+						"t": nowStamp(), "cmd": "oberth.result", "argv": args, "bytes": written, "stream": true,
+					})
+					reported += written
+				}
 				if writeErr != nil {
 					if isBrokenPipe(writeErr) {
 						_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -316,8 +324,12 @@ func main() {
 		}
 		waitErr := cmd.Wait()
 		recordExit, exitCode := exitStatus(waitErr)
+		rem := total - reported
+		if rem < 0 {
+			rem = 0
+		}
 		record(cfg, map[string]any{
-			"t": nowStamp(), "cmd": "oberth.result", "argv": args, "bytes": total, "exit": recordExit,
+			"t": nowStamp(), "cmd": "oberth.result", "argv": args, "bytes": rem, "exit": recordExit,
 		})
 		os.Exit(exitCode)
 	}
