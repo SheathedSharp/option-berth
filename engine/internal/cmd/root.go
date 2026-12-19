@@ -164,7 +164,8 @@ var quickStart = []signpostRow{
 // real, commonly reached for, and not part of starting a worktree. They stay
 // out of quickStart so a reader does not mistake "optional" for "required".
 var optionalStart = []signpostRow{
-	{"oberth attn", "Ask a model whether a runtime anomaly matters (off by default)"},
+	{"oberth init-hooks", "Connect coding agents (hooks, MCP server, bundled skill)"},
+	{"oberth attn", "Read local attention notes or set up optional model triage"},
 	{"oberth feedback report", "File a problem with oberth itself"},
 }
 
@@ -201,8 +202,9 @@ func signpostWidth(groups ...[]signpostRow) int {
 // failure. The last row has no description: it is already as long as the
 // column allows, and its flags say what it does.
 var agentReads = []struct{ cmd, what string }{
-	{"oberth status --json --brief", "runtime facts only; narrow with --only <service>"},
-	{"oberth up --wait --json", "start and wait until really ready"},
+	{"oberth mcp", "preferred stdio MCP server (5 tools, delta reads, shared alerts)"},
+	{"oberth status --json --brief", "CLI fallback: runtime facts only; narrow with --only <service>"},
+	{"oberth up --wait --json", "CLI fallback: start and wait until really ready"},
 	{"oberth logs <service> --once --json --run current --first-error", ""},
 }
 
