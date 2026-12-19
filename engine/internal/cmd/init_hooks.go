@@ -33,8 +33,13 @@ var (
 )
 
 var initHooksCmd = &cobra.Command{
-	Use:     "init-hooks",
-	Short:   "Install Oberth hooks, MCP config and the bundled skill for coding agents",
+	Use:   "init-hooks",
+	Short: "Install Oberth hooks, MCP config and the bundled skill for coding agents",
+	Long: "Connect coding agents to option-berth (hooks, MCP server registration, and the\n" +
+		"bundled option-berth skill). With no flags on an interactive terminal, opens a\n" +
+		"guided TUI checklist to pick agents and integration mode. Pass explicit flags\n" +
+		"(for example --agent detected --global, --mcp-only, or --dry-run) for scripted\n" +
+		"non-interactive runs. Reversible anytime with `oberth uninit-hooks`.",
 	GroupID: commandGroupInfra,
 	Args:    cobra.NoArgs,
 	RunE:    runInitHooks,
@@ -87,6 +92,9 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 	asJSON := initHooksJSON || jsonMode
 	if initHooksStatus {
 		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, binary, asJSON)
+	}
+	if initHooksWizardApplies(cmd, asJSON) {
+		return runInitHooksWizard(cmd, home, repoDir, binary)
 	}
 	base, scope, err := resolveInitBase(initHooksDir, initHooksGlobal, home)
 	if err != nil {
