@@ -16,7 +16,7 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
   `--only project_config` still warns when a git worktree has no `oberth.yaml`, and the fix remains `oberth init`. When the directory is not inside a git worktree (for example the home directory), the same row warns that this is not a project and tells you to run doctor inside a project or pass `--project`; it does not recommend `oberth init` there.
   `--only claude_hooks` and `--only codex_hooks` check both project hook files and user-global hooks installed by `oberth init-hooks` (still ignoring `.claude/settings.local.json`), and point missing setups at `oberth init-hooks`.
   `--only mcp_config` validates project and user MCP launcher files for `oberth mcp` (JSON `mcpServers`, Codex `[mcp_servers.option_berth]` with required `env_vars`); see [MCP](../mcp.md#doctor-mcp_config).
-- `oberth init-hooks` / `oberth uninit-hooks`: idempotently installs or cleanly removes passive Attention hooks (`post-tool` and `stop`), `oberth mcp` registration, and the bundled `option-berth` skill for supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`). Defaults to `--agent detected --global` (global-once under `$HOME`, staying silent in repositories without `oberth.yaml` or notes). Supports `--dir <repo>` for repo-scoped config, `--no-mcp`, `--mcp-only` (MCP only, no hooks or skill), `--no-skill`, `--dry-run`, `--status`, `--binary <cmd>`, and `--json`. The skill is embedded in the binary; a live symlink at a skill directory is preserved, a dangling symlink is replaced, and `uninit-hooks` removes only directories carrying its managed marker. Preserves all unrelated user keys, hooks, and TOML comments; `uninit-hooks` removes only oberth's own entries.
+- `oberth init-hooks` / `oberth uninit-hooks`: idempotently installs or cleanly removes passive Attention hooks (`post-tool` and `stop`), `oberth mcp` registration, and the bundled `option-berth` skill for supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`). Run with no flags on an interactive terminal, `init-hooks` opens a guided TUI checklist to pick agents and integration mode; scripted runs default to `--agent detected --global` (global-once under `$HOME`, staying silent in repositories without `oberth.yaml` or notes). Supports `--dir <repo>` for repo-scoped config, `--no-mcp`, `--mcp-only` (MCP only, no hooks or skill), `--no-skill`, `--dry-run`, `--status`, `--binary <cmd>`, and `--json`. The skill is embedded in the binary; a live symlink at a skill directory is preserved, a dangling symlink is replaced, and `uninit-hooks` removes only directories carrying its managed marker. Preserves all unrelated user keys, hooks, and TOML comments; `uninit-hooks` removes only oberth's own entries.
 - oberth runtime service run|status|path|stop|restart|log|schema: manages or inspects the background collector. `runtime service status --json`
   carries `observation` (`state`, `code`, `detail`, `hint`, `checked_at`), saying whether the runtime service itself can see listeners;
   `runtime.service.hello` carries the same result, and clients must not take a blind runtime service's empty port table as fact.
@@ -168,10 +168,10 @@ the exact title and body and sends nothing.
 ## Display and welcome-page details
 
 Running `oberth` with no arguments shows the first screen: the brand mark and wordmark, a one-line
-positioning statement, the local version, the three commands a work session starts with (status / up /
-down), the optional capabilities a person reaches for next (`attn` and `feedback report`, in their own
-group so they do not read as required) and a pointer to the full help; it is a signpost, not a manual —
-the grouped command list appears only in `oberth --help`. The version line carries `(latest)` or `(latest version vX.Y.Z)` when the release
+positioning statement, the local version, the three commands a work session starts with (`status`,
+`up`, `down`), the optional capabilities a person reaches for next (`init-hooks`, `attn`, and
+`feedback report`, in their own group so they do not read as required), and a pointer to the full
+help. It is a signpost, not a manual; the grouped command list appears only in `oberth --help`. The version line carries `(latest)` or `(latest version vX.Y.Z)` when the release
 version check succeeds; when the check is unknown it prints only the local version and does not write
 "not found" as "latest". When an update is found, the bottom of the first screen gives the install
 command for the corresponding platform and `oberth runtime service stop`. When no improvement-report decision
