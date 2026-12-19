@@ -137,22 +137,27 @@ if cmd == "oberth" and not sys.stdout.isatty():
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
     total = 0
+    reported = 0
     while True:
         # read1, not read: a following `oberth logs` must reach the agent as
         # it arrives, not once a 64 KiB buffer fills.
         chunk = proc.stdout.read1(65536)
         if not chunk:
             break
-        total += len(chunk)
         try:
             sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
         except BrokenPipeError:
             proc.terminate()
             break
+        total += len(chunk)
+        if is_mcp_server_launch:
+            record({"t": round(time.time(), 6), "cmd": "oberth.result", "argv": sys.argv[1:],
+                    "bytes": len(chunk), "stream": True})
+            reported += len(chunk)
     code = proc.wait()
     record({"t": round(time.time(), 6), "cmd": "oberth.result", "argv": sys.argv[1:],
-            "bytes": total, "exit": code})
+            "bytes": max(0, total - reported), "exit": code})
     sys.exit(code if code >= 0 else 128 - code)
 os.execv(real, [real] + sys.argv[1:])
 """
