@@ -31,7 +31,7 @@ Pin a version, change the directory, or leave PATH alone:
 
 ```sh
 # Pin a version
-curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v3.0.0
+curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v3.7.0
 
 # Change the install directory
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --dir "$HOME/tools/bin"
@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks, `oberth mcp`, and the bundled skill out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. When an interactive terminal is attached it finishes with two optional prompts described under [Post-install onboarding](#post-install-onboarding); a pipe, CI job or `--no-setup` skips them and prints a one-line pointer to `oberth attn` and `oberth feedback`. After installing, run `oberth version` and `oberth doctor` to confirm.
+The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks, `oberth mcp`, and the bundled skill out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it; run bare `oberth init-hooks` later in a terminal for an interactive agent checklist). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. When an interactive terminal is attached it finishes with two optional prompts described under [Post-install onboarding](#post-install-onboarding); a pipe, CI job or `--no-setup` skips them and prints a one-line pointer to `oberth attn` and `oberth feedback`. After installing, run `oberth version` and `oberth doctor` to confirm.
 
 ### The runtime service unit
 
@@ -107,19 +107,21 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | The current user's PATH (the system PATH is never modified) |
 | Runtime state | `%USERPROFILE%\.option-berth` |
 
-Pin a version, leave PATH alone, or skip hooks and setup: `.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks -NoSetup`.
+Pin a version, leave PATH alone, or skip hooks and setup: `.\install.ps1 -Version v3.7.0 -NoModifyPath -NoHooks -NoSetup`.
 Before replacing files, the Windows installer checks whether `oberth` is running; if it is, it runs `oberth runtime service stop` first and then reinstalls. After installation, it runs `oberth init-hooks --agent detected --global` best-effort unless `-NoHooks` or `BERTH_INSTALL_NO_HOOKS=1` is set. It then runs the optional post-install prompts when the console is interactive and neither input nor output is redirected; `-NoSetup` or `BERTH_INSTALL_NO_SETUP=1` skips them, and a redirected console or CI skips them quietly.
 
 ## Post-install onboarding
 
-Right after installing `oberth`, wiring detected coding agents, and registering the background service, the installer asks two optional questions when attached to an interactive terminal — no separate setup CLI to learn:
+Right after installing `oberth`, wiring detected coding agents, and registering the background service, the installer presents two optional TUI cards when attached to an interactive terminal, with no separate setup CLI to learn:
 
-1. **Attention (off by default)** — opt in to model-assisted anomaly filtering: pick a provider and model, enter an API key, and verify live connectivity before anything is saved (failed checks let you retry or skip; already-configured upgrades default to keeping your existing setup).
-2. **Improvement reports (off by default)** — automatically detects whether `gh` is signed in: with `gh`, lets you opt in to redacted GitHub issue reports (always previewed and confirmed before sending); without `gh`, never forces installing it and instead shows a copyable prompt for your coding agent plus `oberth feedback report --open`.
+1. **Attention (off by default):** opt in to model-assisted anomaly filtering through the five-step `oberth attn config` TUI (Provider, Model, Mode, Key, Verify). It runs a live connectivity check before saving, lets you retry or change keys in place on failure, and asks whether to enable Attention immediately or save it off.
+2. **Improvement reports (off by default):** detects whether `gh` is signed in. With `gh`, lets you opt in to redacted GitHub issue reports (always previewed and confirmed before sending). Without `gh`, shows a copyable prompt for your coding agent plus `oberth feedback report --open` instead of asking you to install `gh`.
+
+The flow finishes with a `Ready` summary card listing wired coding agents, Attention and feedback states, and the next command for new (`oberth init`) or existing (`oberth up --wait`) projects.
 
 - On macOS and Linux, prompts run only when stderr is a terminal and `/dev/tty` is readable and writable; otherwise they are skipped cleanly.
 - `--no-setup` or `BERTH_INSTALL_NO_SETUP=1` skips the prompts (on Windows use `-NoSetup` or the same environment variable); `CI` also skips them.
-- To change either setting later, use the existing commands directly: `oberth attn` and `oberth feedback`.
+- To change any setting later, run `oberth init-hooks`, `oberth attn`, or `oberth feedback`.
 
 ## Download a release manually
 
@@ -128,12 +130,12 @@ When you would rather not run a script, download the archive for your platform f
 `oberth` in a directory on PATH:
 
 ```sh
-# darwin-arm64 and v3.0.0 as an example
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.0.0/option-berth-v3.0.0-darwin-arm64.tar.gz
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.0.0/option-berth-v3.0.0-darwin-arm64.tar.gz.sha256
-shasum -a 256 -c option-berth-v3.0.0-darwin-arm64.tar.gz.sha256
-tar -xzf option-berth-v3.0.0-darwin-arm64.tar.gz
-install -m 0755 option-berth-v3.0.0-darwin-arm64/oberth ~/.local/bin/oberth
+# darwin-arm64 and v3.7.0 as an example
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
+shasum -a 256 -c option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
+tar -xzf option-berth-v3.7.0-darwin-arm64.tar.gz
+install -m 0755 option-berth-v3.7.0-darwin-arm64/oberth ~/.local/bin/oberth
 ```
 
 Keeping the archive's `LICENSE`, `licenses/` and `build-manifest.json` is recommended; a manual install
@@ -141,16 +143,15 @@ does not copy them for you.
 
 ## Linux packages (.deb / .rpm)
 
-The release process produces `.deb` and `.rpm` for amd64/arm64 in the same release as the archives.
-`v3.0.0` does not have these assets yet; they are available from v1.1.2:
+Each release from `v1.1.2` onward publishes `.deb` and `.rpm` packages for amd64 and arm64 alongside the archives:
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./option-berth_1.0.0_amd64.deb
+sudo apt install ./option-berth_3.7.0_amd64.deb
 sudo apt remove option-berth
 
 # Fedora / RHEL
-sudo dnf install ./option-berth-3.0.0-1.x86_64.rpm
+sudo dnf install ./option-berth-3.7.0-1.x86_64.rpm
 sudo dnf remove option-berth
 ```
 

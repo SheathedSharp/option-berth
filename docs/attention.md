@@ -2,47 +2,54 @@
 
 English | [中文](attention.zh.md)
 
-Attention comes in two layers. Attention Notes are deterministic facts about a worktree: they are always produced, stored on this machine, and readable with no key, no network and no consent. Above them sits an optional model triage that judges whether a note affects the current task and needs a person's choice. Neither layer establishes process truth, runs a command, fixes a service or grants permission. `status`, `up` and `down` work with both layers off.
+Attention has two layers. Attention Notes are deterministic facts about a worktree: always produced, stored on this machine, and readable with no key, no network, and no consent. Above them sits optional model triage that judges whether a note matters to the current task and needs a human decision. Neither layer establishes process truth, runs a command, fixes a service, or grants permission. `status`, `up`, and `down` work with both layers off.
 
 ## Layer one: deterministic notes
 
-Every Runtime World reduction produces notes. They follow a small lifecycle — `open`, `triaged`, `delivered`, `resolved` or `suppressed` — and resolve themselves once the worktree becomes healthy again. The Runtime Service writes them owner-only (`0600`, atomic rename, cross-process lock) to `BERTH_HOME/attention/notes/<worktree_id>.json`, so another process reads exactly what was derived, not a second opinion.
+Every Runtime World reduction produces notes. Each note moves through a fixed lifecycle (`open`, `triaged`, `delivered`, `resolved`, or `suppressed`) and resolves automatically once the worktree becomes healthy again. The Runtime Service writes notes owner-only (`0600`, atomic rename, cross-process lock) to `BERTH_HOME/attention/notes/<worktree_id>.json`, so hooks, MCP, and CLI read the exact same persisted findings.
 
 ```sh
 oberth attn notes
 oberth attn notes --all --json
 ```
 
-`notes` reads what the Runtime Service persisted, and when no host has persisted anything yet it derives the notes live from `oberth runtime inspect`. `--all` adds resolved history, `--project` reads another worktree, `--json` prints the note document (`oberth.attn.notes/v1`). `oberth attn status` adds a `notes` summary whenever notes exist. `oberth status` is the cheaper entry point: directly under its header it prints one `notes` line while at least one note is open, names the severity counts, and ends in the exact `oberth attn notes --json` read; with nothing open it prints no line at all.
+`notes` reads what the Runtime Service persisted, or derives notes live from `oberth runtime inspect` when no host has written them yet. `--all` includes resolved history, `--project` reads another worktree, and `--json` prints the `oberth.attn.notes/v1` document. `oberth attn status` adds a `notes` summary whenever notes exist. `oberth status` stays compact: when at least one note is open, it prints one `notes` line with severity counts and the exact `oberth attn notes --json` command; when none are open, it prints nothing.
 
 ## Layer two: opt-in model triage
 
-With consent, a redacted causal packet is sent to the configured provider: hashed worktree identity, bounded branch and task text, optional focused service names and declared `depends_on` edges from the manifest, the root causes, drifts and loops from the diagnosis, the kind of process holding a port — never its PID or command line — and one bounded error line with secrets and paths redacted. Native triage evaluates up to three highest-severity eligible notes per job independently; `partial` listener coverage still triages authoritative run-exit failures but skips listener-dependent findings until observation is whole again.
+With consent, the engine sends a redacted causal packet to the configured provider:
+
+- Hashed worktree identity, bounded branch name, and optional bounded task text.
+- Focused service names and declared `depends_on` edges from `oberth.yaml` (raw file paths never leave this machine).
+- Root causes, drifts, and loops from the causal diagnosis.
+- The kind of process holding a conflicted port (never its PID or command line), plus one bounded error line with paths and secrets redacted.
+
+Native triage evaluates up to three highest-severity eligible notes per job independently. Under `partial` listener coverage, it still triages authoritative run-exit failures and skips listener-dependent findings until observation is whole again.
 
 | Mode | What the triage may add |
 | --- | --- |
 | `strict` | Nothing beyond facts and evidence; no action recommendation |
-| `assist` | Urgency, `needs_human`, `task_relevant`, a bounded summary and one recommended fixed option |
+| `assist` | Urgency, `needs_human`, `task_relevant`, a bounded summary, and one recommended fixed option |
 | `reconcile` | The same, plus `auto_reconcile_eligible` when every safety gate holds |
 
-`reconcile` marks a note eligible only for a local restart, and only when all gates hold at once: the recommended safety class is `local_restart`, `needs_human` is at most 0.25, confidence is at least 0.80, the service is not in a crash loop, and no foreign process holds the port. Eligibility is still not an action: nothing in this path kills a process oberth did not start, writes a manifest or widens an authorization.
+`reconcile` marks a note eligible only for a local restart, and only when all gates hold at once: safety class is `local_restart`, `needs_human` is at most 0.25, confidence is at least 0.80, the service is not in a crash loop, and no foreign process holds the port. Eligibility is still not execution: nothing in this path kills an unmanaged process, edits a manifest, or widens authorization.
 
 ## Inspect before you enable
 
-Both commands below read local state only; neither calls a provider.
+Both commands below read local state only; neither contacts a provider.
 
 ```sh
 oberth attn status
 oberth attn assess --dry-run
 ```
 
-`status` reports the effective configuration and consent state and never the key. Its first line names model-triage consent separately from a project's committed hook wiring, so "on" does not read as "an agent in this project will receive findings". `assess --dry-run` prints the exact redacted request, so you can decide whether runtime information should leave this machine at all. Redaction is not a substitute for reading your own task text.
+`status` reports the resolved configuration and consent state without printing the key. Its first line keeps model-triage consent separate from project hook wiring, so "on" never reads as "an agent in this repo will receive alerts". `assess --dry-run` prints the exact redacted payload so you can review what would leave this machine. Redaction is not a substitute for reviewing your own task text.
 
-`on` and a passing doctor row mean assessment is allowed — not that a session is being observed, that a finding reached your coding agent, or that a person agreed with the advice. `oberth attn status` keeps those apart: it reports the last assessment state when there is recent activity, whether `.claude/settings.json`, `.codex/hooks.json`, or `oberth init-hooks` enables oberth's hooks, and how many notes for this worktree have been delivered versus remain undelivered. `--quality` prints the same ledger in ordinary text. Model calls and cache hits do not prove that Attention helped.
+`on` and a passing doctor check mean assessment is allowed, not that a session is being observed or that a person agreed with the advice. `oberth attn status` keeps those facts apart: recent activity, whether `.claude/settings.json`, `.codex/hooks.json`, or `oberth init-hooks` wires hooks, and how many notes were delivered versus still undelivered. `--quality` prints the local quality ledger in plain text.
 
-## Configure and consent separately
+## Configure and consent
 
-`oberth attn config` is the only verb that writes credentials, and it is not consent. Run with no flags on a terminal it asks three questions with the arrow keys — provider, model, key — and every list ends with a custom row, so an endpoint or model the build does not list can still be configured. A preset fills a convention, never a restriction.
+`oberth attn config` is the only command that stores credentials. Run with no flags on a terminal, it opens a five-step interactive TUI (**Provider**, **Model**, **Mode**, **Key**, **Verify**) with back navigation, custom endpoint and model rows, live connectivity probe with progress spinner, in-page retry on failure, and a final choice to save and enable Attention now or keep it off.
 
 | Preset | Protocol | Endpoint |
 | --- | --- | --- |
@@ -52,44 +59,53 @@ oberth attn assess --dry-run
 | `anthropic` | `anthropic` | The provider's messages endpoint |
 | `ollama` | `openai_chat` | Loopback `http://127.0.0.1:11434/v1/chat/completions` |
 
-`--protocol` (or `BERTH_ATTN_PROTOCOL`) selects the wire protocol; `decisions` is the default. A remote endpoint still needs a key, and without one the answer is `no_key`. The Ollama preset is the exception: a loopback endpoint needs no key and reports `key_source: "loopback"`, so a local model works without a secret anywhere.
+`--protocol` (or `BERTH_ATTN_PROTOCOL`) picks the wire protocol (`decisions` by default). Remote endpoints require a key; without one, status reports `no_key`. Loopback endpoints such as Ollama need no key and report `key_source: "loopback"`.
 
 ```sh
 oberth attn config
 oberth attn on
 ```
 
-`config` sends one synthetic probe and writes `attn.json` only if the probe succeeds; a failed probe leaves the existing configuration untouched. The probe asks the same multi-option decision the native triage asks — `next_option`, a probability for each offered option and a confidence — so a provider that cannot answer that schema fails here, before the key is stored; `oberth attn test` sends the same request. The probe carries no worktree facts, but it does contact the provider and may incur its charges. `on` then flips the single consent boolean, and the mode comes from `--mode` on `config` and `on` (or `BERTH_ATTN_MODE`), defaulting to `assist`. `BERTH_ATTN_KEY`, `BERTH_ATTN_ENDPOINT` and `BERTH_ATTN_MODEL` only supply fields; they never grant consent. Explicit process opt-in (`BERTH_ATTN=1`) and persisted `enabled` semantics are specified in the [CLI handoff reference](cli/handoff.md).
+Before writing `attn.json`, `config` sends one synthetic probe asking the exact multi-option decision schema used in production (`next_option`, per-option probabilities, and confidence). A failed probe leaves existing settings untouched. `oberth attn test` runs the same probe. Flag-based runs (`--preset`, `--endpoint`, `--model`) store credentials only and never flip consent; run `oberth attn on` to enable them. `BERTH_ATTN_KEY`, `BERTH_ATTN_ENDPOINT`, and `BERTH_ATTN_MODEL` supply fields only and never grant consent. Explicit process opt-in (`BERTH_ATTN=1`) and consent precedence are defined in the [CLI handoff reference](cli/handoff.md).
 
-Never put keys in command arguments, Git, task-context JSON, service logs or feedback. For unattended setup, read `attn config --help` for the stdin and environment forms instead of copying a key into shell history. A model name or endpoint preset is convenience, not proof that your account has access.
+Never put keys in command arguments, Git, task-context JSON, service logs, or feedback. For scripted setup, use `--key-stdin` or `--key-env` (see `oberth attn config --help`) instead of putting a key in shell history.
 
 ## What may leave the machine
 
-Eligible requests carry the fields listed under layer two and nothing else: no full logs, no environment values, no keys, no unrelated worktrees, no port holder identity. `include_error_line` defaults to true and sends one redacted error line; set it to false in `attn.json` to suppress error lines entirely. Check the actual dry-run output rather than a hypothetical example.
+Eligible requests carry only the fields listed under layer two: no full logs, no environment values, no keys, no unrelated worktrees, and no port-holder PID or command line. `include_error_line` defaults to true and sends one redacted error line; set it to false in `attn.json` to suppress error lines entirely.
 
-The task context must authorize a subset of the fixed option vocabulary. Options in a note are candidates, not authorization, and model output is accepted only against that vocabulary — it cannot create a shell command or enlarge the scope. A suggestion with side effects still needs the person's decision.
+The task context must authorize a subset of the fixed option vocabulary. Options in a note are candidates, not authorization. Model output is accepted only inside that vocabulary and cannot generate shell commands or widen scope. Any action with side effects still requires human confirmation.
 
-## Agent hooks (`oberth init-hooks` and `oberth hook`)
+## Agent hooks and shared MCP delivery
 
-Install wiring with `oberth init-hooks` (per agent and scope). The host invokes only `oberth hook post-tool` and `oberth hook stop` — no legacy `agent claude-hook` / `codex-hook` verbs and no lease flags.
+Wire supported agents with `oberth init-hooks` (run with no flags in a terminal for an interactive checklist, or pass `--agent` and `--mcp-only` for scripted setup). Hooks call only `oberth hook post-tool` and `oberth hook stop`.
 
-`PostToolUse` runs `oberth hook post-tool`: it reads this worktree's notes file, emits host-specific mid-turn context (for Claude, `hookSpecificOutput` with at most 500 runes of `additionalContext`), and delivers each finding once per fact signature and once per structured actionable triage change (`needs_human >= 0.5`, `auto_reconcile_eligible`, or `next_option`; prose-only summary rewrites never re-deliver). Mid-turn delivery defers low-relevance triaged notes (`task_relevant < 0.35`) that are not critical, not `human_decision`, not `needs_human >= 0.5`, and not `auto_reconcile_eligible`, and briefly holds back untriaged non-critical, non-`human_decision` notes while asynchronous triage is in flight (bounded to a short deadline that fails open automatically). Hook file paths, declared service `cwd` / `sources` / `prepare_inputs` (without turning a root `cwd: .` into a catch-all), and scoped MCP tool calls update a short-lived worktree focus (declared service names only) that native triage uses—re-triaging open notes when focus changes and triaging focus-scoped staleness notes in `assist` mode; raw file paths never leave this machine, and only the mapped service names may travel in the redacted triage packet when model triage is enabled. `Stop` runs `oberth hook stop` and may return a host-formatted block when critical or high-severity notes, human-decision findings, reconcile-eligible notes, or notes with `needs_human >= 0.5`, are still undelivered (never dropping an untriaged high-severity finding at `Stop`). Both commands stay silent in `OBERTH_HOOK_MODE=edit` (and the legacy `OBERTH_CLAUDE_TASK_MODE` / `OBERTH_CODEX_TASK_MODE` edit aliases), when the tool was Oberth itself, or when the worktree has no manifest and no notes file.
+- **Deduplicated mid-turn delivery (`oberth hook post-tool`):** reads this worktree's notes file and emits host-formatted context (at most 500 runes for Claude `additionalContext`). Each note delivers once per finding signature and once per real triage escalation (`needs_human >= 0.5`, `auto_reconcile_eligible`, or an escalated action); redundant confirmations and prose-only rewrites never re-deliver.
+- **Shared cursor with MCP:** `oberth mcp` piggybacked `alerts` read and update the same on-disk delivery cursor under the note store lock, so enabling both hooks and MCP never delivers the same note twice.
+- **Focus-aware triage and noise suppression:** file edits, targeted test/build commands, and scoped MCP calls update a short-lived worktree focus (declared service names only; read-only exploration like `Read`, `Grep`, `cat`, or `ps` does not churn focus). Focus invalidation is computed per note (`direct`, `impacted`, or `unrelated`) so unrelated focus shifts do not re-triage unaffected alerts.
+- **Immediate vs deferred alerts:** cascading critical faults (with impacted dependents), focused faults, and safety `human_decision` notes deliver immediately. Isolated non-focus leaf faults and low-relevance triaged notes (`task_relevant < 0.35`) wait briefly for triage (bounded fail-open deadline) and can be suppressed when unrelated to the current task.
+- **Stop guard (`oberth hook stop`):** blocks task exit only when critical/high-severity, `human_decision`, `reconcile`-eligible, or `needs_human >= 0.5` notes remain undelivered (ignoring unfocused leaf notes already triaged as low relevance).
+- **Silent paths:** both hooks stay silent under `OBERTH_HOOK_MODE=edit`, when the invoked tool is Oberth itself, or when the worktree has neither a manifest nor a notes file.
 
-When the worktree has a manifest but the notes file has no `world_revision` yet, the first hook event may register the manifest with an already-running Runtime Service (never autostart). `oberth attn status` reports hook wiring from committed project files and `oberth init-hooks`, and counts delivered notes from the notes store — not lease directories. The install and hook contract is in [Agent attention hooks](cli/handoff.md#agent-attention-hooks).
+When a worktree has a manifest but its notes file has no `world_revision` yet, the first hook event may register the manifest with an already-running Runtime Service (never autostart). `oberth attn status` reads wiring from project/global hook configs and counts delivered notes directly from the note store. See [Agent attention hooks](cli/handoff.md#agent-attention-hooks).
 
 ## Failures are not permission
 
-Missing keys, refused requests, rate limits, network failures, timeouts (including HTTP 524 origin read timeouts), malformed answers and stale revisions leave the fact-only path usable, and the agent can explain the missing advice or ask the person directly. Triage runs on a small asynchronous pool: two workers with per-worktree coalescing, a per-worktree minimum triage interval and bounded signature cache so rapid flaps reuse recent triage without burst calls, a compare-and-swap on stale revisions, and a circuit breaker that opens for 60 seconds after three consecutive transport failures, then admits at most one half-open probe per cooldown and lengthens the cooldown on each failed probe (up to eight minutes) instead of letting every worker retry in bursts. A note whose revision moved is not overwritten by an older answer. Each native triage also appends one assessment record to the local quality ledger — its status and, when it could not answer, the fixed reason — so `oberth attn status --quality` counts the built-in engine the same way it counts adapter assessments and rolls up `unavailable_reasons` by fixed code; the ledger stays on this machine.
+Missing keys, refused requests, rate limits, network errors, timeouts (including HTTP 524 origin read timeouts), malformed answers, and stale revisions all leave the deterministic fact path intact.
 
-Probabilities are not claimed to be calibrated and are no guarantee of safety. The event connection schedules eligible fact reads; it is not a global watcher and does not promise a model call for every event. Fixed reasons and quality telemetry are specified in the [CLI handoff reference](cli/handoff.md).
+- **Bounded async worker pool:** triage runs on two workers with per-worktree coalescing, a minimum per-worktree interval, a signature cache, and compare-and-swap writes so stale answers never overwrite newer revisions.
+- **Circuit breaker:** three consecutive transport failures open a 60-second cooldown, then allow one half-open probe per cooldown with exponential backoff up to eight minutes instead of burst retries.
+- **Local quality ledger:** every native triage appends its status or fixed failure code to the local quality ledger (`oberth attn status --quality`), rolled up under `unavailable_reasons`. Records stay on this machine.
+
+Probabilities are not claimed to be calibrated and are no guarantee of safety. Fixed failure reasons and ledger fields are defined in the [CLI handoff reference](cli/handoff.md).
 
 ## Turn it off
 
-These are alternatives: the first disables triage, the second also forgets the stored key. Neither calls a provider.
+These commands are alternatives: the first disables triage while keeping the stored key; the second also deletes the key. Neither contacts a provider.
 
 ```sh
 oberth attn off
 oberth attn off --forget
 ```
 
-Turning triage off keeps the deterministic notes and the runtime facts they come from, and changes no service control. Local quality records are not uploaded automatically; review the adapter reference before sharing them.
+Turning triage off preserves deterministic Attention Notes and all runtime facts, and changes no service control. Local quality records are never uploaded automatically.
