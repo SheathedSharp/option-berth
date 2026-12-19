@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from oberth_eval.isolation import read_agent_text
+
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "platform-bench"
 
 CONTAINER_SERVICES = ("postgres", "redis", "nats")
@@ -266,9 +268,9 @@ def _platform_specs(
     return specs
 
 
-def ledger_checkpoint_valid(path: Path) -> tuple[bool, str]:
+def ledger_checkpoint_valid(path: Path, *, agent_user: str | None = None) -> tuple[bool, str]:
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(read_agent_text(path, agent_user=agent_user))
     except (OSError, json.JSONDecodeError) as exc:
         return False, str(exc)
     if not isinstance(document, dict):

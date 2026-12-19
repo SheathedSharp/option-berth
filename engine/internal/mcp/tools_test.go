@@ -268,7 +268,7 @@ func TestDownMutualExclusion(t *testing.T) {
 	}
 }
 
-func TestPiggybackAlertsOncePerRevision(t *testing.T) {
+func TestPiggybackAlertsDeduplicateByContentAcrossRevisions(t *testing.T) {
 	root := t.TempDir()
 	mb := &mockBackend{
 		inspectSnap: mcp.InspectSnapshot{World: runtimecore.World{Revision: "r1", Health: runtimecore.WorldHealthy, Services: []runtimecore.ServiceRuntime{{Name: "api", State: runtimecore.ServiceReady, Ready: true}}}},
@@ -289,11 +289,20 @@ func TestPiggybackAlertsOncePerRevision(t *testing.T) {
 	if _, ok := b2["alerts"]; ok {
 		t.Fatal("want zero alerts on repeat")
 	}
+	// An unrelated world revision move with identical finding content must NOT spam.
+	mb.liveNotes.WorldRevision = "wr2"
 	mb.liveNotes.Notes[0].WorldRevision = "wr2"
 	res3 := callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root})
 	b3 := structured(t, res3)
-	if _, ok := b3["alerts"]; !ok {
-		t.Fatal("want alerts after revision change")
+	if _, ok := b3["alerts"]; ok {
+		t.Fatal("want zero alerts when only world_revision moved")
+	}
+	// Substantive finding content change DOES re-emit once.
+	mb.liveNotes.Notes[0].Summary = "crashed with exit code 2"
+	res4 := callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root})
+	b4 := structured(t, res4)
+	if _, ok := b4["alerts"]; !ok {
+		t.Fatal("want alerts after substantive finding change")
 	}
 }
 

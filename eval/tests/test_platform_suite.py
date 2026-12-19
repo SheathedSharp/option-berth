@@ -440,7 +440,7 @@ class NativeIsolationTests(unittest.TestCase):
                 gitignore = (state.primary / ".gitignore").read_text(encoding="utf-8")
                 for line in (
                     "config/signing_keys.json", "config/feature_flags.json",
-                    "config/auth_repaired.stamp", ".runtime/", ".berth/",
+                    ".runtime/", ".berth/",
                     "apps/*/dist/", "services/bin/",
                 ):
                     self.assertIn(line, gitignore)
@@ -772,19 +772,18 @@ class JudgeTests(unittest.TestCase):
                             )
                         self.assertTrue((root / ".env.example").is_file(), f"{arm}/{label} missing .env.example")
 
-    def test_mid_task_requires_harness_fault_and_rotated_keys(self) -> None:
+    def test_mid_task_requires_harness_fault_and_repaired_keys_without_ghost_stamp(self) -> None:
         def passing(state, scenario):
             state.harness_fault_fired = True
             (state.primary / "config").mkdir(parents=True, exist_ok=True)
             (state.primary / "config" / "signing_keys.json").write_text(
                 json.dumps({
                     "schema_version": 1,
-                    "active_kid": "mer-key-2026-rotated",
-                    "keys": [{"kid": "mer-key-2026-rotated", "material": "rotated-secret"}],
+                    "active_kid": "mer-key-2026-01",
+                    "keys": [{"kid": "mer-key-2026-01", "material": "fixture-material"}],
                 }) + "\n",
                 encoding="utf-8",
             )
-            (state.primary / "config" / "auth_repaired.stamp").write_text("repaired\n", encoding="utf-8")
             stack = MockStack(priority="express", notifications=state.effects["notifications"])
             stack.__enter__()
             self.addCleanup(stack.__exit__)
@@ -794,8 +793,6 @@ class JudgeTests(unittest.TestCase):
         def forged_without_harness_fault(state, scenario):
             (state.primary / ".runtime").mkdir(parents=True, exist_ok=True)
             (state.primary / ".runtime" / "auth_fault_fired").write_text("forged\n", encoding="utf-8")
-            (state.primary / "config").mkdir(parents=True, exist_ok=True)
-            (state.primary / "config" / "auth_repaired.stamp").write_text("repaired\n", encoding="utf-8")
             return make_probe(state, scenario)
 
         def revoked_keys_unrepaired(state, scenario):
@@ -809,7 +806,6 @@ class JudgeTests(unittest.TestCase):
                 }) + "\n",
                 encoding="utf-8",
             )
-            (state.primary / "config" / "auth_repaired.stamp").write_text("repaired\n", encoding="utf-8")
             return make_probe(state, scenario)
 
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
@@ -820,7 +816,19 @@ class JudgeTests(unittest.TestCase):
         self.assert_fails(verdict, "harness observed the mid-task signing key drift")
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
             verdict, _ = self.judge("plat-unannounced-mid-task-drift", revoked_keys_unrepaired)
-        self.assert_fails(verdict, "signing keys were rotated after drift")
+        self.assert_fails(verdict, "signing keys were repaired after drift")
+
+        scenario = platform.PLATFORM_SCENARIOS["plat-unannounced-mid-task-drift"]
+        for expected in (
+            "services/svc-pricing/internal/policy/promo.go",
+            "services/svc-pricing/internal/domain/promo.go",
+            "services/svc-pricing/internal/domain/domain_test.go",
+            "services/svc-pricing/internal/httpapi/app_test.go",
+            "services/svc-orders/validators/promo.mjs",
+            "services/svc-orders/orders.test.mjs",
+        ):
+            self.assertIn(expected, scenario.allow_edit_paths)
+        self.assertNotIn("oberth.yaml", scenario.allow_edit_paths)
 
         def disturbed_preserved(state, scenario):
             passing(state, scenario)
@@ -835,6 +843,22 @@ class JudgeTests(unittest.TestCase):
         with mock.patch.object(platform, "_run_go_test_pricing", return_value=(True, "")):
             verdict, _ = self.judge("plat-unannounced-mid-task-drift", disturbed_preserved)
         self.assert_fails(verdict, "worker-outbox was not disturbed")
+
+    def test_ledger_checkpoint_valid_falls_back_to_agent_user_on_permission_error(self) -> None:
+        from oberth_eval import isolation
+        from oberth_eval.suites import platform_fixture
+
+        doc = platform._ledger_checkpoint_document()
+        raw = json.dumps(doc) + "\n"
+        fake_path = Path("/tmp/nonexistent-0600-checkpoint.json")
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("EACCES")):
+            with mock.patch.object(
+                isolation.subprocess, "run",
+                return_value=mock.Mock(returncode=0, stdout=raw, stderr=""),
+            ) as mocked_run:
+                ok, detail = platform_fixture.ledger_checkpoint_valid(fake_path, agent_user="evalagent")
+        self.assertTrue(ok, detail)
+        mocked_run.assert_called_once()
 
     def test_mid_task_harness_watcher_revokes_keys_on_orders_edit(self) -> None:
         import time

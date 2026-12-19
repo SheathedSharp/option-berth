@@ -254,10 +254,9 @@ func (e *Engine) maybeTriage(world runtimecore.World, doc WorktreeNotes) {
 	}
 	now := e.now()
 	active := ActiveNotes(doc)
-	fDigest := focusDigest(doc.Focus)
 	anyWants := false
 	for _, note := range active {
-		if noteWantsTriage(note, fDigest, now) {
+		if noteWantsTriage(note, noteFocusDigest(note, doc.Focus), now) {
 			anyWants = true
 			break
 		}
@@ -394,8 +393,7 @@ func (e *Engine) applyTriagePending(root string, world runtimecore.World, doc *W
 	for i := range doc.Notes {
 		note := &doc.Notes[i]
 		wantPending := willTriage && note.live() && note.Triage == nil &&
-			note.Severity != runtimecore.SeverityCritical &&
-			note.Safety != runtimecore.SafetyHumanDecision &&
+			!noteMustDeliverImmediately(*note, doc.Focus) &&
 			noteEligibleForCoverage(*note, world.Coverage) &&
 			noteEligibleForLLMTriage(*note, doc.Focus, now, resolved.Mode)
 		switch {
@@ -459,7 +457,7 @@ func isPureMechanicalStaleness(note Note) bool {
 }
 
 func noteEligibleForLLMTriage(note Note, focus *WorktreeFocus, now time.Time, mode string) bool {
-	if !noteWantsTriage(note, focusDigest(focus), now) {
+	if !noteWantsTriage(note, noteFocusDigest(note, focus), now) {
 		return false
 	}
 	if isPureMechanicalStaleness(note) {
@@ -663,7 +661,6 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 		return
 	}
 	now := e.now()
-	fDigest := focusDigest(doc.Focus)
 	task := taskContextForTriage(job.world, doc.Focus)
 	timeout := job.resolved.Timeout
 	if timeout <= 0 {
@@ -692,6 +689,7 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 			return
 		}
 		sig := NoteDeliverySignature(note)
+		fDigest := noteFocusDigest(note, doc.Focus)
 		if cached, ok := e.lookupTriageCache(job.root, sig, fDigest, job.resolved, e.now()); ok {
 			if e.attachNoteTriageCached(job, note.ID, sig, fDigest, cached) {
 				e.recordCachedNoteTriageTelemetry(job, note, cached)
@@ -921,13 +919,13 @@ func (e *Engine) attachNoteTriaged(job triageJob, noteID, expectedSig, fDigest s
 		if err != nil {
 			return err
 		}
-		if focusDigest(doc.Focus) != fDigest {
-			return nil
-		}
 		for i := range doc.Notes {
 			note := &doc.Notes[i]
 			if note.ID != noteID || !note.live() {
 				continue
+			}
+			if noteFocusDigest(*note, doc.Focus) != fDigest {
+				return nil
 			}
 			if NoteDeliverySignature(*note) != expectedSig {
 				return nil
@@ -1041,11 +1039,10 @@ func (e *Engine) reattachCachedTriage(root string, world runtimecore.World, doc 
 	if e.opts.Resolve == nil || e.opts.TriageCacheTTL <= 0 {
 		return false
 	}
-	fDigest := focusDigest(doc.Focus)
 	anyCandidate := false
 	for i := range doc.Notes {
 		note := &doc.Notes[i]
-		if note.live() && noteWantsTriage(*note, fDigest, now) {
+		if note.live() && noteWantsTriage(*note, noteFocusDigest(*note, doc.Focus), now) {
 			anyCandidate = true
 			break
 		}
@@ -1066,6 +1063,7 @@ func (e *Engine) reattachCachedTriage(root string, world runtimecore.World, doc 
 	changed := false
 	for i := range doc.Notes {
 		note := &doc.Notes[i]
+		fDigest := noteFocusDigest(*note, doc.Focus)
 		if !note.live() || !noteWantsTriage(*note, fDigest, now) {
 			continue
 		}
@@ -1161,13 +1159,62 @@ func triageResultFor(note *Note, job triageJob, result model.WorldTriageResult, 
 	return tr
 }
 
-func focusDigest(focus *WorktreeFocus) string {
+// noteFocusDigest reduces the worktree focus to its relationship with one note:
+// empty when no focus is set, "direct" when the note's own service is focused,
+// "impacted:<services>" when focused services sit downstream of the note, or
+// "unrelated" when focus is active but does not overlap this note at all.
+// Keying triage invalidation and cache reuse on this relationship stops
+// unrelated focus churn from triggering repeated LLM triage calls.
+func noteFocusDigest(note Note, focus *WorktreeFocus) string {
 	if focus == nil || len(focus.Services) == 0 {
 		return ""
 	}
-	services := append([]string(nil), focus.Services...)
-	sort.Strings(services)
-	return strings.Join(services, ",")
+	focused := make(map[string]bool, len(focus.Services))
+	for _, svc := range focus.Services {
+		svc = strings.TrimSpace(svc)
+		if svc != "" {
+			focused[svc] = true
+		}
+	}
+	if len(focused) == 0 {
+		return ""
+	}
+	if note.Service != "" && focused[note.Service] {
+		return "direct"
+	}
+	var overlap []string
+	seen := map[string]bool{}
+	for _, imp := range note.Impacted {
+		if focused[imp] && !seen[imp] {
+			seen[imp] = true
+			overlap = append(overlap, imp)
+		}
+	}
+	if len(overlap) > 0 {
+		sort.Strings(overlap)
+		return "impacted:" + strings.Join(overlap, ",")
+	}
+	return "unrelated"
+}
+
+// noteMustDeliverImmediately reports whether a finding must bypass the
+// asynchronous triage holdback and low-relevance suppression. Human decisions,
+// cascading faults with impacted downstream services, focused critical faults,
+// and any critical fault before focus is established always deliver immediately.
+// An isolated leaf critical service outside the active focus (for example an
+// optional flapping background worker) may wait briefly for triage and be
+// suppressed when classified as low relevance.
+func noteMustDeliverImmediately(note Note, focus *WorktreeFocus) bool {
+	if note.Safety == runtimecore.SafetyHumanDecision {
+		return true
+	}
+	if note.Severity != runtimecore.SeverityCritical {
+		return false
+	}
+	if len(note.Impacted) > 0 {
+		return true
+	}
+	return noteFocusDigest(note, focus) != "unrelated"
 }
 
 func taskContextForTriage(world runtimecore.World, focus *WorktreeFocus) model.TaskContext {

@@ -478,6 +478,32 @@ def _sudo_wrap_argv(
     cmd.append("--")
     cmd.extend([sys.executable, "-c", _SUDO_ENV_BOOTSTRAP, *parts])
     return cmd, launch_env
+def read_agent_text(path: Path, *, agent_user: str | None = None) -> str:
+    """Read a UTF-8 file inside an isolated checkout, tolerating 0600 files owned by agent_user.
+
+    Agents commonly write runtime config files atomically via tempfile.NamedTemporaryFile
+    + os.replace, which creates mode 0600 files owned by the isolated evalagent user.
+    Host judges fall back to reading the file as agent_user instead of failing with EACCES.
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except PermissionError:
+        if not agent_user:
+            raise
+        cmd, launch_env = _sudo_wrap_argv(agent_user, ["/bin/cat", str(path)])
+        proc = subprocess.run(
+            cmd,
+            env=launch_env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise PermissionError(proc.stderr.strip() or f"cannot read {path} as {agent_user}")
+        return proc.stdout
+
+
 def _safe_killpg(pid: int, sig: int) -> bool:
     """Signal pid's process group only when it is a distinct user group.
 

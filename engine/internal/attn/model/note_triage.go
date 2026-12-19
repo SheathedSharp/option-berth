@@ -122,8 +122,8 @@ func worldQuestionsForTarget(options []string, target *worldTarget) map[string]a
 		Type:         "noul",
 		Instructions: "Does state.target materially affect the task relative to state.focused_services and state.service_deps?",
 		Criteria: map[string]string{
-			"true":  "The targeted finding can block or invalidate the task's next useful step.",
-			"false": "The targeted finding is unrelated or can safely wait while the task proceeds.",
+			"true":  "state.target.service or its impacted downstream services overlap state.focused_services (or focused_services is empty and state.target blocks core application flows).",
+			"false": "state.target is an isolated leaf/optional service or unrelated branch outside state.focused_services and its dependency chain, so the current task can proceed without it.",
 		},
 	}
 	questions["needs_human"] = apiQuestion{

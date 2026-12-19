@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -36,17 +37,103 @@ func TestObserveSavesHealthMoveWithoutActiveNotes(t *testing.T) {
 
 func TestNoteNeedsDeliveryTracksTriageUpdates(t *testing.T) {
 	note := Note{
+		Safety:       runtimecore.SafetyReadOnly,
+		Command:      "oberth logs api --once",
 		DeliveredRev: "rev-1",
 		Triage:       &TriageResult{NextOption: "inspect_logs", Mode: string(model.ModeAssist)},
 	}
 	note.DeliveredSig = NoteDeliverySignature(note)
 	note.DeliveredTriageSig = NoteTriageDeliverySignature(note)
 	if NoteNeedsDelivery(note, "rev-1") {
-		t.Fatal("fact and triage already delivered")
+		t.Fatal("fact and redundant triage confirmation must not require delivery")
 	}
+	// Downgrading to continue_without_action must not re-interrupt the agent.
 	note.Triage.NextOption = "continue_without_action"
+	if NoteNeedsDelivery(note, "rev-1") {
+		t.Fatal("downgrade to continue_without_action must not require re-delivery")
+	}
+	// Escalating to an actionable recommendation MUST trigger follow-up delivery.
+	note.Triage.NextOption = "ask_user_for_context"
 	if !NoteNeedsDelivery(note, "rev-1") {
-		t.Fatal("triage change must require delivery")
+		t.Fatal("triage escalation must require delivery")
+	}
+}
+
+func TestRedundantTriageConfirmationDoesNotRedeliver(t *testing.T) {
+	low, high := 0.15, 0.93
+	// Read-only log note already carries `oberth logs`; confirming inspect_logs is redundant.
+	readOnly := Note{
+		Service: "svc-catalog", Safety: runtimecore.SafetyReadOnly,
+		Command: "oberth logs svc-catalog --once", DeliveredRev: "rev-1",
+	}
+	readOnly.DeliveredSig = NoteDeliverySignature(readOnly)
+	readOnly.Triage = &TriageResult{
+		Mode: string(model.ModeAssist), NextOption: "inspect_logs", NeedsHuman: &low,
+	}
+	if NoteNeedsDelivery(readOnly, "rev-1") {
+		t.Fatal("redundant inspect_logs confirmation re-delivered read-only log note")
+	}
+
+	// human_decision note already renders [HUMAN_DECISION]; confirming ask_user_for_context is redundant.
+	humanNote := Note{
+		Service: "svc-webhooks", Safety: runtimecore.SafetyHumanDecision,
+		Command: "oberth kill 22850 && oberth up --only svc-webhooks --wait", DeliveredRev: "rev-1",
+	}
+	humanNote.DeliveredSig = NoteDeliverySignature(humanNote)
+	humanNote.Triage = &TriageResult{
+		Mode: string(model.ModeAssist), NextOption: "ask_user_for_context", NeedsHuman: &high,
+	}
+	if NoteNeedsDelivery(humanNote, "rev-1") {
+		t.Fatal("redundant human_decision confirmation re-delivered port conflict note")
+	}
+
+	// Escalating a read-only note to needs_human >= 0.5 MUST still deliver.
+	readOnly.Triage.NeedsHuman = &high
+	if !NoteNeedsDelivery(readOnly, "rev-1") {
+		t.Fatal("needs_human escalation on read-only note was not delivered")
+	}
+}
+
+func TestIsolatedLeafCriticalOutsideFocusDefersWhileCascadingAndFocusedDoNot(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	future := now.Add(8 * time.Second).Format(time.RFC3339Nano)
+	low, lowHuman := 0.12, 0.10
+	focus := &WorktreeFocus{Services: []string{"svc-pricing"}}
+
+	leaf := Note{
+		Service: "worker-telemetry", Severity: runtimecore.SeverityCritical,
+		Kind: runtimecore.DriftServiceCrashed, Safety: runtimecore.SafetyReadOnly,
+		TriagePendingUntil: future,
+	}
+	if !ShouldDeferMidTurnWithFocus(leaf, focus, now) {
+		t.Fatal("untriaged isolated leaf outside focus should wait briefly for triage")
+	}
+	// Once triaged low-relevance, isolated leaf outside focus stays deferred mid-turn and at Stop.
+	leaf.Triage = &TriageResult{
+		Mode: string(model.ModeAssist), TaskRelevant: &low, NeedsHuman: &lowHuman,
+		NextOption: "continue_without_action", FocusDigest: "unrelated",
+	}
+	if !ShouldDeferMidTurnWithFocus(leaf, focus, now) {
+		t.Fatal("low-relevance isolated leaf outside focus must defer mid-turn")
+	}
+	if NoteEligibleForStopDeliveryWithFocus(leaf, focus) {
+		t.Fatal("low-relevance isolated leaf outside focus must not block Stop")
+	}
+
+	// Cascading critical fault (has impacted downstream services) NEVER defers.
+	cascading := leaf
+	cascading.Service = "svc-identity"
+	cascading.Impacted = []string{"svc-catalog", "svc-pricing"}
+	if ShouldDeferMidTurnWithFocus(cascading, focus, now) {
+		t.Fatal("cascading critical fault must never defer")
+	}
+
+	// Focused critical leaf NEVER defers.
+	focusedLeaf := leaf
+	focusedLeaf.Service = "svc-pricing"
+	focusedLeaf.Triage = nil
+	if ShouldDeferMidTurnWithFocus(focusedLeaf, focus, now) {
+		t.Fatal("focused critical service must never defer")
 	}
 }
 
@@ -730,16 +817,20 @@ func TestFocusChangeRetriggersAttachedTriage(t *testing.T) {
 			return false
 		}
 		triage := ActiveNotes(doc)[0].Triage
-		return triage != nil && triage.FocusDigest == "api"
+		return triage != nil && triage.FocusDigest == "direct"
 	})
 	if calls.Load() != 2 {
 		t.Fatalf("provider calls = %d, want 2 after focus change", calls.Load())
 	}
 
+	// Adding an unrelated service to focus keeps api's relationship "direct" -> no extra triage call!
+	if err := store.RecordFocus(testRoot, []string{"worker"}, clock.now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	engine.Observe(world)
 	time.Sleep(50 * time.Millisecond)
 	if calls.Load() != 2 {
-		t.Fatalf("provider calls = %d after stable focus, want 2 (no retriage loop)", calls.Load())
+		t.Fatalf("provider calls = %d after unrelated focus addition, want 2 (no triage storm)", calls.Load())
 	}
 }
 
@@ -804,7 +895,7 @@ func TestFocusScopedStalenessGetsTriagedInAssistMode(t *testing.T) {
 			if note.Kind != runtimecore.DriftCodeStale {
 				continue
 			}
-			return note.Triage != nil && note.Triage.FocusDigest == "web" &&
+			return note.Triage != nil && note.Triage.FocusDigest == "direct" &&
 				note.Triage.NextOption == "restart_service"
 		}
 		return false
@@ -854,7 +945,7 @@ func TestSettleTimerProceedsWithFreshFocusWrittenBeforeExpiry(t *testing.T) {
 		}
 		notes := ActiveNotes(doc)
 		return len(notes) == 1 && notes[0].Triage != nil &&
-			notes[0].Triage.FocusDigest == "api" && notes[0].TriagePendingUntil == ""
+			notes[0].Triage.FocusDigest == "direct" && notes[0].TriagePendingUntil == ""
 	})
 	if calls.Load() != 1 {
 		t.Fatalf("provider calls = %d, want 1", calls.Load())
@@ -889,7 +980,7 @@ func TestReattachCachedTriageAppliesSynchronouslyOnFocusSwitch(t *testing.T) {
 	waitFor(t, "api focus cached", func() bool {
 		doc, _ := store.Load(testRoot)
 		notes := ActiveNotes(doc)
-		return len(notes) == 1 && notes[0].Triage != nil && notes[0].Triage.FocusDigest == "api"
+		return len(notes) == 1 && notes[0].Triage != nil && notes[0].Triage.FocusDigest == "direct"
 	})
 
 	clock.advance(FocusTTL + time.Minute)
@@ -900,10 +991,20 @@ func TestReattachCachedTriageAppliesSynchronouslyOnFocusSwitch(t *testing.T) {
 	waitFor(t, "web focus cached", func() bool {
 		doc, _ := store.Load(testRoot)
 		notes := ActiveNotes(doc)
-		return len(notes) == 1 && notes[0].Triage != nil && notes[0].Triage.FocusDigest == "web"
+		return len(notes) == 1 && notes[0].Triage != nil && notes[0].Triage.FocusDigest == "unrelated"
 	})
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d, want 2 before cached switch back", calls.Load())
+	}
+
+	// Adding another unrelated service while focused on web keeps api "unrelated" -> 0 extra LLM calls.
+	if err := store.RecordFocus(testRoot, []string{"billing"}, clock.now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	engine.Observe(world)
+	time.Sleep(50 * time.Millisecond)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d after adding unrelated billing service, want 2", calls.Load())
 	}
 
 	// Switching focus back to api must reattach cached triage synchronously without a 3rd LLM call.
@@ -917,11 +1018,63 @@ func TestReattachCachedTriageAppliesSynchronouslyOnFocusSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	notes := ActiveNotes(doc)
-	if len(notes) != 1 || notes[0].Triage == nil || notes[0].Triage.FocusDigest != "api" || notes[0].Triage.NextOption != "inspect_logs" {
+	if len(notes) != 1 || notes[0].Triage == nil || notes[0].Triage.FocusDigest != "direct" || notes[0].Triage.NextOption != "inspect_logs" {
 		t.Fatalf("expected synchronous cache reattach for api focus, got %+v", notes)
 	}
 	time.Sleep(50 * time.Millisecond)
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d after cached focus switch, want 2", calls.Load())
+	}
+}
+
+func TestLiveNoteSignaturesMatchEngineAndShareDeliveryCursor(t *testing.T) {
+	store := NoteStore{Home: t.TempDir()}
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339Nano)
+	high := 0.85
+	note := Note{
+		ID: "cause:api", WorktreeID: WorktreeID(testRoot), WorktreeRoot: testRoot,
+		WorldRevision: "rev-1", Status: NoteTriaged,
+		Severity: runtimecore.SeverityCritical, Service: "api",
+		Kind: runtimecore.DriftServiceCrashed, Summary: "crashed with exit code 1",
+		Impacted: []string{"web", "gateway"}, FirstError: "ECONNREFUSED",
+		Loop:    &runtimecore.LoopSignal{Service: "api", Kind: runtimecore.LoopCrashLoop, Count: 3},
+		Command: "oberth logs api --once", Safety: runtimecore.SafetyReadOnly,
+		FirstSeen: stamp, LastSeen: stamp,
+		Triage: &TriageResult{
+			Mode: string(model.ModeAssist), NeedsHuman: &high, NextOption: "ask_user_for_context",
+		},
+	}
+	doc := WorktreeNotes{
+		Schema: NotesSchema, WorktreeID: WorktreeID(testRoot), WorktreeRoot: testRoot,
+		WorldRevision: "rev-1", WorldHealth: runtimecore.WorldBroken, UpdatedAt: stamp,
+		Notes: []Note{note},
+	}
+	if err := store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	liveDoc := attn.ReadLiveNotes(store.Home, testRoot)
+	if len(liveDoc.Notes) != 1 {
+		t.Fatalf("ReadLiveNotes = %+v, want 1 note", liveDoc.Notes)
+	}
+	live := liveDoc.Notes[0]
+	if got, want := attn.LiveNoteContentSignature(live), NoteDeliverySignature(note); got != want {
+		t.Fatalf("content signature mismatch:\n got  %q\n want %q", got, want)
+	}
+	if got, want := attn.LiveNoteTriageEscalationSignature(live), NoteTriageDeliverySignature(note); got != want {
+		t.Fatalf("triage signature mismatch:\n got  %q\n want %q", got, want)
+	}
+
+	// Marking delivered via MCP cursor prevents PostToolUse hook from re-delivering.
+	if err := store.MarkNotesDelivered(testRoot, []attn.DeliveredNoteMark{{
+		ID:            live.ID,
+		WorldRevision: live.WorldRevision,
+		ContentSig:    attn.LiveNoteContentSignature(live),
+		TriageSig:     attn.LiveNoteTriageEscalationSignature(live),
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if brief, ok := store.TakeMidTurnBrief(testRoot); ok {
+		t.Fatalf("hook re-delivered MCP-marked note: %+v", brief)
 	}
 }

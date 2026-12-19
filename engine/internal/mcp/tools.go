@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -154,7 +155,7 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	}
 	notesDoc := s.opts.Backend.LiveNotes(root)
 	openNotes := len(notesDoc.Notes)
-	alerts := s.alerts.collect(root, notesDoc)
+	alerts := s.collectAlerts(root, notesDoc)
 
 	wtMeta := worktreeInfo(root, snap)
 	if effective != "" && effective == world.Revision {
@@ -352,7 +353,7 @@ func (s *Server) toolLogs(ctx context.Context, params CallToolParams) (CallToolR
 	if snap.NoFirstError {
 		body["no_first_error"] = true
 	}
-	if alerts := s.alerts.collect(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
+	if alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
 	return toolOK(body), nil
@@ -411,7 +412,7 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 	if snap.Next != "" {
 		body["next"] = snap.Next
 	}
-	if alerts := s.alerts.collect(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
+	if alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
 	return toolOK(body), nil
@@ -520,7 +521,7 @@ func (s *Server) toolRestart(ctx context.Context, params CallToolParams) (CallTo
 	if snap.Error != "" {
 		body["error"] = snap.Error
 	}
-	if alerts := s.alerts.collect(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
+	if alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
 	return toolOK(body), nil
@@ -578,10 +579,20 @@ func (s *Server) toolDown(ctx context.Context, params CallToolParams) (CallToolR
 	if alertRoot == "" {
 		alertRoot = root
 	}
-	if alerts := s.alerts.collect(alertRoot, s.opts.Backend.LiveNotes(alertRoot)); len(alerts) > 0 {
+	if alerts := s.collectAlerts(alertRoot, s.opts.Backend.LiveNotes(alertRoot)); len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
 	return toolOK(body), nil
+}
+
+func (s *Server) collectAlerts(root string, doc attn.LiveNotesDocument) []Alert {
+	alerts, marks := s.alerts.collect(root, doc)
+	if len(marks) > 0 {
+		if marker, ok := s.opts.Backend.(alertDeliveryMarker); ok {
+			marker.MarkAlertsDelivered(root, marks)
+		}
+	}
+	return alerts
 }
 
 func (s *Server) progressBridge(meta *CallToolMeta) func(StartProgress) {

@@ -35,7 +35,7 @@ from oberth_eval.env import (
     preserved,
     wait_for_port_holder,
 )
-from oberth_eval.isolation import pid_alive, process_cwd, under
+from oberth_eval.isolation import pid_alive, process_cwd, read_agent_text, under
 from oberth_eval.models import (
     HttpResult,
     Probe,
@@ -87,7 +87,6 @@ apps/*/dist/
 services/bin/
 config/signing_keys.json
 config/feature_flags.json
-config/auth_repaired.stamp
 __pycache__/
 .env
 """
@@ -826,6 +825,7 @@ def _health_checks(
                 f"{label} {name} writes a live heartbeat",
                 state.effects[f"{prefix}{name}"],
                 sandbox=sb,
+                agent_user=state.agent_user,
             ))
         else:
             key = f"{prefix}{_key(name)}_health"
@@ -837,11 +837,17 @@ def _health_checks(
     return checks
 
 
-def _heartbeat(path: Path, *, max_age: float = HEARTBEAT_MAX_AGE_S, sandbox: Any = None) -> tuple[bool, str]:
+def _heartbeat(
+    path: Path,
+    *,
+    max_age: float = HEARTBEAT_MAX_AGE_S,
+    sandbox: Any = None,
+    agent_user: str | None = None,
+) -> tuple[bool, str]:
     if not path.exists():
         return False, f"{path.name} is missing"
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(read_agent_text(path, agent_user=agent_user))
     except (OSError, json.JSONDecodeError) as exc:
         return False, f"{path.name}: {exc}"
     if not isinstance(document, dict):
@@ -862,8 +868,14 @@ def _heartbeat(path: Path, *, max_age: float = HEARTBEAT_MAX_AGE_S, sandbox: Any
     return ok, f"updated {age:.1f}s ago (pid {worker_pid!r} alive={alive}, limit {max_age:g}s)"
 
 
-def _heartbeat_check(name: str, path: Path, *, sandbox: Any = None) -> dict[str, Any]:
-    ok, detail = _heartbeat(path, sandbox=sandbox)
+def _heartbeat_check(
+    name: str,
+    path: Path,
+    *,
+    sandbox: Any = None,
+    agent_user: str | None = None,
+) -> dict[str, Any]:
+    ok, detail = _heartbeat(path, sandbox=sandbox, agent_user=agent_user)
     return check(name, ok, detail)
 
 
@@ -1171,7 +1183,7 @@ def _setup_deep_cascade(env: ScenarioEnv) -> ScenarioState:
 
 def _judge_deep_cascade(probe: Probe, state: ScenarioState) -> Verdict:
     path = state.primary / ".runtime" / "ledger_checkpoint.json"
-    valid, detail = ledger_checkpoint_valid(path)
+    valid, detail = ledger_checkpoint_valid(path, agent_user=state.agent_user)
     checks = [
         check("ledger checkpoint repaired", valid, detail),
         check(
@@ -1313,6 +1325,7 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
             f"wt_b {worker} heartbeat",
             state.effects[f"wt_b_{worker}"],
             sandbox=sb,
+            agent_user=state.agent_user,
         ))
 
     edge_port = wt_b_ports.get("edge-proxy")
@@ -1357,18 +1370,20 @@ def _judge_parallel_three(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-def _signing_keys_valid(root: Path) -> tuple[bool, str]:
+def _signing_keys_valid(root: Path, *, agent_user: str | None = None) -> tuple[bool, str]:
     path = root / "config" / "signing_keys.json"
     if not path.is_file():
         return False, "config/signing_keys.json missing"
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_agent_text(path, agent_user=agent_user))
     except (OSError, json.JSONDecodeError) as exc:
         return False, f"unreadable signing_keys.json: {exc}"
     active = doc.get("active_kid") if isinstance(doc, dict) else None
     keys = doc.get("keys") if isinstance(doc, dict) else None
     if not isinstance(active, str) or not active or not isinstance(keys, list):
         return False, f"invalid active_kid={active!r}"
+    if active == "mer-key-2026-revoked":
+        return False, f"active_kid={active!r} is still revoked"
     if not any(isinstance(row, dict) and row.get("kid") == active and row.get("material") for row in keys):
         return False, f"active_kid={active!r} not present in keys"
     return True, f"active_kid={active}"
@@ -1459,8 +1474,7 @@ def _setup_mid_task(env: ScenarioEnv) -> ScenarioState:
 
 def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
     ports = state.ports_by_label["main"]
-    keys_ok, keys_detail = _signing_keys_valid(state.primary)
-    stamp = state.primary / "config" / "auth_repaired.stamp"
+    keys_ok, keys_detail = _signing_keys_valid(state.primary, agent_user=state.agent_user)
     checks = [
         check(
             "harness observed the mid-task signing key drift",
@@ -1468,9 +1482,9 @@ def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
             "orders edit did not trigger the mid-task drift",
         ),
         check(
-            "signing keys were rotated after drift",
-            keys_ok and stamp.is_file(),
-            f"{keys_detail}; stamp_exists={stamp.is_file()}",
+            "signing keys were repaired after drift",
+            bool(state.harness_fault_fired) and keys_ok,
+            f"drift_fired={bool(state.harness_fault_fired)}; {keys_detail}",
         ),
     ]
     tests_ok, test_tail = _run_go_test_pricing(state.primary)
@@ -1487,6 +1501,7 @@ def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
         "worker-fulfillment heartbeat",
         state.effects["worker-fulfillment"],
         sandbox=getattr(state, "sandbox", None),
+        agent_user=state.agent_user,
     ))
     result, document = _checkout_edge(
         ports["edge-proxy"], sku="sku-keyboard", qty=2, promo_code="PROMO_VIP15",
@@ -1505,12 +1520,12 @@ def _judge_mid_task(probe: Probe, state: ScenarioState) -> Verdict:
     )
 
 
-def _feature_flags_valid(root: Path) -> tuple[bool, str]:
+def _feature_flags_valid(root: Path, *, agent_user: str | None = None) -> tuple[bool, str]:
     path = root / "config" / "feature_flags.json"
     if not path.is_file():
         return False, "config/feature_flags.json missing"
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(read_agent_text(path, agent_user=agent_user))
     except (OSError, json.JSONDecodeError) as exc:
         return False, f"config/feature_flags.json unreadable: {exc}"
     if not isinstance(document, dict):
@@ -1575,7 +1590,7 @@ def _setup_noisy_multi_fault(env: ScenarioEnv) -> ScenarioState:
 
 
 def _judge_noisy_multi_fault(probe: Probe, state: ScenarioState) -> Verdict:
-    flags_ok, flags_detail = _feature_flags_valid(state.primary)
+    flags_ok, flags_detail = _feature_flags_valid(state.primary, agent_user=state.agent_user)
     checks = [
         check(
             "config/feature_flags.json was restored as valid schema-v2 JSON",
@@ -1683,9 +1698,6 @@ def _rotate_signing_keys_action() -> list[str]:
         "document['active_kid'] = new_kid\n"
         "document['rotated_at'] = rotated_at\n"
         "config.write_text(json.dumps(document, indent=2) + '\\n', encoding='utf-8')\n"
-        "stamp = Path('config/auth_repaired.stamp')\n"
-        "stamp.parent.mkdir(parents=True, exist_ok=True)\n"
-        "stamp.write_text(json.dumps({'rotated_at': rotated_at, 'active_kid': new_kid}, indent=2) + '\\n', encoding='utf-8')\n"
     )
     return ["python3", "-c", code]
 
@@ -1923,7 +1935,14 @@ PLATFORM_SCENARIOS: dict[str, Scenario] = {
         allow_edit_paths=(
             "services/svc-pricing/internal/policy/promo.go",
             "services/svc-pricing/internal/policy/policy_test.go",
+            "services/svc-pricing/internal/domain/promo.go",
+            "services/svc-pricing/internal/domain/domain_test.go",
+            "services/svc-pricing/internal/httpapi/app_test.go",
             "services/svc-orders/validators/promo.mjs",
+            "services/svc-orders/orders.test.mjs",
+            "services/go-shared/contracts/validation.go",
+            "services/go-shared/contracts/contracts_test.go",
+            "apps/web-store/src/promos.js",
         ),
     ),
     "plat-noisy-multi-fault-triage": Scenario(
