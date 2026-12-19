@@ -31,9 +31,7 @@ oberth attn assess --project "$PWD" \
   --authorize inspect_logs,inspect_port,restart_service,continue_without_action,ask_user_for_context
 ~~~
 
-`oberth attn config` 是唯一写凭据的动词。无参数在终端运行时，它用方向键依次问供应商、
-模型、密钥，每个列表末尾都有自定义行：目录没有收录的端点或模型也能配。preset 只填一个约定，
-不是限制：
+`oberth attn config` 是唯一保存凭据的命令。在终端无参数运行时，它会打开五步交互 TUI（Provider、Model、Mode、Key、Verify），支持返回上一步、自定义端点与模型、带进度动画的实时探活、失败页内重试，并在最后提供「立即保存并启用」或「仅保存配置（保持关闭）」选项。preset 只填一个约定，不是限制：
 
 | 预设 | 协议 | 端点 |
 | --- | --- | --- |
@@ -43,57 +41,29 @@ oberth attn assess --project "$PWD" \
 | `anthropic` | `anthropic` | 服务商的 messages 端点 |
 | `ollama` | `openai_chat` | 回环地址 `http://127.0.0.1:11434/v1/chat/completions` |
 
-`--protocol`（或 `BERTH_ATTN_PROTOCOL`）选择协议，默认是 `decisions`。远程端点需要密钥，
-没有密钥时的固定原因是 `no_key`。`ollama` 预设是例外：回环端点不需要密钥，并报告
-`key_source: "loopback"`。脚本与 CI 仍走参数形式：直接给 endpoint 与 model，或用
-`--preset NAME`，密钥从 `--key-stdin`、`--key-env NAME`、终端隐藏输入读取，或保留已存密钥。
-两种形式都发一次合成的脱敏探测，**只有探测成功才写** `attn.json`；探测失败时已有配置保持不动。
-`config` 改的是凭据，不是同意。`oberth attn on` 与 `oberth attn off [--forget]` 只翻转一个
-`enabled` 布尔值，不联网；`--mode strict|assist|reconcile`（或 `BERTH_ATTN_MODE`）决定分诊能走多远，
-默认 `assist`。
-`oberth attn test` 用当前有效配置探测一次，请求的是原生分诊所用的多选决策结构——`next_option`、
-每个候选选项的概率和置信度——答不了这套结构的服务商在密钥落盘前就会失败。`oberth attn status`
-报告解析结果、不可用时的固定原因，以及本地质量账本摘要。人读视图中，`Attention:` 下方紧跟一行
-`loop` 摘要（`Notes ──▶ Triage ──▶ Hooks`）以一眼展示各环节状态，并展示 hook 接线与工作树 notes 的交付计数。`--json` 输出的是决策文档：同意与配置字段，加上一个只回答
-「是否有任务在观测、是否有事情发生」的 `quality`——`activity`、`records_read`、
-`assessment_records`、`model_calls`、`cache_hits`、`feedback_records`、`unique_cases`、
-`labeled_cases`、`unlabeled_cases` 和 `sessions`。`--quality` 把该对象换成下文描述的完整
-质量报告；`--since` 与 `--quality-project` 收窄的正是这份报告，因此它们隐含 `--quality`。
-计数为零也留在文档里，不省略。`oberth doctor` 增加一行离线状态；人读 `status` 在未启用且当前
-有异常时，每两周提示一次，`BERTH_NO_TIPS=1` 可关闭。
+`--protocol`（或 `BERTH_ATTN_PROTOCOL`）选择协议（默认 `decisions`）。远程端点必须提供密钥，没有密钥时的固定原因是 `no_key`。`ollama` 预设是例外：回环端点不需要密钥，并报告 `key_source: "loopback"`。
 
-`oberth attn assess` 是一次性 runner。`--dry-run` 打印当前事件将要发送的脱敏请求体但不发送；
-`--follow` 让同一循环在任务生命周期内持续运行，以 NDJSON 输出 `subscribed`、仅变化的手递
-和取消时的 `stopped`。`oberth attn feedback` 记录人实际做出的决定，`oberth attn preflight`
-从新鲜的状态快照派生一个有界的动作请求。只有一个 `oberth` 二进制，它们都不是独立可执行文件。
+脚本与 CI 使用参数形式：直接传 endpoint 与 model，或传 `--preset NAME`，密钥来自 `--key-stdin`、`--key-env NAME`、终端隐藏输入或保留已存密钥。两种形式都会先发一次合成脱敏探测，**只有探测成功才写** `attn.json`；探测失败时已有配置保持不变。参数形式只修改凭据，绝不自动改变同意状态。
 
-上下文文件包含 `task` 和必填的 `authorized_options`，**由 agent 自己写**：机器上没有任何东西
-替你生成它，路径也由 agent 选（并行的任务各用一个文件，不要共用一个 `/tmp` 路径）。
-`--task` 与 `--authorize` 覆盖文件里的同名字段；两者都没有时 runner 直接报错，不会替 agent
-猜一个授权集。适配器只向选定的 endpoint 发送脱敏的事实摘要，
-不会读取日志或起停服务。runner 输出 `clear`、`continue`、`human_required`、`unavailable` 或
-`stale`；成功时把校验后的 `assessment` 原子写回同一文件，并在返回前复读状态。
-没有可用的环境 endpoint、model 或 key、网络失败、响应无效、文件过期或状态修订变化时，事实文件保持不变。
-`oberth attn config` 写入的 `~/.option-berth/attn.json`（隔离运行时为 `$BERTH_HOME/attn.json`）由
-`oberth attn` 自动读取，并且是唯一的持久同意：`enabled: true` 开启，`enabled: false` 即使环境
-里有密钥也保持关闭。同一个文件还带 `mode`、`protocol` 与 `include_error_line`；`include_error_line`
-默认为真，发送一行有界、已脱敏路径与密钥的错误，设为 false 则完全抑制错误行。
-显式 `BERTH_ATTN_ENDPOINT` / `BERTH_ATTN_MODEL` / `BERTH_ATTN_KEY` 只提供这三个
-字段，不开启评估；`BERTH_ATTN=1` 只为当前进程开启。每次不可用都带固定原因码（`no_key`、`disabled`、
-`invalid_config`、`unauthorized`、`rate_limited`、`timeout`、`network`、`provider_error`、
-`bad_response`、`stale`），而不是 provider 的错误原文。
-`assess` 与 `assess --follow` 必须显式提供 `authorized_options`；artifact 的 `options` 只是候选集，
-不会自动变成 agent 的授权。用户配置与隐私边界见 [Attention](../attention.zh.md)。
+`oberth attn on` 与 `oberth attn off [--forget]` 只翻转唯一的 `enabled` 布尔值，不访问网络。`--mode strict|assist|reconcile`（或 `BERTH_ATTN_MODE`）决定分诊自治上限，默认 `assist`。`oberth attn test` 用当前有效配置探测一次，采用与原生分诊相同的多选决策结构（`next_option`、各选项概率与置信度），答不了这套结构的服务商在密钥落盘前就会失败。
 
-`oberth attn assess` / `assess --follow` 会在 `$BERTH_HOME/quality/events.ndjson`
-留下脱敏的本地质量观测。原生运行时分诊也会往这本账追加同样的评估记录——成功时是状态，
-答不了时是固定原因。开发 agent 在真实交互后可用
-`oberth attn feedback --file <json>` 回写人工标签和动作结果，再用
-`oberth attn status --json --quality [--since 168h] [--quality-project <name>]` 查看 `quality`
-中的标注覆盖率、assessment 可用率、路由原因与模型/选项分布、人工升级 precision/recall/F1、
-模型的 `needs_human` / `task_relevant` 概率误差、推荐命中率、动作成功率、解决率和发现延迟。
-质量记录不属于 `status` 事实，也不改变任何执行权限；报告的 `sessions` 对象会说明会话、轮询、事件、
-模型调用、缓存命中和无事件轮询数量，它同样在默认摘要里；没有真实反馈时指标保持 `null`。
+`oberth attn status` 报告解析状态、不可用时的固定原因以及本地质量账本摘要。人读视图中，`Attention:` 下方紧跟一行 `loop` 摘要（`Notes ──▶ Triage ──▶ Hooks`），展示 hook 接线与工作树 notes 存储的交付计数。
+
+加 `--json` 时，`status` 输出决策文档：同意与配置字段，以及紧凑的 `quality` 摘要（`activity`、`records_read`、`assessment_records`、`model_calls`、`cache_hits`、`feedback_records`、`unique_cases`、`labeled_cases`、`unlabeled_cases` 与 `sessions`）。`--quality` 替换为下文完整质量报告；`--since` 与 `--quality-project` 隐含 `--quality`。零计数显式保留在 JSON 中不省略。`oberth doctor` 增加一行离线状态；人读 `status` 在未启用且当前有异常时每两周提示一次（`BERTH_NO_TIPS=1` 可关闭）。
+
+`oberth attn assess` 是一次性 runner。`--dry-run` 打印当前事件将要发送的脱敏请求体但不发送；`--follow` 让同一循环在任务生命周期内持续运行，以 NDJSON 输出 `subscribed`、仅变化的手递和取消时的 `stopped`。`oberth attn feedback` 记录人实际做出的决定，`oberth attn preflight` 从新鲜的状态快照派生一个有界的动作请求。只有一个 `oberth` 二进制，它们都不是独立可执行文件。
+
+上下文文件包含 `task` 和必填的 `authorized_options`，**由 agent 自己写**：机器上没有任何东西替你生成它，路径也由 agent 选（并行的任务各用一个文件，不要共用一个 `/tmp` 路径）。`--task` 与 `--authorize` 覆盖文件里的同名字段；两者都没有时 runner 直接报错，绝不替 agent 猜测授权集。
+
+适配器只向选定的 endpoint 发送脱敏事实摘要，不会读取日志或起停服务。runner 输出 `clear`、`continue`、`human_required`、`unavailable` 或 `stale`；成功时把校验后的 `assessment` 原子写回同一文件并在返回前复读状态。缺少可用配置、网络失败、响应无效、文件过期或状态修订变化时，事实文件保持不变。
+
+`oberth attn config` 写入的 `~/.option-berth/attn.json`（隔离运行时为 `$BERTH_HOME/attn.json`）由 `oberth attn` 自动读取，也是唯一的持久同意：`enabled: true` 开启，`enabled: false` 即使环境里有密钥也保持关闭。同一文件还存 `mode`、`protocol` 与 `include_error_line`（默认为 true，发送一行脱敏错误；false 则完全抑制错误行）。`BERTH_ATTN_ENDPOINT`、`BERTH_ATTN_MODEL` 与 `BERTH_ATTN_KEY` 只提供字段，不开启评估；`BERTH_ATTN=1` 只为当前进程开启。
+
+每次不可用都带固定原因码（`no_key`、`disabled`、`invalid_config`、`unauthorized`、`rate_limited`、`timeout`、`network`、`provider_error`、`bad_response`、`stale`），而非 provider 错误原文。`assess` 与 `assess --follow` 必须显式提供 `authorized_options`；artifact 的 `options` 只是候选集，不会自动成为授权。用户配置与隐私边界见 [Attention](../attention.zh.md)。
+
+`oberth attn assess` 与 `assess --follow` 会在 `$BERTH_HOME/quality/events.ndjson` 留下脱敏本地质量观测，原生运行时分诊也追加同类记录（状态或不可用时的固定原因）。开发 agent 在真实交互后可用 `oberth attn feedback --file <json>` 回写人工标签和动作结果，再用 `oberth attn status --json --quality [--since 168h] [--quality-project <name>]` 查看完整报告。
+
+该报告展示标注覆盖率、评估可用率、路由原因、模型/选项分布、人工升级 precision/recall/F1、`needs_human` 与 `task_relevant` 概率误差、推荐命中率、动作成功率、解决率与发现延迟。质量记录不属于 `status` 事实，也不改变执行权限；`sessions` 对象汇总会话、轮询、事件、模型调用、缓存命中和无事件轮询（同样出现在默认摘要中），没有真实反馈时对应指标为 `null`。
 
 `on` 表示允许评估，不表示已有任务会话运行。开发 skill 可以在相关运行任务中，明确当前
 worktree 的规范路径、脱敏任务摘要和固定评估选项后，接入一个现有 runner。它必须复用自己

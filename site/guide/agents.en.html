@@ -13,15 +13,17 @@ oberth down --worktree /absolute/path/to/checkout</code></pre>
 </figure>
 
 <h2 id="reads">The reads an agent opens with</h2>
-<p><code>oberth --help</code> ends with a <strong>For agents</strong> section that gives a reading pattern, not new commands. Three reads are enough for a session to orient itself without assembling <code>ps</code>, <code>lsof</code> or <code>tail</code>.</p>
+<p><code>oberth --help</code> ends with a <strong>For agents</strong> section that points MCP-capable assistants to <code>oberth mcp</code> first, followed by three CLI <code>--json</code> fallback reads so a session never wastes turns on <code>ps</code>, <code>lsof</code>, or <code>tail</code>.</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">the opening pattern</figcaption>
-  <pre><code>oberth status --json --brief
+  <pre><code>oberth mcp
+oberth status --json --brief
 oberth up --wait --json
 oberth logs &lt;service&gt; --once --json --run current --first-error</code></pre>
 </figure>
 <ul>
-  <li><code>status</code> first: what is declared, what runs, on which port, whether health passed, and why it last failed.</li>
+  <li><code>oberth mcp</code> when registered: five O(1) tools with delta reads (<code>since_revision</code> / <code>detail=delta</code>) and shared Attention alerts.</li>
+  <li><code>status --json --brief</code> as CLI fallback: what is declared, what runs, on which port, whether health passed, and why it last failed.</li>
   <li><code>up --wait</code> only when something should be running. It waits for real readiness instead of a sleep.</li>
   <li><code>logs --run current --first-error</code> only after a failure. It points at a line, not a guess.</li>
 </ul>
@@ -36,17 +38,17 @@ oberth status --json --brief</code></pre>
 <p>Keep the two reads separate. <code>runtime inspect</code> is the full record for diagnosis; <code>status --brief</code> is the short read an agent can repeat without flooding its context.</p>
 
 <h2 id="attention">Native Attention during a turn</h2>
-<p>Attention is opt-in. <code>oberth attn status</code> reports the mode and consent state; <code>oberth attn on</code> enables local consent; <code>oberth attn assess</code> runs one bounded assessment for a task. The deterministic notes exist without any model call.</p>
+<p>Attention is opt-in. Deterministic notes (<code>oberth attn notes</code>) run locally with zero keys. Run <code>oberth attn config</code> in a terminal for the five-step interactive TUI (Provider, Model, Mode, Key, Verify) with a live probe and explicit enable choice, or manage state with <code>oberth attn status</code> and <code>oberth attn on</code>.</p>
 <figure class="fragment" data-ui>
-  <figcaption class="fragment-label">inspect, consent, assess</figcaption>
-  <pre><code>oberth attn status --json
-oberth attn on
-oberth attn assess --project /absolute/path/to/checkout</code></pre>
+  <figcaption class="fragment-label">configure, inspect, enable</figcaption>
+  <pre><code>oberth attn config
+oberth attn status --json
+oberth attn notes --json</code></pre>
 </figure>
-<p>The three triage modes are <code>strict</code>, <code>assist</code> and <code>reconcile</code>. With a project hook enabled, <code>PostToolUse</code> delivers a fresh note when a tool call returns, so the agent can restart a stale service before debugging the wrong binary. The adapter supports the Decisions API, OpenAI and Anthropic. A suggestion never grants permission; the person still decides on side effects.</p>
+<p>The three triage modes are <code>strict</code>, <code>assist</code>, and <code>reconcile</code>. Hooks (<code>PostToolUse</code>) and MCP piggybacked <code>alerts</code> share one on-disk delivery cursor so enabling both never delivers the same alert twice, and read-only exploration never churns worktree focus. The adapter supports Decisions API, OpenAI, and Anthropic. Suggestions never grant permission; humans still decide on side effects.</p>
 
 <h2 id="mcp">Built-in MCP server</h2>
-<p><code>oberth mcp</code> exposes the same chain of facts over stdio with five fixed tools (<code>oberth_inspect</code>, <code>oberth_logs</code>, <code>oberth_up</code>, <code>oberth_restart</code>, <code>oberth_down</code>) and piggybacked Attention alerts. Wire hooks and MCP reversibly with <code>oberth init-hooks</code>, or print a reviewable snippet without modifying disk.</p>
+<p><code>oberth mcp</code> owns the coding agent's daily inspect, logs, up, restart, and down loop with five fixed O(1) tools (<code>oberth_inspect</code>, <code>oberth_logs</code>, <code>oberth_up</code>, <code>oberth_restart</code>, <code>oberth_down</code>) and deduplicated Attention alerts. <code>oberth_up</code> intentionally omits <code>--replace</code> so MCP stays non-destructive; setup, diagnostics, and destructive port takeover stay on the CLI. Run bare <code>oberth init-hooks</code> in a terminal for an interactive checklist, or print a reviewable snippet without touching disk.</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">wire or preview MCP</figcaption>
   <pre><code>oberth init-hooks

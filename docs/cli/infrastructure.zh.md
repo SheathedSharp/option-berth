@@ -20,7 +20,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   或传入 `--project`，而不会建议在这里执行 `oberth init`。
   `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth init-hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth init-hooks`。
   `--only mcp_config` 校验项目与用户 MCP 启动配置中的 `oberth mcp`（JSON `mcpServers`、Codex `[mcp_servers.option_berth]` 及所需 `env_vars`）；见 [MCP](../mcp.zh.md#doctor-mcp_config)。
-- `oberth init-hooks` / `oberth uninit-hooks`：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装或干净移除被动 Attention hooks（`post-tool` 与 `stop`）、`oberth mcp` 注册与内置 `option-berth` skill。默认 `--agent detected --global`（在 `$HOME` 下全局一次安装，在没有 `oberth.yaml` 或提示文件的无关仓库里保持静默）。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`（仅 MCP，不装 hooks 与 skill）、`--no-skill`、`--dry-run`、`--status`、`--binary <cmd>` 与 `--json`。skill 内嵌在二进制中；技能目录处的有效软链会保留，悬空软链会被替换，`uninit-hooks` 只删除带受管标记的目录。完整保留用户的无关字段、其他 hooks 与 TOML 注释；`uninit-hooks` 只删除 oberth 自身条目。
+- `oberth init-hooks` / `oberth uninit-hooks`：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装或干净移除被动 Attention hooks（`post-tool` 与 `stop`）、`oberth mcp` 注册与内置 `option-berth` skill。在交互终端无参数运行时打开多选 TUI 卡片以挑选助手和集成模式；脚本化运行默认 `--agent detected --global`（在 `$HOME` 下全局一次安装，在没有 `oberth.yaml` 或提示文件的无关仓库里保持静默）。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`（仅 MCP，不装 hooks 与 skill）、`--no-skill`、`--dry-run`、`--status`、`--binary <cmd>` 与 `--json`。skill 内嵌在二进制中；技能目录处的有效软链会保留，悬空软链会被替换，`uninit-hooks` 只删除带受管标记的目录。完整保留用户的无关字段、其他 hooks 与 TOML 注释；`uninit-hooks` 只删除 oberth 自身条目。
 - oberth runtime service run|status|path|stop|restart|log|schema：管理或查看后台采集器。`runtime service status --json`
   带 `observation`（`state`、`code`、`detail`、`hint`、`checked_at`），表示 runtime service 自己能否看见监听；
   `runtime.service.hello` 也带同一份结果，客户端不能把失明 runtime service 的空端口表当成事实。
@@ -157,8 +157,8 @@ unreachable; a report is still attempted through gh`、`not signed in (...)` 或
 ## 显示与欢迎页细节
 
 无参数运行 `oberth` 显示首屏：品牌标记与字标、一句定位、本机版本、一次工作会话起步的三条命令
-（status / up / down）、接着可能会用到的可选能力（`attn` 与 `feedback report`，单独成组，免得读成
-必需）和到完整帮助的指引；它是指路牌不是手册，分组命令清单只在 `oberth --help`。版本行在发布版本检查
+（`status`、`up`、`down`）、接着可能会用到的可选能力（`init-hooks`、`attn` 与 `feedback report`，
+单独成组以免读成必需）和到完整帮助的指引。它是指路牌不是手册，分组命令清单只在 `oberth --help`。版本行在发布版本检查
 成功时带 `(latest)` 或 `(latest version vX.Y.Z)`；检查未知时只打印本机版本，不把“没查到”写成
 “最新”。发现更新时，首屏底部给出对应平台的安装命令和 `oberth runtime service stop`。还没有记录过改进报告
 的决定时，首屏也可能问一次是否发送关于 oberth 自身的脱敏报告；这个问题和报告携带什么，写在

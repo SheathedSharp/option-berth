@@ -7,53 +7,51 @@
 ## oberth up [project] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration]
 [--allow-outside-home] [--replace] [--json]
 
-按 oberth.yaml 的 depends_on 顺序启动服务。`--only` 点名服务时，默认连同它们传递的
+按 `oberth.yaml` 的 `depends_on` 顺序启动服务。`--only` 点名服务时，默认连同它们传递的
 `depends_on` 闭包一起启动（例如 `--only web`、`web → api → db` 会依次启动 db、api、web）；
-显式点名的服务保持点名身份，被依赖带上的服务会在输出中标出由哪个点名服务带上。
-`--no-deps` 只启动点名的服务本身，不展开依赖闭包；没有 `--only` 时它不改变行为（本来就启动全部）。
-人类可读输出中被带上的行附加 dim 说明（如 `started (dependency of web)`、`skipped · required by web`），
-汇总在非空时另起一行 `included dependencies: api, db`。`--json` 中它们仍是普通 `services[]` 条目，
-带 `included_by`（排序后的点名根服务）；汇总带 `included`（排序）。能力协商：旧 runtime service 不认识
-`include_dependencies`，新 CLI 只在 `--only` 点名了至少一个服务时才发送它，此时遇到旧 runtime service
-会直接报错并提示重启 runtime service 或传 `--no-deps`；没有 `--only`（或 `--no-deps`）时不发送，普通 `up` 不受影响。
-服务有 `prepare:` 时，先在同一 cwd 直接执行这个前置命令，
-成功后才启动长驻的 `cmd:`；前置命令的输出写入该服务日志，失败时服务不会启动。
-服务有 `env_file:` 时，prepare 与长驻命令都会先读到文件里的变量（见[共享环境文件](declaration.zh.md#共享环境文件)）。
-`prepare_inputs:` 声明该命令读取的输入文件（相对服务 cwd，例如 `[package.json, package-lock.json]`）；
-上次 prepare 成功且这些文件内容未变时，本次 `up` 直接跳过 prepare，不再重复安装依赖。指纹只在上次
-成功之后记录，输入缺失或读不到时一律重跑；缓存位于 `$BERTH_HOME/prepare`，删除它只会让下次启动更慢。
-`sources:` 声明用于判断“进程是否在跑当前代码”的文件或目录（相对服务 cwd，缺省为该目录）；
-启动时记录这些路径的内容指纹和当时的 HEAD，`status` 重算后发布 `code_changed_since_start`。
-Git 检出中只纳入已跟踪文件和未被 ignore 的未跟踪文件，`node_modules`、`target`、`dist` 等不会进入
-指纹——即使它们被显式写进 `sources:`，因为它们通常是源码产出的制品；非 Git 目录只应用固定忽略
-列表。`sources:` 的路径本身不能经过符号链接（要声明链接目标）；目录内更深层的链接按链接本身记录，
-不跟随到目标。缺省源树相同的多个服务（例如都缺省到同一个仓库根）会一起报告变化；要区分它们，
-显式写上各自真正读取的 `sources:`。显式写 `sources: []` 关闭这项检查，适用于自己热重载代码的服务。
-带端口的依赖等待监听，无端口的 worker 等待其运行记录变为活跃；
-已经在运行的服务跳过；每个服务有自己的
-日志文件和运行记录。监听者不是 option-berth 启动的进程时仍是跳过，但原因会写明这一点，
-`hint` 会给出要释放的端口；option-berth 不会接管自己没启动的进程。
+显式点名的服务保持点名身份，被依赖带上的服务会标出由哪个点名服务带上。`--no-deps` 只启动点名
+服务本身，不展开依赖闭包；没有 `--only` 时不改变行为。
 
-`--replace` 正是改变这一行为的显式开关，且只作用于本次调用选中的那些服务：在服务启动前，
-停掉占用它声明固定端口的进程——端口冲突通常就是遗留的 dev server 或崩溃的上一次构建。
-普通 `up` 无论何时都不会向自己没启动的进程发信号。作用范围仅限选中的服务：被 `--only` 闭包
-作为依赖带进来的服务仍保持默认的安全跳过，并给出原因与 hint；`machine:` 依赖更是从来不由
-`up` 启动或停止。已经在 option-berth 下运行的服务同样仍然跳过并保留其运行：接管陌生进程不是
-`oberth restart` 所回答的请求。接管走与 `oberth kill <port>` 完全相同的身份校验停止路径；
-持有者停不掉、监听观察为盲或拒绝绑定、或停止后端口仍被占用时，服务以原因 `port_occupied`
-报告失败，不启动任何进程。`port: auto` 的服务不受影响——它没有声明端口可供接管。
-传 `--replace` 时还要求 runtime service 宣告 `groups.start.replace` 能力；旧 runtime service
-会得到一条拒绝，点名 `oberth runtime service restart` 与 `oberth kill <port>`，而不是静默跳过
-本该被接管的那次监听。
-无参数时使用当前目录最近的
-清单，也可以显式给项目名。
-`ready_timeout:` 声明一个服务的就绪预算（Go duration 字符串，例如 `90s`，缺省 30s，必须为正）：
-`depends_on` 的后继服务等待该服务时使用它，`up --wait` 也使用它。`prepare:` 不计入这个预算。
-清单声明了 `ready_timeout:` 时，CLI 要求 runtime service 宣告 `groups.start.ready_timeout` 能力；旧 runtime service
-会提示 `oberth runtime service restart`，而不是静默按 30s 等待。按项目名启动（`oberth up <project>`、
-`oberth restart <project>`）时 CLI 手上没有清单，这项检查改为向 runtime service 的 `state.snapshot`
-找到该项目的清单路径后本地解析，再套同一套能力规则；清单找不到或读不出来时不阻断启动，
-由 runtime service 报它自己的错误。
+人类可读输出中，被带上的行附加 dim 说明（如 `started (dependency of web)`、`skipped · required by web`），
+汇总非空时另起一行 `included dependencies: api, db`。`--json` 中它们仍是普通 `services[]` 条目，
+带 `included_by`（排序后的点名根服务），汇总带 `included`（排序）。能力协商：`--only` 需要
+runtime service 宣告 `include_dependencies`；旧宿主直接报错并提示重启 runtime service 或传
+`--no-deps`，普通 `up` 与 `--no-deps` 不受影响。
+
+服务声明了 `prepare:` 时，先在同一 cwd 执行前置命令，成功后才启动长驻 `cmd:`；前置输出写入该
+服务日志，失败时服务不启动。配置了 `env_file:` 时，prepare 与长驻命令都会先读入文件变量
+（见[共享环境文件](declaration.zh.md#共享环境文件)）。`prepare_inputs:` 声明前置命令读取的输入
+文件（相对服务 cwd，如 `[package.json, package-lock.json]`）；上次 prepare 成功且输入未变时，
+本次 `up` 直接跳过 prepare。指纹仅在成功后记入 `$BERTH_HOME/prepare`，输入缺失或不可读一律
+重跑，删除缓存只会让下次启动变慢。
+
+`sources:` 声明用于判断“进程是否在跑当前代码”的路径（相对服务 cwd，缺省为该目录）；启动时记录
+内容指纹与当前 HEAD，`status` 重算后发布 `code_changed_since_start`。Git 检出只计已跟踪与
+未被忽略的未跟踪文件，`node_modules`、`target`、`dist` 等制品目录即使显式写入也会排除（非 Git
+目录按固定忽略表过滤）。`sources:` 路径本身不得经过符号链接（请声明链接目标），目录内深层链接
+按链接本身记录不跟随。共享默认仓库根的多个服务会一起报告变化，需区分时各自声明 `sources:`；
+显式写 `sources: []` 可为热重载服务关闭检查。
+
+带端口的依赖等待监听，无端口 worker 等待其运行记录变为活跃；已在运行的服务跳过，每个服务独立
+记录日志与运行档案。监听者不是 option-berth 启动的进程时同样跳过，并在原因与 `hint` 中标出要
+释放的端口；不加 `--replace` 时 option-berth 绝不接管未托管进程。
+
+`--replace` 是显式接管开关，仅作用于本次选中的服务：启动前停掉占用其声明固定端口的进程
+（例如遗留开发服务器或上次崩溃构建）。普通 `up` 绝不向非自启进程发信号。
+
+作用范围仅限选中的服务：`--only` 闭包带入的依赖仍保持安全跳过，`machine:` 依赖从不由 `up`
+启停，已在 option-berth 下运行的服务保留原运行（重启请用 `oberth restart`），`port: auto`
+没有固定端口不受影响。接管复用 `oberth kill <port>` 的身份校验停止路径；持有者停不掉、监听
+观察失明或拒绝绑定、或停止后端口仍被占时，服务报 `port_occupied` 失败且不启动新进程。传
+`--replace` 要求 runtime service 宣告 `groups.start.replace`，旧宿主会拒绝并提示
+`oberth runtime service restart` 与 `oberth kill <port>`。
+
+无参数时使用当前目录最近的清单，也可显式传项目名。`ready_timeout:` 声明服务的就绪预算
+（正 Go duration，如 `90s`，默认 `30s`），同时用于 `depends_on` 等待与 `up --wait`，不计入
+`prepare:`。清单声明了 `ready_timeout:` 时要求 runtime service 宣告 `groups.start.ready_timeout`
+（旧宿主提示 `oberth runtime service restart`）。按项目名启动（`oberth up <project>`、
+`oberth restart <project>`）时，CLI 通过 `state.snapshot` 定位并解析清单以执行同一套能力规则，
+清单缺失时不阻断启动。
 
 `health:` 有三种写法：HTTP 路径（`/healthz`，缺省形式）、TCP 连接（`health: {tcp: 5432}`，端口必须与
 服务声明的端口一致）和命令（`health: {command: pg_isready -h 127.0.0.1 -p ${port}}`）。命令在服务
@@ -61,50 +59,39 @@ cwd 中执行，按 `cmd:` 的规则拆成 argv（不经过 shell），支持 `$
 `${<service>.port}` 和 `${worktree}` 引用，退出码 0 视为健康。HTTP 和 TCP 只说明端口可访问；数据库这类端口先开、
 协议后就绪的服务用命令式检查。健康结果与依赖等待使用的是同一个事实。
 
-成功时人读输出逐服务报告并给出汇总；`--wait` 等待期间先输出一行 dim 提示再逐行出结果。
---json 输出一个包含 services 和汇总字段的值。每个
-`services[]` 都有结构化的 `state`：`started`、`skipped` 或 `failed`，失败时还给出机器可分支的
-`reason` 和可直接执行的 `hint`，原有 `error` 保留给人读。`hint` 只指向真实存在的证据：进程起来过
-才给 `oberth logs <service> --once`，依赖没就绪时给**依赖**的日志，还没起进程就被拒绝（例如 worktree
-在 home 之外）时给拒绝本身带的做法，没有可执行的下一步时不给。失败原因为 `port_occupied` 时，
-`services[]` 还带与 status 相同形状的 `port_holder`（`port`、`pid`、`command`、`kind`，
-托管时另有 `group`/`name`/`run_id`），不需要再自己查进程表。
-`services[]` 的 `ready` 是 CLI 的注释，不是 runtime service 事实：`--wait` 确认就绪后为 `true`；
-默认不等待时 `started` 服务带 `false`，人读显示 `~` 和 `started, readiness not confirmed`；
-`skipped`/`failed` 不带该字段。`false` 不是失败，`state` 仍表示启动动作的结果。存在未确认的
-`started` 服务时，命令还会发布下一步：JSON 文档的 `next` 字段与人读输出的 `next:` 行，内容为
-`oberth up --only <services> --wait --json`。
-等待判定先按运行身份：本次启动 chunk 的 `run_id`、跳过 chunk 指向的正在运行 run，或第一次观察到的同一 run。
-只有完全没有 run_id 的旧记录才退回退出时间，并把等待开始对齐到秒，因此同一秒内记录的退出也算本轮。
-其他 run 的旧退出记录不会被 `up --wait` 读成本轮启动失败。
-`--wait`（`--ready` 的别名）会在返回前等待本次选择的服务（包括已经在运行、未重新启动的服务）真正监听；声明了 `health:` 的服务还必须
-通过对应的健康检查（命令式检查不要求服务自己监听）。无端口 worker 以运行记录活跃作为 ready。默认不等待；
-不指定 `--wait-timeout` 时按每个服务自己的 `ready_timeout:` 等待（缺省 30s）：本次新启动的服务从状态行里该运行的
-开始时间起算，已运行的 skipped 服务或取不到开始时间时从等待开始起算。显式指定 `--wait-timeout` 时它是整次等待的
-总上限，只会收紧、不会放宽每个服务的 `ready_timeout:`：每个服务的 deadline 取两者中更早的一个；必须为正值且同时
-启用 `--wait` 或 `--ready`，否则退出 2，不执行启动；
-超时的服务状态为 `failed`、原因是 `ready_timeout`，消息说明超时来自该服务的就绪预算，还是调用方给的
-`--wait-timeout` 上限，并点名该抬高哪一个（预算对应 `ready_timeout:`，上限对应 `--wait-timeout`），
-命令退出码为 1。只有本次新启动的超时运行才进入停止清理；
-已经存在的运行不会因这次等待失败而被停止或重启。清理按 `run_id` 只停止本次启动的那个运行：
-等待期间另一个控制者为同一服务启动的新运行是另一个运行，不会被停掉。runtime service 若未声明
-`groups.kill.expect_runs`，就无法把停止限定到指定运行，因此不会收到只带服务名的清理：
-命令失败，并说明超时的运行仍在运行。就绪判定同样按运行身份归属：状态行里的运行不是这次等待所指的
-运行时就立即以状态 `failed`、原因 `run_replaced` 结束，因为替换运行的监听与健康是它自己的证据，
-不能算作原运行的；此时不停止任何运行，替换运行不是本次调用启动的。状态行没有指明运行时也无法确认具名运行：
-无法归属到该运行的监听只会让等待继续，不会被算作它的就绪。完全没有 `run_id` 的 chunk
-没有可比对的身份，仍按服务行判断。`started` / `skipped` 汇总描述启动动作，
-就绪判定失败另外出现在 `errors` 与逐服务 `state` 中。对本次新启动且被清理的运行，
-引擎把同一个 `ready_timeout` 写入服务的最后退出事实，因此 `status`、桌面服务行、attention 和事件流
-不会把它显示成普通的手动停止。健康事实带有 `status`、`code`、`reason` 与 `observed_at`，
-依赖声明了 `health:` 时，后继服务会等待该依赖的健康状态为 `ok`。
-依赖等待的预算取 `depends_on` 中被依赖方各自 `ready_timeout:` 的最大值（未声明的依赖按 30s），不是等待方自己的；
-依赖等待本身失败时，服务最后退出原因分别是 `dependency_timeout` 或 `dependency_not_ready`，
-与启动失败一样会保留在状态、attention 和状态变更中。若依赖是本次 `groups.start` 已经尝试、
-并且在等待期间已经退出，后继服务不再等满预算：它立即以 `dependency_not_ready` 失败，
-消息带上依赖的退出码与原因，`hint` 指向依赖日志。依赖仍活着但尚未监听时仍按 `dependency_timeout` 等满预算。
-任何服务启动失败都会以退出码 1 返回，失败服务仍保留其退出原因供 status 查看。
-默认只允许在用户 home 目录内启动服务；明确使用 `--allow-outside-home` 才会放开这个限制。
+成功时人读输出逐服务报告并给出汇总；`--wait` 期间先输出一行 dim 提示再逐行出结果。`--json`
+输出单个文档，包含 `services[]` 与汇总字段。每个 `services[]` 都有结构化 `state`（`started`、
+`skipped` 或 `failed`），失败时还给出机器可分支的 `reason`、可执行 `hint` 与人读 `error`。
+
+`hint` 只指向真实存在的证据：进程起来过才给 `oberth logs <service> --once`，依赖未就绪时给
+**依赖**日志，启动前被拒绝（如 worktree 在 `$HOME` 外）时给出该拒绝的修复步骤，无直接步骤时不给。
+失败原因为 `port_occupied` 时，`services[]` 附带与 `status` 同结构的 `port_holder`（`port`、
+`pid`、`command`、`kind`，托管时另有 `group`/`name`/`run_id`）。
+
+`services[].ready` 是 CLI 注释：`--wait` 确认就绪后为 `true`，默认不等待时 `started` 服务为
+`false`（人读显示 `~` 与 `started, readiness not confirmed`），`skipped`/`failed` 不带该字段。
+`false` 不是失败。存在未确认的 `started` 服务时，命令发布 `next`（JSON）与 `next:`（人读）
+指向 `oberth up --only <services> --wait --json`。等待判定先按 `run_id` 匹配，仅无 `run_id`
+的旧记录按对齐到秒的退出时间回退，确保旧退出不会污染本轮启动。
+
+`--wait`（`--ready` 的别名）会在返回前等待本次选中的服务（含已运行的 skipped 服务）开始监听
+并通过声明的 `health:` 检查（命令式检查不要求监听；无端口 worker 以运行记录活跃为准）。不指定
+`--wait-timeout` 时按各服务自己的 `ready_timeout:`（默认 `30s`）计时，新启服务从运行开始时间
+起算，已运行服务从等待开始起算。显式 `--wait-timeout` 必须为正、且必须与 `--wait` 或
+`--ready` 同开（否则退出码 2），作为整次等待总上限，只收紧不放宽单服务预算。
+
+超时服务状态为 `failed`、原因为 `ready_timeout`，消息指明超限的是 `ready_timeout:` 还是
+`--wait-timeout`，命令退出码为 1。只有本轮新启动的超时运行会进入按 `run_id` 限定的停止清理
+（需宿主宣告 `groups.kill.expect_runs`，旧宿主保留运行并明确报告）。等待期间若该服务被别处
+新运行替换，等待立即以 `run_replaced` 结束且不停止替换运行。无法归属到该运行的监听不会算作
+就绪；被清理的超时运行会将 `ready_timeout` 写入最后退出事实，避免 `status`、attention 与事件流
+将其误显示为普通手动停止。
+
+健康事实含 `status`、`code`、`reason` 与 `observed_at`。`depends_on` 后继服务等待依赖健康变为
+`ok`，依赖等待预算取各被依赖方 `ready_timeout:` 的最大值（未声明按 `30s`）。本轮尝试启动的
+依赖在等待期间已退出时，后继服务立即报 `dependency_not_ready`（带退出码、原因与依赖日志
+`hint`）；仍活着但未监听则等满预算报 `dependency_timeout`。任何启动失败均以退出码 1 返回并
+保留退出原因。默认仅允许在 `$HOME` 内启动服务，传 `--allow-outside-home` 才放开限制。
 
 runtime service 宣告 `groups.start.phases` 能力时，`up` 会在请求里带上 `progress: true`，并在服务进入
 `waiting_dependency`、`prepare`、`spawning` 阶段时收到 `state: "starting"` 的进度 chunk：
@@ -128,22 +115,19 @@ JSON 值，不混入诊断。旧 runtime service 不认识 `progress`，旧 CLI 
 
 ## oberth restart [project] [--only name,...] [--all] [--run id|name] [--force] [--allow-outside-home] [--wait|--ready] [--wait-timeout duration] [--json]
 
-先停止再按清单重新启动项目服务。清单声明多于一个服务时，裸 `oberth restart` 会被拒绝：用
-`--only <name,...>` 指定要重启的服务，或用 `--all` 停止并启动清单中的全部服务（包括有状态数据库与
-容器）。单服务清单仍可不带选择器重启。`--all` 不能与 `--only` 或 `--run` 组合。人读输出先报告停止结果，空一行后报告启动结果。
-`--only` 只重启点名的服务，依赖和其他服务保持运行；
-这类重启保留 `port: auto` 的 worktree 占用，让服务重新拿回原地址。`--force` 跳过优雅停止。
---json 返回一个值，其中 `stopped` 是停止结果，`services` 和汇总字段是重新启动结果。
-不带 `--wait` 或 `--ready` 时 `restart` 不等待就绪，因此 `started` 服务带 `ready:false`，人读同样
-标注未确认就绪；`--json` 可按与 `up` 相同的约定带上 `next`，指向
-`oberth up --only <services> --wait --json`（与 `up` 相同的幂等就绪确认，不会再次重启服务）。
-`--wait`（`--ready` 的别名）在停止并重新启动之后、返回之前等待本次选择的服务真正就绪；仅适用于清单声明的
-manifest 重启（`restart`、`--only` 或 `--all`），不适用于 `--run`。`--run` 与 `--wait`、`--ready` 或
-`--wait-timeout` 组合会在任何停止之前以 usage 错误拒绝。就绪计时、观察失败、结构化 `ready_timeout`
-结果、`--wait-timeout` 校验以及超时后停止本轮新启动的运行，与启动半段的 `oberth up --wait` 一致：
-不指定 `--wait-timeout` 时按每个服务自己的 `ready_timeout:`（缺省 30s）等待；显式 `--wait-timeout` 是整次
-等待的上限，必须为正，且必须与 `--wait` 或 `--ready` 同开。启动流进行中的 `starting` 进度写在 stderr，
-保证 `--json` 的 stdout 仍只有一个文档。
+先停止再按清单重新启动项目服务。清单声明多于一个服务时，裸 `oberth restart` 会被拒绝：请传
+`--only <name,...>` 重启指定服务，或传 `--all` 重启全部声明服务（含数据库与容器）。单服务清单
+仍可不带选择器重启，`--all` 不能与 `--only` 或 `--run` 组合。
+
+人读输出先报告停止结果，空一行后报告启动结果。`--only` 只重启点名服务，保持依赖及其他服务继续
+运行，并保留 `port: auto` 预留使其拿回原地址。`--force` 跳过优雅停止。`--json` 返回包含
+`stopped`、`services` 与汇总字段的单个文档。
+
+不带 `--wait` 或 `--ready` 时不等待就绪，`started` 服务带 `ready: false`，`--json` 可发布
+`next` 指向 `oberth up --only <services> --wait --json`（幂等确认就绪，不会二次重启）。
+`--wait`（别名 `--ready`）仅适用于清单重启（`restart`、`--only` 或 `--all`），不能与 `--run`
+联用（组合会在停止前以退出码 2 拒绝）。就绪预算、超时、观察失败与超时清理同 `oberth up --wait`，
+启动阶段 `starting` 进度只写 stderr，确保 `--json` stdout 仍是单个文档。
 
 取消或传输失败若发生在已获得停止回执之后，仍会报告该回执及已经收到的逐服务结果。JSON 保持既有 `stopped`/`services`/`start_id` 结构；没有启动终结回复时，`started`、`skipped` 和 `errors` 为 null（未知），而不是成功的空汇总。操作错误仍按标准错误结构写入 stderr，并保留非零退出码（中断为 130）。人读输出同样保留已知结果，不打印启动终结汇总。停止失败绝不启动服务；尚未获得任何停止回执就失败时，不会捏造回执。
 
@@ -170,18 +154,18 @@ hint 里写出进程与端口。`--force` 只跳过优雅停止，不会接管 o
 在停止前打印 warning。warning 不阻止重启，也不替调用者编造构建命令：它只说明重启会继续跑旧
 构建，或会启动新二进制。`--json` 用 `warnings` 带上同样的事实（`service`、`code_changed`、
 `code_changed_files`、`executable_changed`）；没有可警告的事实就缺省。没有跑成的比较（运行早于
-该事实、快照已删、旧 runtime service 不支持 `groups.code`）不产生 warning——未知不等于未变化。
+该事实、快照已删、旧 runtime service 不支持 `groups.code`）不产生 warning，因为未知不等于未变化。
 
 ## oberth down [project] [--worktree path | --identity wt_…] [--force] [--json]
 
-停止该项目清单里的全部服务，动作后确认可释放时交还 `port: auto` 的预留。
-无参数时使用当前目录的清单。`--force` 直接使用强制信号，不跳过运行身份或预留释放门禁。
-成功时 `--json` 返回停止结果和实际释放数量。有服务或运行没能停下就不算成功：`--json`
-仍返回该信封（`ok` 为 false，失败行带原因），但命令以 1 退出，只看退出码的调用方不会
-当作项目已经停下。项目清单中声明的 `machine:` 依赖只读其
-监听状态，`down` 不会停止它们。`down` 会停止该组里的所有运行，包括 `oberth start` 启动、
-清单没有声明的临时 run。`up` 只启动清单里的服务，因此被 `down` 停掉的临时 run 需要用
-`oberth start` 重新启动；它们存活时，brief 文档的 `worktree.ad_hoc_runs` 会列出这些运行。
+停止该项目清单里的全部服务，动作后确认可释放时交还 `port: auto` 的预留。无参数时使用当前目录
+清单。`--force` 直接使用强制信号，不跳过运行身份或预留释放门禁。成功时 `--json` 返回停止结果
+和实际释放数量；有服务或运行没能停下时，`--json` 仍返回信封（`ok` 为 false，失败行带原因）并以
+退出码 1 返回，避免只看退出码的调用方误判为已停止。
+
+项目清单中声明的 `machine:` 依赖是只读的，`down` 绝不停止它们。`down` 会停止该组内全部运行，
+包括 `oberth start` 启动的临时 run；由于 `up` 只启动清单服务，被 `down` 停掉的临时 run 需重新
+用 `oberth start` 启动，存活期间它们列在 brief 文档的 `worktree.ad_hoc_runs` 中。
 
 `--worktree PATH` 按 checkout 根路径、`--identity wt_…` 按 `${worktree}` 身份停止。
 两者都不能和项目名或清单路径同时使用。它们是 worktree 被删除或移动后的明确入口：
@@ -215,16 +199,15 @@ hint 里写出进程与端口。`--force` 只跳过优雅停止，不会接管 o
 
 ## oberth kill <port|pid|run>...
 
-点名停止监听者和运行；--all 是明确的整批操作，仍会确认。
-位置参数先按端口读、再按 pid 读，其余按运行名或 run id 读——也就是 `status` 在 `worktree.ad_hoc_runs` 里公布的
-那个名字。名字按 `restart --run` 同一条规则在运行账本里解析（精确 run id 总是优先；名字必须唯一指向一个在跑
-运行），并限定在命令所在的 worktree。命名运行按整棵树停止——它根进程之下的进程就是这个运行——包括没有监听的
-运行；名字指向的代际已经结束就是「没有可停的东西」，而不是一个目标。有 runtime service 应答时，走的是
-`restart --run` 同一条精确运行停止，由持有账本的一方钉住代际；没有时，CLI 自己用记录里的根 pid 与开始时间钉住
-代际，并拒绝一个从未记录过开始时间的运行。`--no-escalate` 不能与运行名组合：运行总是整棵停。两种词表不混在
-同一次请求里：要么给运行名，要么给端口/pid。
-人读的结果行用读者词汇：`stopped (SIGTERM)` / `stopped (SIGKILL)` / `stopped container`，
-不直接打印信号名；`down` 停无端口 run 时显示服务名（清单里的名字），不是进程表里的解释器名。
-被释放的地址行写作 `released <url>`。`--json` 的 `method` 字段仍是 wire 枚举
-（sigterm/sigkill/docker_stop/none），人读与机器读各用各的词汇表。
-旧的 group/session 选择器只为迁移保留，不出现在公开帮助中。
+点名停止监听者和运行；`--all` 是明确的整批操作，仍会确认。位置参数依次按端口、PID、运行名或
+run id 解析（即 `status` 在 `worktree.ad_hoc_runs` 中公布的名字）。运行名在当前 worktree 的
+运行账本中按 `restart --run` 同一规则解析：精确 run id 总是优先，名字必须唯一指向一个活跃运行。
+
+命名运行按整棵进程树停止（包括无端口运行），代际已结束则视为无事可停。有 runtime service 应答
+时，宿主从账本钉住代际；无宿主时，CLI 自己钉住记录的根 PID 与启动时间，并拒绝没有记录启动时间
+的运行。`--no-escalate` 不能与运行名联用，单次请求也不能混用运行名与端口/PID。
+
+人读结果使用读者词汇（`stopped (SIGTERM)`、`stopped (SIGKILL)`、`stopped container`），
+`down` 停无端口 run 时显示清单服务名而非进程表解释器名。释放的地址显示为 `released <url>`。
+`--json` 保持 wire 的 `method` 枚举（`sigterm`、`sigkill`、`docker_stop`、`none`）。旧版
+group/session 选择器仅作迁移保留，不出现在公开帮助中。

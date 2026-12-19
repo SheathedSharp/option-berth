@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 
 ```sh
 # Pin a version
-curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v3.0.0
+curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v3.7.0
 
 # Change the install directory
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --dir "$HOME/tools/bin"
@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks、`oberth mcp` 与内置 skill（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。连着可交互终端时，最后会直接给出[安装后引导](#安装后引导)的两项可选确认；管道、CI 或 `--no-setup` 自动跳过，只打印一行指向 `oberth attn` 与 `oberth feedback` 的提示。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks、`oberth mcp` 与内置 skill（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过；之后在终端直接运行 `oberth init-hooks` 可打开交互式助手勾选卡片）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。连着可交互终端时，最后会直接给出[安装后引导](#安装后引导)的两项可选确认；管道、CI 或 `--no-setup` 自动跳过，只打印一行指向 `oberth attn` 与 `oberth feedback` 的提示。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -99,19 +99,21 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | 当前用户的 PATH（不改系统 PATH） |
 | 运行状态 | `%USERPROFILE%\.option-berth` |
 
-固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v3.0.0 -NoModifyPath -NoHooks -NoSetup`。
+固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v3.7.0 -NoModifyPath -NoHooks -NoSetup`。
 Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth init-hooks --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。接着在控制台可交互、标准输入输出都未被重定向时给出两项可选的安装后引导；传 `-NoSetup` 或设 `BERTH_INSTALL_NO_SETUP=1` 可跳过，重定向控制台或 CI 静默跳过。
 
 ## 安装后引导
 
-在完成二进制安装、自动接线编程助手并注册后台服务之后，只要连着可交互终端，安装器会直接询问两项无法自动替人决定的可选项——无需额外记住新的设置命令：
+完成二进制安装、自动接线编程助手并注册后台服务后，只要连着可交互终端，安装器会直接呈现两张可选的终端 TUI 卡片，无需记住新的配置命令：
 
-1. **Attention（默认关闭）**——选择是否开启模型辅助异常过滤：按引导选定供应商与模型、输入 API Key 并完成一次实时连通性测试后才保存（测试失败可重试或跳过；升级重装且已配置时默认回车保留现状）。
-2. **改进报告（默认关闭）**——自动检测本机 `gh` 登录态：有 `gh` 时可选择允许通过 `gh` 提交脱敏问题报告（每次发送前都会展示全文并二次确认）；没有 `gh` 时不强迫安装，直接给出可直接发给编程助手的提报指引以及 `oberth feedback report --open`。
+1. **Attention（默认关闭）：** 通过五步 `oberth attn config` 交互卡片（服务商、模型、自治模式、密钥、探活）开启模型辅助异常过滤。落盘前会做一次实时连通性测试，失败可在页内重试或换密钥，通过后可直接选择立即启用或仅保存配置。
+2. **改进报告（默认关闭）：** 自动检测本机 `gh` 登录态。已登录 `gh` 时可选择允许通过 `gh` 提交脱敏问题报告（每次发送前都会展示全文并确认）；未登录 `gh` 时不要求安装，而是给出可直接发给编程助手的提报指引与 `oberth feedback report --open`。
+
+流程结束时会展示 `Ready` 总结卡，列出已接入的编程助手、Attention 与反馈状态，以及新项目（`oberth init`）或已有清单项目（`oberth up --wait`）的下一步命令。
 
 - macOS / Linux 上只有标准错误是终端且 `/dev/tty` 可读可写时才触发引导；否则干净跳过。
 - `--no-setup` 或 `BERTH_INSTALL_NO_SETUP=1` 跳过引导（Windows 用 `-NoSetup` 或同名环境变量）；CI 环境（设置了 `CI`）同样跳过。
-- 之后随时修改这两项配置，直接使用现有命令 `oberth attn` 与 `oberth feedback` 即可。
+- 之后随时修改配置，直接运行 `oberth init-hooks`、`oberth attn` 或 `oberth feedback` 即可。
 
 ## 手动下载发布包
 
@@ -119,28 +121,27 @@ Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正�
 下载对应平台的压缩包，先核对 `SHA256SUMS`，再把 `oberth` 放到 PATH 中的目录：
 
 ```sh
-# darwin-arm64 and v3.0.0 as an example
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.0.0/option-berth-v3.0.0-darwin-arm64.tar.gz
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.0.0/option-berth-v3.0.0-darwin-arm64.tar.gz.sha256
-shasum -a 256 -c option-berth-v3.0.0-darwin-arm64.tar.gz.sha256
-tar -xzf option-berth-v3.0.0-darwin-arm64.tar.gz
-install -m 0755 option-berth-v3.0.0-darwin-arm64/oberth ~/.local/bin/oberth
+# darwin-arm64 and v3.7.0 as an example
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
+shasum -a 256 -c option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
+tar -xzf option-berth-v3.7.0-darwin-arm64.tar.gz
+install -m 0755 option-berth-v3.7.0-darwin-arm64/oberth ~/.local/bin/oberth
 ```
 
 压缩包内的 `LICENSE`、`licenses/` 与 `build-manifest.json` 建议保留；手动安装时它们不会自动复制。
 
 ## Linux 安装包（.deb / .rpm）
 
-发布流程会为 amd64/arm64 生成 `.deb` 与 `.rpm`，和压缩包放在同一个 Release。`v3.0.0` 还没有
-这些资产，从 v1.1.2 开始提供：
+自 `v1.1.2` 起的每个 Release 都会随压缩包一同发布 amd64 与 arm64 的 `.deb` 与 `.rpm` 安装包：
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./option-berth_1.0.0_amd64.deb
+sudo apt install ./option-berth_3.7.0_amd64.deb
 sudo apt remove option-berth
 
 # Fedora / RHEL
-sudo dnf install ./option-berth-3.0.0-1.x86_64.rpm
+sudo dnf install ./option-berth-3.7.0-1.x86_64.rpm
 sudo dnf remove option-berth
 ```
 

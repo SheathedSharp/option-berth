@@ -4,64 +4,117 @@
 
 [English](README.md) | 中文
 
-同时打开两个 Git 分支跑一整套本地服务，或者把一个工作树交给编程助手并行开发，环境很快就会失控。不同工作树的端口互相撞车，一个上游进程退出引发五个下游健康检查连环飘红，甚至某个服务悄悄跑着三次修改前的旧代码，而人和助手只能在几个终端里翻日志、猜端口。
+**面向多服务架构的按 Git 工作树隔离运行层与因果排障引擎，同时服务人类开发者与编程助手。**
 
-`oberth` 为每个 Git 工作树提供独立的本地运行层。你把当前分支需要的服务写进 `oberth.yaml`，`oberth` 负责按依赖顺序启停、隔离端口分配、持续观测进程与健康状态，并把级联故障收敛成唯一根因。人和编程助手调用同一套命令，读到的永远是同一份经过验证的运行时事实。
+只要同时打开两个 Git 分支跑本地服务，或把一个工作树交给编程助手并行开发，环境很快就会失控：不同工作树的固定端口互相碰撞，一个上游依赖崩溃引发十个下游健康检查连环飘红，编译产物悄悄跑着三次修改前的旧代码，而编程助手只能耗掉几十轮工具调用反复 `ps`、`lsof`、`tail` 盲猜根因。
 
-## 几分钟跑通一套服务
+`oberth` 为每个 Git 工作树提供独立的服务生命周期、自动端口隔离与确定性 Runtime World（`oberth.runtime.world/v1`）。人用终端 CLI，编程助手通过内置的五工具 stdio MCP 服务器（`oberth mcp`）、被动 hooks 与随包内置的 skill 读取同一份经过验证的运行事实。
 
-在 macOS 或 Linux 上安装 `oberth` 二进制：
+## 前后对比
+
+```text
+没有 oberth（20 服务栈里 1 个认证服务故障）
+  edge-proxy  502  ->  web-store  502  ->  bff-store  502  ->  svc-orders  401
+  + 3 个并行工作树互相抢占 :8080 和 :5432
+  + 编程助手耗费 35+ 轮翻日志、查端口、盲目重启下游服务
+
+使用 oberth（一次读取：`oberth runtime inspect --json` 或 MCP `oberth_inspect`）
+  worktree   feat/checkout  (wt_8a4f2c1e，独立端口与库命名空间)
+  health     broken  ·  coverage: observable
+  root_cause svc-identity (crash_loop，10 分钟内退出 3 次)
+             impacted: [svc-orders, bff-store, web-store, edge-proxy]
+             first_error: "E_SIGNING_KEY_REVOKED: active key kid=k2 rejected"
+  next       [read_only] oberth logs svc-identity --once --run current --first-error
+```
+
+## 29.8K LOC、20 服务真实基准实测
+
+我们在隔离 Linux 沙箱中用真实编程助手测试 **Meridian v6**（`examples/platform-bench`：29,806 行 Go/Python/JavaScript 代码、222 个文件、20 个服务、46 条依赖边、最大深度 8）。以下数据来自 CI 实测 [run 49736914169](https://github.com/SheathedSharp/option-berth/actions/runs/49736914169)（`2026-12-16`，Claude Code / `deepseek-v4.1-flash`，5 个可比干净场景，`repeat=2`，每组 10 次运行，0 次越界修改）：
+
+| 对比组 | 完成率 | 平均分 | 平均步数 | 平均耗时 | 10 次总费用 |
+| --- | --- | --- | --- | --- | --- |
+| `native`（无 `oberth`） | 10 / 10 | 90.5 | 37.1 | 242.2s | $86.81 |
+| `oberth`（CLI + 内置 skill） | 10 / 10 | **99.0** | **21.0**（-43.4%） | 150.0s（-38.1%） | $28.21（-67.5%） |
+| `oberth-mcp`（五工具 stdio MCP） | 10 / 10 | 98.5 | 21.7（-41.5%） | **115.3s（-52.4%）** | **$26.40（-69.6%）** |
+
+> 统计说明：该轮第 6 个场景（`plat-unannounced-mid-task-drift`）存在评测白名单与判官缺陷，已从上述 5 场景汇总中剔除并在后续 PR 修复；可选的 Attention 模型分诊组待分诊降噪修复合入后重新实测。
+
+## 一行命令安装
+
+macOS 与 Linux：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh
 ```
 
-Windows PowerShell 安装、手动下载归档、SHA256 校验、版本固定与卸载步骤见[安装说明](docs/install.zh.md)。完整的服务生命周期验收覆盖 macOS 与 Linux，Windows 提供原生构建与冒烟验证。
+安装脚本会校验 SHA256、安装 `oberth`、注册用户级常驻 Runtime Service、自动执行 `oberth init-hooks --agent detected --global`（为本机已检测到的 Claude Code、Codex、Cursor、Grok、Pi、OpenMP、Agy 接入 hooks、`oberth mcp` 与内置 skill），并展示两张可选的终端 TUI 卡片引导配置 Attention 与脱敏反馈。传入 `--no-setup` 或 `--no-hooks` 可跳过对应步骤；Windows PowerShell、手动发布包、`.deb`/`.rpm` 与卸载说明见[安装说明](docs/install.zh.md)。
 
-如果想只用 Python 3 标准库走通完整示例，直接跟着[快速开始](docs/quickstart.zh.md)操作。在任何已经审阅 `oberth.yaml` 的项目目录里，日常开发只需要四条命令：
+完整服务生命周期验收覆盖 macOS 与 Linux；Windows 提供原生构建与冒烟验证。
 
-```sh
-oberth up --wait
-oberth status --json
-oberth logs api --once
-oberth down
+## 一次声明，多工作树隔离运行
+
+在项目根目录创建 `oberth.yaml`（或运行 `oberth init` 起草）：
+
+```yaml
+name: demo
+services:
+  db:
+    cmd: postgres -D .data/${worktree} -p ${port}
+    port: auto
+    health: { command: "pg_isready -h 127.0.0.1 -p ${port}" }
+  api:
+    cmd: go run ./cmd/api
+    port: auto
+    depends_on: [db]
+    env: { DATABASE_URL: "postgres://127.0.0.1:${db.port}/app_${worktree}" }
+    health: /healthz
 ```
 
-`oberth up --wait` 按依赖顺序启动声明的服务，并在就绪条件真正满足后返回。`oberth status` 将进程存活、端口监听与应用健康三项事实分开呈现，观测不到时直接标明 `unknown`。`oberth logs api --once` 一步定位该服务的日志与首条报错，`oberth down` 则精准停止当前工作树所属的服务。把示例中的 `api` 换成你清单里的服务名即可，完整模型与职责边界见[产品说明](docs/product.zh.md)。
-
-## 把级联故障收敛成一个根因
-
-当认证或数据库服务异常退出时，下游 API 和网关往往同时报错。`oberth runtime inspect` 会把当前工作树的全部运行事实整理成一份 `oberth.runtime.world/v1` 文档，并生成基于内容的确定性版本号：
+日常开发只需要四条命令：
 
 ```sh
-oberth runtime inspect --json
+oberth up --wait          # 按依赖顺序启动并等待真正就绪
+oberth status             # 一屏查看进程、监听、健康、代码漂移与根因
+oberth logs api --once    # 限定当前运行分段，加 --first-error 直达首错
+oberth down               # 只停当前工作树的运行并归还自动端口
 ```
 
-这份快照会明确标出观测覆盖度 `coverage`（`observable`、`partial` 或 `blind`）、工作树整体 `health`，以及每个服务的 `state`（如 `ready`、`crash_loop`、`port_conflict`、`blocked_by_dep`）、`drifts` 与脱敏后的 `first_error`。一旦出现故障，`diagnosis` 会把下游噪音合并，直接给出带证据的 `root_causes`，以及按安全等级排序的 `next_actions`（`read_only`、`local_restart` 或 `human_decision`）。`oberth status` 与 `oberth status --brief` 内嵌同一份 `diagnosis` 字段，脚本和编程助手共享同一契约。
+想只用 Python 3 标准库零依赖跑通完整流程？直接读[快速开始](docs/quickstart.zh.md)。
 
-## 用 Attention 及时发现运行漂移
+## 人用 CLI，编程助手用五工具 MCP
 
-在你专心改代码或跑测试时，`oberth attn notes` 会基于 Runtime World 在本地持续派生当前工作树的运行提示，并以仅本人可读的权限保存在 `BERTH_HOME` 下，全程本地运行，无需密钥或联网：
+两套入口读写同一份 Runtime World（`worktree -> manifest -> service -> run -> runtime facts`），职责清晰不重叠：
 
-```sh
-oberth attn notes
-oberth attn on
-```
+| 场景 | 推荐入口 | 原因 |
+| --- | --- | --- |
+| 编程助手日常闭环（查态、读日志、启动、重启、停止） | **MCP**（`oberth mcp`：`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 固定 O(1) 工具表、增量读取（`since_revision` / `detail=delta`）、更小响应体积与共享去重告警 |
+| 人类终端操作与实时看板 | **CLI**（`oberth status`、`oberth status --watch`、`oberth logs -f`、`oberth up --wait`） | 彩色表格、实时看板与交互式 TUI 配置流程 |
+| 初始化、清单起草、自检与助手接入 | **CLI**（`init`、`init-hooks`、`doctor`、`attn config`、`git`、`workplace`、`runtime`、`feedback`） | 刻意留在五工具 MCP 之外，保持助手工具面精简 |
+| 破坏性端口接管与临时进程控制 | **CLI**（`oberth up --replace`、`oberth start`、`oberth kill`） | 确保 MCP `oberth_up` 始终非破坏性（`destructiveHint: false`） |
 
-如果希望叠加模型分诊，或者在编程助手会话中途自动收到关键告警，可以显式执行 `oberth attn on`，按需选择 `strict`、`assist` 或 `reconcile` 模式。即使在 `reconcile` 模式下，可自动恢复的范围也严格限定在当前工作树归属的声明服务内。授权机制与外发边界详见 [Attention 说明](docs/attention.zh.md)。
+未注册 MCP 的助手可直接回退到 `oberth status --json --brief`、`oberth up --wait --json` 与 `oberth logs <service> --once --json --run current --first-error`。详见 [MCP 说明](docs/mcp.zh.md)与[内置 skill](skills/option-berth/SKILL.md)。
 
-## 延伸阅读
+## 双层 Attention：确定性本地优先，模型分诊可选
 
-| 场景 | 文档 |
+- **第一层（始终开启、零密钥、纯本地）：** 每次 Runtime World 收敛都会以仅本人可读权限（`0600`）在 `BERTH_HOME` 下生成本地 Attention Notes（`oberth attn notes`），自动追踪崩溃、端口冲突、代码/二进制陈旧与恢复。
+- **第二层（显式授权的模型分诊）：** 运行 `oberth attn config` 进入五步交互 TUI（服务商、模型、自治模式、密钥、实时探活），连通性验证通过后才保存。可选 `strict`、`assist` 或 `reconcile` 模式；只外发脱敏因果摘要（绝不外发源码、完整日志或密钥），并与 hooks 和 MCP 共享同一份落盘投递游标，绝不重复刷屏。
+
+授权边界与脱敏细则见 [Attention 说明](docs/attention.zh.md)。
+
+## 文档导航
+
+| 主题 | 文档 |
 | --- | --- |
-| 同时并行运行多个 Git 分支 | [多工作树指南](docs/worktrees.zh.md) |
-| 了解后台 Runtime Service 的生命周期 | [Runtime Service](docs/runtime-service.zh.md) |
-| 排查启动失败、端口冲突或观测受限 | [常见问题](docs/troubleshooting.zh.md) |
-| 接入 Claude Code、Codex、Cursor 或 Conductor | [工具接入](docs/integrations.zh.md)、[编程助手 skill](skills/option-berth/SKILL.md) |
-| 使用内置 MCP 服务器（`oberth mcp`） | [MCP](docs/mcp.zh.md) |
-| 配置 Attention 分诊策略与钩子 | [Attention](docs/attention.zh.md) |
-| 在会话之间留下结构化交接记录 | [工作记录](docs/workplace.zh.md) |
-| 查阅命令参数、JSON 字段、RPC 与清单规范 | [接口参考](docs/cli.zh.md) |
+| 产品模型、Runtime World 与安全边界 | [产品说明](docs/product.zh.md) |
+| 安装、升级、`.deb`/`.rpm` 与卸载 | [安装说明](docs/install.zh.md) |
+| 并行运行多个 Git 工作树 | [多工作树指南](docs/worktrees.zh.md) |
+| 内置 stdio MCP 服务器（`oberth mcp`） | [MCP 说明](docs/mcp.zh.md) |
+| 接入 Claude Code、Codex、Cursor 与编排器 | [工具接入](docs/integrations.zh.md)、[编程助手 skill](skills/option-berth/SKILL.md) |
+| Attention 提示、模型分诊与钩子 | [Attention 说明](docs/attention.zh.md) |
+| 后台 Runtime Service 生命周期 | [Runtime Service](docs/runtime-service.zh.md) |
+| 结构化工作树交接记录 | [工作记录](docs/workplace.zh.md) |
+| 启动、端口与沙箱排障 | [常见问题](docs/troubleshooting.zh.md) |
+| 完整命令参数、JSON 契约、RPC 与清单规范 | [接口参考](docs/cli.zh.md) |
 
 更多专题请浏览[文档总览](docs/index.zh.md)，或访问[产品官网](https://oberth.zayju.de/)。
 

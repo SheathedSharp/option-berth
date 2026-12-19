@@ -13,17 +13,19 @@ oberth down --worktree /absolute/path/to/checkout</code></pre>
 </figure>
 
 <h2 id="reads">agent 开局的读取</h2>
-<p><code>oberth --help</code> 末尾有一段 <strong>For agents</strong>，给的是阅读模式，不是新命令。几次读取足够让会话定位自己，不用去拼 <code>ps</code>、<code>lsof</code> 或 <code>tail</code>。</p>
+<p><code>oberth --help</code> 末尾的 <strong>For agents</strong> 区块优先指引支持 MCP 的助手使用 <code>oberth mcp</code>，再给出三条 CLI <code>--json</code> 回退读法，避免会话浪费轮次去拼 <code>ps</code>、<code>lsof</code> 或 <code>tail</code>。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">开局模式</figcaption>
-  <pre><code>oberth status --json --brief
+  <pre><code>oberth mcp
+oberth status --json --brief
 oberth up --wait --json
 oberth logs &lt;service&gt; --once --json --run current --first-error</code></pre>
 </figure>
 <ul>
-  <li>先 <code>status</code>：声明了什么、跑着什么、在哪个端口、健康过没过、最近为什么失败。</li>
-  <li>确实应该有东西在跑时才 <code>up --wait</code>。它等真实就绪，而不是睡一会儿。</li>
-  <li>失败之后才 <code>logs --run current --first-error</code>。它指向一行，不给猜测。</li>
+  <li>已注册 MCP 时首选 <code>oberth mcp</code>：固定五工具、增量读取（<code>since_revision</code> / <code>detail=delta</code>）与共享去重告警。</li>
+  <li>CLI 回退先读 <code>status --json --brief</code>：声明了什么、跑着什么、端口与健康状态，以及最近失败原因。</li>
+  <li>确实需要启动时才跑 <code>up --wait</code>，等待真实就绪而不是盲目休眠。</li>
+  <li>失败后再读 <code>logs --run current --first-error</code>，直接定位具体错误行。</li>
 </ul>
 
 <h2 id="runtime">从 Runtime World 开始</h2>
@@ -36,17 +38,17 @@ oberth status --json --brief</code></pre>
 <p>把两次读取分开用。<code>runtime inspect</code> 是诊断用的完整记录；<code>status --brief</code> 是 agent 可以反复读、不会挤爆上下文的短读。</p>
 
 <h2 id="attention">一轮工作里的 Native Attention</h2>
-<p>Attention 需要显式启用。<code>oberth attn status</code> 报告模式和 consent 状态；<code>oberth attn on</code> 打开本机 consent；<code>oberth attn assess</code> 为一个任务跑一次有界评估。确定性的 note 不需要任何模型调用。</p>
+<p>Attention 需显式启用。确定性提示（<code>oberth attn notes</code>）纯本地运行、无需密钥。在终端运行 <code>oberth attn config</code> 可进入五步交互 TUI（服务商、模型、自治模式、密钥、实时探活）并直接决定是否启用，也可通过 <code>oberth attn status</code> 与 <code>oberth attn on</code> 管理状态。</p>
 <figure class="fragment" data-ui>
-  <figcaption class="fragment-label">查看、同意、评估</figcaption>
-  <pre><code>oberth attn status --json
-oberth attn on
-oberth attn assess --project /absolute/path/to/checkout</code></pre>
+  <figcaption class="fragment-label">配置、查看与本地提示</figcaption>
+  <pre><code>oberth attn config
+oberth attn status --json
+oberth attn notes --json</code></pre>
 </figure>
-<p>三档 triage 模式是 <code>strict</code>、<code>assist</code> 和 <code>reconcile</code>。启用项目 hook 后，<code>PostToolUse</code> 会在工具调用返回时递送一条新的 note，agent 可以在调试错二进制之前先重启过期服务。适配器支持 Decisions API、OpenAI 和 Anthropic。建议不授予权限；有副作用的动作仍由人决定。</p>
+<p>三档分诊模式是 <code>strict</code>、<code>assist</code> 与 <code>reconcile</code>。原生 hooks（<code>PostToolUse</code>）与 MCP 随路 <code>alerts</code> 共享同一份落盘投递游标，同时启用绝不重复刷屏，且只读探索不会扰动工作树焦点。适配器支持 Decisions API、OpenAI 与 Anthropic。建议不授予权限；有副作用的动作仍由人决定。</p>
 
 <h2 id="mcp">内置 MCP 服务器</h2>
-<p><code>oberth mcp</code> 通过 stdio 暴露同一条事实链，提供五个固定工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与随路 Attention 告警。可用 <code>oberth init-hooks</code> 可逆接入 hooks 与 MCP，或仅打印供审阅的配置片段而不改动磁盘。</p>
+<p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth init-hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">接入或预览 MCP</figcaption>
   <pre><code>oberth init-hooks
@@ -67,7 +69,7 @@ oberth init-hooks --agent codex --mcp-only</code></pre>
     <tr><th scope="row">Conductor</th><td><code>.conductor/settings.toml</code> 的 setup 与 archive 槽位</td><td><code>up --wait</code>，然后 <code>down --worktree</code>。</td></tr>
   </tbody>
 </table>
-<p>最可移植的集成是 <code>AGENTS.md</code> 或 <code>CLAUDE.md</code> 里的一段话。下面是精简版；包含 <code>machine:</code> 与 <code>workspace:</code> 边界的完整段落见 <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/integrations.md">docs/integrations.md</a>。引擎不会替你安装它。</p>
+<p>最可移植的集成是 <code>AGENTS.md</code> 或 <code>CLAUDE.md</code> 里的一段话。下面是精简版；包含 <code>machine:</code> 与 <code>workspace:</code> 边界的完整段落见 <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/integrations.zh.md">docs/integrations.zh.md</a>。引擎不会替你安装它。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">AGENTS.md · 本地服务</figcaption>
   <pre><code>## Local services

@@ -4,66 +4,119 @@
 
 English | [中文](README.zh.md)
 
-Running a multi-service stack on one laptop gets messy fast once you open a second Git branch or hand a worktree to a coding agent. Ports collide across checkouts, an upstream crash cascades into five failing health checks, and a long-running server keeps serving code from three edits ago while everyone greps through logs guessing what actually happened.
+**A per-worktree runtime layer and causal debugger for multi-service stacks, built for both humans and coding agents.**
 
-`oberth` gives each Git worktree its own isolated runtime layer. You describe the services a checkout needs in `oberth.yaml`, and `oberth` handles startup order, per-worktree port allocation, live process and health observation, and causal diagnosis. People and coding agents read from the same CLI and get the same verified picture of what is running, which branch owns each port, and what broke first.
+Open a second Git worktree or hand a branch to a coding agent, and local dev stacks fall apart fast: fixed ports collide across checkouts, one dead dependency cascades into ten failing services, stale binaries keep serving old edits, and agents burn dozens of turns running `ps`, `lsof`, and `tail` guessing what broke.
 
-## Start a stack in minutes
+`oberth` gives every Git worktree its own isolated service lifecycle, automatic port allocation, and deterministic Runtime World (`oberth.runtime.world/v1`). Humans run the CLI; coding agents read the exact same verified facts through a five-tool stdio MCP server (`oberth mcp`), passive hooks, and a bundled skill installed in one command.
 
-Install the `oberth` binary on macOS or Linux:
+## Before and after
+
+```text
+Without oberth (1 auth failure in a 20-service stack)
+  edge-proxy  502  ->  web-store  502  ->  bff-store  502  ->  svc-orders  401
+  + 3 parallel worktrees fighting over :8080 and :5432
+  + Agent spends 35+ turns grepping logs, probing ports, and restarting downstream noise
+
+With oberth (one read: `oberth runtime inspect --json` or MCP `oberth_inspect`)
+  worktree   feat/checkout  (wt_8a4f2c1e, isolated ports + DB namespace)
+  health     broken  ·  coverage: observable
+  root_cause svc-identity (crash_loop, 3 exits in 10m)
+             impacted: [svc-orders, bff-store, web-store, edge-proxy]
+             first_error: "E_SIGNING_KEY_REVOKED: active key kid=k2 rejected"
+  next       [read_only] oberth logs svc-identity --once --run current --first-error
+```
+
+## Measured on a 29.8K LOC, 20-service benchmark
+
+We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,806 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, depth 8). Results below come from CI run [49736914169](https://github.com/SheathedSharp/option-berth/actions/runs/49736914169) (`2026-12-16`, Claude Code / `deepseek-v4.1-flash`, 5 clean comparable scenarios, `repeat=2`, 10 runs per arm, 0 out-of-bounds edits):
+
+| Arm | Completed | Avg Score | Avg Steps | Avg Wall-Clock | Total Cost (10 runs) |
+| --- | --- | --- | --- | --- | --- |
+| `native` (no `oberth`) | 10 / 10 | 90.5 | 37.1 | 242.2s | $86.81 |
+| `oberth` (CLI + bundled skill) | 10 / 10 | **99.0** | **21.0** (-43.4%) | 150.0s (-38.1%) | $28.21 (-67.5%) |
+| `oberth-mcp` (5-tool stdio MCP) | 10 / 10 | 98.5 | 21.7 (-41.5%) | **115.3s (-52.4%)** | **$26.40 (-69.6%)** |
+
+> Scope note: The 6th scenario (`plat-unannounced-mid-task-drift`) had a benchmark allowlist/judge defect in that run and is excluded from the 5-scenario summary above; the optional Attention model triage arms are re-evaluated separately after triage noise fixes land.
+
+## Install in one command
+
+macOS and Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh
 ```
 
-See the [installation guide](docs/install.md) for Windows PowerShell setup, manual archives, SHA256 verification, version pinning, and uninstall steps. Full service lifecycle verification covers macOS and Linux, while Windows provides native builds and smoke verification.
+The installer verifies SHA256 checksums, installs `oberth`, registers the user-level background Runtime Service, runs `oberth init-hooks --agent detected --global` (wiring hooks, `oberth mcp`, and the bundled skill for detected coding agents such as Claude Code, Codex, Cursor, Grok, Pi, OpenMP, and Agy), and walks through two optional terminal TUI cards for Attention and redacted feedback. Pass `--no-setup` or `--no-hooks` to skip either step; Windows PowerShell, manual archives, `.deb`/`.rpm`, and uninstall instructions live in the [installation guide](docs/install.md).
 
-To try the workflow end to end with only Python 3's standard library, follow the [quick start](docs/quickstart.md). In any project that has a reviewed `oberth.yaml`, four commands cover daily work:
+Full service lifecycle verification covers macOS and Linux. Windows provides native builds and smoke verification.
 
-```sh
-oberth up --wait
-oberth status --json
-oberth logs api --once
-oberth down
+## Declare once, run isolated everywhere
+
+Create `oberth.yaml` at the root of a project (or draft one with `oberth init`):
+
+```yaml
+name: demo
+services:
+  db:
+    cmd: postgres -D .data/${worktree} -p ${port}
+    port: auto
+    health: { command: "pg_isready -h 127.0.0.1 -p ${port}" }
+  api:
+    cmd: go run ./cmd/api
+    port: auto
+    depends_on: [db]
+    env: { DATABASE_URL: "postgres://127.0.0.1:${db.port}/app_${worktree}" }
+    health: /healthz
 ```
 
-`oberth up --wait` starts declared services in dependency order and returns once their readiness checks pass. `oberth status` keeps process liveness, listening sockets, and application health checks separate, reporting unobserved state explicitly as `unknown`. `oberth logs api --once` jumps straight to the service's output and first error line, and `oberth down` stops only the services belonging to the current worktree. Replace `api` with any service name from your manifest, and read the [product overview](docs/product.md) for the full model and boundaries.
-
-## Collapse cascading failures into one root cause
-
-When a database or auth service drops out, downstream APIs and gateways fail together. `oberth runtime inspect` reduces everything known about a worktree into one `oberth.runtime.world/v1` document with a deterministic content revision:
+Four commands cover everyday development:
 
 ```sh
-oberth runtime inspect --json
+oberth up --wait          # Start in dependency order and wait for real readiness
+oberth status             # Process, listener, health, code drift, and root causes
+oberth logs api --once    # Scoped to the current run; add --first-error for the first failure
+oberth down               # Stop this worktree's runs only and release auto ports
 ```
 
-Each snapshot declares its observation `coverage` (`observable`, `partial`, or `blind`), the overall worktree `health`, and every service's `state` (`ready`, `crash_loop`, `port_conflict`, `blocked_by_dep`, and others) along with `drifts` and `first_error`. When something breaks, `diagnosis` collapses downstream noise into `root_causes` backed by evidence and `next_actions` ordered by `safety` (`read_only`, `local_restart`, or `human_decision`). `oberth status` and `oberth status --brief` embed the same `diagnosis` object, so scripts and agents share one contract.
+Want a zero-dependency walkthrough using only Python 3? Start with the [quick start](docs/quickstart.md).
 
-## Stay ahead of drift with Attention
+## CLI for humans, 5-tool MCP for agents
 
-While you edit code or run tests, `oberth attn notes` continuously derives local runtime findings for each worktree from the Runtime World and stores them with owner-only permissions under `BERTH_HOME`. It runs locally with zero external keys or network calls:
+Both interfaces read and mutate the same Runtime World (`worktree -> manifest -> service -> run -> runtime facts`), with clear ownership so neither duplicates the other:
 
-```sh
-oberth attn notes
-oberth attn on
-```
+| Job | Interface | Why |
+| --- | --- | --- |
+| Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), smaller payloads, and deduplicated Attention alerts |
+| Human terminal work and live dashboard | **CLI** (`oberth status`, `oberth status --watch`, `oberth logs -f`, `oberth up --wait`) | Color tables, live status dashboard, and guided interactive TUI flows |
+| Setup, manifest drafting, diagnostics, and hooks | **CLI** (`init`, `init-hooks`, `doctor`, `attn config`, `git`, `workplace`, `runtime`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
+| Destructive port takeover and ad-hoc processes | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` strictly non-destructive (`destructiveHint: false`) |
 
-When you want automated triage or mid-turn alerts delivered into a coding-agent session, opt in explicitly with `oberth attn on` and choose `strict`, `assist`, or `reconcile`. Even in `reconcile` mode, `oberth` limits automatic recovery eligibility strictly to declared services owned by the active worktree. Review consent rules and data handling in the [Attention guide](docs/attention.md).
+Agents running without MCP fall back to `oberth status --json --brief`, `oberth up --wait --json`, and `oberth logs <service> --once --json --run current --first-error`. See [MCP](docs/mcp.md) and the [bundled skill](skills/option-berth/SKILL.md).
 
-## Where to go next
+## Two-layer Attention: deterministic first, model opt-in
 
-| Goal | Guide |
+- **Layer 1 (always on, zero keys, offline):** Every Runtime World reduction writes local Attention Notes (`oberth attn notes`) to `BERTH_HOME` with owner-only `0600` permissions. They track crashes, port conflicts, stale code/binaries, and recovery automatically.
+- **Layer 2 (opt-in model triage):** Run `oberth attn config` to walk through the five-step interactive TUI (Provider, Model, Mode, Key, Verify) with a live connectivity probe before saving. Choose `strict`, `assist`, or `reconcile`; triage sends only a redacted causal summary (never source files, full logs, or secrets) and shares a single on-disk delivery cursor between hooks and MCP so alerts never double-deliver.
+
+Review consent rules and privacy boundaries in the [Attention guide](docs/attention.md).
+
+## Documentation
+
+| Topic | Guide |
 | --- | --- |
-| Run several Git branches side by side | [Multiple worktrees](docs/worktrees.md) |
-| Manage the background Runtime Service | [Runtime Service](docs/runtime-service.md) |
-| Debug startup, port, or observation errors | [Troubleshooting](docs/troubleshooting.md) |
-| Connect Claude Code, Codex, Cursor, or Conductor | [Integrations](docs/integrations.md), [coding-agent skill](skills/option-berth/SKILL.md) |
-| Use the built-in MCP server (`oberth mcp`) | [MCP](docs/mcp.md) |
-| Configure Attention triage and hooks | [Attention](docs/attention.md) |
-| Record structured worktree handoffs | [Work records](docs/workplace.md) |
-| Look up CLI flags, JSON schemas, RPC, or manifest fields | [CLI reference](docs/cli.md) |
+| Product model, Runtime World, and safety boundaries | [Product overview](docs/product.md) |
+| Install, upgrade, `.deb`/`.rpm`, and uninstall | [Installation](docs/install.md) |
+| Running multiple Git worktrees side by side | [Multiple worktrees](docs/worktrees.md) |
+| Built-in stdio MCP server (`oberth mcp`) | [MCP](docs/mcp.md) |
+| Connecting Claude Code, Codex, Cursor, and orchestrators | [Integrations](docs/integrations.md), [coding-agent skill](skills/option-berth/SKILL.md) |
+| Attention notes, model triage, and hooks | [Attention](docs/attention.md) |
+| Background Runtime Service lifecycle | [Runtime Service](docs/runtime-service.md) |
+| Structured worktree handoffs | [Work records](docs/workplace.md) |
+| Startup, port, and sandbox troubleshooting | [Troubleshooting](docs/troubleshooting.md) |
+| Full CLI flags, JSON contracts, RPC, and manifest schema | [CLI reference](docs/cli.md) |
 
-Browse the full [documentation index](docs/index.md) to explore every topic, or visit the [website](https://oberth.zayju.de/).
+Browse the full [documentation index](docs/index.md) or visit the [website](https://oberth.zayju.de/).
 
 ## Contributing
 
