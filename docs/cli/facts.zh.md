@@ -13,12 +13,10 @@
 摘要。path 省略时使用当前目录。命令只在自己的状态文件里留下「上次看」标记，
 第二次运行会在 changed 中列出事实变化；--no-mark 只读不移动标记。
 
-`--only api,worker` 只保留这些服务及其 `depends_on` 的传递闭包；`ports[]`、`exits[]` 和
-`changed` 里的服务/端口变化一起收窄，`machine:`、`runs` 与 git 摘要保持不变——`runs` 列出的是
-清单没有声明的运行，服务选择无法代表它们。名称必须已经声明：
-未知名称返回 `not_found` 并列出可选服务，空名称按参数错误处理。过滤发生在完整快照和
-「上次看」标记写入之后，因此不会把部分状态写成下一次比较的基线。代码比较也只对选中的
-服务做，不会为范围外的服务重读源码。
+`--only api,worker` 只保留这些服务及其 `depends_on` 传递闭包。`ports[]`、`exits[]` 与 `changed`
+里的服务/端口变化一起收窄，而 `machine:`、`runs`（清单未声明的运行）与 git 摘要保持不变。名称
+必须已声明：未知名称返回 `not_found` 并列出可选服务，空名称报参数错误。过滤发生在完整快照与
+「上次看」标记写入之后，不会污染下次比较基线；代码比较也只对所选服务执行。
 
 `--brief` 只保留运行时事实：服务与依赖的状态、运行中服务的 `pid` 与 `run_id`、声明/实际端口、健康结果、当前退出原因和
 下一步、代码变更（`code_changed_since_start`、`code_changed_files`、`code_hint`）、可执行文件
@@ -30,23 +28,19 @@
 `port_actual`，运行有可读的启动快照时才有 `code_changed_since_start`。缺席表示未知或不适用
 （已停止的服务没有 `health` 与 `port_actual`），绝不是否定结果；先读 `running` 再看这些键。
 
-服务自己的运行没有持有它的端口时就带 `port_holder`，完整文档与 `--brief` 文档都会发布它。
-对运行中的服务，它指 `port_actual` 上的监听者属于另一个运行，或属于 option-berth 没启动的进程；
-对没有在运行的服务，它指仍在监听声明端口的那个进程——崩溃后、停止后、结束未被观察到时，以及服务
-尚未启动过时都是如此。这正是让 `stopped` 或 `ended` 不被读成「端口空闲」的事实，否则读者会再起
-一个重复进程。它与失败记录是相同的 `port`、`pid`、`command`、`kind` 形状，另一个运行持有时另有
-`group`、`name` 和 `run_id`。这是端口背后进程的肯定事实；缺省表示这次快照没有显示别的归属者，
-不代表 option-berth 启动了这个监听者。
+服务自己的运行没有持有它的端口时就会发布 `port_holder`（完整与 `--brief` 均包含）。对运行中
+服务，它指 `port_actual` 被其他运行或未托管进程占用；对未运行服务，它指声明端口上仍在监听的
+进程（崩溃、停止、未观察结束或尚未启动时均适用），防止把 `stopped`/`ended` 误读为「端口空闲」。
+其字段与失败记录一致（`port`、`pid`、`command`、`kind`，托管时另有 `group`/`name`/`run_id`）；
+缺席表示快照未见到其他占用者，不代表 option-berth 启动了它。
 
-服务的 `last_exit.reason` 会区分普通崩溃（`crashed`）和固定端口被其他进程占用
-（`port_occupied`），也会标出命令尚未启动就失败的服务（`start_failed`），因此“启动后退出”、
-“端口冲突”和“启动前失败”不会混成同一种状态。
+服务的 `last_exit.reason` 区分普通崩溃（`crashed`）、固定端口被占用（`port_occupied`）与命令
+启动前失败（`start_failed`）。
 
-已记录运行的进程在没有任何 runtime service 观察时消失——宿主已停止，或该运行比一次崩溃活得更久——
-会有自己的终结原因 `ended_unobserved`。结束这件事是已知的，退出状态不是，因此 `code` 为 `-1`，
-不能当成进程状态读取。`at` 是宿主记录该结束的时间；完全没有宿主参与的读取会让它为空，因为不存在
-观察时间。这个结束是该名字下最新的一代，因此同名更早的崩溃不会再被当成当前结果。runtime service
-下次启动时会把同一个结束持久化，并删除承载该证据的 mirror 条目。
+已记录运行的进程在无 runtime service 观察期间消失（宿主停止或运行在宿主崩溃后存活）时，终结
+原因为 `ended_unobserved`。结束已知但退出码未知，因此 `code` 为 `-1` 且不应视作进程状态；`at`
+为宿主记录该结束的时间（无宿主时为空）。该结束代表最新代际，避免更早崩溃重新浮出；runtime
+service 下次启动时会将其持久化并清理 mirror 条目。
 
 `port_occupied` 时，`last_exit.port_hint` 是这次运行被告知要绑定的端口，
 `last_exit.port_holder` 描述读取时仍占着该端口的进程：`port`、`pid`、`command`、`kind`，
@@ -56,51 +50,41 @@
 或 `unknown`（没有 worktree 归属）。它只查失败服务自己的那个端口，不是整机端口表；
 占用者已经释放或当前观察不到时字段缺省，缺省表示“读取时没看到”，不是“端口空闲”。
 
-人读输出以标题行开头，依次给出工作树名、分支、根路径和整体健康结论
-（`healthy` / `drifted` / `broken` / `idle`），并配一个单格宽度状态符号（`●` / `▲` / `✗` / `○`）。
-标签是英文的固定宽度列（link · help · services · depends on · listeners · resources ·
-code · failed · diagnosis · next · drafts · last look），按终端显示宽度对齐。仅完整人读视图在标题行后
-紧跟两行摘要：`link` 画出通信链 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)`
-（标出每一跳的符号、runtime 扫描器状态与扫描次数或 `offline`，以及 agent hook 接线/观测状态与已交付数），
-并在某跳离线时附上确切命令（`oberth runtime service run -d`），未接线时附上
-`oberth init-hooks --agent detected --global`；`help` 汇总项目计数——运行中/声明的服务数、
-失败数、根因数（以及非零时才显示的 auto port、ad-hoc 运行和漂移数）、未解决/已解决提示数、hook 交付数和分诊状态
-（`triage N assessment(s)` 或 `triage off`）。`--brief`、`--json` 和 `oberth runtime inspect` 既不会为此
-付出读取代价（不拨号连接 runtime service，也不读 hook 或遥测文件），也不会把它序列化进 JSON。
-每个服务单独一行，同时给出声明端口与当前运行实况；服务名前带一个单格宽度状态符号（`●` 正常运行、
-`▲` 启动中/代码或可执行文件变更/端口被占、`✗` 失败、`○` 空闲或未运行），再接带颜色的状态词
-（running 绿、失败红、常规停止 dim），即使在 `NO_COLOR` 下也能仅凭符号与文字分辨状态。无端口 worker 会明确标为 no port，
-`port: auto` 尚未分配时会显示 auto port unassigned。别的进程占着该服务的端口时，同一行里直接写出
-占用者——`port 8088 held by java -jar app.jar (pid 1234) · ownership unknown`，不论服务处于哪种
-状态。有声明端口的服务若因监听表受限而无法核对端口，该行会带 `port check limited (lsof)`（写采集器
-的名字，合并表则写产生它的组合），因此缺省的空缺不会被读成端口空闲。`listeners` 行给每个未被运行中服务行
-命名的监听一个归属：属于另一个运行的端口写成该运行的名字（`8082 (run finance-web)`），
-没有监听的在跑运行写它自己的名字和 pid（`worker (run, no port, pid 1234)`）——`kill` 接受的是
-端口或 pid，写名字而不写 pid 的读者没法动手，
-没有运行拥有的监听标为 `unowned`，并在进程表可读时带上进程名和 pid
-（`9090 (unowned: node, pid 1234)`）。`resources` 行写 `N declared running`；清单之外的运行
-由 listener 行点名，所以没有任何声明服务在跑的工作树不会被读成空闲。失败区每个服务只显示最新一条退出记录，并且只在该记录仍是
-服务的当前 `last_exit` 时显示：服务已经重新运行、或最新一条是正常退出/被 `down` 停止时，该服务
-从失败区消失，旧记录仍留在 `exits[]` 历史里。不同服务各显示一条。端口冲突的失败行直接写出占用者
-（端口、pid、命令和归属种类），不需要再跑 `lsof`/`ps`。只有失败记录确实留下了日志文件
-才给出 `oberth logs <service> --once` 下一步；该步骤也以 `hint` 出现在 JSON 的 `exits[]` 中，
-人读和 agent 读到同一个指引。即使强制停止留下了非零信号退出码，正常退出和被停止的服务也不进入失败区。
+人读输出以标题行开头，依次显示工作树名、分支、根路径与健康结论（`healthy`、`drifted`、
+`broken` 或 `idle`）以及单格状态符号（`●`、`▲`、`✗`、`○`）。固定宽度的英文列标签（`link`、
+`help`、`services`、`depends on`、`listeners`、`resources`、`code`、`failed`、`diagnosis`、
+`next`、`drafts`、`last look`）按终端显示宽度对齐。
 
-`worktree.services[]` 还带有 `health_status`（`status`、`code`、`reason`、`observed_at`）。
-运行中的服务声明了 `health:`、首次探测还没有结论时，`health_status` 为
-`{status: unknown, reason: pending}`，且没有 `observed_at`；第一次探测结论会替换它。已停止的服务没有结论。
-`health` 是声明的规范形式：HTTP 路径，或 `tcp:<port>`，或 `command:<命令行>`；`prepare_inputs` 是
-prepare 读取的文件列表，没有声明时为空数组。
-启动进行中时，`worktree.services[].starting` 给出这一次启动尝试的瞬时事实：`phase`
-（`waiting_dependency`、`prepare` 或 `spawning`）、`started_at`、有效的 `ready_timeout`、
-读取时计算的 `elapsed_ms`、本次等待的 `waiting_on`，以及上一次 prepare 耗时的
-`last_prepare_ms`（未知时为 null）。它不是一个 run：不进入运行记录、不落盘、不算
-`running`、不影响 `worktree.status`，runtime service 重启即消失；依赖等待、prepare 与 spawn 期间可读，
-run 注册后消失。`--brief --json` 也带同一个 `starting`（字段相同，读取时复制，不与完整文档
-共享可变数据），所以精简读者同样能分辨“正在启动”和“从未启动”。人读输出把该服务显示为
-`starting · <phase> · for <已启动时长> · budget <ready_timeout> · waiting on <依赖…>`：
-时长由 `elapsed_ms` 四舍五入到秒（不足 1 秒显示 `for <1s`，不会显示 `for 0s`），`budget` 直接用
-发布值，只有 `waiting_on` 非空时才追加最后一段。
+仅完整人读视图在标题行下方展示两行摘要：`link` 绘制 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)`
+（展示 runtime 扫描状态与 agent hook 交付数，离线时附 `oberth runtime service run -d`，未接线
+时附 `oberth init-hooks --agent detected --global`）；`help` 汇总运行/声明服务数、失败数、
+根因数、未解决/已解决提示数、hook 交付数与分诊状态。`--brief`、`--json` 与 `oberth runtime inspect`
+不执行这层桥接读取。
+
+每个声明服务占一行，依次给出状态符号（`●` 正常、`▲` 启动中/陈旧/端口被占、`✗` 失败、`○` 空闲）、
+状态词（`NO_COLOR` 下仍清晰可辨）、声明端口（或 `no port` / `auto port unassigned`）与运行事实。
+端口被其他进程占用时直接行内写出（`port 8088 held by java -jar app.jar (pid 1234) · ownership unknown`）；
+监听表受限时带 `port check limited (lsof)`，避免将缺失误读为空闲。
+
+`listeners` 行汇总未被声明服务行认领的监听：有端口的临时运行（`8082 (run finance-web)`）、
+无端口运行及 PID（`worker (run, no port, pid 1234)`，便于直接 `kill`）与无归属监听
+（`9090 (unowned: node, pid 1234)`）。`resources` 行报告 `N declared running`。
+
+`failed` 区只展示每个失败服务仍是当前 `last_exit` 的最近一次退出（旧记录留在 `exits[]`，正常
+退出和停止即使带非零信号也不入失败区）。端口冲突直接内联写出占用者详情，且仅当真实存在日志
+文件时才给出 `oberth logs <service> --once` 下一步（同 JSON 的 `exits[].hint`）。
+
+`worktree.services[]` 携带 `health_status`（`status`、`code`、`reason`、`observed_at`）。运行中
+服务声明了 `health:` 且首次探测未出结论时为 `{status: unknown, reason: pending}` 且无
+`observed_at`；已停止服务无结论。`health` 为规范声明形式（HTTP 路径、`tcp:<port>` 或
+`command:<cmd>`），`prepare_inputs` 为声明文件列表（未声明为空数组）。
+
+启动进行中时，`worktree.services[].starting` 提供瞬时阶段事实（`phase` 为
+`waiting_dependency`、`prepare` 或 `spawning`，以及 `started_at`、`ready_timeout`、`elapsed_ms`、
+`waiting_on`、`last_prepare_ms`）。它不持久化、不算 `running`，在 run 注册或宿主重启后消失，
+并复制到 `--brief --json`。人读显示为
+`starting · <phase> · for <elapsed> · budget <ready_timeout> · waiting on <dependencies…>`
+（不足 1 秒显示 `for <1s`，`waiting_on` 为空时省略末段）。
 
 运行中的服务带 `stats`（`cpu_percent`、`memory_rss_bytes`、`thread_count`、`uptime`、`state`、
 `connections`）。有监听的服务取监听行的样本；无端口的 worker 取它运行根进程的样本，所以
@@ -111,23 +95,20 @@ worker 不再因为不占端口而看不到资源。没有样本时字段缺省�
 服务数）。汇总只在至少一个服务有样本时出现，并明确 `services` 与 `running_services` 的差异；
 没有样本时缺省，不会用 0 冒充测量结果。
 运行中的服务同时带 `manifest_hash` 与 `runtime_spec_hash`；两者不一致时
-`manifest_runtime_mismatch` 为 `true`，表示当前进程来自旧清单，应该用
-`oberth restart --only <service>` 重新应用。hash 只覆盖命令、cwd、端口、health 和依赖等可执行声明，
-不包含环境变量内容，也不包含 `sources:`——改变检查范围本身不需要重启进程。
+`manifest_runtime_mismatch` 为 `true`，表示当前进程来自旧清单，应运行
+`oberth restart --only <service>`。hash 只覆盖命令、cwd、端口、health 与依赖等可执行声明，
+不含环境变量内容，也不含 `sources:`。
 
-运行中的服务若在启动时采集了代码身份，`status` 会按 `sources:` 声明的路径重算内容指纹并发布
-`code_changed_since_start`：`false` 表示已核对未变；`true` 时能精确比较文件时给出
-`code_changed_files`，并给出可直接执行的 `code_hint`（`oberth restart --only <service>`）。
-`code_head` 是启动时 checkout 的 commit，没有提交或不在 Git 检出中时缺省。这些字段缺省表示**未知**
-——旧版本启动的运行、快照已删除、或源码当前读不到——不是“没变”。逐文件快照超过保存上限时，
-仍能回答是否变化，但文件数缺省。已经持有 group 行的客户端通过 runtime service 的 `groups.code` 方法读
-同一份比较：字段名与「null 即未知」的规则相同，回复里没有的服务是未知，不是没变。
+运行中的服务若在启动时采集了代码身份，`status` 会按 `sources:` 重算内容指纹并发布
+`code_changed_since_start`：`false` 表示已核对未变，`true` 时在快照上限内给出
+`code_changed_files` 与 `code_hint`（`oberth restart --only <service>`）。`code_head` 为启动
+时的 commit（不在 Git 中时缺省）。这些字段缺省表示**未知**（旧版本运行、快照已删或源码不可
+读），绝不是“没变”。已持有 group 行的客户端通过 `groups.code` 读取同一比较，遵循相同规则。
 
-由本引擎启动的运行，`executable_path` 是它启动的程序的解析路径，`executable_modified_at` 是读取时
-该文件的修改时间，`executable_changed_since_start` 在文件新于运行开始时间时为 `true`（已吸收
-公开的开始时间只到秒的精度）。这是源码检查的编译产物对应项：直接运行的二进制在运行开始后被
-重新构建会报 changed，解释器的脚本仍由 `sources:` 覆盖。这些字段缺省表示**未知**——运行早于
-该事实、路径无法解析、或文件已不在——不是“没变”。
+由本引擎启动的运行还带有 `executable_path`（解析后的程序路径）、`executable_modified_at`（当前
+修改时间）与 `executable_changed_since_start`（重建新于启动时间时为 `true`）。这是源码检查的
+编译产物对应项（解释器脚本仍由 `sources:` 覆盖）；缺省表示**未知**（旧运行、路径无法解析或
+文件已删），绝不是“没变”。
 
 监听表不可信时（例如 agent 沙箱拒绝系统内省），`status` 仍然返回清单、服务、运行记录、
 日志路径和最近退出；顶层带 `observation`（`state`、`code`、`source`、`sources`、`detail`、`hint`、
@@ -207,63 +188,48 @@ JSON 顶层固定包含：
 brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等待 `oberth init` 的 checkout 和一个已经配置
 好、只是空闲的 checkout。清单存在时该键不出现。
 
-`worktree.ad_hoc_runs` 给每个未被运行中服务行命名的监听一个归属，此外还列出这个 worktree 启动、
-但完全没有监听的在跑运行。运行按 run id 识别，不按名字：
-清单没有声明的 `oberth start` 运行、仍用着声明服务名字的旧代际、以及声明服务的运行额外持有的
-端口都会出现在这里，没有端口的运行同样在内——它是 option-berth 拥有的进程，`down` 会停它、
-`restart --run` 会重放它，漏掉它就只能去翻进程表才找得到。每行带 `name`、`run_id`、`group`、
-`pid`，运行 mirror 还保留时带记录的 `cmd`、`cwd` 和 `started_at`（缺省表示未知），以及排好序的
-`ports`；没有端口时 `ports` 是空数组。运行中服务行已经命名的运行不会在这里重复：服务行就是它的
-归属。`worktree.unowned_ports`
-是剩下的一类：没有 option-berth 运行拥有的监听，每项带 `port`，进程表可读时还带 `pid` 和
-`command`。`ports` 仍是扁平的监听列表；运行中服务的 `port_actual`、`ad_hoc_runs` 和
-`unowned_ports` 合起来覆盖其中的每一项。声明服务的监听者若属于别的进程，由该服务的
-`port_holder` 指明，与这个服务是否在运行无关；这类端口同时仍留在 `unowned_ports` 里，因为没有
-option-berth 运行持有它——服务行说明它对那个服务意味着什么，监听清单说明是谁占着它。已经有运行的
-监听不会在那里重复。
+`worktree.ad_hoc_runs` 列出所有未被运行中声明服务认领的监听，以及本工作树启动的所有无端口
+活跃运行。身份以 `run_id` 而非名字为准：`oberth start` 临时运行、仍沿用服务名的旧代际、声明
+服务持有的额外端口以及无端口运行都会列出，携带 `name`、`run_id`、`group`、`pid`、可选的
+`cmd`/`cwd`/`started_at` 与排序后的 `ports`（无端口时为空数组）。
+
+`worktree.unowned_ports` 包含剩余没有 option-berth 运行归属的监听（`port`，可读时含 `pid` 与
+`command`）。声明服务的 `port_actual`、`ad_hoc_runs` 与 `unowned_ports` 共同覆盖扁平的 `ports`
+列表。被未托管进程占用的声明端口会同时出现在 `port_holder`（对该服务的含义）与
+`unowned_ports`（谁在占着它）中；已托管运行不会重复出现在 `unowned_ports`。
 
 `worktree.identity` 就是清单里 `${worktree}` 展开成的值。它由 checkout 的规范化根路径
 派生，所以同一个 checkout 每次读取都相同；人或 agent 要用 `psql` 连这个 worktree 的库时，
 直接读这个字段拼库名，不必自己算哈希。
 
-changed 是第一次运行时缺省的可选字段。ports 仍是给脚本核对用的原始监听事实，不是
-独立的产品对象，也不是整台机器的端口清单。runs 是这个 worktree 拥有的全部在跑运行，
-不论清单是否声明、也不论它是否持有监听——brief 文档把这些投影成 `ad_hoc_runs`，两者是
-同一个集合。没有监听的运行只出现在这里，`oberth start -d` 起的 worker 因此不必靠 `ps`
-才看得见。null 表示运行集合没能读出来，空数组表示这个 worktree 没有在跑运行，两者不是
-同一个答案。exits 是最近 5 次结束运行的新到旧历史，
-不是当前失败集合；当前事实以 `worktree.services[].last_exit` 为准。`exits[].ports`
-描述退出运行仍持有的端口，所以已退出的运行保持空数组；失败端口在 `port_hint`，
-占用者在 `port_holder`。每条失败记录可带 `hint`（与 `groups.start` 的 per-service hint 同义），
-这是 CLI 按日志文件是否存在填出的确定性下一步。详细输出用 logs。
-`worktree.services[]` 的 `pid`、`run_id` 和 `started_at` 在服务由 option-berth 正在运行时提供，
-无端口 worker 也能靠这些字段核对实际运行记录；`log_path` 始终由引擎给出。
+`changed` 在首次运行时缺省。`ports` 是供脚本核对的原始监听数组，不是整机端口雷达。`runs`
+列出本工作树拥有的全部活跃运行（无论是否声明或有无端口，在 `--brief` 中投影为 `ad_hoc_runs`）：
+`null` 表示无法读取，空数组表示零活跃运行。
 
-存在故障或漂移时，完整文档和 `--brief` 都会带一个新增的 `diagnosis` 对象——`healthy`、`summary`、
-`root_causes[]`、`drifts[]`、`loops[]` 和 `next_actions[]`，与 Runtime World 发布的结构相同。
-`status --only` 会把它收窄到所选服务。两份文档的其他部分不变，忽略该字段的读取方读到的仍是原来的内容。
+`exits` 为最近 5 次已结束运行的新到旧历史（当前失败以 `worktree.services[].last_exit` 为准）。
+已退出运行的 `exits[].ports` 为空数组，失败端口见 `port_hint` 与 `port_holder`，存在日志文件
+时带确定性 `hint`。运行中的声明服务同时提供 `pid`、`run_id`、`started_at` 与 `log_path`。
 
-状态里出现确定的异常事件就会带事实型交接文件，与是否启用可选评估无关。`attn_path` 指向
-`BERTH_HOME/attention/` 下的一个可重算、可过期的 agent 交接文件；没有当前异常时该字段缺省。
-**它出现表示「有异常」，不表示「用户已同意」**——发布一个本地事实不向任何地方发送数据，
-所以同意不能决定它是否存在。相邻的 `attn` 块说明这份交接现在能否被评估：`enabled` 是同意位，
-`reason` 是当前无法运行时的固定原因码，`assessment` 取 `assessed`（文件已带校验过的结果）、
-`pending`（已启用且配置完整，可以评估）或 `unavailable`。agent 可以在没有配置模型时使用
-事实型交接文件，但在运行 `oberth attn assess` 前必须检查 `attn.enabled`。
-有异常时同时提供 `attn_revision`，它必须与文件中的 `state_revision`
-相等，供 agent 在同一份 `status` 响应中核对文件是否仍对应当前事实。
-未声明的监听不是异常：`status` 已经列出该端口及其属主，agent 没有启动它，也不该去停它。
-核心文件是 `oberth.attn/v1`，包含 `event_id`、`state_revision`、`worktree_root`、
-可选的 `branch`、`generated_at`、`fresh_until`、`first_seen`、`last_seen`、可选的 `recovered_at`、`event`、
-可选的完整 `events` 数组、`evidence` 和固定 `options`，不包含 shell 命令或模型调用结果；
-`event` 保留为第一个异常的兼容字段，多个同时异常必须以 `events` 为准；
-可选的 attention adapter 可以在文件上补充 `assessment`，但 agent 仍须先重新读取 `status --json`，
-核对 worktree、`attn_revision` 与 `state_revision`，以及 `fresh_until`，再向用户提出选择。
-`assessment.context_id`（若存在）只是 adapter 对当前任务和授权选项 allow-list 的哈希缓存键，
-不属于运行事实，也不授予执行权限。
-这个文件是派生通知，不是新的运行事实来源；
-模型客户端不在 runtime service 或 `status` 的控制路径里：确定性部分在 `internal/attn`，模型客户端在
-`internal/attn/model`，这条依赖边界由 `internal/cmd/attention_boundary_test.go` 检查。
+存在故障或漂移时，完整文档与 `--brief` 会新增与 Runtime World 同结构的 `diagnosis` 对象
+（`healthy`、`summary`、`root_causes[]`、`drifts[]`、`loops[]`、`next_actions[]`），并随
+`--only` 收窄范围。
+
+出现确定异常事件时，无论是否开启可选评估，JSON 都会附上事实型交接文件。`attn_path` 指向
+`BERTH_HOME/attention/` 下可重算、可过期的 `oberth.attn/v1` 文件（健康时缺省）。**它出现表示
+「有异常」，不表示「用户已同意」**，因为写本地事实不向外部发送任何数据。
+
+相邻的 `attn` 块报告当前能否评估：`enabled` 是同意位，`reason` 为不可用时的固定原因码，
+`assessment` 为 `assessed`、`pending` 或 `unavailable`。agent 无需配置模型即可读取事实型交接，
+但运行 `oberth attn assess` 前必须先检查 `attn.enabled`。`attn_revision` 须与文件中的
+`state_revision` 一致以确认新鲜度；未声明监听不被视作异常。
+
+`oberth.attn/v1` 包含 `event_id`、`state_revision`、`worktree_root`、可选 `branch`、
+`generated_at`、`fresh_until`、`first_seen`、`last_seen`、可选 `recovered_at`、兼容字段 `event`、
+权威 `events`、`evidence` 与固定 `options`（不含 shell 命令或模型调用）。若 adapter 补充了
+`assessment`，agent 在向人提出选择前仍须重读 `status --json` 并核对 worktree、
+`attn_revision == state_revision` 与 `fresh_until`。`assessment.context_id` 仅为缓存键，不授
+予权限。确定性逻辑在 `internal/attn`，模型客户端在 `internal/attn/model`，依赖边界由
+`internal/cmd/attention_boundary_test.go` 守卫。
 
 ### `--watch`（`-w`）与 `--interval <duration>`
 
@@ -282,27 +248,25 @@ changed 是第一次运行时缺省的可选字段。ports 仍是给脚本核对
 
 ## oberth runtime inspect [path] [--json]
 
-把 `status` 读取的同一批事实——声明、运行、监听、健康、代码身份——收敛成一份文档，也就是 Runtime World，
-并在出问题时回答到底哪里坏了。`schema` 固定为 `oberth.runtime.world/v1`，`seq` 是收敛顺序，
-`observed_at` 是时钟时间，`revision` 是对收敛内容算出的确定性 SHA-256 前缀，不含时钟：
-事实未变时两次读取得到同一个修订。有 runtime service 应答时经它读取，没有时直接读同一批事实；
-`coverage` 说明这一轮到底看到了多少（`observable`、`partial`、`blind`），失明的一轮不会被发布成
-「什么都没有在跑」。`health` 是工作树的结论：`healthy`、`starting`、`drifted`、`degraded`、
-`broken`、`idle` 或 `blind`。
+把 `status` 读取的同一批事实（声明、运行、监听、健康与代码身份）收敛成一份 Runtime World 文档
+（`oberth.runtime.world/v1`）。`seq` 为收敛序号，`observed_at` 为时钟时间，`revision` 为不含
+时钟的确定性 SHA-256 前缀，事实不变时修订号保持不变。有 runtime service 时经由宿主读取，否则
+本地直读。`coverage`（`observable`、`partial` 或 `blind`）避免失明轮次被误报为空闲，`health`
+汇总整棵工作树状态（`healthy`、`starting`、`drifted`、`degraded`、`broken`、`idle` 或 `blind`）。
 
 `services[]` 的每一行带 `state`（`ready`、`starting`、`degraded`、`crashed`、`crash_loop`、
-`port_conflict`、`blocked_by_dep`、`stopped`、`unobserved`）、挡住它启动的 `blocked_by` 依赖、
-它的 `drifts` 和 `first_error`。漂移种类有 `code_stale`、`binary_stale`、`manifest_stale`、
-`port_occupied`、`unowned_listener`、`health_failing`、`ready_timeout`、`service_crashed`、
-`start_failed`、`repeated_crash` 和 `dependency_blocked`。
+`port_conflict`、`blocked_by_dep`、`stopped`、`unobserved`）、`blocked_by`、`drifts` 与
+`first_error`。漂移种类包括 `code_stale`、`binary_stale`、`manifest_stale`、`port_occupied`、
+`unowned_listener`、`health_failing`、`ready_timeout`、`service_crashed`、`start_failed`、
+`repeated_crash` 与 `dependency_blocked`。
 
 `diagnosis` 把这些观察变成原因：
 
 - `healthy` 与 `summary` 用一句话回答「到底有没有问题」。
-- `root_causes[]` 用 `id`、`service`、`kind` 和 `severity` 点名每个原因，并带上 `summary`、受影响的 `impacted` 服务、`evidence`、`first_error` 行，以及由此得出的可执行 `command`。
-- 端口被 option-berth 没启动的进程占着时，每个受影响的服务都是自己的根因——绑定失败后是 `port_occupied`，服务没有在运行而声明端口仍在应答则是 `unowned_listener`——因此多个冲突的服务会全部列出，不会被收拢成一条。`command` 是可直接执行、但需人决定的 `oberth kill <port> && oberth up --only <service> --wait`，`safety` 为 `human_decision`；占用者是同一服务更早的一代时，仍走本地重启 `oberth restart --only <service>`。
-- `drifts[]` 与 `loops[]` 列出收敛注意到的情况；`crash_loop` 在 10 分钟窗口内统计，`restart_thrash` 在 5 分钟窗口内统计。
-- `next_actions[]` 用 `priority`、`safety`、`service`、`summary` 和 `command` 给下一步排序；`safety` 取 `read_only`、`local_restart` 或 `human_decision`，读者据此分辨「看一眼」和「需要人决定」。
+- `root_causes[]` 用 `id`、`service`、`kind` 和 `severity` 点名每个原因，并带上 `summary`、受影响的 `impacted` 服务、`evidence`、`first_error` 行与可执行 `command`。
+- 每个被未托管进程占去端口的服务都会独立列为根因（绑定失败为 `port_occupied`，未运行但端口仍在应答为 `unowned_listener`），给出 `safety: human_decision` 与 `command: oberth kill <port> && oberth up --only <service> --wait`（同一服务旧代际仍走 `oberth restart --only <service>`）。
+- `drifts[]` 与 `loops[]` 列出异常（`crash_loop` 统计 10 分钟窗口，`restart_thrash` 统计 5 分钟窗口）。
+- `next_actions[]` 按 `priority`、`safety`（`read_only`、`local_restart` 或 `human_decision`）、`service`、`summary` 和 `command` 给下一步排序。
 
 ~~~json
 {
@@ -354,23 +318,21 @@ changed 是第一次运行时缺省的可选字段。ports 仍是给脚本核对
 
 ## oberth logs <service|port> [--once] [--lines N] [--follow] [--ip address] [--json] [--run current|<id>] [--first-error]
 
-按清单里的服务名查看日志；端口形式继续可用。清单没有声明、但有运行记录带着的名字同样能解析
-——`oberth start -d --name X` 起的运行，也就是 `status` 在 `ad_hoc_runs` 里和退出提示
-`oberth logs X --once` 里给出的同一个名字——读取就用该运行自己的日志文件。同名时清单声明的服务
-优先。服务有监听端口时，命令读取该进程的日志；
-没有端口的 worker 读取该次运行的服务日志文件。默认先输出当前这次运行的最近几行，并在它仍在
-写入时持续跟随；--once 只读一次后退出。只要记录了当前运行的起点，读取就限定在这一代——有
-runtime service 或完全没有都一样——所以跨运行追加的文件不会把前一天的日志混进这次运行。
-当前这一代没有记录起点时，读取整个文件，并在文档里标 `run_start_unknown: true`，人读输出也会
-说明范围未知。--ip 用来消除同一端口绑定多个地址时的歧义。--json --once 输出一个文档：
+按清单服务名或端口查看日志。清单未声明但有运行记录的名称（如 `oberth start -d --name X`，见
+`ad_hoc_runs`）同样可解析，同名时声明服务优先。有端口的服务读进程日志，无端口 worker 读其
+服务日志文件。
+
+默认打印当前运行最近几行并持续跟随，`--once` 读一次退出。只要记录了当前代际起点偏移（在线或
+离线均有效），读取就限定在本次运行内，避免跨代际追加混淆；未记录起点时读全文件并标
+`run_start_unknown: true`。`--ip` 用于消除多地址绑定歧义。`--json --once` 输出一个文档：
 
 ~~~json
 {"source":"/path/to/service.log","lines":["..."],"truncated":false,"service":"api","run_id":"...","pid":1234,"status":"running"}
 ~~~
 
-打印出来的行遵循颜色规则：颜色关闭时（`--no-color`、`NO_COLOR`、`color: false`，或 stdout 不是
-终端），服务自己写入的 SGR 颜色序列会从打印的 `lines` 与 `first_error.text` 中移除，日志文件
-仍保留服务写入的字节；颜色开启时按原样打印。其它转义序列（光标移动、屏幕控制）不会被改写。
+颜色关闭时（`--no-color`、`NO_COLOR`、`color: false` 或非终端 stdout），打印的 `lines` 与
+`first_error.text` 会剥离服务自带的 SGR 颜色码，日志文件保留原始字节；开启颜色时按原样打印，
+非 SGR 转义序列永不改写。
 
 `--run current --first-error` 的文档：
 
@@ -379,20 +341,20 @@ runtime service 或完全没有都一样——所以跨运行追加的文件不�
  "run_id":"...","log_offset":1234,"first_error":{"line":42,"text":"ERROR could not connect"}}
 ~~~
 
-服务日志文件跨多次运行追加。`--run` 只读该文件里这一次运行自己的那一段：从 `log_offset` 到
-同一服务下一次运行开始写入的位置，因此后续运行的行——包括它崩溃时那条错误——不会被当成这次
-运行输出的一部分。仍在运行的那次运行拥有起点之后的全部内容；两次运行在时间上重叠时，它们的
-字节交织在同一个文件里，无法区分。已经结束的那次运行只拥有文件里已写入的字节：后续运行还没有
-记录接管位置时（最近一次结束的运行就是这种情况），它的这一段止于读取时的文件末尾，跟随它会
-打印后返回，而不是等待一次尚未开始的运行。`--run current` 选该服务当前这次运行，其他值则是
-`status --json` 里的精确 `run_id`。`current` 优先选仍在运行的进程，没有时才选最近结束的一次。
-跟随一次已经结束的运行会打印它的行然后停止：之后不会再有属于它的输出。`--run` 只接受服务名，
-不能和 `--ip` 同时使用。服务日志文件里的运行分段记录在本地磁盘上——运行中的记录在 mirror，
-结束的记录在退出行——所以服务日志文件这一形式不需要 runtime service；只有监听输出需要宿主，
-没有可达宿主时这种情况返回 `runtime_service_unavailable`。旧运行记录
-没有 offset 时返回 not_found 并提示重启一次服务。在进程启动前就退出的运行按原因区分：
-`dependency_not_ready`、`dependency_timeout` 和 `port_occupied` 没有该次运行的日志分段——即使日志文件尚不存在或仍含有更早一次运行的输出——对该 `run_id` 使用 `--run` 会返回带退出原因的 `not_found` 并指向 `oberth status --json`，而不是监听端或旧版缺 offset 的提示。`start_failed` 会读取失败 `prepare` 步骤为这一次尝试写入的输出；否则 `--run` 同样返回这类 `not_found` 并指向 `oberth status --json`（记录缺少可检查的文件偏移时还会提示 `oberth logs <service> --once`）。文件被轮转、记录的那一段已不在文件里时，
-读取回退到文件开头，并在 JSON 里用 `run_start_unknown: true` 说明这次的行可能混入其他运行。
+服务日志文件跨多次运行追加。`--run` 只读取单次运行的分段（从 `log_offset` 到下一次运行起点，
+或最近一次已结束运行的文件末尾），防止后续运行的错误混入本次输出。`--run current` 优先选
+活跃运行、无活跃时选最近一次已结束运行，其他值必须是 `status --json` 里的精确 `run_id`。
+跟随已结束运行会打印其分段后立即退出。`--run` 只接受服务名且不能与 `--ip` 同用。
+
+由于分段偏移记录在磁盘（活跃运行在 mirror，已结束运行在退出行），服务日志文件不依赖 runtime
+service 即可读取（仅监听输出需要宿主，不可达时报 `runtime_service_unavailable`）。无偏移的
+旧记录返回 `not_found` 并提示重启一次服务。
+
+在进程启动前即失败的运行按原因处理：`dependency_not_ready`、`dependency_timeout` 与
+`port_occupied` 无日志分段，返回带原因码且指向 `oberth status --json` 的 `not_found`；
+`start_failed` 读取失败 `prepare` 的输出，无输出时返回同样的 `not_found`（无文件偏移时并提示
+`oberth logs <service> --once`）。文件轮转导致记录分段丢失时，回退到文件开头并标
+`run_start_unknown: true`。
 
 `--first-error` 与 `--run` 一起使用：按固定词表（不区分大小写的 error、exception、fatal、
 panic、traceback）定位该次运行的第一条匹配行，返回行号和原文。它是位置，不是根因判断；
@@ -408,22 +370,19 @@ ambiguous。
 
 ## oberth events [--json] [--once] [--worktree PATH_OR_ID]… [--repository REPO_ID]… [--workspace NAME]
 
-供 agent 订阅本机 runtime service 的状态变化。`--json` 为与其他命令脚本兼容而接受；stdout 始终是 NDJSON、
-每行一个 JSON 对象，该标志不改变行格式。并行联调时 agent 应根据任务中明确给出的
-关系主动建立并消费订阅；人手执行此命令主要用于排障。`--worktree PATH_OR_ID` 会沿已有 Repo 关系包含同仓库
-的其他 worktree；`--repository REPO_ID` 是可重复的加法过滤器，`--workspace NAME` 加入显式的临时联调关系；
-首条 NDJSON 直接是 `{"type":"state.snapshot",...}`，后续每行直接是 `{"type":"state.changed",...}`。
-workspace 首次建立实时订阅时必须同时提供 worktree 或 repository，后续订阅者可以只带 workspace；
-`--once` 只读快照，不登记 workspace 成员。
-RPC 的 filtered `state.subscribe` 使用 `filter: {worktrees, repositories, workspace}`，并且必须把
-`events` 设为 `true`；只取一次快照时使用 `state.snapshot`。
-快照和变更只包含 worktree、服务、端口的运行事实摘要，不包含命令、工作目录、日志或环境变量；
-需要细节时回到对应 worktree 执行 `oberth status --json`。客户端应保存快照或变更中的 `seq`，
-断线重连时把最后应用的序号作为 `after_seq` 传给 `state.subscribe`；runtime service 能覆盖时会先返回该序号的
-基准快照，再按顺序补发增量，窗口已过期或状态链不连续时则返回当前完整快照。`oberth events` 会在传输断开或队列溢出后
-自动带着最后的 `seq` 重连；workspace 成员变化仍要以新快照为准，队列窗口过期时也会回到完整快照；
-成员变化会以 `changed: ["workspace_changed"]` 提醒现有订阅者。若连接到旧 runtime service，先执行
-`oberth runtime service restart` 以取得 `state.scope` 能力。
+以 NDJSON 订阅本机 runtime service 状态变化（每行一个 JSON 对象，`--json` 仅作脚本兼容，不改
+格式）。首行为 `{"type":"state.snapshot",...}`，后续每行为 `{"type":"state.changed",...}`。
+
+并行联调时按任务明确的关系订阅：`--worktree PATH_OR_ID` 包含同仓库其他 worktree，
+`--repository REPO_ID` 可重复叠加，`--workspace NAME` 加入临时联调作用域（首次实时订阅
+workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登记成员）。RPC 的
+`state.subscribe` 传 `filter: {worktrees, repositories, workspace}` 且设 `events: true`，单次
+快照用 `state.snapshot`。
+
+快照与变更仅含运行事实摘要（不含命令、cwd、日志或环境变量），详情请回到对应 worktree 执行
+`oberth status --json`。客户端保存 `seq` 并在重连时传 `after_seq` 补发增量，窗口过期或成员
+变化（`changed: ["workspace_changed"]`）时回退完整快照。`oberth events` 自动携带最后 `seq`
+重连；旧 runtime service 需先执行 `oberth runtime service restart` 以提供 `state.scope` 能力。
 
 ## oberth worktrees [--gone] [--json]
 
@@ -437,8 +396,8 @@ RPC 的 filtered `state.subscribe` 使用 `filter: {worktrees, repositories, wor
 数据目录或正在运行的进程；要停止仍在跑的服务用 `oberth down --identity <wt_…>`。
 
 有 runtime service 应答时，每行还带 `running_services`：该身份下正在运行的声明服务数。它是读取时
-对组事实的一次连接，不写回账本。没有 runtime service 时字段缺省——账本不存运行状态，缺省表示
-**未观察**，不是 0。
+对组事实的一次连接，不写回账本。没有 runtime service 时字段缺省（账本不存运行状态，缺省表示
+**未观察**，不是 0）。
 
 ~~~json
 {"worktrees":[

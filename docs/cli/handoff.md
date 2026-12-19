@@ -35,10 +35,10 @@ oberth attn assess --project "$PWD" \
   --authorize inspect_logs,inspect_port,restart_service,continue_without_action,ask_user_for_context
 ~~~
 
-`oberth attn config` is the only verb that writes credentials. Run with no flags on a terminal it
-asks three questions with the arrow keys — provider, model, key — and every list ends with a custom
-row, so an endpoint or model the build does not list can still be configured. A preset fills a
-convention, never a restriction:
+`oberth attn config` is the only verb that writes credentials. Run with no flags on a terminal, it
+opens a five-step interactive TUI (Provider, Model, Mode, Key, Verify) with back navigation, custom
+endpoint and model rows, a live probe spinner, in-page retry on failure, and a final choice to save
+and enable Attention now or keep it off. A preset fills a convention, never a restriction:
 
 | Preset | Protocol | Endpoint |
 | --- | --- | --- |
@@ -48,30 +48,33 @@ convention, never a restriction:
 | `anthropic` | `anthropic` | The provider's messages endpoint |
 | `ollama` | `openai_chat` | Loopback `http://127.0.0.1:11434/v1/chat/completions` |
 
-`--protocol` (or `BERTH_ATTN_PROTOCOL`) selects the wire protocol; `decisions` is the default. A remote
-endpoint needs a key, and without one the fixed reason is `no_key`. The `ollama` preset is the
-exception: a loopback endpoint needs no key and reports `key_source: "loopback"`. Scripts and CI keep
-the flag form: an endpoint and model directly, or `--preset NAME`, with the key from `--key-stdin`,
-`--key-env NAME`, hidden terminal input, or the already stored key. Either form sends one synthetic
-redacted probe and only writes `attn.json` when the probe succeeds — a failed probe leaves the existing
-configuration untouched. `config` changes credentials, not consent. `oberth attn on` and
-`oberth attn off [--forget]` flip the single `enabled` boolean and never touch the network; `--mode
-strict|assist|reconcile` (or `BERTH_ATTN_MODE`) decides how far triage may go and defaults to `assist`.
-`oberth attn test` probes the current effective
-configuration once, with the same multi-option decision schema a native triage sends — `next_option`,
-a probability for each offered option and a confidence — so a provider that cannot answer that schema
-fails before a key is stored. `oberth attn status` reports the resolved state, the fixed reason when it cannot
-be used, and a summary of the local quality ledger. In the human view, a `loop` summary line
-(`Notes ──▶ Triage ──▶ Hooks`) sits directly under `Attention:` to show each stage's state at a
-glance, reporting hook wiring and note delivery counts from the worktree's notes store. `--json` carries the decision document: the
-consent and configuration fields plus a `quality` object reduced to the counters that answer "is a
-runner observing, and is anything happening" — `activity`, `records_read`, `assessment_records`,
-`model_calls`, `cache_hits`, `feedback_records`, `unique_cases`, `labeled_cases`,
-`unlabeled_cases` and `sessions`. `--quality` replaces that object with the full quality report
-described below; `--since` and `--quality-project` narrow that report, so they imply `--quality`.
-A zero count stays in the document instead of disappearing. `oberth doctor` gains one offline row
-for the same state, and a human `status` read mentions the feature once every two weeks when it is
-off and an anomaly is present; `BERTH_NO_TIPS=1` silences that hint.
+`--protocol` (or `BERTH_ATTN_PROTOCOL`) selects the wire protocol (`decisions` by default). Remote
+endpoints require a key, and without one the fixed reason is `no_key`. The `ollama` preset is the
+exception: a loopback endpoint needs no key and reports `key_source: "loopback"`.
+
+Scripts and CI use the flag form: an endpoint and model directly, or `--preset NAME`, with the key
+from `--key-stdin`, `--key-env NAME`, hidden terminal input, or the already stored key. Both forms
+send one synthetic redacted probe and write `attn.json` only if the probe succeeds; a failed probe
+leaves existing settings untouched. Flag-based runs change credentials only and never flip consent.
+
+`oberth attn on` and `oberth attn off [--forget]` flip the single `enabled` boolean without
+contacting the network. `--mode strict|assist|reconcile` (or `BERTH_ATTN_MODE`) sets how far triage
+may go and defaults to `assist`. `oberth attn test` probes the effective configuration once with the
+same multi-option schema used in native triage (`next_option`, per-option probabilities, and
+confidence), so a provider that cannot answer that schema fails before credentials are stored.
+
+`oberth attn status` reports the resolved state, the fixed reason when it cannot be used, and a
+summary of the local quality ledger. In human output, a `loop` summary line
+(`Notes ──▶ Triage ──▶ Hooks`) sits directly under `Attention:` to show hook wiring and note
+delivery counts from the worktree's notes store.
+
+With `--json`, `status` prints the decision document: consent and configuration fields plus a compact
+`quality` summary (`activity`, `records_read`, `assessment_records`, `model_calls`, `cache_hits`,
+`feedback_records`, `unique_cases`, `labeled_cases`, `unlabeled_cases`, and `sessions`). `--quality`
+replaces that summary with the full quality report; `--since` and `--quality-project` imply
+`--quality`. Zero counts stay explicit in the JSON rather than being omitted. `oberth doctor` adds
+one offline row for the same state, and human `status` mentions Attention once every two weeks when
+it is off and an anomaly is present (`BERTH_NO_TIPS=1` silences that hint).
 
 `oberth attn assess` is the one-shot runner. `--dry-run` prints the exact redacted
 request for the current event without sending it, and `--follow` keeps the same
@@ -82,40 +85,41 @@ status snapshot. There is one `oberth` binary; none of these is a separate
 executable.
 
 The context file contains `task` and the required `authorized_options`, and is **written by the agent
-itself**: nothing on the machine generates it for you, and the path is chosen by the agent too
-(parallel tasks each use their own file; do not share one `/tmp` path). `--task` and `--authorize`
-override the same-named fields in the file; when neither is given the runner errors out directly and
-will not guess an authorization set on the agent's behalf. The adapter sends only a redacted fact
-summary to the selected provider and does not read logs or start and stop services. The runner
-outputs `clear`, `continue`, `human_required`, `unavailable` or `stale`; on success it atomically
-writes the validated `assessment` back to the same file and re-reads the state before returning. When
-there is no usable environment endpoint, model or key, or on network failure,
-invalid response, expired file or changed state revision, the fact file is left unchanged. The
-`~/.option-berth/attn.json` written by `oberth attn config` (`$BERTH_HOME/attn.json` for isolated
-runs) is read automatically by `oberth attn` and is the only persistent consent: `enabled: true`
-turns the model on, `enabled: false` keeps it off even when a key is present. The same file carries
-`mode`, `protocol` and `include_error_line`; `include_error_line` defaults to true and sends one
-bounded, secret- and path-redacted error line, and false suppresses error lines entirely. An explicit
-`BERTH_ATTN_ENDPOINT` / `BERTH_ATTN_MODEL` / `BERTH_ATTN_KEY` supplies those fields but does not
-enable the model; `BERTH_ATTN=1` enables it for one process. Each unavailable answer carries one fixed
-reason (`no_key`, `disabled`, `invalid_config`, `unauthorized`, `rate_limited`, `timeout`, `network`,
-`provider_error`, `bad_response`, `stale`) rather than a provider's error text. `assess` and
-`assess --follow` must be given `authorized_options` explicitly; the artifact's `options` is only a
-candidate set and does not automatically become the agent's authorization. User setup and the
-privacy boundary are in [Attention](../attention.md).
+itself**: nothing on the machine generates it for you, and the agent chooses the path (parallel tasks
+each use their own file; do not share one `/tmp` path). `--task` and `--authorize` override those
+fields; when neither is given, the runner errors out directly and never guesses an authorization set.
 
-`oberth attn assess` / `assess --follow` leave redacted local quality observations in
-`$BERTH_HOME/quality/events.ndjson`. Native runtime triage appends the same assessment records to that
-ledger — its status, and the fixed reason when it could not answer. After a real interaction, a development agent can write back
-human labels and action outcomes with `oberth attn feedback --file <json>`, then use
-`oberth attn status --json --quality [--since 168h] [--quality-project <name>]` to view label
-coverage, assessment availability, routing reasons and the model/option distribution,
-human-escalation precision/recall/F1, the model's
-`needs_human` / `task_relevant` probability error, recommendation hit rate, action success rate,
-resolution rate and detection latency under `quality`. Quality records are not `status` facts and
-change no execution permission; the `sessions` object explains the number of sessions, polls, events,
-the model calls, cache hits and no-event polls, and is part of the default summary as well; with no
-real feedback the metrics stay `null`.
+The adapter sends only a redacted fact summary to the selected provider and never reads logs or
+starts/stops services. The runner outputs `clear`, `continue`, `human_required`, `unavailable`, or
+`stale`. On success it atomically writes the validated `assessment` back to the same file and
+re-reads the state before returning. On missing config, network failure, invalid response, expired
+file, or changed state revision, the fact file stays untouched.
+
+`~/.option-berth/attn.json` (`$BERTH_HOME/attn.json` for isolated runs) is written by
+`oberth attn config` and is the only persistent consent: `enabled: true` turns triage on, and
+`enabled: false` keeps it off even when a key is present. The file also stores `mode`, `protocol`,
+and `include_error_line` (default true, sending one redacted error line; false suppresses error
+lines). `BERTH_ATTN_ENDPOINT`, `BERTH_ATTN_MODEL`, and `BERTH_ATTN_KEY` supply fields only and never
+grant consent; `BERTH_ATTN=1` enables triage for one process.
+
+Each unavailable answer carries one fixed reason (`no_key`, `disabled`, `invalid_config`,
+`unauthorized`, `rate_limited`, `timeout`, `network`, `provider_error`, `bad_response`, `stale`)
+rather than raw provider error text. `assess` and `assess --follow` always require explicit
+`authorized_options`; an artifact's `options` are candidates only, never automatic authorization.
+User setup and privacy boundaries are in [Attention](../attention.md).
+
+`oberth attn assess` and `assess --follow` record redacted local quality observations in
+`$BERTH_HOME/quality/events.ndjson`. Native runtime triage appends the same assessment records
+(status, or fixed reason when unavailable). After a real interaction, a coding agent can write back
+human labels and outcomes with `oberth attn feedback --file <json>`, then inspect the full report via
+`oberth attn status --json --quality [--since 168h] [--quality-project <name>]`.
+
+That report covers label coverage, assessment availability, routing reasons, model/option
+distribution, human-escalation precision/recall/F1, `needs_human` and `task_relevant` probability
+error, recommendation hit rate, action success rate, resolution rate, and detection latency under
+`quality`. Quality records are not `status` facts and change no execution permission. The `sessions`
+object summarizes sessions, polls, events, model calls, cache hits, and no-event polls (also present
+in the default summary); without real feedback, those metrics stay `null`.
 
 `on` means permission to assess, not that a task session is running. A development skill may attach
 one existing runner to a relevant runtime task after binding its canonical worktree, redacted task
