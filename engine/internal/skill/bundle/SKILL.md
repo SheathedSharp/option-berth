@@ -18,11 +18,13 @@ by what you are trying to do: facts, operations, code and declaration, handoff,
 runtime. `oberth --help` shows the same grouping.
 
 `oberth mcp` is a peer first-class agent interface alongside the CLI's `--json`.
-It serves one stdio Model Context Protocol server over the same worktree →
-manifest → service → run → runtime facts chain with a fixed, O(1) five-tool
+It serves one stdio Model Context Protocol server over the same worktree ->
+manifest -> service -> run -> runtime facts chain with a fixed, O(1) five-tool
 surface: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, and
 `oberth_down`. Successful tool results may piggyback compact Attention `alerts`
-from the same live notes chain as `oberth attn notes`. Worktree resolution is
+from the same live notes chain as `oberth attn notes`, deduplicated by finding
+signature and synchronized with hook delivery cursors on disk so enabling both
+hooks and MCP does not double-deliver the same alert. Worktree resolution is
 fail-closed: an explicit `worktree` argument, the server's `--worktree` pin,
 exactly one client root, or an ancestor manifest walk only when the roots list
 is empty; multiple roots with no explicit worktree return `invalid_params`.
@@ -30,6 +32,15 @@ is empty; multiple roots with no explicit worktree return `invalid_params`.
 snippet without modifying disk, and `oberth init-hooks` registers the same
 launcher alongside hooks. The two interfaces carry the same facts and bounded
 mutations, not two contracts.
+
+## Choosing MCP vs CLI
+
+| Need | Use | Why |
+| --- | --- | --- |
+| Daily inspect, logs, start, restart, stop when `oberth_*` tools are available | **MCP** (`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Compact delta reads (`since_revision` / `detail=delta`), smaller wire payloads, O(1) schema, shared Attention alerts |
+| Same daily loop when MCP is not registered or in a plain shell | **CLI** (`oberth status --json --brief`, `oberth logs`, `oberth up --wait --json`, `oberth restart`, `oberth down`) | Same Runtime World facts and error codes over stdout JSON |
+| Destructive port takeover (`--replace`) or ad-hoc processes (`start`, `kill`) | **CLI only** (`oberth up --replace`, `oberth start`, `oberth kill`) | `oberth_up` intentionally omits `replace` so MCP keeps `destructiveHint: false` |
+| Setup, manifest drafting, git diffs, diagnostics, Attention or hook config | **CLI only** (`init`, `git`, `doctor`, `init-hooks`, `attn`, `workplace`, `runtime`, `feedback`) | Kept off the 5-tool MCP catalog to keep agent tool surfaces small |
 
 ## Default loop
 
