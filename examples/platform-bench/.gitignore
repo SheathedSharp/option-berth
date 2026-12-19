@@ -2,7 +2,6 @@
 .berth/
 services/bin/
 apps/*/dist/
-config/auth_repaired.stamp
 __pycache__/
 *.pyc
 .env
