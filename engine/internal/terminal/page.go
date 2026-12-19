@@ -1,11 +1,14 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
@@ -66,11 +69,12 @@ const (
 // Redraws move back over the previous frame and clear leftover trailing rows
 // when a step shrinks, leaving scrollback tidy and flicker-free.
 type Session struct {
-	w         io.Writer
-	pal       display.Palette
-	widthFn   func() int
-	prevLines int
-	raw       bool // true when driving a real terminal via os.Stdin
+	w            io.Writer
+	pal          display.Palette
+	widthFn      func() int
+	prevLines    int
+	raw          bool // true when driving a real terminal via os.Stdin
+	spinInterval time.Duration
 }
 
 // NewSession starts an in-place TUI session on w using w's own colour
@@ -78,10 +82,58 @@ type Session struct {
 // stderr tty).
 func NewSession(w io.Writer) *Session {
 	return &Session{
-		w:       w,
-		pal:     display.PaletteForWriter(w),
-		widthFn: terminalWidth,
-		raw:     true,
+		w:            w,
+		pal:          display.PaletteForWriter(w),
+		widthFn:      terminalWidth,
+		raw:          true,
+		spinInterval: 90 * time.Millisecond,
+	}
+}
+
+var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// Spin runs work in a background goroutine while animating a braille spinner
+// and elapsed timer inside page in place. Only the caller goroutine writes to
+// the session, and work is strictly awaited before Spin returns.
+func (s *Session) Spin(ctx context.Context, page Page, label string, work func(context.Context)) {
+	page.Hint = ""
+	if strings.TrimSpace(label) == "" {
+		label = "Working"
+	}
+	interval := s.spinInterval
+	if interval <= 0 {
+		interval = 90 * time.Millisecond
+	}
+	start := time.Now()
+	drawFrame := func(idx int) {
+		elapsed := time.Since(start)
+		frame := spinFrames[idx%len(spinFrames)]
+		line := fmt.Sprintf("%s %s  %s",
+			s.pal.Accent(frame),
+			label,
+			s.pal.Dim(fmt.Sprintf("%.1fs", elapsed.Seconds())),
+		)
+		s.Draw(page, []string{line})
+	}
+	drawFrame(0)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		work(ctx)
+	}()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	frameIdx := 1
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			drawFrame(frameIdx)
+			frameIdx++
+		}
 	}
 }
 
@@ -207,6 +259,94 @@ func (s *Session) selectFrom(in io.ByteReader, page Page, choices []Choice, init
 	}
 }
 
+// MultiSelect renders a framed checkbox list inside the session and returns a
+// boolean slice aligned with choices, ErrBack (when page.AllowBack is true), or
+// ErrCancelled.
+func (s *Session) MultiSelect(page Page, choices []Choice, initialSelected []bool) ([]bool, error) {
+	if len(choices) == 0 {
+		return nil, errors.New("terminal: a multi-selection needs at least one choice")
+	}
+	if !Interactive() {
+		return nil, ErrNotInteractive
+	}
+	restore, err := makeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		return nil, err
+	}
+	defer restore()
+	return s.multiSelectFrom(ttyByteReader{os.Stdin}, page, choices, initialSelected)
+}
+
+func (s *Session) multiSelectFrom(in io.ByteReader, page Page, choices []Choice, initialSelected []bool) ([]bool, error) {
+	if len(choices) == 0 {
+		return nil, errors.New("terminal: a multi-selection needs at least one choice")
+	}
+	if page.Hint == "" {
+		if page.AllowBack {
+			page.Hint = "↑/↓ move · space toggle · a all · enter confirm · esc/← back · q cancel"
+		} else {
+			page.Hint = "↑/↓ move · space toggle · a all · enter confirm · q cancel"
+		}
+	}
+	selected := make([]bool, len(choices))
+	for i := range selected {
+		if i < len(initialSelected) {
+			selected[i] = initialSelected[i]
+		}
+	}
+	cursor := 0
+	for i, on := range selected {
+		if on {
+			cursor = i
+			break
+		}
+	}
+	for {
+		inner := pageInnerWidth(s.currentWidth())
+		body := renderMultiChoiceBody(choices, selected, cursor, inner, s.pal)
+		s.Draw(page, body)
+
+		pressed, err := readKey(in)
+		if err != nil {
+			return nil, ErrCancelled
+		}
+		switch pressed {
+		case keyCancel:
+			return nil, ErrCancelled
+		case keyEscape:
+			if page.AllowBack {
+				return nil, ErrBack
+			}
+			return nil, ErrCancelled
+		case keyBack, keyLeft:
+			if page.AllowBack {
+				return nil, ErrBack
+			}
+		case keySpace:
+			selected[cursor] = !selected[cursor]
+		case keyToggleAll:
+			allOn := true
+			for _, on := range selected {
+				if !on {
+					allOn = false
+					break
+				}
+			}
+			for i := range selected {
+				selected[i] = !allOn
+			}
+		case keyEnter:
+			out := make([]bool, len(selected))
+			copy(out, selected)
+			return out, nil
+		case keyUp:
+			cursor = (cursor - 1 + len(choices)) % len(choices)
+		case keyDown:
+			cursor = (cursor + 1) % len(choices)
+		}
+	}
+}
+
 // Input renders a framed inline text field inside the session. Submitting an
 // empty value returns initial so a prefilled default can be accepted with Enter.
 func (s *Session) Input(page Page, label, initial string) (string, error) {
@@ -241,17 +381,23 @@ func (s *Session) Secret(page Page, label string, hasStored bool) (string, error
 
 func (s *Session) inputFrom(in io.ByteReader, page Page, label, placeholder string, secret bool) (string, error) {
 	if page.Hint == "" {
-		if page.AllowBack {
+		switch {
+		case !secret && page.AllowBack:
+			page.Hint = "←/→ move · enter submit · esc back · ctrl-u clear · ctrl-c cancel"
+		case !secret:
+			page.Hint = "←/→ move · enter submit · ctrl-u clear · ctrl-c cancel"
+		case page.AllowBack:
 			page.Hint = "enter submit · esc back · ctrl-u clear · ctrl-c cancel"
-		} else {
+		default:
 			page.Hint = "enter submit · ctrl-u clear · ctrl-c cancel"
 		}
 	}
 	var buf []rune
+	pos := 0
 	var utf8Buf []byte
 	for {
 		inner := pageInnerWidth(s.currentWidth())
-		body := renderInputBody(label, buf, placeholder, secret, inner, s.pal)
+		body := renderInputBody(label, buf, pos, placeholder, secret, inner, s.pal)
 		s.Draw(page, body)
 
 		b, err := in.ReadByte()
@@ -270,21 +416,64 @@ func (s *Session) inputFrom(in io.ByteReader, page Page, label, placeholder stri
 				return placeholder, nil
 			}
 			return value, nil
+		case 0x01: // Ctrl-A (Home)
+			utf8Buf = utf8Buf[:0]
+			pos = 0
+		case 0x05: // Ctrl-E (End)
+			utf8Buf = utf8Buf[:0]
+			pos = len(buf)
+		case 0x0b: // Ctrl-K (kill to end)
+			utf8Buf = utf8Buf[:0]
+			if pos < len(buf) {
+				buf = buf[:pos]
+			}
+		case 0x17: // Ctrl-W (delete previous word)
+			utf8Buf = utf8Buf[:0]
+			if pos > 0 {
+				start := pos
+				for start > 0 && unicode.IsSpace(buf[start-1]) {
+					start--
+				}
+				for start > 0 && !unicode.IsSpace(buf[start-1]) {
+					start--
+				}
+				buf = append(buf[:start], buf[pos:]...)
+				pos = start
+			}
 		case 0x7f, 0x08: // Backspace
 			utf8Buf = utf8Buf[:0]
-			if len(buf) > 0 {
-				buf = buf[:len(buf)-1]
+			if pos > 0 {
+				buf = append(buf[:pos-1], buf[pos:]...)
+				pos--
 			}
 		case 0x15: // Ctrl-U
 			utf8Buf = utf8Buf[:0]
 			buf = buf[:0]
-		case 0x1b: // Escape or CSI sequence
+			pos = 0
+		case 0x1b: // Escape or CSI/SS3 sequence
 			utf8Buf = utf8Buf[:0]
-			if isLoneEscape(in) {
+			switch readEscapeAction(in) {
+			case escLone:
 				if page.AllowBack {
 					return "", ErrBack
 				}
 				return "", ErrCancelled
+			case escLeft:
+				if pos > 0 {
+					pos--
+				}
+			case escRight:
+				if pos < len(buf) {
+					pos++
+				}
+			case escHome:
+				pos = 0
+			case escEnd:
+				pos = len(buf)
+			case escDelete:
+				if pos < len(buf) {
+					buf = append(buf[:pos], buf[pos+1:]...)
+				}
 			}
 		default:
 			if b < 0x20 {
@@ -295,7 +484,10 @@ func (s *Session) inputFrom(in io.ByteReader, page Page, label, placeholder stri
 				r, _ := utf8.DecodeRune(utf8Buf)
 				utf8Buf = utf8Buf[:0]
 				if r != utf8.RuneError {
-					buf = append(buf, r)
+					buf = append(buf, 0)
+					copy(buf[pos+1:], buf[pos:])
+					buf[pos] = r
+					pos++
 				}
 			} else if len(utf8Buf) >= utf8.UTFMax {
 				utf8Buf = utf8Buf[:0]
@@ -304,32 +496,75 @@ func (s *Session) inputFrom(in io.ByteReader, page Page, label, placeholder stri
 	}
 }
 
-// isLoneEscape distinguishes a standalone Escape keypress from an ANSI escape
-// sequence (such as arrow keys or bracketed paste markers) and drains any
-// sequence bytes so they never leak into a text or secret buffer.
-func isLoneEscape(in io.ByteReader) bool {
+type escAction int
+
+const (
+	escIgnore escAction = iota
+	escLone
+	escLeft
+	escRight
+	escHome
+	escEnd
+	escDelete
+)
+
+// readEscapeAction distinguishes a standalone Escape keypress from ANSI
+// editing/navigation sequences (arrows, Home/End, Delete) and drains unknown
+// CSI/SS3 bytes so they never leak into a text or secret buffer.
+func readEscapeAction(in io.ByteReader) escAction {
 	if p, ok := in.(escPeeker); ok && !p.HasPending(25) {
-		return true
+		return escLone
 	}
 	second, err := in.ReadByte()
 	if err != nil {
-		return true
+		return escLone
 	}
 	switch second {
 	case '[':
-		// CSI sequence ends at a final byte in 0x40..0x7e.
+		var seq []byte
 		for i := 0; i < 16; i++ {
 			next, err := in.ReadByte()
-			if err != nil || (next >= 0x40 && next <= 0x7e) {
+			if err != nil {
+				break
+			}
+			seq = append(seq, next)
+			if next >= 0x40 && next <= 0x7e {
 				break
 			}
 		}
-		return false
+		switch string(seq) {
+		case "D":
+			return escLeft
+		case "C":
+			return escRight
+		case "H", "1~", "7~":
+			return escHome
+		case "F", "4~", "8~":
+			return escEnd
+		case "3~":
+			return escDelete
+		default:
+			return escIgnore
+		}
 	case 'O':
-		_, _ = in.ReadByte()
-		return false
+		third, err := in.ReadByte()
+		if err != nil {
+			return escIgnore
+		}
+		switch third {
+		case 'D':
+			return escLeft
+		case 'C':
+			return escRight
+		case 'H':
+			return escHome
+		case 'F':
+			return escEnd
+		default:
+			return escIgnore
+		}
 	default:
-		return true
+		return escLone
 	}
 }
 
@@ -618,7 +853,50 @@ func renderChoiceBody(choices []Choice, cursor, inner int, pal display.Palette) 
 	return rows
 }
 
-func renderInputBody(label string, buf []rune, placeholder string, secret bool, inner int, pal display.Palette) []string {
+func renderMultiChoiceBody(choices []Choice, selected []bool, cursor, inner int, pal display.Palette) []string {
+	labelCol := 0
+	for _, choice := range choices {
+		if w := display.DisplayWidth(choice.Label); w > labelCol {
+			labelCol = w
+		}
+	}
+	// Prefix is "❯ [✓] " = 6 display cells.
+	maxLabel := inner - 8
+	if maxLabel < 8 {
+		maxLabel = 8
+	}
+	if labelCol > maxLabel {
+		labelCol = maxLabel
+	}
+	rows := make([]string, 0, len(choices))
+	for i, choice := range choices {
+		marker := "  "
+		box := pal.Dim("[ ]")
+		if i < len(selected) && selected[i] {
+			box = pal.Green("[✓]")
+		}
+		label := clipText(choice.Label, labelCol)
+		detail := choice.Detail
+		detailRoom := inner - 6 - labelCol - 2
+		if detailRoom > 0 {
+			detail = clipText(detail, detailRoom)
+		} else {
+			detail = ""
+		}
+		if i == cursor {
+			marker = pal.Accent("❯") + " "
+			label = pal.Bold(label)
+		}
+		row := marker + box + " " + display.PadDisplay(label, labelCol)
+		if detail != "" {
+			row += "  " + pal.Dim(detail)
+		}
+		rows = append(rows, strings.TrimRight(row, " "))
+	}
+	return rows
+}
+
+func renderInputBody(label string, buf []rune, pos int, placeholder string, secret bool, inner int, pal display.Palette) []string {
 	prefix := pal.Accent("▸") + " " + pal.Bold(label) + pal.Dim(": ")
 	prefixW := display.DisplayWidth(prefix)
 	avail := inner - prefixW
@@ -653,31 +931,72 @@ func renderInputBody(label string, buf []rune, placeholder string, secret bool, 
 				value = pal.Accent("▏")
 			}
 		} else {
-			shown := tailClipText(string(buf), avail-1)
-			value = shown + pal.Accent("▏")
+			value = renderEditableViewport(buf, pos, avail, pal)
 		}
 	}
 	return []string{prefix + value}
 }
 
-// tailClipText keeps the trailing edge of a long typed line visible (like a
-// real input field when typing a long URL).
-func tailClipText(text string, width int) string {
-	if width <= 0 || display.DisplayWidth(text) <= width {
-		return text
+// renderEditableViewport renders buf with an inline cursor at rune index pos,
+// scrolling horizontally when the text exceeds width cells.
+func renderEditableViewport(buf []rune, pos, width int, pal display.Palette) string {
+	if pos < 0 {
+		pos = 0
 	}
-	runes := []rune(text)
-	used := 1 // leading ellipsis
-	start := len(runes)
+	if pos > len(buf) {
+		pos = len(buf)
+	}
+	textBudget := width - 1 // reserve 1 cell for cursor bar "▏"
+	if textBudget < 2 {
+		return pal.Accent("▏")
+	}
+	if display.DisplayWidth(string(buf)) <= textBudget {
+		return string(buf[:pos]) + pal.Accent("▏") + string(buf[pos:])
+	}
+	// Expand a window around pos so the cursor stays visible with room on both sides.
+	start, end := pos, pos
+	used := 0
+	leftBudget := textBudget - 2 // reserve up to 2 cells for potential leading/trailing "…"
+	if leftBudget < 1 {
+		leftBudget = 1
+	}
+	// Fill up to ~2/3 before cursor, then after cursor, then remaining before cursor.
+	prefBefore := (leftBudget * 2) / 3
 	for start > 0 {
-		cells := display.DisplayWidth(string(runes[start-1]))
-		if used+cells > width {
+		cw := display.DisplayWidth(string(buf[start-1]))
+		if used+cw > prefBefore {
 			break
 		}
-		used += cells
+		used += cw
 		start--
 	}
-	return "…" + string(runes[start:])
+	for end < len(buf) {
+		cw := display.DisplayWidth(string(buf[end]))
+		if used+cw > leftBudget {
+			break
+		}
+		used += cw
+		end++
+	}
+	for start > 0 {
+		cw := display.DisplayWidth(string(buf[start-1]))
+		if used+cw > leftBudget {
+			break
+		}
+		used += cw
+		start--
+	}
+	var out strings.Builder
+	if start > 0 {
+		out.WriteString("…")
+	}
+	out.WriteString(string(buf[start:pos]))
+	out.WriteString(pal.Accent("▏"))
+	out.WriteString(string(buf[pos:end]))
+	if end < len(buf) {
+		out.WriteString("…")
+	}
+	return out.String()
 }
 
 func clipStyled(s string, width int) string {

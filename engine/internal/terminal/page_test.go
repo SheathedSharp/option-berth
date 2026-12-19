@@ -2,8 +2,11 @@ package terminal
 
 import (
 	"bytes"
+	"context"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 )
@@ -197,5 +200,142 @@ func TestSessionShrinkAndClearEmitCleanupEscapes(t *testing.T) {
 	s.Clear()
 	if s.prevLines != 0 {
 		t.Fatalf("prevLines after Clear = %d, want 0", s.prevLines)
+	}
+}
+
+func TestSessionInputCursorNavigationAndLineEditing(t *testing.T) {
+	t.Run("left right insert home end delete", func(t *testing.T) {
+		var out bytes.Buffer
+		s := &Session{w: &out, pal: display.Palette{Enabled: false}, widthFn: func() int { return 72 }}
+		// Type "ac", left, insert 'b' -> "abc", Home (Ctrl-A), insert '>', End (Ctrl-E), insert '!' -> ">abc!"
+		// Left twice, Delete (CSI 3~) removes 'c' -> ">ab!"
+		seq := "ac\x1b[Db\x01>\x05!\x1b[D\x1b[D\x1b[3~\r"
+		got, err := s.inputFrom(bytes.NewReader([]byte(seq)), Page{Title: "Edit"}, "URL", "", false)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != ">ab!" {
+			t.Fatalf("got = %q, want %q", got, ">ab!")
+		}
+	})
+
+	t.Run("ctrl-w deletes word and ctrl-k kills to end", func(t *testing.T) {
+		var out bytes.Buffer
+		s := &Session{w: &out, pal: display.Palette{Enabled: false}, widthFn: func() int { return 72 }}
+		// Type "hello world extra", Ctrl-W -> "hello world ", Left 6, Ctrl-K -> "hello "
+		// Trimmed on submit -> "hello"
+		seq := "hello world extra\x17\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x0b\r"
+		got, err := s.inputFrom(bytes.NewReader([]byte(seq)), Page{Title: "Edit"}, "Text", "", false)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != "hello" {
+			t.Fatalf("got = %q, want %q", got, "hello")
+		}
+	})
+
+	t.Run("viewport stays within width for long URLs with mid-string cursor", func(t *testing.T) {
+		buf := []rune("https://very-long-gateway.internal.example.com/v1/chat/completions?version=2026")
+		pal := display.Palette{Enabled: false}
+		for _, pos := range []int{0, 10, len(buf) / 2, len(buf) - 5, len(buf)} {
+			view := renderEditableViewport(buf, pos, 28, pal)
+			if w := display.DisplayWidth(view); w > 28 {
+				t.Errorf("pos=%d view width=%d > 28: %q", pos, w, view)
+			}
+			if !strings.Contains(view, "▏") {
+				t.Errorf("pos=%d view missing cursor bar: %q", pos, view)
+			}
+		}
+	})
+}
+
+func TestSessionMultiSelectTogglesConfirmAndBack(t *testing.T) {
+	choices := []Choice{
+		{Value: "claude", Label: "Claude Code", Detail: "detected"},
+		{Value: "codex", Label: "Codex", Detail: "detected"},
+		{Value: "cursor", Label: "Cursor", Detail: "not detected"},
+	}
+
+	t.Run("space toggles individual items and enter confirms", func(t *testing.T) {
+		var out bytes.Buffer
+		s := &Session{w: &out, pal: display.Palette{Enabled: false}, widthFn: func() int { return 74 }}
+		// Initially [true, false, false]; cursor starts at 0 (first selected).
+		// Down -> codex, Space -> select codex, Down -> cursor, Space -> select cursor, Up twice -> claude, Space -> unselect claude, Enter.
+		got, err := s.multiSelectFrom(
+			bytes.NewReader([]byte("\x1b[B \x1b[B \x1b[A\x1b[A \r")),
+			Page{Title: "Agents", Prompt: "Pick agents"},
+			choices,
+			[]bool{true, false, false},
+		)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		want := []bool{false, true, true}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("selected = %v, want %v", got, want)
+		}
+		if !strings.Contains(out.String(), "[✓]") || !strings.Contains(out.String(), "[ ]") {
+			t.Fatalf("missing checkbox glyphs:\n%s", out.String())
+		}
+	})
+
+	t.Run("a toggles all on and off", func(t *testing.T) {
+		var out bytes.Buffer
+		s := &Session{w: &out, pal: display.Palette{Enabled: false}, widthFn: func() int { return 74 }}
+		got, err := s.multiSelectFrom(bytes.NewReader([]byte("a\r")), Page{Title: "Agents"}, choices, []bool{true, false, false})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !reflect.DeepEqual(got, []bool{true, true, true}) {
+			t.Fatalf("first 'a' = %v, want all true", got)
+		}
+		got2, err := s.multiSelectFrom(bytes.NewReader([]byte("a\r")), Page{Title: "Agents"}, choices, []bool{true, true, true})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !reflect.DeepEqual(got2, []bool{false, false, false}) {
+			t.Fatalf("second 'a' = %v, want all false", got2)
+		}
+	})
+
+	t.Run("aligns card width across palettes and widths", func(t *testing.T) {
+		page := Page{Title: "Connect agents", Steps: []string{"Agents", "Mode", "Apply"}, ActiveStep: 0}
+		for _, pal := range []display.Palette{{Enabled: false}, {Enabled: true}} {
+			for _, w := range []int{60, 74, 100} {
+				body := renderMultiChoiceBody(choices, []bool{true, false, true}, 1, pageInnerWidth(w), pal)
+				lines := renderPageLines(page, body, w, pal)
+				wantW := resolveCardWidth(w)
+				for i, line := range lines {
+					if got := display.DisplayWidth(line); got != wantW {
+						t.Errorf("pal=%v w=%d line %d width=%d want=%d: %q", pal.Enabled, w, i, got, wantW, display.StripANSI(line))
+					}
+				}
+			}
+		}
+	})
+}
+
+func TestSessionSpinAnimatesFramesAndAwaitsWork(t *testing.T) {
+	var out bytes.Buffer
+	s := &Session{
+		w:            &out,
+		pal:          display.Palette{Enabled: false},
+		widthFn:      func() int { return 72 },
+		spinInterval: 5 * time.Millisecond,
+	}
+	ran := false
+	s.Spin(context.Background(), Page{Title: "Verify"}, "Probing endpoint", func(context.Context) {
+		time.Sleep(25 * time.Millisecond)
+		ran = true
+	})
+	if !ran {
+		t.Fatal("Spin returned before work completed")
+	}
+	rendered := out.String()
+	if !strings.Contains(rendered, "Probing endpoint") {
+		t.Fatalf("missing spin label:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "⠋") || !strings.Contains(rendered, "⠙") {
+		t.Fatalf("expected multiple spinner frames:\n%s", rendered)
 	}
 }

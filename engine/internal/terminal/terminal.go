@@ -258,6 +258,9 @@ const (
 	keyUp
 	keyDown
 	keyLeft
+	keyRight
+	keySpace
+	keyToggleAll
 	keyEnter
 	keyCancel
 	keyEscape
@@ -300,6 +303,10 @@ func readKey(in io.ByteReader) (key, error) {
 		return keyCancel, nil
 	case '\r', '\n':
 		return keyEnter, nil
+	case ' ':
+		return keySpace, nil
+	case 'a', 'A':
+		return keyToggleAll, nil
 	case 'k':
 		return keyUp, nil
 	case 'j':
@@ -326,6 +333,8 @@ func readKey(in io.ByteReader) (key, error) {
 			return keyUp, nil
 		case 'B':
 			return keyDown, nil
+		case 'C':
+			return keyRight, nil
 		case 'D':
 			return keyLeft, nil
 		default:
