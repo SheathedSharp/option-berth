@@ -613,6 +613,17 @@ supports_init_hooks() {
 	"$DIR/oberth" init-hooks --help 2>/dev/null | grep -q -- 'detected'
 }
 
+detect_wired_agents() {
+	"$DIR/oberth" init-hooks --status --json 2>/dev/null | awk '
+		/"slug":/ { slug=$0; sub(/.*"slug":[[:space:]]*"/, "", slug); sub(/".*/, "", slug); wired=0 }
+		/"hook_configured_global":[[:space:]]*true/ { wired=1 }
+		/"mcp_configured":[[:space:]]*true/ { wired=1 }
+		/"skill_configured_global":[[:space:]]*true/ { wired=1 }
+		/^[[:space:]]*}/ { if (wired && slug != "") { out = (out == "" ? slug : out ", " slug); slug=""; wired=0 } }
+		END { print out }
+	'
+}
+
 tui_init_colors() {
 	TUI_RST=""
 	TUI_BOLD=""
@@ -670,6 +681,16 @@ run_post_install_setup() {
 	fi
 
 	tui_init_colors
+	if [ "$NO_HOOKS" = 1 ]; then
+		agents_summary="${TUI_DIM}○${TUI_RST} skipped (--no-hooks)"
+	else
+		wired_agents=$(detect_wired_agents || true)
+		if [ -n "$wired_agents" ]; then
+			agents_summary="${TUI_GREEN}●${TUI_RST} $wired_agents  ${TUI_DIM}(hooks · mcp · skill)${TUI_RST}"
+		else
+			agents_summary="${TUI_DIM}○${TUI_RST} none detected  ${TUI_DIM}(run 'oberth init-hooks' anytime)${TUI_RST}"
+		fi
+	fi
 	attn_summary="${TUI_DIM}○${TUI_RST} off  ${TUI_DIM}(run 'oberth attn' anytime)${TUI_RST}"
 	fb_summary="${TUI_DIM}○${TUI_RST} off  ${TUI_DIM}(run 'oberth feedback' anytime)${TUI_RST}"
 
@@ -712,7 +733,20 @@ run_post_install_setup() {
 							printf '  %s○%s Skipped Attention (run '\''oberth attn'\'' anytime).\n' "$TUI_DIM" "$TUI_RST"
 							break
 						fi
-						if "$DIR/oberth" attn on >/dev/null 2>&1; then
+						post_attn_json=$("$DIR/oberth" attn status --json 2>/dev/null || true)
+						post_attn_model=$(printf '%s\n' "$post_attn_json" | sed -n 's/^  "model": "\([^"]*\)".*/\1/p' | head -n 1)
+						if printf '%s\n' "$post_attn_json" | grep -q '^  "enabled": true'; then
+							if [ -n "$post_attn_model" ]; then
+								printf '  %s●%s Attention is on (%s).\n' "$TUI_GREEN" "$TUI_RST" "$post_attn_model"
+								attn_summary="${TUI_GREEN}●${TUI_RST} on ($post_attn_model)"
+							else
+								printf '  %s●%s Attention is on.\n' "$TUI_GREEN" "$TUI_RST"
+								attn_summary="${TUI_GREEN}●${TUI_RST} on"
+							fi
+						elif printf '%s\n' "$attn_out" | grep -q 'consent   off'; then
+							printf '  %s◆%s Attention saved (off — run '\''oberth attn on'\'' to enable).\n' "$TUI_CYAN" "$TUI_RST"
+							attn_summary="${TUI_CYAN}◆${TUI_RST} saved (off — run 'oberth attn on')"
+						elif "$DIR/oberth" attn on >/dev/null 2>&1; then
 							printf '  %s●%s Attention is on.\n' "$TUI_GREEN" "$TUI_RST"
 							attn_summary="${TUI_GREEN}●${TUI_RST} on"
 						else
@@ -801,10 +835,12 @@ run_post_install_setup() {
 	fi
 
 	tui_card_open "Ready"
+	tui_card_line "${TUI_DIM}agents   ${TUI_RST}  $agents_summary"
 	tui_card_line "${TUI_DIM}attention${TUI_RST}  $attn_summary"
 	tui_card_line "${TUI_DIM}feedback ${TUI_RST}  $fb_summary"
-	tui_card_line "${TUI_ACCENT}▸${TUI_RST} ${TUI_BOLD}cd <project> && oberth up${TUI_RST}"
-	tui_card_line "${TUI_DIM}Change optional settings anytime with 'oberth attn' or 'oberth feedback'.${TUI_RST}"
+	tui_card_line "${TUI_ACCENT}▸${TUI_RST} ${TUI_DIM}New repo:${TUI_RST} ${TUI_BOLD}cd <project> && oberth init${TUI_RST}"
+	tui_card_line "${TUI_ACCENT}▸${TUI_RST} ${TUI_DIM}Existing:${TUI_RST} ${TUI_BOLD}cd <project> && oberth up --wait${TUI_RST}"
+	tui_card_line "${TUI_DIM}Change settings anytime: 'oberth init-hooks', 'oberth attn', 'oberth feedback'.${TUI_RST}"
 	tui_card_close
 }
 

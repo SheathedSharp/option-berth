@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
 Install the released option-berth CLI on Windows without a Go toolchain.
@@ -326,6 +326,20 @@ function Install-Oberth {
                 }
             }
 
+            $agentsSummary = "none detected (run 'oberth init-hooks' anytime)"
+            if ($NoHooks) {
+                $agentsSummary = 'skipped (-NoHooks)'
+            }
+            else {
+                try {
+                    $probes = (& $installed init-hooks --status --json 2>$null) -join "`n" | ConvertFrom-Json
+                    $wired = @($probes | Where-Object { $_.hook_configured_global -or $_.mcp_configured -or $_.skill_configured_global } | ForEach-Object { $_.slug })
+                    if ($wired.Count -gt 0) {
+                        $agentsSummary = ($wired -join ', ') + ' (hooks · mcp · skill)'
+                    }
+                }
+                catch { }
+            }
             $attnSummary = 'off (run ''oberth attn'' anytime)'
             $fbSummary = 'off (run ''oberth feedback'' anytime)'
 
@@ -449,10 +463,12 @@ function Install-Oberth {
             }
 
             Write-CardOpen 'Ready'
+            Write-CardLine "agents     $agentsSummary"
             Write-CardLine "attention  $attnSummary"
             Write-CardLine "feedback   $fbSummary"
-            Write-CardLine "next       cd <project> && oberth up" 'Green'
-            Write-CardLine "Change optional settings anytime with 'oberth attn' or 'oberth feedback'."
+            Write-CardLine "new repo   cd <project> && oberth init" 'Green'
+            Write-CardLine "existing   cd <project> && oberth up --wait" 'Green'
+            Write-CardLine "Change settings anytime: 'oberth init-hooks', 'oberth attn', 'oberth feedback'."
             Write-CardClose
         }
         catch {

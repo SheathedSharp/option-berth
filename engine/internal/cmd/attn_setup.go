@@ -38,6 +38,7 @@ type tuiPrompter interface {
 	Input(page terminal.Page, label, initial string) (string, error)
 	Secret(page terminal.Page, label string, hasStored bool) (string, error)
 	Status(page terminal.Page, statusLine string)
+	Spin(ctx context.Context, page terminal.Page, label string, work func(context.Context))
 	Finish(page terminal.Page, body []string)
 	Clear()
 }
@@ -374,17 +375,65 @@ func runAttnConfigWizardWith(
 				Summary:    attnWizardSummary(next, true, true, true),
 				Notice: &terminal.Notice{
 					Kind:   terminal.NoticeInfo,
-					Title:  fmt.Sprintf("Verifying %s...", next.Model),
+					Title:  fmt.Sprintf("Verifying %s", next.Model),
 					Detail: "Sending one synthetic redacted event to prove the endpoint answers.",
 				},
 			}
-			ui.Status(probingPage, "")
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), next.Timeout()+time.Second)
-			probe := probeFn(ctx, next)
+			var probe model.ProbeResult
+			ui.Spin(ctx, probingPage, fmt.Sprintf("Testing %s", next.Model), func(c context.Context) {
+				probe = probeFn(c, next)
+			})
 			cancel()
 
 			if probe.OK {
+				connectedModel := firstNonEmptyString(probe.Model, next.Model)
+				if !next.Enabled {
+					enableChoices := []terminal.Choice{
+						{
+							Value:  "enable",
+							Label:  "Save and enable now (recommended)",
+							Detail: "writes attn.json and turns Attention on",
+						},
+						{
+							Value:  "save_only",
+							Label:  "Save only (keep off)",
+							Detail: "writes attn.json; turn on later with oberth attn on",
+						},
+					}
+					enablePage := terminal.Page{
+						Title:      "Attention setup",
+						Subtitle:   "oberth",
+						Steps:      attnWizardSteps,
+						ActiveStep: 4,
+						Summary:    attnWizardSummary(next, true, true, true),
+						Notice: &terminal.Notice{
+							Kind:   terminal.NoticeOK,
+							Title:  fmt.Sprintf("Connected to %s (%dms)", connectedModel, probe.Latency.Milliseconds()),
+							Detail: "Endpoint answered the synthetic redacted check. Never sends source code or secrets.",
+						},
+						Prompt:    "Save and enable Attention now?",
+						AllowBack: true,
+					}
+					picked, err := ui.Select(enablePage, enableChoices, 0)
+					if errors.Is(err, terminal.ErrBack) {
+						if model.LoopbackEndpoint(next.Endpoint) {
+							step = stepMode
+						} else {
+							step = stepKey
+						}
+						continue
+					}
+					if err != nil {
+						return attnWizardStop(cmd, ui, err)
+					}
+					next.Enabled = enableChoices[picked].Value == "enable"
+				}
+				doneDetail := "Configuration verified and saved to attn.json (off — run 'oberth attn on' to enable)."
+				if next.Enabled {
+					doneDetail = "Configuration verified and saved to attn.json — Attention is on."
+				}
 				donePage := terminal.Page{
 					Title:      "Attention setup",
 					Subtitle:   "oberth",
@@ -392,9 +441,9 @@ func runAttnConfigWizardWith(
 					ActiveStep: len(attnWizardSteps),
 					Summary:    attnWizardSummary(next, true, true, true),
 					Notice: &terminal.Notice{
-						Kind:  terminal.NoticeOK,
-						Title: fmt.Sprintf("Connected to %s (%dms)", firstNonEmptyString(probe.Model, next.Model), probe.Latency.Milliseconds()),
-						Detail: "Configuration verified and saved to attn.json.",
+						Kind:   terminal.NoticeOK,
+						Title:  fmt.Sprintf("Connected to %s (%dms)", connectedModel, probe.Latency.Milliseconds()),
+						Detail: doneDetail,
 					},
 				}
 				ui.Finish(donePage, nil)
