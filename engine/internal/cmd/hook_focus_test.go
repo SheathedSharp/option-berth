@@ -66,12 +66,60 @@ services:
 		t.Fatalf("substring false positive focus = %v, want empty", got)
 	}
 
-	// Exact service flag or relative cwd in command DOES match.
+	// Exact service flag or relative cwd in a test/build command DOES match.
 	got = touchedFocusServices(root, agenthooks.NormalizedEvent{
-		Command: "pytest services/worker/test_jobs.py --target=api",
+		ToolName: "bash",
+		Command:  "pytest services/worker/test_jobs.py --target=api",
 	})
 	if !reflect.DeepEqual(got, []string{"api", "worker"}) {
 		t.Fatalf("command token focus = %v, want [api worker]", got)
+	}
+
+	// Read-only tools (Read/Grep/Glob) must NOT churn focus while browsing.
+	for _, tool := range []string{"Read", "read_file", "Grep", "Glob"} {
+		got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+			ToolName:  tool,
+			FilePaths: []string{filepath.Join(root, "services/api/main.go")},
+		})
+		if len(got) != 0 {
+			t.Fatalf("read-only tool %q churned focus = %v, want empty", tool, got)
+		}
+	}
+
+	// Exploratory read-only shell commands must NOT churn focus across services.
+	for _, cmd := range []string{
+		"cat services/api/main.go && sed -n '1,80p' services/worker/jobs.py",
+		"git show HEAD -- services/worker/jobs.py",
+		"grep -rn foo services/api services/worker",
+		"oberth status --json --brief",
+	} {
+		got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+			ToolName: "Bash",
+			Command:  cmd,
+		})
+		if len(got) != 0 {
+			t.Fatalf("read-only shell %q churned focus = %v, want empty", cmd, got)
+		}
+	}
+
+	// Explicit oberth target commands and test/build/edit commands DO signal focus.
+	for _, tc := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"oberth logs api --once", []string{"api"}},
+		{"oberth logs api --once && cat services/worker/README.md", []string{"api"}},
+		{"oberth up --only worker --wait", []string{"worker"}},
+		{"go test ./services/api/...", []string{"api"}},
+		{"cat > services/api/config.json", []string{"api"}},
+	} {
+		got = touchedFocusServices(root, agenthooks.NormalizedEvent{
+			ToolName: "Bash",
+			Command:  tc.cmd,
+		})
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("focus for %q = %v, want %v", tc.cmd, got, tc.want)
+		}
 	}
 }
 

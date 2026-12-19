@@ -29,6 +29,9 @@ func recordWorktreeFocus(root string, services []string) {
 }
 
 func touchedFocusServices(root string, ev agenthooks.NormalizedEvent) []string {
+	if isReadOnlyFocusTool(ev.ToolName) {
+		return nil
+	}
 	cfg := manifestConfig(root)
 	if cfg == nil {
 		return nil
@@ -121,18 +124,207 @@ func touchedFocusServices(root string, ev agenthooks.NormalizedEvent) []string {
 	if strings.TrimSpace(ev.Command) == "" {
 		return nil
 	}
-	cmd := ev.Command
-	for _, svc := range cfg.Services {
-		name := strings.TrimSpace(svc.Name)
-		if name != "" && tokenInCommand(cmd, name) {
-			add(name)
+	var activeSegments []string
+	for _, seg := range splitShellSegments(ev.Command) {
+		if segmentSignalsFocus(seg) {
+			activeSegments = append(activeSegments, seg)
 		}
-		cwd := strings.TrimSpace(svc.Cwd)
-		if cwd != "" && cwd != "." && tokenInCommand(cmd, filepath.ToSlash(filepath.Clean(cwd))) {
-			add(name)
+	}
+	if len(activeSegments) == 0 {
+		return nil
+	}
+	for _, seg := range activeSegments {
+		for _, svc := range cfg.Services {
+			name := strings.TrimSpace(svc.Name)
+			if name != "" && tokenInCommand(seg, name) {
+				add(name)
+			}
+			cwd := strings.TrimSpace(svc.Cwd)
+			if cwd != "" && cwd != "." && tokenInCommand(seg, filepath.ToSlash(filepath.Clean(cwd))) {
+				add(name)
+			}
 		}
 	}
 	return out
+}
+
+// isReadOnlyFocusTool returns true for tools that only browse or search files.
+// Reading files during orientation must not churn worktree focus or trigger
+// repeated triage calls across unrelated services.
+func isReadOnlyFocusTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+		"grep", "grep_search", "glob", "find_by_name", "list_dir", "ls",
+		"search_web", "web_search", "web_fetch", "fetch_page_content",
+		"todoread", "todowrite", "tasklist", "taskget":
+		return true
+	default:
+		return false
+	}
+}
+
+func splitShellSegments(command string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	runes := []rune(command)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if quote == 0 && r == '\\' {
+			escaped = true
+			cur.WriteRune(r)
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			cur.WriteRune(r)
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			cur.WriteRune(r)
+		case ';', '\n', '|':
+			flush()
+			if r == '|' && i+1 < len(runes) && runes[i+1] == '|' {
+				i++
+			}
+		case '&':
+			if i+1 < len(runes) && runes[i+1] == '&' {
+				flush()
+				i++
+			} else {
+				cur.WriteRune(r)
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	return out
+}
+
+func segmentSignalsFocus(segment string) bool {
+	fields := strings.Fields(segment)
+	// Skip leading env assignments (FOO=bar) and wrappers (`env`, `sudo`, `cd`).
+	i := 0
+	for i < len(fields) {
+		f := fields[i]
+		if strings.Contains(f, "=") && !strings.HasPrefix(f, "-") && !strings.HasPrefix(f, "/") {
+			i++
+			continue
+		}
+		if f == "env" || f == "command" || f == "time" {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(fields) {
+		return false
+	}
+	head := filepath.Base(strings.Trim(fields[i], `"'`))
+	rest := fields[i+1:]
+
+	// File redirection (`cat > file`, `echo ... >> file`) is a write, not a read.
+	for _, tok := range rest {
+		if tok == ">" || tok == ">>" || strings.HasPrefix(tok, ">") {
+			if tok != ">/dev/null" && !strings.HasPrefix(tok, "2>") && !strings.HasPrefix(tok, "1>") {
+				return true
+			}
+		}
+	}
+
+	switch head {
+	case "oberth":
+		if len(rest) == 0 {
+			return false
+		}
+		switch rest[0] {
+		case "up", "restart", "logs", "start":
+			return true
+		case "status":
+			for _, arg := range rest[1:] {
+				if arg == "--only" || strings.HasPrefix(arg, "--only=") {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	case "cat", "head", "tail", "less", "more", "ls", "ll", "dir", "find", "fd",
+		"grep", "egrep", "fgrep", "rg", "ag", "awk", "cut", "sort", "uniq", "wc",
+		"tr", "stat", "file", "readlink", "realpath", "dirname", "basename",
+		"pwd", "which", "whereis", "type", "id", "whoami", "uname", "date",
+		"ps", "pgrep", "ss", "netstat", "lsof", "curl", "wget", "dig", "nc",
+		"echo", "printf", "true", "false", "test", "[", "cd", "sleep", "for", "done", "do":
+		return false
+	case "sed":
+		for _, arg := range rest {
+			if arg == "-i" || strings.HasPrefix(arg, "-i") {
+				return true
+			}
+		}
+		return false
+	case "git":
+		if len(rest) == 0 {
+			return false
+		}
+		sub := rest[0]
+		if sub == "-C" && len(rest) >= 3 {
+			sub = rest[2]
+		}
+		switch sub {
+		case "status", "log", "show", "diff", "ls-files", "branch", "rev-parse", "blame", "grep", "tag", "worktree":
+			return false
+		default:
+			return true
+		}
+	case "go":
+		if len(rest) == 0 {
+			return false
+		}
+		switch rest[0] {
+		case "test", "build", "run", "generate", "vet":
+			return true
+		default:
+			return false
+		}
+	case "python", "python3":
+		// Inline inspection snippets or unittest runs: allow explicit test/build modules.
+		for _, arg := range rest {
+			if arg == "unittest" || arg == "pytest" || strings.HasSuffix(arg, ".py") {
+				return true
+			}
+		}
+		return false
+	case "pytest", "npm", "pnpm", "yarn", "bun", "node", "cargo", "make", "mage", "mvn", "gradle", "tsc", "vite":
+		return true
+	default:
+		// Unknown binaries or mutating tools (cp, mv, rm, tee, patch, etc.) default
+		// to signalling focus only when they look like writes or service scripts.
+		switch head {
+		case "cp", "mv", "rm", "mkdir", "touch", "tee", "patch", "chmod":
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 func manifestConfig(root string) *groups.Config {
