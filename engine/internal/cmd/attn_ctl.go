@@ -55,15 +55,16 @@ var attnStatusCmd = &cobra.Command{
 var attnConfigCmd = &cobra.Command{
 	Use:   "config",
 	Short: "Store the endpoint, model and key, proving the key answers",
-	Long: "Write the owner-only attn.json. With no flags on a terminal it asks for the\n" +
-		"provider, then the model, then the key; every list ends with a custom row, so\n" +
-		"an endpoint or model this build has not heard of is one answer away. Give\n" +
-		"--preset or --endpoint/--model to skip the questions; the key then comes from\n" +
-		"standard input (--key-stdin), an environment variable (--key-env NAME), a\n" +
+	Long: "Write the owner-only attn.json. With no flags on a terminal it opens a five-step\n" +
+		"interactive TUI (Provider -> Model -> Mode -> Key -> Verify) with back navigation,\n" +
+		"custom endpoint/model rows, live connectivity probe, in-page retry on failure, and\n" +
+		"an explicit choice to save and enable Attention or keep it off.\n\n" +
+		"Give --preset or --endpoint/--model to run non-interactively; the key then comes\n" +
+		"from standard input (--key-stdin), an environment variable (--key-env NAME), a\n" +
 		"hidden terminal prompt, or the already stored key when no key flag is given.\n" +
-		"One synthetic redacted request proves the configuration before anything is\n" +
-		"written; a failed probe leaves the existing file untouched. This verb changes\n" +
-		"credentials, not consent: it never turns the assessment on.\n\n" +
+		"One synthetic redacted request proves the configuration before anything is written;\n" +
+		"a failed probe leaves the existing file untouched. Flag-based invocations change\n" +
+		"credentials only and never flip consent on their own.\n\n" +
 		"--protocol picks the wire shape (decisions, openai_chat or anthropic) and a\n" +
 		"preset fills it; --mode stores how much autonomy the assessment may express\n" +
 		"(strict, assist or reconcile).",
@@ -407,10 +408,10 @@ func attnFinalizeConfig(cmd *cobra.Command, next model.LocalConfig, probe model.
 	})
 }
 
-// attnConsentLine says plainly that a configured provider is not an opt-in.
+// attnConsentLine says plainly whether Attention assessments are on or off.
 func attnConsentLine(enabled bool) string {
 	if enabled {
-		return "on (kept)"
+		return "on"
 	}
 	return "off; `oberth attn on` turns the assessment on"
 }

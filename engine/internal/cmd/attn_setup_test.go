@@ -185,6 +185,7 @@ type fakeTUIPrompter struct {
 	pos      int
 	pages    []terminal.Page
 	statuses int
+	spins    int
 	finished int
 	cleared  int
 }
@@ -237,6 +238,12 @@ func (f *fakeTUIPrompter) Status(page terminal.Page, _ string) {
 	f.statuses++
 }
 
+func (f *fakeTUIPrompter) Spin(ctx context.Context, page terminal.Page, _ string, work func(context.Context)) {
+	f.pages = append(f.pages, page)
+	f.spins++
+	work(ctx)
+}
+
 func (f *fakeTUIPrompter) Finish(page terminal.Page, _ []string) {
 	f.pages = append(f.pages, page)
 	f.finished++
@@ -261,6 +268,7 @@ func TestAttnWizardProbeFailRetryKeyAndSave(t *testing.T) {
 			{kind: "secret", text: "sk-bad-key"},     // probe fails
 			{kind: "select", choice: "key"},          // in-page retry -> Change API key
 			{kind: "secret", text: "sk-good-key"},    // probe succeeds
+			{kind: "select", choice: "enable"},       // in-page enable consent -> Save and enable now
 		},
 	}
 	var probes []string
@@ -284,14 +292,14 @@ func TestAttnWizardProbeFailRetryKeyAndSave(t *testing.T) {
 	if committed == nil {
 		t.Fatal("expected commitFn to be called after successful retry")
 	}
-	if committed.Preset != "openai" || committed.Mode != "strict" || committed.APIKey != "sk-good-key" {
+	if committed.Preset != "openai" || committed.Mode != "strict" || committed.APIKey != "sk-good-key" || !committed.Enabled {
 		t.Fatalf("committed = %+v", committed)
 	}
 	if len(probes) != 2 || probes[0] != "sk-bad-key" || probes[1] != "sk-good-key" {
 		t.Fatalf("probes = %v, want [sk-bad-key sk-good-key]", probes)
 	}
-	if ui.statuses != 2 || ui.finished != 1 {
-		t.Fatalf("statuses=%d finished=%d, want 2 and 1", ui.statuses, ui.finished)
+	if ui.spins != 2 || ui.finished != 1 {
+		t.Fatalf("spins=%d finished=%d, want 2 and 1", ui.spins, ui.finished)
 	}
 	// Verify empty key produced an inline error notice instead of exiting.
 	sawEmptyKeyNotice := false
@@ -316,6 +324,7 @@ func TestAttnWizardBackNavigationAndCustomLoopbackSkipsKey(t *testing.T) {
 			{kind: "select", choice: string(model.ProtocolOpenAIChat)},
 			{kind: "input", text: "qwen2.5:7b"},
 			{kind: "select", choice: "assist"},
+			{kind: "select", choice: "save_only"}, // keep off explicitly
 		},
 	}
 	var committed *model.LocalConfig
@@ -334,7 +343,7 @@ func TestAttnWizardBackNavigationAndCustomLoopbackSkipsKey(t *testing.T) {
 	if committed == nil {
 		t.Fatal("expected loopback custom config to commit")
 	}
-	if committed.APIKey != model.LoopbackKeyPlaceholder || committed.Model != "qwen2.5:7b" {
+	if committed.APIKey != model.LoopbackKeyPlaceholder || committed.Model != "qwen2.5:7b" || committed.Enabled {
 		t.Fatalf("committed = %+v", committed)
 	}
 }
