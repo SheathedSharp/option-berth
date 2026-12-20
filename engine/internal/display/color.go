@@ -57,8 +57,14 @@ func (p Palette) Red(s string) string    { return Style{31}.paintIf(s, p.Enabled
 func (p Palette) Green(s string) string  { return Style{32}.paintIf(s, p.Enabled) }
 func (p Palette) Yellow(s string) string { return Style{33}.paintIf(s, p.Enabled) }
 func (p Palette) Cyan(s string) string   { return Style{36}.paintIf(s, p.Enabled) }
-func (p Palette) Ink(s string) string    { return brandPaintIf(s, ink, p.Enabled) }
-func (p Palette) Accent(s string) string { return brandPaintIf(s, accent, p.Enabled) }
+func (p Palette) Ink(s string) string {
+	rail, _ := brandSequencesSnapshot()
+	return brandPaintIf(s, rail, p.Enabled)
+}
+func (p Palette) Accent(s string) string {
+	_, cap := brandSequencesSnapshot()
+	return brandPaintIf(s, cap, p.Enabled)
+}
 
 func (p Palette) GlyphOK() string     { return p.Green("●") }
 func (p Palette) GlyphActive() string { return p.Accent("◉") }
@@ -133,15 +139,23 @@ const (
 	accentSlot, darkAccentSlot = 131, 174
 )
 
-// The mark's two sequences, resolved once at startup.
+// The mark's two sequences, initially resolved from environment hints only (0ms
+// startup cost) and refined lazily via ResolveBrandTheme() when rendering the
+// brand mark on an interactive terminal.
 var ink, accent = markSequences(os.Getenv("COLORTERM"), os.Getenv("TERM"), os.Getenv("COLORFGBG"))
 
-// Ink paints in the mark's rail colour, or leaves the text alone when this
-// terminal has no colour near it.
-func Ink(s string) string { return brandPaint(s, ink) }
+// Ink paints in the mark's rail colour, or leaves the text on the terminal's
+// own default foreground when the background theme is not directly confirmed.
+func Ink(s string) string {
+	rail, _ := brandSequencesSnapshot()
+	return brandPaint(s, rail)
+}
 
 // Accent paints in the mark's capsule colour.
-func Accent(s string) string { return brandPaint(s, accent) }
+func Accent(s string) string {
+	_, cap := brandSequencesSnapshot()
+	return brandPaint(s, cap)
+}
 
 func brandPaint(s, sequence string) string {
 	return brandPaintIf(s, sequence, !NoColor)
@@ -154,54 +168,15 @@ func brandPaintIf(s, sequence string, enabled bool) string {
 	return sequence + s + "\033[0m"
 }
 
-// markSequences resolves both of the mark's colours from what the terminal
-// advertises, so the pair can be pinned as a unit.
-//
-// The two eight-colour fallbacks differ on purpose. The rail's ink/paper is
-// best approximated by the terminal's own foreground, so it is left alone. The
-// accent gets yellow: the basic eight have no terracotta, and xterm's yellow
-// (#AA5500) is the nearest of them to #A8543E — nearer than the red, which in
-// this CLI already means "failed".
+// markSequences resolves both of the mark's colours from environment hints
+// alone (no terminal or OS probes).
 func markSequences(colorterm, term, colorfgbg string) (string, string) {
-	return brandSequence(inkRGB, paperRGB, inkSlot, paperSlot, "", colorterm, term, colorfgbg),
-		brandSequence(accentRGB, darkAccentRGB, accentSlot, darkAccentSlot, "\033[33m", colorterm, term, colorfgbg)
-}
-
-// brandSequence picks the SGR parameters for one brand colour from what the
-// terminal advertises. basic is what an eight-colour terminal gets, and may be
-// empty, meaning "leave this alone".
-func brandSequence(light, dark string, lightSlot, darkSlot int, basic, colorterm, term, colorfgbg string) string {
-	rgb, slot := light, lightSlot
-	if darkBackground(colorfgbg) {
-		rgb, slot = dark, darkSlot
-	}
-	switch {
-	case isTruecolor(colorterm):
-		return "\033[38;2;" + sgrRGB(rgb) + "m"
-	case strings.Contains(term, "256color"):
-		return "\033[38;5;" + strconv.Itoa(slot) + "m"
-	default:
-		return basic
-	}
+	return resolveMarkSequences(colorterm, term, colorfgbg, os.Getenv("BERTH_THEME"), ThemeUnknown, ThemeUnknown, BrandOptions{})
 }
 
 func isTruecolor(colorterm string) bool {
 	colorterm = strings.ToLower(strings.TrimSpace(colorterm))
 	return colorterm == "truecolor" || colorterm == "24bit"
-}
-
-// darkBackground reads COLORFGBG, the "fg;bg" hint some terminals export, and
-// reports whether its background is one of the eight dark slots. Terminals that
-// do not export it (Terminal.app and iTerm2 among them) get the light forms:
-// asking would mean an OSC round-trip on every run, and guessing dark would put
-// a washed-out mark on a light background.
-func darkBackground(colorfgbg string) bool {
-	fields := strings.Split(colorfgbg, ";")
-	if len(fields) < 2 {
-		return false
-	}
-	index, err := strconv.Atoi(strings.TrimSpace(fields[len(fields)-1]))
-	return err == nil && index >= 0 && index < 8
 }
 
 func sgrRGB(hex string) string {
