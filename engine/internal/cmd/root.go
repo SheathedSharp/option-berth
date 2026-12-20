@@ -164,8 +164,8 @@ var quickStart = []signpostRow{
 // real, commonly reached for, and not part of starting a worktree. They stay
 // out of quickStart so a reader does not mistake "optional" for "required".
 var optionalStart = []signpostRow{
-	{"oberth init-hooks", "Connect coding agents (hooks, MCP server, bundled skill)"},
-	{"oberth attn", "Read local attention notes or set up optional model triage"},
+	{"oberth setup", "Guided TUI: connect coding agents, Attention, and feedback"},
+	{"oberth attn", "Read local attention notes or manage optional model triage"},
 	{"oberth feedback report", "File a problem with oberth itself"},
 }
 
