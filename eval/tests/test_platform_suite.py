@@ -1615,5 +1615,144 @@ class NativeStartOrderTests(unittest.TestCase):
             self.assertNotIn(retired, combined)
 
 
+class OwnershipAndCommitRaceTests(unittest.TestCase):
+    def test_commit_all_hands_back_only_git_and_committed_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            (root / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
+            (root / "apps" / "web-store" / "src").mkdir(parents=True)
+            banner = root / "apps" / "web-store" / "src" / "banner.js"
+            banner.write_text("v5.0\n", encoding="utf-8")
+            runtime_dir = root / ".runtime"
+            runtime_dir.mkdir()
+            (runtime_dir / "worker-outbox.heartbeat").write_text("{}\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=str(root), check=True)
+            subprocess.run(["git", "add", "-A"], cwd=str(root), check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init"],
+                cwd=str(root), check=True,
+            )
+
+            banner.write_text("v5.1\n", encoding="utf-8")
+            calls: list[tuple[Path, bool]] = []
+
+            class FakeEnv:
+                def ensure_agent_ownership(
+                    self, path: Path, *, owner_only: bool = False, recursive: bool = True,
+                ) -> None:
+                    _ = owner_only
+                    calls.append((Path(path).resolve(), recursive))
+
+            platform._commit_all(root, "scenario: bump banner", env=FakeEnv())
+            called_paths = {p for p, _ in calls}
+            self.assertIn((root / ".git").resolve(), called_paths)
+            self.assertIn(banner.resolve(), called_paths)
+            self.assertNotIn(root.resolve(), called_paths)
+            self.assertFalse(
+                any(str(p).startswith(str(runtime_dir.resolve())) for p in called_paths),
+                f"_commit_all must not touch .runtime/: {calls}",
+            )
+            git_call = next(rec for p, rec in calls if p == (root / ".git").resolve())
+            self.assertTrue(git_call)
+            banner_call = next(rec for p, rec in calls if p == banner.resolve())
+            self.assertFalse(banner_call)
+
+    def test_ownership_tree_script_applies_group_bits_and_survives_vanishing_tmp_files(self) -> None:
+        import pwd
+        import stat
+        import threading
+        from oberth_eval.env import _OWNERSHIP_TREE_SCRIPT
+
+        user = pwd.getpwuid(os.getuid()).pw_name
+        gid = str(os.getgid())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tree"
+            sub = root / "sub"
+            sub.mkdir(parents=True)
+            plain = sub / "plain.txt"
+            plain.write_text("hello\n", encoding="utf-8")
+            plain.chmod(0o600)
+            script = sub / "run.sh"
+            script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            script.chmod(0o700)
+            link = sub / "link.txt"
+            link.symlink_to(plain)
+            sub.chmod(0o700)
+
+            stop = threading.Event()
+            churn_dir = root / "churn"
+            churn_dir.mkdir()
+
+            def churn() -> None:
+                i = 0
+                while not stop.is_set():
+                    tmp_file = churn_dir / f"heartbeat.{i % 4}.tmp"
+                    target = churn_dir / f"heartbeat.{i % 4}"
+                    try:
+                        tmp_file.write_text(str(i), encoding="utf-8")
+                        os.replace(tmp_file, target)
+                    except OSError:
+                        pass
+                    i += 1
+
+            worker = threading.Thread(target=churn)
+            worker.start()
+            try:
+                for _ in range(15):
+                    proc = subprocess.run(
+                        [sys.executable, "-c", _OWNERSHIP_TREE_SCRIPT, str(root), user, gid, "1"],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+            finally:
+                stop.set()
+                worker.join(timeout=5)
+
+            sub_mode = stat.S_IMODE(sub.stat().st_mode)
+            self.assertEqual(sub_mode & (stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | stat.S_ISGID),
+                             stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | stat.S_ISGID)
+            plain_mode = stat.S_IMODE(plain.stat().st_mode)
+            self.assertEqual(plain_mode & (stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP),
+                             stat.S_IRGRP | stat.S_IWGRP)
+            script_mode = stat.S_IMODE(script.stat().st_mode)
+            self.assertEqual(script_mode & (stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP),
+                             stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP)
+            self.assertTrue(link.is_symlink())
+
+            # Missing root must still fail closed.
+            missing = root / "does-not-exist"
+            proc = subprocess.run(
+                [sys.executable, "-c", _OWNERSHIP_TREE_SCRIPT, str(missing), user, gid, "1"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FileNotFoundError", proc.stderr)
+
+    def test_ensure_agent_ownership_surfaces_stderr_on_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "oberth"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = lib.ScenarioEnv(root / "run", fake_bin, os.environ.get("PATH", ""))
+            try:
+                env.agent_user = "evalagent"
+                target = env.home / "sample"
+                target.mkdir(parents=True, exist_ok=True)
+                failed = subprocess.CompletedProcess(
+                    ["sudo"], 1, stdout="", stderr="PermissionError: denied on sample\n",
+                )
+                with mock.patch("subprocess.run", return_value=failed):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        env.ensure_agent_ownership(target)
+                self.assertIn("PermissionError: denied on sample", str(ctx.exception))
+            finally:
+                env.agent_user = None
+                env.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

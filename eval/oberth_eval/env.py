@@ -63,6 +63,54 @@ from oberth_eval.shims import (
     patch_eval_shim_binary,
 )
 
+_OWNERSHIP_TREE_SCRIPT = (
+    "import os, pwd, stat, sys\n"
+    "root = sys.argv[1]\n"
+    "uid = pwd.getpwnam(sys.argv[2]).pw_uid\n"
+    "gid = int(sys.argv[3])\n"
+    "recursive = sys.argv[4] == '1'\n"
+    "def fix_one(path, allow_vanished):\n"
+    "    try:\n"
+    "        st = os.lstat(path)\n"
+    "    except FileNotFoundError:\n"
+    "        if allow_vanished:\n"
+    "            return None\n"
+    "        raise\n"
+    "    mode = st.st_mode\n"
+    "    try:\n"
+    "        os.lchown(path, uid, gid)\n"
+    "        if not stat.S_ISLNK(mode):\n"
+    "            perms = stat.S_IMODE(mode)\n"
+    "            if stat.S_ISDIR(mode):\n"
+    "                new_perms = perms | stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | stat.S_ISGID\n"
+    "            else:\n"
+    "                new_perms = perms | stat.S_IRGRP | stat.S_IWGRP\n"
+    "                if perms & 0o111:\n"
+    "                    new_perms |= stat.S_IXGRP\n"
+    "            if new_perms != perms:\n"
+    "                os.chmod(path, new_perms)\n"
+    "    except FileNotFoundError:\n"
+    "        if allow_vanished:\n"
+    "            return None\n"
+    "        raise\n"
+    "    return mode\n"
+    "root_mode = fix_one(root, False)\n"
+    "if recursive and root_mode is not None and stat.S_ISDIR(root_mode):\n"
+    "    stack = [root]\n"
+    "    while stack:\n"
+    "        cur = stack.pop()\n"
+    "        try:\n"
+    "            with os.scandir(cur) as it:\n"
+    "                entries = [entry.path for entry in it]\n"
+    "        except FileNotFoundError:\n"
+    "            continue\n"
+    "        for child in entries:\n"
+    "            child_mode = fix_one(child, True)\n"
+    "            if child_mode is not None and stat.S_ISDIR(child_mode):\n"
+    "                stack.append(child)\n"
+)
+
+
 class ScenarioEnv:
     def __init__(
         self,
@@ -228,27 +276,41 @@ class ScenarioEnv:
             return shared_temp_dir(self.agent_user)
         return str(cwd) if cwd is not None else shared_temp_dir(self.agent_user)
 
-    def ensure_agent_ownership(self, path: Path, *, owner_only: bool = False) -> None:
+    def ensure_agent_ownership(
+        self, path: Path, *, owner_only: bool = False, recursive: bool = True,
+    ) -> None:
         if not self.agent_user:
             return
-        resolved = Path(path).resolve()
+        raw = Path(path)
+        resolved = (raw.parent.resolve() / raw.name) if raw.is_symlink() else raw.resolve()
         if not under(resolved, self.run_root):
             raise RuntimeError(f"refusing chown outside run_root: {resolved}")
         if owner_only:
-            subprocess.run(
-                [_REAL_SUDO, "-n", "chown", f"{self.agent_user}:{self.agent_user}", str(resolved)],
-                capture_output=True, text=True, timeout=30, check=True,
+            proc = subprocess.run(
+                [_REAL_SUDO, "-n", "chown", "-h", f"{self.agent_user}:{self.agent_user}", str(resolved)],
+                capture_output=True, text=True, timeout=30,
             )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"ensure_agent_ownership({resolved}, owner_only=True) failed "
+                    f"(exit {proc.returncode}): {detail}"
+                )
             return
         gid = str(os.getgid())
-        subprocess.run(
+        proc = subprocess.run(
             [
-                _REAL_SUDO, "-n", "sh", "-c",
-                'chown -R "$1:$2" "$3" && chmod -R g+rwX "$3" && find "$3" -type d -exec chmod g+s {} +',
-                "_", self.agent_user, gid, str(resolved),
+                _REAL_SUDO, "-n", sys.executable, "-c", _OWNERSHIP_TREE_SCRIPT,
+                str(resolved), self.agent_user, gid, "1" if recursive else "0",
             ],
-            capture_output=True, text=True, timeout=30, check=True,
+            capture_output=True, text=True, timeout=30,
         )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(
+                f"ensure_agent_ownership({resolved}, recursive={recursive}) failed "
+                f"(exit {proc.returncode}): {detail}"
+            )
 
     def write_agent_file(self, path: Path, content: str | bytes, *, mode: int | None = None) -> None:
         """Atomically write a file inside run_root, even inside 0700 agent-owned dirs.

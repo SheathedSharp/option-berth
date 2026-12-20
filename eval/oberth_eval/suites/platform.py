@@ -696,7 +696,34 @@ def _commit_all(root: Path, message: str, env: ScenarioEnv | None = None) -> Non
     if done.returncode != 0:
         raise RuntimeError(f"git commit failed: {done.stderr.strip()}")
     if env is not None:
-        env.ensure_agent_ownership(root)
+        # Only hand back `.git` and the paths touched by this commit instead of
+        # recursively walking `root`: callers invoke `_commit_all` after
+        # `_prestart`, while live workers are atomically renaming `.tmp`
+        # heartbeats inside `root/.runtime/`.
+        env.ensure_agent_ownership(root / ".git")
+        changed = subprocess.run(
+            [
+                "git", "-c", "safe.directory=*", "-C", str(root),
+                "diff-tree", "--no-commit-id", "--name-only", "--root", "-z", "-r", "HEAD",
+            ],
+            capture_output=True,
+        )
+        if changed.returncode != 0:
+            err = (changed.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git diff-tree failed: {err}")
+        seen_parents: set[Path] = set()
+        for raw in changed.stdout.split(b"\x00"):
+            if not raw:
+                continue
+            rel = raw.decode("utf-8", errors="surrogateescape")
+            target = root / rel
+            parent = target.parent
+            while parent != root and parent not in seen_parents and parent.exists():
+                seen_parents.add(parent)
+                env.ensure_agent_ownership(parent, recursive=False)
+                parent = parent.parent
+            if target.exists() or target.is_symlink():
+                env.ensure_agent_ownership(target, recursive=False)
 
 
 def _replace_once(path: Path, old: str, new: str) -> None:

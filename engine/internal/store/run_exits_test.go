@@ -104,3 +104,34 @@ func TestRunExitsKeepOnlyNewestRows(t *testing.T) {
 		t.Errorf("newest row = %q, want run-%d", rows[0].ID, RunExitLimit+4)
 	}
 }
+
+func TestRunExitByID(t *testing.T) {
+	s := openTemp(t)
+	if _, found, err := s.RunExitByID(""); err != nil || found {
+		t.Fatalf("empty RunExitByID = (_, %v, %v), want (_, false, nil)", found, err)
+	}
+	if _, found, err := s.RunExitByID("missing"); err != nil || found {
+		t.Fatalf("missing RunExitByID = (_, %v, %v), want (_, false, nil)", found, err)
+	}
+	base := time.Date(2026, 12, 20, 5, 0, 0, 0, time.UTC)
+	if err := s.AppendRunExit(RunExitRow{
+		ID:        "run-alpha",
+		PID:       42,
+		Group:     "shop",
+		Name:      "api",
+		Cmd:       "echo hi",
+		StartedAt: base,
+		Code:      0,
+		Reason:    "exited",
+		ExitedAt:  base.Add(time.Second),
+	}); err != nil {
+		t.Fatalf("AppendRunExit: %v", err)
+	}
+	got, found, err := s.RunExitByID("run-alpha")
+	if err != nil || !found {
+		t.Fatalf("RunExitByID(run-alpha) = (%+v, %v, %v), want found", got, found, err)
+	}
+	if got.ID != "run-alpha" || got.PID != 42 || got.Code != 0 || got.Reason != "exited" {
+		t.Fatalf("RunExitByID returned unexpected row: %+v", got)
+	}
+}

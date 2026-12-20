@@ -110,6 +110,69 @@ func (s *Store) RunExits(limit int) ([]RunExitRow, error) {
 	return s.RunExitsContext(context.Background(), limit)
 }
 
+func scanRunExit(scanner interface{ Scan(dest ...any) error }) (RunExitRow, error) {
+	var (
+		row    RunExitRow
+		argv   sql.NullString
+		start  string
+		exited string
+		lines  string
+	)
+	if err := scanner.Scan(
+		&row.ID, &row.PID, &row.Group, &row.Name, &row.Cmd, &argv, &row.Cwd, &row.PortHint,
+		&start, &row.ConfigPath, &row.StartID, &row.Origin, &row.LogPath, &row.LogOffset,
+		&row.Code, &row.Reason, &exited, &lines,
+	); err != nil {
+		return RunExitRow{}, err
+	}
+	if argv.Valid && strings.TrimSpace(argv.String) != "" {
+		if err := json.Unmarshal([]byte(argv.String), &row.Argv); err != nil {
+			return RunExitRow{}, fmt.Errorf("store: reading run exit argv: %w", err)
+		}
+	}
+	if len(row.Argv) == 0 {
+		// No recorded vector and an empty vector are the same fact: this
+		// run cannot be restarted faithfully. Do not make a reader
+		// distinguish nil from [].
+		row.Argv = nil
+	}
+	row.StartedAt = timeOrZero(start)
+	row.ExitedAt = timeOrZero(exited)
+	if strings.TrimSpace(lines) == "" {
+		row.LastLines = []string{}
+	} else if err := json.Unmarshal([]byte(lines), &row.LastLines); err != nil {
+		return RunExitRow{}, fmt.Errorf("store: reading run exit log: %w", err)
+	}
+	if row.LastLines == nil {
+		row.LastLines = []string{}
+	}
+	return row, nil
+}
+
+// RunExitByID returns the most recent recorded exit for one run id, if present.
+func (s *Store) RunExitByID(runID string) (RunExitRow, bool, error) {
+	if s == nil || s.db == nil {
+		return RunExitRow{}, false, fmt.Errorf("store: run exit store is not open")
+	}
+	if strings.TrimSpace(runID) == "" {
+		return RunExitRow{}, false, nil
+	}
+	row, err := scanRunExit(s.db.QueryRow(`
+		SELECT run_id, pid, group_name, service_name, cmd, argv, cwd, port_hint,
+		       started_at, config_path, start_id, origin, log_path, log_offset,
+		       code, reason, exited_at, last_lines
+		  FROM run_exits
+		 WHERE run_id = ?
+		 ORDER BY exited_at DESC, id DESC LIMIT 1`, runID))
+	if err == sql.ErrNoRows {
+		return RunExitRow{}, false, nil
+	}
+	if err != nil {
+		return RunExitRow{}, false, fmt.Errorf("store: reading run exit %q: %w", runID, err)
+	}
+	return row, true, nil
+}
+
 func (s *Store) RunExitsContext(ctx context.Context, limit int) ([]RunExitRow, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("store: run exit store is not open")
@@ -130,40 +193,9 @@ func (s *Store) RunExitsContext(ctx context.Context, limit int) ([]RunExitRow, e
 
 	out := make([]RunExitRow, 0, limit)
 	for rows.Next() {
-		var (
-			row    RunExitRow
-			argv   sql.NullString
-			start  string
-			exited string
-			lines  string
-		)
-		if err := rows.Scan(
-			&row.ID, &row.PID, &row.Group, &row.Name, &row.Cmd, &argv, &row.Cwd, &row.PortHint,
-			&start, &row.ConfigPath, &row.StartID, &row.Origin, &row.LogPath, &row.LogOffset,
-			&row.Code, &row.Reason, &exited, &lines,
-		); err != nil {
+		row, err := scanRunExit(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: reading run exit: %w", err)
-		}
-		if argv.Valid && strings.TrimSpace(argv.String) != "" {
-			if err := json.Unmarshal([]byte(argv.String), &row.Argv); err != nil {
-				return nil, fmt.Errorf("store: reading run exit argv: %w", err)
-			}
-		}
-		if len(row.Argv) == 0 {
-			// No recorded vector and an empty vector are the same fact: this
-			// run cannot be restarted faithfully. Do not make a reader
-			// distinguish nil from [].
-			row.Argv = nil
-		}
-		row.StartedAt = timeOrZero(start)
-		row.ExitedAt = timeOrZero(exited)
-		if strings.TrimSpace(lines) == "" {
-			row.LastLines = []string{}
-		} else if err := json.Unmarshal([]byte(lines), &row.LastLines); err != nil {
-			return nil, fmt.Errorf("store: reading run exit log: %w", err)
-		}
-		if row.LastLines == nil {
-			row.LastLines = []string{}
 		}
 		out = append(out, row)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -217,6 +218,26 @@ func handleRecord(_ context.Context, req *runtimesvc.Request) (any, error) {
 	row, err := st.Workplaces().UpsertBlock(rec.Row(where.ID), TerminalStatuses())
 	if err != nil {
 		return nil, failure(fmt.Errorf("recording the block: %w", err))
+	}
+	// A fast detached command can finish and fire OnRunExit before the CLI's
+	// workplace.record RPC arrives. Reconcile against the durable run_exits
+	// table after UpsertBlock so both orderings converge to the exited fact.
+	if row.RunID != "" && !Status(row.Status).Terminal() {
+		if exited, found, exitErr := st.RunExitByID(row.RunID); exitErr == nil && found {
+			code := exited.Code
+			status := string(StatusForRunExit(exited.Code, exited.Reason))
+			endedAt := exited.ExitedAt
+			if endedAt.IsZero() {
+				endedAt = time.Now().UTC()
+			}
+			if closed, closeErr := st.Workplaces().CloseBlocksByRun(
+				row.RunID, status, &code, endedAt, TerminalStatuses(),
+			); closeErr == nil && closed > 0 {
+				row.Status = status
+				row.ExitCode = &code
+				row.EndedAt = endedAt.UTC()
+			}
+		}
 	}
 	// The workplace is read back rather than reported as it was before the
 	// write: a caller that just added a block is asking what the record looks

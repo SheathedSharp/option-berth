@@ -922,6 +922,46 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 time.sleep(0.05)
             self.assertFalse(surviving, f"orphan process {marker!r} survived PID-namespace teardown")
 
+    def test_ensure_agent_ownership_survives_concurrent_atomic_tmp_renames(self) -> None:
+        import threading
+
+        env_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
+        env = lib.ScenarioEnv(
+            env_root, self.binary, os.environ.get("PATH", ""),
+            arm=models_lib.ARM_OBERTH, agent_user=self.user,
+        )
+        try:
+            runtime_dir = env.home / "work" / "proj" / ".runtime"
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            env.ensure_agent_ownership(env.home / "work" / "proj")
+            stop = threading.Event()
+
+            def churn() -> None:
+                i = 0
+                while not stop.is_set():
+                    tmp_path = runtime_dir / f"worker-{i % 4}.heartbeat.tmp"
+                    dst_path = runtime_dir / f"worker-{i % 4}.heartbeat"
+                    try:
+                        tmp_path.write_text(f'{{"tick": {i}}}\n', encoding="utf-8")
+                        os.replace(tmp_path, dst_path)
+                    except OSError:
+                        pass
+                    i += 1
+
+            worker = threading.Thread(target=churn)
+            worker.start()
+            try:
+                for _ in range(10):
+                    env.ensure_agent_ownership(env.home / "work" / "proj")
+            finally:
+                stop.set()
+                worker.join(timeout=5)
+            st = (env.home / "work" / "proj").stat()
+            self.assertEqual(st.st_mode & stat.S_ISGID, stat.S_ISGID)
+        finally:
+            notes = env.cleanup()
+            self.assertEqual(notes, [], notes)
+
 
 if __name__ == "__main__":
     unittest.main()
