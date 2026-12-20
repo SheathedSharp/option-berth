@@ -44,11 +44,11 @@ oberth attn notes [--all] [--project <path>] [--json]
 `delivered`, `resolved`, `suppressed`), or derives notes live from
 `oberth runtime inspect` when no host has persisted any yet
 (`oberth.attn.notes/v1`). `--all` includes resolved history and `--project`
-selects another worktree. `oberth attn status` surfaces a `notes` summary
-whenever notes exist (human view adds `loop` `Notes ──▶ Triage ──▶ Hooks`
-directly under `Attention:` and reports `last_status: "observing"` for an
-active hook delivery lease), and human `oberth status` shows a `notes` line
-under its header ending in `oberth attn notes` while any note is open.
+selects another worktree. `oberth attn status` surfaces a `notes` summary whenever notes exist (human
+view adds `loop` `Notes ──▶ Triage ──▶ Hooks` directly under `Attention:` and
+reports hook wiring and note delivery counts, not lease sessions), and human
+`oberth status` shows a `notes` line under its header ending in
+`oberth attn notes` while any note is open.
 
 ## Provider presets and triage modes (`oberth attn config`)
 
@@ -109,22 +109,16 @@ remain undelivered. `OBERTH_HOOK_MODE=edit` (or the legacy per-host edit env
 vars) keeps pure-edit sessions silent. Neither hook autostarts the Runtime
 Service; the first hook event for a worktree with a manifest and no notes file
 may register the manifest with an already-running service within a short dial.
-Explicit `--service` selectors or exact `--run` IDs supply scope; the hook never
-guesses ownership by name. `oberth doctor --only claude_hooks` and
-`--only codex_hooks` check committed project hook files and global hooks for
-both commands without editing them, and `--only agent_skill` compares installed
-skill copies against the bundled skill version.
+`oberth doctor --only claude_hooks` and `--only codex_hooks` check committed
+project hook files and global hooks for both commands without editing them, and
+`--only agent_skill` compares installed skill copies against the bundled skill
+version.
 
-The hook owns one existing runner, including scoped changes, reconnect, and
-cache. Do not create another follow session. At Stop it cancels/joins
-observation and revalidates consent, configuration, scope, revision, and
-freshness before returning related read-only or human-required findings through
-official JSON. Stop delivery is bounded; evidence does not grant tool
-permissions, approve side effects, or prove that the agent fixed a fault. Never
-start or stop services because the model suggested it. For Codex linked git
-worktrees, run `oberth hooks install --agent codex --dir <primary>` on the primary
-checkout and keep an empty `<linked>/.codex/` directory so Codex discovers primary
-hooks. Other agents have no equivalent automatic attachment in this adapter.
+Stop delivery is bounded; evidence does not grant tool permissions, approve side
+effects, or prove that the agent fixed a fault. Never start or stop services
+because the model suggested it. For Codex linked git worktrees, run
+`oberth hooks install --agent codex --dir <primary>` on the primary checkout and
+keep an empty `<linked>/.codex/` directory so Codex discovers primary hooks.
 
 ## Task-scoped runner and ownership
 
