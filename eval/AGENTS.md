@@ -1,6 +1,6 @@
 # eval/ 局部约定
 
-`eval/run.py` 是面向固定场景库的 Agent 基准评估工具（仅用 Python 标准库），**是基准不是合并门禁**。
+`eval/run.py` 是面向固定与种子化随机场景库的 Agent 基准评估工具（仅用 Python 标准库），**是基准不是合并门禁**。
 
 ## 常用命令
 
@@ -8,8 +8,10 @@
 mage buildEngine                                       # 先构建带真实版本标识的二进制
 python3 eval/run.py --list                             # 查看场景与套件
 python3 eval/run.py --dry-run --suite platform         # 预检监听与容器环境（不调模型）
+python3 eval/run.py --dry-run --suite randomized --seed 42
 python3 eval/run.py --dry-run --scenarios missing-artifact
 python3 eval/run.py --plan --agents claude,codex --suite platform --arms native,oberth,oberth+attn --repeat 2
+python3 eval/run.py --plan --agents claude --suite randomized --seed 42 --base-repo-pool /path/to/repos --arms native,oberth,oberth+attn --repeat 3
 ```
 
 - 本地真实执行（需明确授权，会产生模型调用费用）：
