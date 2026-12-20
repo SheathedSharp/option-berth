@@ -29,15 +29,17 @@ With oberth (one read: `oberth runtime inspect --json` or MCP `oberth_inspect`)
 
 ## Measured on a 29.8K LOC, 20-service benchmark
 
-We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,806 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, depth 8). Results below come from CI run [49736914169](https://github.com/SheathedSharp/option-berth/actions/runs/49736914169) (`2026-12-16`, Claude Code / `deepseek-v4.1-flash`, 5 clean comparable scenarios, `repeat=2`, 10 runs per arm, 0 out-of-bounds edits):
+We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,805 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, max depth 8). Results below come from CI run [50528600148](https://github.com/SheathedSharp/option-berth/actions/runs/50528600148) (`2026-12-20`, Claude Code / `deepseek-v4.1-flash`, optional Attention L2 triage `jev-latest` via `/v1/decisions`, all 6 orthogonal scenarios including Mid-Task Drift and Noisy Multi-Fault Triage, `repeat=2`, 59 valid runs):
 
-| Arm | Completed | Avg Score | Avg Steps | Avg Wall-Clock | Total Cost (10 runs) |
-| --- | --- | --- | --- | --- | --- |
-| `native` (no `oberth`) | 10 / 10 | 90.5 | 37.1 | 242.2s | $86.81 |
-| `oberth` (CLI + bundled skill) | 10 / 10 | **99.0** | **21.0** (-43.4%) | 150.0s (-38.1%) | $28.21 (-67.5%) |
-| `oberth-mcp` (5-tool stdio MCP) | 10 / 10 | 98.5 | 21.7 (-41.5%) | **115.3s (-52.4%)** | **$26.40 (-69.6%)** |
+| Arm | Completed (valid) | Median Steps | Median Wall-Clock | Median Tokens | Median Cost | OOB |
+| --- | --- | --- | --- | --- | --- | --- |
+| `native` (no `oberth`) | 10 / 11 (90.9%) | 39 | 166s | 2.12M | $11.03 | 1 |
+| `oberth` (CLI + bundled skill + L1 alerts) | 11 / 12 (91.7%) | 26 (-33%) | 84s (-50%) | 616K (-71%) | $3.33 (-70%) | 1 |
+| `oberth+attn` (CLI + Attention L2 triage) | 11 / 12 (91.7%) | **15 (-62%)** | 83s (-50%) | **333K (-84%)** | $2.37 (-79%) | 1 |
+| `oberth-mcp` (5-tool stdio MCP) | **12 / 12 (100%)** | 17 (-56%) | **64s (-62%)** | 402K (-81%) | $2.21 (-80%) | **0** |
+| `oberth-mcp+attn` (MCP + Attention L2 triage) | 11 / 12 (91.7%) | 19 (-51%) | 67s (-60%) | 353K (-83%) | **$2.10 (-81%)** | 1 |
 
-> Scope note: The 6th scenario (`plat-unannounced-mid-task-drift`) had a benchmark allowlist/judge defect in that run and is excluded from the 5-scenario summary above; the optional Attention model triage arms are re-evaluated separately after triage noise fixes land.
+> Scope note: 1 of the 12 `native` runs (`plat-selective-impact-rebuild`, repeat 2) failed during fixture setup due to an ownership-chown race against live background worker heartbeats (0 agent turns; fixed in PR #570) and is excluded from `native`'s valid denominator (`10 / 11`), matching `oberth_eval.reporting`. Adding Attention L2 triage on top of CLI `oberth` cut median steps from 26 to 15 (-42%) and median tokens from 616K to 333K (-46%), with 0 unavailable model assessments across all 24 Attention runs.
 
 ## Install in one command
 
