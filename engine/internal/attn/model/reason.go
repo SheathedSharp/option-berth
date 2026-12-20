@@ -86,7 +86,7 @@ func ReasonFor(err error) string {
 func ReasonHint(code string) string {
 	switch code {
 	case ReasonNoKey:
-		return "run `oberth attn config` to store a key, then `oberth attn on`"
+		return "run `oberth attn config` to set up and enable Attention"
 	case ReasonDisabled:
 		return "the assessment is off; run `oberth attn on`, or set BERTH_ATTN=1 to allow it for this one process"
 	case ReasonInvalidConfig:

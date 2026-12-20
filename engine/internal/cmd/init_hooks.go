@@ -132,23 +132,30 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 	}
 	for _, res := range results {
 		if !res.Changed && !res.SkillSkippedSymlink {
+			fmt.Fprintf(cmd.OutOrStdout(), "  %s %s (%s)  %s\n",
+				display.Dim("·"), display.Bold(res.Agent), scopeLabel(res.Scope), display.Dim("already up to date"))
 			continue
 		}
 		if res.Changed {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): updated", res.Agent, scopeLabel(res.Scope))
+			fmt.Fprintf(cmd.OutOrStdout(), "  %s %s (%s)\n",
+				display.Green("✔"), display.Bold(res.Agent), scopeLabel(res.Scope))
 			if res.HookChanged && res.HookPath != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), " hooks %s", res.HookPath)
+				fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s\n", display.Dim("hooks"), shortPath(res.HookPath))
 			}
 			if res.MCPChanged && res.MCPPath != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), " mcp %s", res.MCPPath)
+				fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s\n", display.Dim("mcp  "), shortPath(res.MCPPath))
 			}
 			if res.SkillChanged && res.SkillPath != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), " skill %s", res.SkillPath)
+				fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s\n", display.Dim("skill"), shortPath(res.SkillPath))
 			}
-			fmt.Fprintln(cmd.OutOrStdout())
 		}
 		if res.SkillSkippedSymlink && res.SkillPath != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): preserved symlinked skill %s\n", res.Agent, scopeLabel(res.Scope), res.SkillPath)
+			if !res.Changed {
+				fmt.Fprintf(cmd.OutOrStdout(), "  %s %s (%s)\n",
+					display.Dim("·"), display.Bold(res.Agent), scopeLabel(res.Scope))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s %s\n",
+				display.Dim("skill"), shortPath(res.SkillPath), display.Dim("(symlink kept)"))
 		}
 	}
 	return nil
@@ -181,18 +188,21 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 	if asJSON {
 		return writePrettyJSON(cmd.OutOrStdout(), results)
 	}
+	if len(results) == 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), display.Dim("No oberth hooks, MCP configs, or skills found to remove."))
+		return nil
+	}
 	for _, res := range results {
-		fmt.Fprintf(cmd.OutOrStdout(), "%s: removed oberth hooks/mcp/skill", res.Agent)
+		fmt.Fprintf(cmd.OutOrStdout(), "  %s %s  %s\n", display.Green("✔"), display.Bold(res.Agent), display.Dim("removed"))
 		for _, p := range res.HookPaths {
-			fmt.Fprintf(cmd.OutOrStdout(), " %s", p)
+			fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s\n", display.Dim("hooks"), shortPath(p))
 		}
 		for _, p := range res.MCPPaths {
-			fmt.Fprintf(cmd.OutOrStdout(), " %s", p)
+			fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s\n", display.Dim("mcp  "), shortPath(p))
 		}
 		for _, p := range res.SkillPaths {
-			fmt.Fprintf(cmd.OutOrStdout(), " %s", p)
+			fmt.Fprintf(cmd.OutOrStdout(), "      %s  %s\n", display.Dim("skill"), shortPath(p))
 		}
-		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return nil
 }
@@ -243,14 +253,60 @@ func printAgentProbe(w io.Writer, home, repo, binary string, asJSON bool) error 
 	if asJSON {
 		return writePrettyJSON(w, probes)
 	}
-	fmt.Fprintln(w, display.Bold("Agent hooks / MCP / skill status"))
+	fmt.Fprintln(w, display.Bold("Coding agent integrations"))
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "  %s  %s  %s  %s  %s\n",
+		display.Dim(display.PadDisplay("AGENT", 8)),
+		display.Dim(display.PadDisplay("DETECTED", 10)),
+		display.Dim(display.PadDisplay("HOOKS", 10)),
+		display.Dim(display.PadDisplay("MCP", 7)),
+		display.Dim("SKILL"),
+	)
 	for _, p := range probes {
-		fmt.Fprintf(w, "  %-7s detected(global=%v repo=%v) hooks(global=%v repo=%v) mcp=%v skill=%v\n",
-			p.Slug, p.DetectedGlobal, p.DetectedRepo,
-			p.HookConfiguredGlobal, p.HookConfiguredRepo, p.MCPConfigured,
-			p.SkillConfiguredGlobal || p.SkillConfiguredRepo)
+		det := formatScopeCell(p.DetectedGlobal, p.DetectedRepo, true)
+		hooks := formatScopeCell(p.HookConfiguredGlobal, p.HookConfiguredRepo, false)
+		mcpCell := display.Dim("· off")
+		if p.MCPConfigured {
+			mcpCell = display.Green("✔ on")
+		}
+		skillCell := display.Dim("· off")
+		if p.SkillConfiguredGlobal || p.SkillConfiguredRepo {
+			skillCell = display.Green("✔ synced")
+		}
+		fmt.Fprintf(w, "  %s  %s  %s  %s  %s\n",
+			display.Bold(display.PadDisplay(p.Slug, 8)),
+			display.PadDisplay(det, 10),
+			display.PadDisplay(hooks, 10),
+			display.PadDisplay(mcpCell, 7),
+			skillCell,
+		)
 	}
 	return nil
+}
+
+func formatScopeCell(global, repo, isDetect bool) string {
+	switch {
+	case global && repo:
+		if isDetect {
+			return display.Green("● both")
+		}
+		return display.Green("✔ both")
+	case global:
+		if isDetect {
+			return display.Green("● global")
+		}
+		return display.Green("✔ global")
+	case repo:
+		if isDetect {
+			return display.Green("● repo")
+		}
+		return display.Green("✔ repo")
+	default:
+		if isDetect {
+			return display.Dim("○ —")
+		}
+		return display.Dim("· off")
+	}
 }
 
 func writePrettyJSON(w io.Writer, v any) error {
