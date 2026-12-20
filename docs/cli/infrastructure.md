@@ -6,7 +6,6 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
 
 ## Infrastructure commands
 
-- `oberth setup [--no-hooks] [--json]`: opens the four-step guided onboarding TUI (`Agents -> Attention -> Feedback -> Ready`) to select and wire coding agents (hooks, MCP server, bundled skill), optionally configure and live-probe Attention model triage inside the same terminal session, and enable redacted feedback (via `gh` or a coding-agent prompt and prefilled browser link). Safe to re-run anytime; `--no-hooks` skips Step 1, `--json` prints current onboarding state (`oberth.setup.status/v1`), and non-interactive runs print a concise status summary without blocking.
 - oberth doctor: checks the manifest, runtime service, CLI path, log directory and whether the current process can see listeners, and gives actionable repair hints.
   `--only listener_observation` binds a real local port and then uses the same collector as `status` to confirm it can be seen:
   it reports observable / blind / bind_denied; in CLI mode it also carries the runtime service's self-proof result, and a blind runtime service also fails.
@@ -96,11 +95,9 @@ The default root `BERTH_HOME` / `.option-berth`, database schema/content, `obert
 
 ### oberth feedback
 
-The improvement report is opt-in and about the engine itself. A release build asks once on the first
-screen (`oberth` with no arguments) when both ends of the conversation are a terminal. The answer is
-recorded owner-only at `BERTH_HOME/feedback.json` (default `~/.option-berth/feedback.json`): a skip is
-asked again only after an upgrade, a decision is not asked again, and `BERTH_NO_FEEDBACK` (presence
-disables, the way `NO_COLOR` does) turns both the question and sending off.
+The improvement report is opt-in and about the engine itself. First-run onboarding offers the choice once (or run `oberth feedback on` / `off` anytime). The answer is
+recorded owner-only at `BERTH_HOME/feedback.json` (default `~/.option-berth/feedback.json`), and `BERTH_NO_FEEDBACK` (presence
+disables, the way `NO_COLOR` does) turns both the prompt and sending off.
 
 | Command | What it does |
 |---|---|
@@ -165,17 +162,17 @@ the exact title and body and sends nothing.
 
 ## Display and welcome-page details
 
-Running `oberth` with no arguments shows the first screen: the brand mark and wordmark, a one-line
+Running `oberth` with no arguments on a clean installation in an interactive terminal opens the
+one-time four-step onboarding TUI (`Agents -> Attention -> Feedback -> Ready`) and records
+completion in `BERTH_HOME/onboarding.json` (suppressed by `BERTH_NO_ONBOARDING=1` or `CI`). Every
+subsequent bare `oberth` run shows the welcome screen: the brand mark and wordmark, a one-line
 positioning statement, the local version, the three commands a work session starts with (`status`,
-`up`, `down`), the optional capabilities a person reaches for next (`setup`, `attn`, and
+`up`, `down`), the optional capabilities a person reaches for next (`init-hooks`, `attn`, and
 `feedback report`, in their own group so they do not read as required), and a pointer to the full
 help. It is a signpost, not a manual; the grouped command list appears only in `oberth --help`. The version line carries `(latest)` or `(latest version vX.Y.Z)` when the release
 version check succeeds; when the check is unknown it prints only the local version and does not write
 "not found" as "latest". When an update is found, the bottom of the first screen gives the install
-command for the corresponding platform and `oberth runtime service stop`. When no improvement-report decision
-is recorded yet, the screen may also ask whether to send redacted reports about oberth itself; that
-question and what a report carries are specified under `oberth feedback` in Infrastructure commands.
-The mark is a static generated asset in `engine/internal/cmd/mark_gen.go`, never written by hand;
+command for the corresponding platform and `oberth runtime service stop`. The mark is a static generated asset in `engine/internal/cmd/mark_gen.go`, never written by hand;
 the wordmark is an outline type rendered as bold text in the terminal.
 
 The mark uses two colors per the brand's own division of labor: the two rails take ink (paper on dark

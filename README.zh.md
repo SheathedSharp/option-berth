@@ -49,7 +49,7 @@ macOS 与 Linux：
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh
 ```
 
-安装脚本会校验 SHA256、安装 `oberth`、注册用户级常驻 Runtime Service，并在交互终端中直接启动统一的四步方向键引导 TUI `oberth setup`：一键接入已检测到的编程助手（Claude Code、Codex、Cursor、Grok、Pi、OpenMP、Agy）的 hooks、`oberth mcp` 与内置 skill，按需配置并实时探活 Attention，并设置脱敏反馈（支持 `gh` 或无 `gh` 时的编程助手提单提示词）。事后随时可重跑 `oberth setup`，脚本化安装可传 `--no-setup` 或 `--no-hooks`；Windows PowerShell、手动发布包、`.deb`/`.rpm` 与卸载说明见[安装说明](docs/install.zh.md)。
+安装脚本会校验 SHA256、安装 `oberth`、注册用户级常驻 Runtime Service，并在首次交互安装时进入内置四步方向键引导 TUI（接入已检测到的编程助手的 hooks、`oberth mcp` 与内置 skill、按需配置并实时探活 Attention、设置经 `gh` 或编程助手提交的脱敏反馈）。包管理器或手动下载安装会在首次交互运行裸命令 `oberth` 时自动弹出同一引导；再次安装升级则跳过向导并静默刷新已接入助手。脚本化安装可传 `--no-setup` 或 `--no-hooks`；Windows PowerShell、手动发布包、`.deb`/`.rpm` 与卸载说明见[安装说明](docs/install.zh.md)。
 
 完整服务生命周期验收覆盖 macOS 与 Linux；Windows 提供原生构建与冒烟验证。
 
@@ -93,7 +93,7 @@ oberth down               # 只停当前工作树的运行并归还自动端口
 | --- | --- | --- |
 | 编程助手日常闭环（查态、读日志、启动、重启、停止） | **MCP**（`oberth mcp`：`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 固定 O(1) 工具表、增量读取（`since_revision` / `detail=delta`）、更小响应体积与共享去重告警 |
 | 人类终端操作与实时看板 | **CLI**（`oberth status`、`oberth status --watch`、`oberth logs -f`、`oberth up --wait`） | 彩色表格、实时看板与交互式 TUI 配置流程 |
-| 初始化、清单起草、自检与助手接入 | **CLI**（`setup`、`init`、`init-hooks`、`doctor`、`attn config`、`git`、`workplace`、`runtime`、`feedback`） | 刻意留在五工具 MCP 之外，保持助手工具面精简 |
+| 初始化、清单起草、自检与助手接入 | **CLI**（`init`、`init-hooks`、`doctor`、`attn config`、`git`、`workplace`、`runtime`、`feedback`） | 刻意留在五工具 MCP 之外，保持助手工具面精简 |
 | 破坏性端口接管与临时进程控制 | **CLI**（`oberth up --replace`、`oberth start`、`oberth kill`） | 确保 MCP `oberth_up` 始终非破坏性（`destructiveHint: false`） |
 
 未注册 MCP 的助手可直接回退到 `oberth status --json --brief`、`oberth up --wait --json` 与 `oberth logs <service> --once --json --run current --first-error`。详见 [MCP 说明](docs/mcp.zh.md)与[内置 skill](skills/option-berth/SKILL.md)。
