@@ -3,7 +3,7 @@
 <h2 id="first">先做那次读取</h2>
 <p>几乎所有症状的第一条命令都是 <code>oberth status</code>。它把清单、运行记录和观察到的运行事实并排打印出来。如果它给出了失败原因，先读那个原因，再看日志，因为原因点明了是哪个服务、哪个阶段。</p>
 <figure class="fragment" data-ui>
-  <figcaption class="fragment-label">the one read to start from</figcaption>
+  <figcaption class="fragment-label">先从这一次读取开始</figcaption>
   <pre><code>oberth status</code></pre>
 </figure>
 
@@ -16,7 +16,7 @@
     <tr><th scope="row"><code>up --wait</code> 一直不返回</th><td><code>oberth logs &lt;service&gt; --once</code></td><td>就绪是监听加健康。服务自己的输出会说明是哪一半没成。</td></tr>
     <tr><th scope="row">某一行服务带着退出与退出码</th><td><code>oberth logs &lt;service&gt; --once --first-error</code></td><td>当前运行的第一条错误，而不是最后一屏输出。</td></tr>
     <tr><th scope="row"><code>auto port unassigned</code></th><td><code>oberth status --json</code></td><td>不是失败：<code>port: auto</code> 还没有被分配。候选端口靠绑定验证，不靠相信一张空的监听表。</td></tr>
-    <tr><th scope="row"><code>code_changed_since_start</code></th><td><code>oberth restart</code></td><td>进程跑的是比 checkout 更旧的代码。这是代码事实，不是运行失败。</td></tr>
+    <tr><th scope="row"><code>code_changed_since_start</code></th><td><code>oberth restart --only &lt;service&gt; --wait</code></td><td>进程跑的是比 checkout 更旧的代码。这是代码事实，不是运行失败。</td></tr>
     <tr><th scope="row">停止碰到了别的项目，或者直接拒绝</th><td><code>oberth down --worktree &lt;path&gt;</code></td><td>多个 checkout 用了同一个项目名。显式指明是哪个 checkout，不要把停止范围放大。</td></tr>
     <tr><th scope="row">checkout 已删除，服务还在跑</th><td><code>oberth worktrees --gone</code></td><td>身份账本记得那条路径。按 worktree 或 identity 停掉它们；删除数据仍然是你的事。</td></tr>
     <tr><th scope="row">“manifest not found”，或者一份没被采纳的草稿</th><td><code>oberth init</code></td><td>agent 可以起草清单；只有 <code>oberth init adopt</code> 能让它成为任何事情的输入。</td></tr>

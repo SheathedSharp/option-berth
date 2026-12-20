@@ -32,10 +32,10 @@ worker   started   no port</code></pre>
 </table>
 
 <h2 id="restart">Restart without losing the address</h2>
-<p><code>restart</code> stops the project and starts it again. With <code>--only</code> it restarts just the named services and leaves the rest running, and it keeps the worktree's <code>port: auto</code> reservation, so a service gets its original address back. <code>restart</code> does not wait for readiness; use <code>up --wait</code> when the caller needs proof.</p>
+<p><code>restart</code> stops and starts declared services again. On a multi-service manifest, pass <code>--only &lt;name,...&gt;</code> for specific services (leaving the rest running) or <code>--all</code> for the full stack. It keeps the worktree's <code>port: auto</code> reservation, so a service gets its original address back. Pass <code>--wait</code> (or <code>--ready</code>) when the caller needs proof that restarted services listen and pass their health checks.</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">keep the address</figcaption>
-  <pre><code>oberth restart --only api</code></pre>
+  <pre><code>oberth restart --only api --wait</code></pre>
 </figure>
 
 <h2 id="boundaries">Boundaries</h2>

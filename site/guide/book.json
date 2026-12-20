@@ -187,7 +187,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#object-model", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#the-objects-it-manages", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}}
       ]
     },
     {
@@ -208,7 +208,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#object-model", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#the-objects-it-manages", "label": {"en": "Product definition · object model", "zh": "产品定义 · 对象模型"}}
       ]
     },
     {
@@ -229,8 +229,8 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-init", "label": {"en": "CLI contract · init", "zh": "CLI 契约 · init"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#manifest-references", "label": {"en": "Manifest references and strict mode", "zh": "清单元数据与严格模式"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/declaration.md#oberth-init", "label": {"en": "CLI contract · init", "zh": "CLI 契约 · init"}},
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/declaration.md#manifest-references", "label": {"en": "Manifest references and strict mode", "zh": "清单元数据与严格模式"}}
       ]
     },
     {
@@ -251,8 +251,8 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-up-project---only-name---no-deps---wait--ready---wait-timeout-duration", "label": {"en": "CLI contract · up", "zh": "CLI 契约 · up"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-restart-project---only-name---force---allow-outside-home---json", "label": {"en": "CLI contract · restart", "zh": "CLI 契约 · restart"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/operations.md#oberth-up-project---only-name---no-deps---wait--ready---wait-timeout-duration---allow-outside-home---replace---json", "label": {"en": "CLI contract · up", "zh": "CLI 契约 · up"}},
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/operations.md#oberth-restart-project---only-name---all---run-idname---force---allow-outside-home---wait--ready---wait-timeout-duration---json", "label": {"en": "CLI contract · restart", "zh": "CLI 契约 · restart"}}
       ]
     },
     {
@@ -273,7 +273,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-status-path---json---no-mark---only-services---brief", "label": {"en": "CLI contract · status", "zh": "CLI 契约 · status"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/facts.md#oberth-status-path---json---no-mark---only-services---brief", "label": {"en": "CLI contract · status", "zh": "CLI 契约 · status"}}
       ]
     },
     {
@@ -294,7 +294,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-logs-serviceport---once---lines-n---follow---ip-address---json---run-currentid---first-error", "label": {"en": "CLI contract · logs", "zh": "CLI 契约 · logs"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/facts.md#oberth-logs-serviceport---once---lines-n---follow---ip-address---json---run-currentid---first-error", "label": {"en": "CLI contract · logs", "zh": "CLI 契约 · logs"}}
       ]
     },
     {
@@ -315,8 +315,8 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-down-project---worktree-path----identity-wt_---force---json", "label": {"en": "CLI contract · down", "zh": "CLI 契约 · down"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#oberth-worktrees---gone---json", "label": {"en": "CLI contract · worktrees", "zh": "CLI 契约 · worktrees"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/operations.md#oberth-down-project---worktree-path----identity-wt_---force---json", "label": {"en": "CLI contract · down", "zh": "CLI 契约 · down"}},
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/facts.md#oberth-worktrees---gone---json", "label": {"en": "CLI contract · worktrees", "zh": "CLI 契约 · worktrees"}}
       ]
     },
     {
@@ -338,7 +338,7 @@
       },
       "refs": [
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#common-rules", "label": {"en": "CLI contract · common rules", "zh": "CLI 契约 · 通用规则"}},
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#agent-facing-json-fields", "label": {"en": "CLI contract · agent-facing JSON fields", "zh": "CLI 契约 · agent 读取的 JSON 字段"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/json.md#agent-facing-json-fields", "label": {"en": "CLI contract · agent-facing JSON fields", "zh": "CLI 契约 · agent 读取的 JSON 字段"}}
       ]
     },
     {
@@ -382,7 +382,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md#infrastructure-commands", "label": {"en": "CLI contract · infrastructure commands", "zh": "CLI 契约 · 基础设施命令"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/infrastructure.md#infrastructure-commands", "label": {"en": "CLI contract · infrastructure commands", "zh": "CLI 契约 · 基础设施命令"}}
       ]
     },
     {
@@ -403,7 +403,7 @@
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#explicitly-not-done", "label": {"en": "Product definition · explicitly not done", "zh": "产品定义 · 明确不做"}}
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/product.md#what-this-does-not-promise", "label": {"en": "Product definition · explicitly not done", "zh": "产品定义 · 明确不做"}}
       ]
     }
   ]

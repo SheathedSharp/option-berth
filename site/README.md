@@ -24,7 +24,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory site/dist
 
 ## 产品页的版式
 
-产品页采用深浅交替的叙事章节版式：首屏、交互式运行工作台与收尾采用深黑曜石底色（`#0b0c0e`），叙事拆解、真实评测、Attention 说明、命令与安装采用画廊白（`#ffffff`）和浅灰（`#f5f5f7`）交替展开，用整幅底色切换代替硬边框与编号标签，陶土色（深底 `#e09577`、浅底 `#a84b34`）作为唯一品牌强调色。首屏把核心陈述与 `main` / `feat/billing` 双工作树真实运行时终端窗口居中呈现，让读者一眼看懂分支隔离、无端口 worker 观察与级联根因收敛；Measured Proof 在浅底上用三张核心指标卡（内嵌按最大值归一的水平对比条）配合完整对照表展示来自 `site/data/eval.json` 的真实实测数据；常见问题采用非互斥 `<details>` 折叠面板，在支持浏览器中按 `prefers-reduced-motion: no-preference` 渐进启用展开过渡，全程零外部资产且遵守严格 CSP。
+产品页采用深浅交替的叙事章节版式：首屏、交互式运行工作台与收尾采用深黑曜石底色（`#0b0c0e`），叙事拆解、真实评测、Attention 说明、命令与安装采用画廊白（`#ffffff`）和浅灰（`#f5f5f7`）交替展开，用整幅底色切换代替硬边框与编号标签，陶土色（深底 `#e09577`、浅底 `#a84b34`）作为唯一品牌强调色。首屏把核心陈述与 `main` / `feat/billing` 双工作树真实运行时终端窗口居中呈现，让读者一眼看懂分支隔离、无端口 worker 观察与级联根因收敛；Measured Proof 在浅底上用核心指标卡（内嵌按最大值归一的水平对比条）配合完整对照表展示来自 `site/data/eval.json` 与 `site/data/eval-claude.json` 的真实实测数据；常见问题采用非互斥 `<details>` 折叠面板，在支持浏览器中按 `prefers-reduced-motion: no-preference` 渐进启用展开过渡，全程零外部资产且遵守严格 CSP。
 
 页面只有一处真交互：**Runtime and Attention Workbench**。它把两个 worktree（`main` /
 `feat/billing`）和四种故障状态（`healthy` / `cascade` / `port` / `drift`）放在同一块面板里，
@@ -151,15 +151,15 @@ python3 site/build.py && (cd site && npm test)
 ```
 
 快照 schema 是 `oberth.site-eval/v1`，只包含页面需要的事实：测量时间、run URL、agent 和
-模型、repeat、场景数、各臂（`oberth`、`oberth+attn`、`native`）的完成数、轮次 P50/P95、时长中位、Token/成本中位、OOB，以及「轮次更少的场景数」。CI 的 report 结构变化时只改 exporter 和它的测试，页面的数据契约不变。
+模型、repeat、场景数、各臂（`oberth`、`oberth+attn`、`oberth-mcp`、`oberth-mcp+attn`、`native`）的完成数、轮次 P50/P95、时长中位、Token/成本中位、OOB，以及「轮次更少的场景数」。CI 的 report 结构变化时只改 exporter 和它的测试，页面的数据契约不变。
 
 页面展示每个 agent 各自独立的实测数据而不混算平均。README 和快照记下确切条件，是为了让这组数字可复核，而不是
 把它外推成对所有模型都成立。
 
-当前快照来自 2026-12-08 的 20 服务 `platform` 矩阵（CI Run `47967888989`）：8 个多语言平台故障与多分支场景 × 3 种模式（`oberth` / `oberth+attn` / `native`）× 2 次重复 × 2 套编程助手 = 96 次运行：
-- Codex（`codex-cli 0.172.0` / `gpt-6-luna`，48 次）：任务完成 `15/16`（`oberth` 与 `oberth+attn`，93.8%）对 `4/16`（25%）；轮次中位 `10` / `11` 对 `20`；用时中位 `96s` / `86s` 对 `164s`；Token 中位 `235K` / `237K` 对 `412K`（-43%）；OOB `1` / `0` 对 `3`；`6/8` 场景轮次更少。
-- Claude Code（`2.1.334` / `deepseek-v4.1-flash`，48 次）：任务完成 `16/16`（`oberth`，100%）与 `15/16`（`oberth+attn`、`native`，93.8%）；轮次中位 `33` / `30` 对 `56`；用时中位 `109s` / `102s` 对 `188s`；Token 中位 `642K`（`$3.77`）/ `568K`（`$3.29`）对 `1.95M`（`$10.49`，-71%）；OOB `0` / `1` 对 `1`；`7/8` 场景轮次更少。
-每格 n=2，P95 仅作方向性参考。套件与指标入口见
+当前快照分别来自两次独立 CI 运行（共 107 次有效运行，每格 n=2，P95 仅作方向性参考）：
+- Claude Code（`2.1.334` / `deepseek-v4.1-flash`，2026-12-20，CI Run `50528600148`，20 服务 Meridian v6 `platform` 6 场景 × 5 臂 = 59 次有效运行）：`oberth-mcp` 任务完成 `12/12`（100%，0 OOB）、用时中位 `64s`、`402K` Token（`$2.21`）；`oberth+attn` `11/12`、轮次中位 `15`、`333K` Token（`-84%`，`$2.37`）；`oberth-mcp+attn` `11/12`、`$2.10`；`oberth` `11/12`、`26` 轮、`616K` Token（`$3.33`）；对照 `native` `10/11`、`39` 轮、`166s`、`2.12M` Token（`$11.03`）；`5/6` 场景轮次更少。
+- Codex（`codex-cli 0.172.0` / `gpt-6-luna`，2026-12-08，CI Run `47967888989`，旧版 8 场景 `platform` × 3 臂 = 48 次有效运行）：任务完成 `15/16`（`oberth` 与 `oberth+attn`，93.8%）对 `4/16`（25%）；轮次中位 `10` / `11` 对 `20`；用时中位 `95s` / `86s` 对 `164s`；Token 中位 `235K` / `237K` 对 `412K`（`-43%`）；OOB `1` / `0` 对 `3`；`6/8` 场景轮次更少。
+套件与指标入口见
 [eval/README.md](../eval/README.md)，原始报告保存在对应 CI run 的
 `agent-eval-merged-*` artifact 里。
 
@@ -190,5 +190,5 @@ DNS only，让 GitHub 直接终止 TLS。`Product website` 工作流合并到 `m
 SITE_URL=https://sheathedsharp.github.io/option-berth/ python3 site/build.py
 ```
 
-GitHub Pages 的软限制是每月 100 GB 流量和每小时 10 次构建。构建出的 `site/dist` 目前有
-63 个文件（`find site/dist -type f | wc -l`），不需要额外付费。
+GitHub Pages 的软限制是每月 100 GB 流量和每小时 10 次构建。构建出的 `site/dist` 目前约
+60 个文件（`find site/dist -type f | wc -l`），不需要额外付费。
