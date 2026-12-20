@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
+	"strings"
 
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
@@ -28,16 +30,17 @@ var (
 // removing data stays a person's decision.
 var worktreesCmd = &cobra.Command{
 	Use:     "worktrees",
-	Short:   "Checkout identities this machine has seen, including gone checkouts",
+	Short:   "Overview of all worktrees: services, ports, alerts, and gone checkouts",
 	GroupID: commandGroupFacts,
-	Long: "List every `${worktree}` identity the runtime service has recorded, with the checkout\n" +
-		"root the token was derived from. A row outlives its directory: after a worktree\n" +
-		"is deleted or moved, the identity still names the database or data directory\n" +
-		"that was built from it (`app_${worktree}`, `.data/${worktree}`).\n\n" +
+	Long: "Read-only overview of every `${worktree}` identity this machine has recorded,\n" +
+		"joined at read time with live service counts, active ports, branches, and\n" +
+		"persisted Attention alerts when available. A row outlives its directory: after\n" +
+		"a worktree is deleted or moved, the identity still names the database or data\n" +
+		"directory built from it (`app_${worktree}`, `.data/${worktree}`).\n\n" +
 		"`--gone` keeps only identities whose checkout no longer exists at the recorded\n" +
-		"path. The command is read-only: it does not remove the ledger row, the data, or\n" +
-		"a running service. `oberth down --identity <wt_...>` stops what is still\n" +
-		"running for one of them.",
+		"path. The command is read-only: it never starts the runtime service, never\n" +
+		"removes ledger rows or data, and never stops a process. Use\n" +
+		"`oberth down --identity <wt_...>` to stop services left running by a gone checkout.",
 	Args: cobra.NoArgs,
 	RunE: worktreesRun,
 }
@@ -98,7 +101,11 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 	if worktreesJSONFlag {
 		return printJSON(doc)
 	}
-	printWorktrees(doc.Worktrees)
+	printWorktrees(os.Stdout, doc.Worktrees, worktreesDisplayOpts{
+		GoneOnly:         worktreesGoneFlag,
+		RuntimeReachable: doc.runtimeReachable,
+		CurrentRoot:      currentWorktreeRoot(),
+	})
 	return nil
 }
 
@@ -234,30 +241,278 @@ func checkoutExists(root string) bool {
 	return err == nil && info.IsDir()
 }
 
-func printWorktrees(rows []worktreeIdentityRow) {
+type worktreesDisplayOpts struct {
+	GoneOnly         bool
+	RuntimeReachable bool
+	CurrentRoot      string
+}
+
+func currentWorktreeRoot() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if co, ok := groups.Locate(cwd); ok {
+		return co.Root
+	}
+	if _, r := projectAt(cwd); r != "" {
+		return groups.Canonical(r)
+	}
+	return ""
+}
+
+func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDisplayOpts) {
 	if len(rows) == 0 {
-		if worktreesGoneFlag {
-			fmt.Println(display.Dim("No worktree identities have a missing checkout."))
+		if opts.GoneOnly {
+			fmt.Fprintln(out, display.Dim("No worktree identities have a missing checkout."))
 			return
 		}
-		fmt.Println(display.Dim("No worktree identities recorded yet; the runtime service records one when it sees a manifest."))
+		fmt.Fprintln(out, display.Dim("No worktree identities recorded yet; the runtime service records one when it sees a manifest."))
 		return
 	}
+
+	presentCount, goneCount := 0, 0
 	for _, row := range rows {
-		group := row.Group
-		if group == "" {
-			group = display.Dim("no group")
+		if row.Exists {
+			presentCount++
+		} else {
+			goneCount++
 		}
-		state := display.Dim("present")
-		if !row.Exists {
-			state = display.Yellow("checkout gone")
-		}
-		running := ""
-		if row.RunningServices != nil {
-			running = fmt.Sprintf("  %d running", *row.RunningServices)
-		}
-		fmt.Printf("  %s  %s  %s  %s%s\n", row.Identity, group, row.Root, state, running)
 	}
+
+	if opts.GoneOnly {
+		fmt.Fprintf(out, "%s %s\n\n", display.Bold("Gone worktrees"), display.Dim(fmt.Sprintf("(%d)", len(rows))))
+	} else {
+		var parts []string
+		if presentCount > 0 {
+			parts = append(parts, fmt.Sprintf("%d present", presentCount))
+		}
+		if goneCount > 0 {
+			parts = append(parts, fmt.Sprintf("%d gone", goneCount))
+		}
+		fmt.Fprintf(out, "%s %s\n\n", display.Bold("Worktrees"), display.Dim("· "+strings.Join(parts, ", ")))
+	}
+
+	type renderedRow struct {
+		glyph  string
+		name   string
+		branch string
+		state  string
+		ports  string
+		alerts string
+		meta   string
+	}
+	rendered := make([]renderedRow, 0, len(rows))
+	nameW := display.DisplayWidth("WORKTREE")
+	branchW := display.DisplayWidth("BRANCH")
+	stateW := display.DisplayWidth("STATE")
+	portsW := display.DisplayWidth("PORTS")
+
+	for _, row := range rows {
+		isHere := opts.CurrentRoot != "" && row.Root != "" && groups.Canonical(row.Root) == opts.CurrentRoot
+		nameCell := display.Dim(row.Identity)
+		if row.Group != "" {
+			nameCell = display.Bold(row.Group)
+		}
+		if isHere {
+			nameCell += display.Dim(" (here)")
+		}
+
+		branchCell := display.Dim("—")
+		if row.Branch != "" {
+			branchCell = clipWithEllipsis(row.Branch, 24)
+		}
+
+		glyph, stateCell := formatWorktreeState(row)
+		portsCell := formatWorktreePorts(row.Ports)
+		alertsCell := formatWorktreeAlerts(row)
+		meta := row.Identity
+		if row.Root != "" {
+			meta += " · " + shortPath(row.Root)
+		}
+
+		if w := display.DisplayWidth(nameCell); w > nameW {
+			nameW = w
+		}
+		if w := display.DisplayWidth(branchCell); w > branchW {
+			branchW = w
+		}
+		if w := display.DisplayWidth(stateCell); w > stateW {
+			stateW = w
+		}
+		if w := display.DisplayWidth(portsCell); w > portsW {
+			portsW = w
+		}
+		rendered = append(rendered, renderedRow{
+			glyph:  glyph,
+			name:   nameCell,
+			branch: branchCell,
+			state:  stateCell,
+			ports:  portsCell,
+			alerts: alertsCell,
+			meta:   meta,
+		})
+	}
+
+	fmt.Fprintf(out, "  %s  %s  %s  %s  %s\n",
+		display.Dim(display.PadDisplay("WORKTREE", nameW)),
+		display.Dim(display.PadDisplay("BRANCH", branchW)),
+		display.Dim(display.PadDisplay("STATE", stateW)),
+		display.Dim(display.PadDisplay("PORTS", portsW)),
+		display.Dim("ALERTS"),
+	)
+	for _, r := range rendered {
+		fmt.Fprintf(out, "%s %s  %s  %s  %s  %s\n",
+			r.glyph,
+			display.PadDisplay(r.name, nameW),
+			display.PadDisplay(r.branch, branchW),
+			display.PadDisplay(r.state, stateW),
+			display.PadDisplay(r.ports, portsW),
+			r.alerts,
+		)
+		fmt.Fprintf(out, "  %s\n", display.Dim(r.meta))
+	}
+
+	var hints []string
+	for _, row := range rows {
+		if !row.Exists && row.RunningServices != nil && *row.RunningServices > 0 {
+			hints = append(hints, fmt.Sprintf("  %s  oberth down --identity %s", display.Yellow("stop gone:"), row.Identity))
+		}
+	}
+	alertHints := 0
+	for _, row := range rows {
+		if row.OpenAlerts == nil || *row.OpenAlerts <= 0 {
+			continue
+		}
+		if alertHints >= 2 {
+			hints = append(hints, fmt.Sprintf("  %s", display.Dim("more worktrees have open alerts; pass --project <path> to oberth attn notes")))
+			break
+		}
+		isHere := opts.CurrentRoot != "" && row.Root != "" && groups.Canonical(row.Root) == opts.CurrentRoot
+		cmdText := "oberth attn notes"
+		if !isHere && row.Root != "" {
+			cmdText += " --project " + shortPath(row.Root)
+		}
+		hints = append(hints, fmt.Sprintf("  %s  %s", display.Dim(display.PadDisplay("alerts:", 10)), cmdText))
+		alertHints++
+	}
+	if !opts.RuntimeReachable && !opts.GoneOnly && presentCount > 0 {
+		hints = append(hints, fmt.Sprintf("  %s", display.Dim("runtime service not reached — live service counts and ports omitted")))
+	}
+	if len(hints) > 0 {
+		fmt.Fprintln(out)
+		for _, h := range hints {
+			fmt.Fprintln(out, h)
+		}
+	}
+}
+
+func formatWorktreeState(row worktreeIdentityRow) (glyph, text string) {
+	if !row.Exists {
+		if row.RunningServices != nil && *row.RunningServices > 0 {
+			return display.Red("✗"), display.Red(fmt.Sprintf("gone · %d running", *row.RunningServices))
+		}
+		return display.Yellow("✗"), display.Yellow("checkout gone")
+	}
+
+	hasAlerts := row.OpenAlerts != nil && *row.OpenAlerts > 0
+	if row.RunningServices != nil {
+		countPrefix := ""
+		switch {
+		case row.DeclaredServices != nil && *row.DeclaredServices > 0:
+			countPrefix = fmt.Sprintf("%d/%d", *row.RunningServices, *row.DeclaredServices)
+		case *row.RunningServices > 0:
+			countPrefix = fmt.Sprintf("%d", *row.RunningServices)
+		}
+		verdict := row.Health
+		if verdict == "" {
+			verdict = row.Status
+		}
+		if verdict == "" {
+			verdict = "present"
+		}
+		label := verdict
+		if countPrefix != "" {
+			label = countPrefix + " " + verdict
+		}
+		return colorWorktreeVerdict(verdict, label, *row.RunningServices, hasAlerts)
+	}
+
+	if row.Health != "" {
+		return colorWorktreeVerdict(row.Health, row.Health, 0, hasAlerts)
+	}
+	if hasAlerts {
+		return display.Yellow("▲"), display.Yellow("present")
+	}
+	return display.Dim("○"), display.Dim("present")
+}
+
+func colorWorktreeVerdict(verdict, label string, running int, hasAlerts bool) (glyph, text string) {
+	switch verdict {
+	case "broken":
+		return display.Red("▲"), display.Red(label)
+	case "degraded", "drifted", "starting", "blind", "partial":
+		return display.Yellow("▲"), display.Yellow(label)
+	case "healthy":
+		if hasAlerts {
+			return display.Yellow("▲"), display.Yellow(label)
+		}
+		return display.Green("●"), display.Green(label)
+	case "running":
+		if hasAlerts {
+			return display.Yellow("▲"), display.Yellow(label)
+		}
+		if running > 0 {
+			return display.Green("●"), display.Green(label)
+		}
+		return display.Dim("○"), display.Dim(label)
+	default:
+		if hasAlerts {
+			return display.Yellow("▲"), display.Yellow(label)
+		}
+		return display.Dim("○"), display.Dim(label)
+	}
+}
+
+func formatWorktreePorts(ports []int) string {
+	if len(ports) == 0 {
+		return display.Dim("—")
+	}
+	const maxShown = 3
+	shown := len(ports)
+	if shown > maxShown {
+		shown = maxShown
+	}
+	parts := make([]string, 0, shown)
+	for _, p := range ports[:shown] {
+		parts = append(parts, fmt.Sprintf(":%d", p))
+	}
+	out := strings.Join(parts, ", ")
+	if extra := len(ports) - shown; extra > 0 {
+		out += " " + display.Dim(fmt.Sprintf("+%d", extra))
+	}
+	return out
+}
+
+func formatWorktreeAlerts(row worktreeIdentityRow) string {
+	if row.OpenAlerts == nil || *row.OpenAlerts <= 0 {
+		return display.Dim("—")
+	}
+	label := fmt.Sprintf("%d open", *row.OpenAlerts)
+	if row.Health == "broken" {
+		return display.Red(label)
+	}
+	return display.Yellow(label)
+}
+
+func clipWithEllipsis(s string, width int) string {
+	if display.DisplayWidth(s) <= width {
+		return s
+	}
+	if width <= 1 {
+		return display.ClipDisplay(s, width)
+	}
+	return display.ClipDisplay(s, width-1) + "…"
 }
 
 // resolveWorktree canonicalizes the checkout root a directory belongs to.
