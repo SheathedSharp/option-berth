@@ -18,10 +18,14 @@ AREAS: dict[str, tuple[str, ...]] = {
     "engine": (
         "engine/",
         "eval/",
+        "examples/platform-bench/",
         "magefiles/",
         "scripts/",
         "skills/",
         ".claude-plugin/",
+        "VERSION",
+        "LICENSE",
+        "third_party/",
         "docs/cli.md",
         "docs/cli.zh.md",
         "docs/cli/",
@@ -30,7 +34,7 @@ AREAS: dict[str, tuple[str, ...]] = {
         "uninstall.sh",
         "uninstall.ps1",
     ),
-    "windows": ("engine/", "install.ps1", "uninstall.ps1"),
+    "windows": ("engine/", "install.ps1", "uninstall.ps1", "scripts/verify_service_lifecycle.py"),
     "git": (
         "engine/internal/git/",
         "engine/internal/groups/",

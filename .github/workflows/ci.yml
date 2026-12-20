@@ -123,9 +123,8 @@ jobs:
         run: go build ./...
       - name: Build the CLI once
         id: build-cli
-        # One binary serves the example smoke and the readiness check, so each
-        # of them is a few commands in this job instead of two more runners.
-        if: needs.changes.outputs.examples == 'true' || needs.changes.outputs.readiness == 'true'
+        # One binary serves example smoke, readiness, platform-bench, and eval tests.
+        if: needs.changes.outputs.engine == 'true' || needs.changes.outputs.examples == 'true' || needs.changes.outputs.readiness == 'true'
         shell: bash
         run: |
           set -euo pipefail

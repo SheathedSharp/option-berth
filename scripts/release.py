@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -74,21 +75,29 @@ def verify(root: Path) -> None:
                  ("go", "test", "-tags", "integration", "-count=1", "-timeout=8m", "./internal/scenario/...")]:
         run(engine, *args, capture=False)
     run(root, "go", "test", "-count=1", "magefiles/build.go", "magefiles/workflow.go", "magefiles/workflow_test.go", capture=False)
-    run(root, sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "*_test.py", capture=False)
-    eval_pythonpath = os.pathsep.join(filter(None, [str(root / "eval"), os.environ.get("PYTHONPATH", "")]))
-    run(
-        root,
-        sys.executable,
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        "eval/tests",
-        "-p",
-        "test_*.py",
-        capture=False,
-        environment={"PYTHONPATH": eval_pythonpath},
-    )
+    with tempfile.TemporaryDirectory(prefix="berth-release-verify-") as tmp:
+        cli_bin = Path(tmp) / ("oberth.exe" if os.name == "nt" else "oberth")
+        run(engine, "go", "build", "-o", str(cli_bin), "./cmd/oberth", capture=False)
+        py_env = {"OBERTH_BIN": str(cli_bin)}
+        discover = (
+            "import faulthandler, sys, unittest; "
+            "faulthandler.dump_traceback_later(360, exit=True); "
+            "unittest.main(module=None, argv=['unittest', 'discover', '-s', sys.argv[1], '-p', sys.argv[2]])"
+        )
+        run(root, sys.executable, "-u", "-c", discover, "scripts", "*_test.py",
+            capture=False, environment=py_env)
+        eval_pythonpath = os.pathsep.join(filter(None, [str(root / "eval"), os.environ.get("PYTHONPATH", "")]))
+        run(
+            root,
+            sys.executable,
+            "-u",
+            "-c",
+            discover,
+            "eval/tests",
+            "test_*.py",
+            capture=False,
+            environment={**py_env, "PYTHONPATH": eval_pythonpath},
+        )
 
 
 def validate_tag(root: Path, tag: str) -> None:
