@@ -280,7 +280,7 @@ func TestCommandVocabularyCoversPublicCommands(t *testing.T) {
 	public := []string{
 		"status", "logs", "events", "worktrees",
 		"up", "restart", "down", "start", "kill",
-		"git", "init",
+		"init",
 		"attn",
 		"runtime", "config", "version", "completion", "doctor", "feedback",
 		"other",

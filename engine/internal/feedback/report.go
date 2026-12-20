@@ -94,7 +94,6 @@ const (
 	CommandEvents     Command = "events"
 	CommandWorktrees  Command = "worktrees"
 	CommandInit       Command = "init"
-	CommandGit        Command = "git"
 	CommandAttn       Command = "attn"
 	CommandDoctor     Command = "doctor"
 	CommandRuntime    Command = "runtime"
@@ -108,7 +107,7 @@ const (
 var commands = []Command{
 	CommandStatus, CommandUp, CommandRestart, CommandDown, CommandStart, CommandKill,
 	CommandLogs, CommandEvents, CommandWorktrees, CommandInit,
-	CommandGit, CommandAttn, CommandDoctor, CommandRuntime,
+	CommandAttn, CommandDoctor, CommandRuntime,
 	CommandConfig, CommandVersion, CommandCompletion, CommandFeedback, CommandOther,
 }
 

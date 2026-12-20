@@ -52,7 +52,7 @@ func TestPublicCommandSurfaceLandsInTheDocumentedLayers(t *testing.T) {
 		"up": commandGroupOperations, "restart": commandGroupOperations,
 		"down": commandGroupOperations, "start": commandGroupOperations, "kill": commandGroupOperations,
 		// 代码与声明
-		"git": commandGroupCode, "init": commandGroupCode,
+		"init": commandGroupCode,
 		// 交接
 		"attn": commandGroupHandoff, "mcp": commandGroupHandoff,
 		"init-hooks": commandGroupInfra, "uninit-hooks": commandGroupInfra,
