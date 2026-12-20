@@ -50,10 +50,9 @@ func (s *Store) RemoveRoot(path string) error {
 	return s.exec(removeRootSQL, clean)
 }
 
-// CleanRoot is cleanRoot for callers outside this package that key their own
-// rows by worktree path. There is one spelling of a root, and the workplace
-// tables need the same one the roots table uses: two spellings of one checkout
-// would be two sets of workplaces.
+// CleanRoot is cleanRoot for callers outside this package that key rows by
+// worktree path. Using one canonical spelling keeps aliases like /tmp/app and
+// /private/tmp/app from splitting one checkout into two entries.
 func CleanRoot(path string) (string, error) { return cleanRoot(path) }
 
 // errEmptyRoot is the refusal that keeps an empty path from becoming a row.

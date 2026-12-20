@@ -705,3 +705,7 @@ func pluralWord(n int, word string) string {
 	}
 	return word + "s"
 }
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}

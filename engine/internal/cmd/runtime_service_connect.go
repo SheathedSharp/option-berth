@@ -36,7 +36,7 @@ var connectForWrite = func(ctx context.Context) (*client.Client, error) {
 
 	// A runtime service that is already running is used as-is. If it is blind, warn
 	// once and let the command's own observation error carry the next step;
-	// blocking an unrelated write (workplace, events) would not help.
+	// blocking an unrelated write (events, config) would not help.
 	if c, err := client.Dial(ctx, info); err == nil {
 		warnIfBlindRuntimeService(c)
 		return c, nil

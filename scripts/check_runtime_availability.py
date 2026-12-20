@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 from check_storage_ownership import BASE, ROOT, Probe, build, git
+from release import protocol as protocol_version
 
 
 class RPC:
@@ -129,10 +130,11 @@ def verify(binary, legacy, report):
             if current.poll() is not None or not endpoint.exists():
                 stream.seek(0)
                 raise AssertionError(stream.read().decode())
+            proto = protocol_version(ROOT)
             c = RPC(endpoint)
             try:
-                hello = c.call("runtime.service.hello", {"client": "isolated-smoke", "client_version": "3.0.0"})
-                assert hello["protocol_version"] == "3.0.0" and hello["pid"] == current.pid, hello
+                hello = c.call("runtime.service.hello", {"client": "isolated-smoke", "client_version": proto})
+                assert hello["protocol_version"] == proto and hello["pid"] == current.pid, hello
                 assert c.call("runtime.service.status")["pid"] == current.pid
                 old_error = c.call("daemon.status", error=True)
                 assert "not_found" in json.dumps(old_error), old_error
@@ -174,7 +176,7 @@ def verify(binary, legacy, report):
             for _ in range(2):
                 c = RPC(endpoint)
                 try:
-                    c.call("runtime.service.hello", {"client": "isolated-stream", "client_version": "3.0.0"})
+                    c.call("runtime.service.hello", {"client": "isolated-stream", "client_version": proto})
                     c.call("state.subscribe", {"events": True})
                 finally:
                     c.close()

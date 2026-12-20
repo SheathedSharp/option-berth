@@ -29,7 +29,8 @@ const Version = "2.0"
 // 3.1.0 added runtime.world.read and its World result. The change is additive:
 // a client gates it on the runtime service's CapabilityRuntimeWorld rather than
 // on this version.
-const ProtocolVersion = "3.1.0"
+// 4.0.0 removes the retired workplace.* methods after pivoting to MCP and hooks.
+const ProtocolVersion = "4.0.0"
 
 // Request is a client call. ID is raw so a client can use numbers or strings.
 type Request struct {
