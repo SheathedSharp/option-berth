@@ -5,34 +5,49 @@ import (
 	"strings"
 )
 
-// DeliveryPolicy controls deterministic, zero-LLM alert filtering shared by
-// agent hooks (`oberth hook`) and MCP piggybacked alerts (`oberth mcp`).
+// DeliveryPolicy controls Runtime-intrinsic deterministic hygiene shared by
+// agent hooks (`oberth hook`) and MCP piggybacked alerts (`oberth mcp`),
+// combined with verdicts from the optional semantic `attn` decision model.
+//
+// Design boundary:
+//   - Always-on Runtime hygiene handles what is 100% deterministic without
+//     guessing: causal collapse, safety floors (`human_decision`), explicit user
+//     rules (`mute_services` / `always_alert`), and mechanical staleness
+//     (`code_stale`, `binary_stale`, `manifest_stale`) on unfocused services.
+//   - Suppressing a *crashing* isolated leaf service solely because `depends_on`
+//     has no edge is OFF by default (`FocusFilter: false`), because real repos
+//     have implicit non-DAG coupling (event buses, queues, shared DBs). Semantic
+//     leaf triage belongs to the optional `attn` decision model (which sees task
+//     intent, touched files, changed symbols, and `first_error`), or an explicit
+//     user opt-in (`attention.focus_filter: true`).
 //
 // Every suppressed note remains stored locally and readable via `oberth attn notes`
 // and `oberth status`; filtering only governs whether an alert interrupts an
 // active agent turn.
 type DeliveryPolicy struct {
 	// FocusFilter suppresses isolated leaf findings outside the active worktree
-	// focus once focus is established (default true).
+	// focus purely by static DAG topology (default false — opt-in for closed-DAG
+	// repos; semantic leaf suppression is handled by the optional decision model).
 	FocusFilter bool
 	// SuppressStaleUnfocused suppresses mechanical staleness (code_stale,
 	// binary_stale, manifest_stale) for services outside the active focus
-	// (default true).
+	// (default true — safe Runtime-intrinsic hygiene).
 	SuppressStaleUnfocused bool
 	// MuteServices lists service names or filepath.Match globs to silence from
 	// mid-turn delivery (e.g. "*-telemetry", "storybook").
 	MuteServices []string
 	// AlwaysAlert lists service names or globs that never defer regardless of
-	// focus or mute patterns (e.g. "auth*", "payments").
+	// focus, mute patterns, or triage verdicts (e.g. "auth*", "payments").
 	AlwaysAlert []string
 }
 
-// DefaultDeliveryPolicy returns the zero-config deterministic policy: focus
-// filtering and unfocused-staleness suppression are on by default with no
-// API key or external model required.
+// DefaultDeliveryPolicy returns the safe Runtime-intrinsic defaults: unfocused
+// mechanical staleness is suppressed deterministically, while crashing leaf
+// services stay visible unless the semantic decision model (or explicit user
+// configuration) determines they are unrelated.
 func DefaultDeliveryPolicy() DeliveryPolicy {
 	return DeliveryPolicy{
-		FocusFilter:            true,
+		FocusFilter:            false,
 		SuppressStaleUnfocused: true,
 	}
 }
@@ -89,8 +104,12 @@ func ShouldDeferDeterministic(in DeterministicInput, policy DeliveryPolicy) bool
 			if *in.TriageTaskRelevant >= 0.35 {
 				return false
 			}
-			// Explicit low-relevance triage suppresses non-cascading notes;
-			// cascading critical faults still surface.
+			// Explicit low-relevance semantic triage suppresses:
+			// - any non-critical (warning/high/info) noise, including optional
+			//   warnings inside `depends_on` / focused services;
+			// - isolated critical leaf crashes outside focus once focus exists.
+			// Cascading critical faults and critical faults before focus is
+			// established stay surfaced as a safety floor.
 			if in.Severity == "critical" {
 				if in.ImpactedCount > 0 {
 					return false

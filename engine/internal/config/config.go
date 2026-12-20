@@ -330,11 +330,13 @@ func (ic ImpactConfig) ResolvedEnabled() bool {
 	return *ic.Enabled
 }
 
-// ResolvedFocusFilter reports whether deterministic focus-based noise
-// suppression is enabled (default true).
+// ResolvedFocusFilter reports whether opt-in closed-DAG leaf suppression is
+// enabled (default false: crashing leaf services may have implicit queue/DB
+// coupling and should be judged by the semantic `attn` decision model or
+// explicit user rules rather than blindly suppressed by `depends_on` alone).
 func (ac AttentionConfig) ResolvedFocusFilter() bool {
 	if ac.FocusFilter == nil {
-		return true
+		return false
 	}
 	return *ac.FocusFilter
 }
@@ -451,9 +453,9 @@ const template = `# option-berth configuration
 #   # weights:                     # optional DIY baseline overrides (any action name)
 #   #   logs_first_error: { tokens: 4000, steps: 2.0, seconds: 10 }
 
-# attention:        # deterministic local alert filtering for hooks & MCP (zero keys)
-#   focus_filter: true              # suppress unrelated isolated leaf noise when focus is active
-#   suppress_stale_unfocused: true  # suppress staleness drift outside focused services
+# attention:        # Runtime-intrinsic hygiene & optional semantic triage rules
+#   suppress_stale_unfocused: true  # default true: suppress mechanical staleness outside focus
+#   focus_filter: false             # opt-in true only for strict closed-DAG repos (off by default to protect hidden queue/DB consumers)
 #   mute_services: []               # service names or globs, e.g. ["*-telemetry", "storybook"]
 #   always_alert: []                # service names or globs that never defer, e.g. ["auth*"]
 
