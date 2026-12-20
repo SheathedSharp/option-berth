@@ -164,7 +164,7 @@ var quickStart = []signpostRow{
 // real, commonly reached for, and not part of starting a worktree. They stay
 // out of quickStart so a reader does not mistake "optional" for "required".
 var optionalStart = []signpostRow{
-	{"oberth init-hooks", "Connect coding agents (hooks, MCP, bundled skill)"},
+	{"oberth hooks", "Connect coding agents (hooks, MCP, bundled skill)"},
 	{"oberth attn", "Read local attention notes or manage optional model triage"},
 	{"oberth feedback report", "File a problem with oberth itself"},
 }
@@ -367,26 +367,22 @@ func upgradeCommand(goos string) string {
 }
 
 // The help is grouped by what the reader is trying to do, not by which part of
-// the engine does it: an agent looking at `oberth --help` is asking "what is it
-// doing", "make it run", "what does the code say", "hand work over or take it
-// back", or "fix the installation" — never "which module is this". The layers
-// are the ones docs/product.md and docs/cli.md name, and the contract test pins
-// every command to one of them.
+// the engine does it: observe runtime facts, operate services, integrate coding
+// agents & Attention, or maintain the local installation. The four layers match
+// docs/cli.md and are pinned by the contract test.
 const (
 	commandGroupFacts      = "facts"
 	commandGroupOperations = "operations"
-	commandGroupCode       = "code"
-	commandGroupHandoff    = "handoff"
+	commandGroupAgents     = "agents"
 	commandGroupInfra      = "infra"
 )
 
 func init() {
 	rootCmd.AddGroup(
-		&cobra.Group{ID: commandGroupFacts, Title: "Facts:"},
-		&cobra.Group{ID: commandGroupOperations, Title: "Operations:"},
-		&cobra.Group{ID: commandGroupCode, Title: "Code and declaration:"},
-		&cobra.Group{ID: commandGroupHandoff, Title: "Handoff:"},
-		&cobra.Group{ID: commandGroupInfra, Title: "Runtime and setup:"},
+		&cobra.Group{ID: commandGroupFacts, Title: "Observe:"},
+		&cobra.Group{ID: commandGroupOperations, Title: "Operate:"},
+		&cobra.Group{ID: commandGroupAgents, Title: "Agents:"},
+		&cobra.Group{ID: commandGroupInfra, Title: "System:"},
 	)
 	// cobra's built-in help command would otherwise land in a lone
 	// "Additional Commands" section, which breaks the layer grouping the

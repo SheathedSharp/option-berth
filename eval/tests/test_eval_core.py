@@ -674,7 +674,7 @@ def listening(port):
 
 if cmd == "version":
     print(json.dumps({"version": "v0.0.0-test", "commit": "test", "built": "now", "platform": "test"}))
-elif args[:1] == ["init-hooks"]:
+elif args[:2] == ["hooks", "install"]:
     import os
     agent = next((args[i + 1] for i, a in enumerate(args) if a == "--agent" and i + 1 < len(args)), "claude")
     dir_path = next((args[i + 1] for i, a in enumerate(args) if a == "--dir" and i + 1 < len(args)), ".")
@@ -1743,7 +1743,7 @@ class ArmTests(unittest.TestCase):
             '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 args = sys.argv[1:]
-if args[:1] == ["init-hooks"]:
+if args[:2] == ["hooks", "install"]:
     agent = next((args[i + 1] for i, a in enumerate(args) if a == "--agent" and i + 1 < len(args)), "claude")
     dir_path = next((args[i + 1] for i, a in enumerate(args) if a == "--dir" and i + 1 < len(args)), ".")
     binary = next((args[i + 1] for i, a in enumerate(args) if a == "--binary" and i + 1 < len(args)), "oberth")

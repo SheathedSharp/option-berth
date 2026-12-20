@@ -103,7 +103,7 @@ func TestAttnStatusReportsUndeliveredNotes(t *testing.T) {
 		"no committed .claude/settings.json enabling oberth hooks",
 		"0 note(s) delivered; 1 still undelivered",
 		"published ready_timeout",
-		"init-hooks",
+		"oberth hooks",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
@@ -132,8 +132,8 @@ func TestAttnStatusReportsEnabledProjectHooks(t *testing.T) {
 	if !strings.Contains(out, "project .claude/settings.json enables oberth hooks") {
 		t.Fatalf("enabled hooks not reported:\n%s", out)
 	}
-	if strings.Contains(out, "init-hooks --agent detected") {
-		t.Fatalf("suggested init-hooks even though hooks are enabled:\n%s", out)
+	if strings.Contains(out, "hooks install --agent detected") {
+		t.Fatalf("suggested hooks install even though hooks are enabled:\n%s", out)
 	}
 }
 
@@ -251,14 +251,14 @@ func TestAttnStatusReportsGlobalInitHooksWired(t *testing.T) {
 	if _, err := agenthooks.InitHooks(agenthooks.InitOptions{
 		Agent: agenthooks.AgentClaude, BaseDir: userHome, Scope: agenthooks.ScopeGlobal, Binary: "oberth",
 	}); err != nil {
-		t.Fatalf("init-hooks: %v", err)
+		t.Fatalf("hooks install: %v", err)
 	}
 	out := attnStatusText(t, home, project)
-	if !strings.Contains(out, "oberth init-hooks enabled (claude)") {
-		t.Fatalf("missing init-hooks line in:\n%s", out)
+	if !strings.Contains(out, "oberth hooks enabled (claude)") {
+		t.Fatalf("missing hooks line in:\n%s", out)
 	}
-	if strings.Contains(out, "init-hooks --agent detected") {
-		t.Fatalf("must not suggest init-hooks when already wired:\n%s", out)
+	if strings.Contains(out, "hooks install --agent detected") {
+		t.Fatalf("must not suggest hooks install when already wired:\n%s", out)
 	}
 }
 

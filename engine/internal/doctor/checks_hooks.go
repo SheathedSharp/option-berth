@@ -56,14 +56,14 @@ func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 			return warn(
 				"this worktree has "+groups.ConfigName+" but its project Claude settings could not be read",
 				path+": "+err.Error(),
-				"fix the project's .claude/settings.json, then run `oberth init-hooks --agent claude --dir <worktree>`. doctor does not read settings.local.json")
+				"fix the project's .claude/settings.json, then run `oberth hooks install --agent claude --dir <worktree>`. doctor does not read settings.local.json")
 		case unifiedOberthHooksConfigured(text):
 			return ok("project .claude/settings.json enables oberth hooks", path)
 		case partialOberthHooks(text):
 			return warn(
 				"project Claude hooks mention oberth but are incomplete",
 				path+": must wire both `oberth hook post-tool` and `oberth hook stop`",
-				"run `oberth init-hooks --agent claude --dir <worktree>`")
+				"run `oberth hooks install --agent claude --dir <worktree>`")
 		default:
 			looked = append(looked, path+" (no oberth hooks)")
 		}
@@ -78,7 +78,7 @@ func checkClaudeHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 	return warn(
 		"this worktree has "+groups.ConfigName+" but Claude hooks are not enabled for Oberth",
 		"looked at "+strings.Join(looked, ", "),
-		"run `oberth init-hooks --agent detected --global` or `oberth init-hooks --agent claude --dir <worktree>`; do not rely on settings.local.json")
+		"run `oberth hooks install --agent detected --global` or `oberth hooks install --agent claude --dir <worktree>`; do not rely on settings.local.json")
 }
 
 // checkCodexHooks reports whether the worktree's committable Codex hooks file
@@ -104,7 +104,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 			return warn(
 				"this worktree has "+groups.ConfigName+" but its project Codex hooks could not be read",
 				path+": "+err.Error(),
-				"fix the project's .codex/hooks.json, then run `oberth init-hooks --agent codex --dir <worktree>`")
+				"fix the project's .codex/hooks.json, then run `oberth hooks install --agent codex --dir <worktree>`")
 		case unifiedOberthHooksConfigured(text):
 			if !isLinked {
 				return ok("project .codex/hooks.json enables oberth hooks", path)
@@ -114,7 +114,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 			return warn(
 				"project Codex hooks mention oberth but are incomplete",
 				path+": must wire both `oberth hook post-tool` and `oberth hook stop`",
-				"run `oberth init-hooks --agent codex --dir <worktree>`")
+				"run `oberth hooks install --agent codex --dir <worktree>`")
 		default:
 			looked = append(looked, path+" (no oberth hooks)")
 		}
@@ -129,7 +129,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 				return warn(
 					"Codex CLI requires a .codex directory in this linked worktree to discover primary-checkout hooks",
 					linkedDotCodex+" is missing or not a directory; primary hooks at "+primaryPath,
-					"create an empty directory with `mkdir -p "+linkedDotCodex+"` (doctor does not create it); install hooks with `oberth init-hooks --agent codex --dir "+primaryRoot+"` on the primary checkout")
+					"create an empty directory with `mkdir -p "+linkedDotCodex+"` (doctor does not create it); install hooks with `oberth hooks install --agent codex --dir "+primaryRoot+"` on the primary checkout")
 			}
 			return ok(
 				"primary checkout .codex/hooks.json enables oberth hooks for this linked worktree",
@@ -139,7 +139,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 			return warn(
 				"Codex CLI may ignore .codex/hooks.json inside a linked git worktree",
 				"linked worktree hooks at "+linkedLocalHooks+"; primary checkout hooks at "+primaryPath,
-				"run `oberth init-hooks --agent codex --dir "+primaryRoot+"` on the primary checkout")
+				"run `oberth hooks install --agent codex --dir "+primaryRoot+"` on the primary checkout")
 		}
 		if home := strings.TrimSpace(env.Home); home != "" {
 			globalPath := filepath.Join(home, ".codex", "hooks.json")
@@ -152,7 +152,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 		return warn(
 			"this linked worktree has "+groups.ConfigName+" but Codex hooks are not enabled on the primary checkout or globally",
 			"looked at "+strings.Join(looked, ", "),
-			"run `oberth init-hooks --agent codex --global` or `oberth init-hooks --agent codex --dir "+primaryRoot+"`")
+			"run `oberth hooks install --agent codex --global` or `oberth hooks install --agent codex --dir "+primaryRoot+"`")
 	}
 	if home := strings.TrimSpace(env.Home); home != "" {
 		globalPath := filepath.Join(home, ".codex", "hooks.json")
@@ -164,7 +164,7 @@ func checkCodexHooks(_ context.Context, env *Env) rpc.DoctorCheck {
 	return warn(
 		"this worktree has "+groups.ConfigName+" but Codex hooks are not enabled for Oberth",
 		"looked at "+strings.Join(looked, ", "),
-		"run `oberth init-hooks --agent detected --global` or `oberth init-hooks --agent codex --dir <worktree>`")
+		"run `oberth hooks install --agent detected --global` or `oberth hooks install --agent codex --dir <worktree>`")
 }
 
 func readProjectSettingsJSON(path string) (string, error) {

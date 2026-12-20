@@ -14,7 +14,7 @@ package cmd
 //     hooks/skills silently and print a two-line upgrade receipt without
 //     re-opening the wizard.
 //
-// Day-2 changes go directly to each focused command (`oberth init-hooks`,
+// Day-2 changes go directly to each focused command (`oberth hooks`,
 // `oberth attn config`, `oberth feedback`).
 
 import (
@@ -59,7 +59,7 @@ var onboardWizardSteps = []string{"Agents", "Attention", "Feedback", "Ready"}
 
 // onboardCmd is an internal entry point invoked by install scripts. It stays
 // hidden from `oberth --help` and completion so onboarding does not stack
-// another top-level CLI verb on top of `init-hooks`, `attn`, and `feedback`.
+// another top-level CLI verb on top of `hooks`, `attn`, and `feedback`.
 var onboardCmd = &cobra.Command{
 	Use:          "__onboard",
 	Hidden:       true,
@@ -374,7 +374,7 @@ func runUpgradeRefreshWith(cmd *cobra.Command, deps onboardingDeps, fromVersion 
 	case len(synced) > 0:
 		fmt.Fprintf(out, "%s %s %s  %s\n", display.Dim("synced    "), display.Green("✔"), strings.Join(synced, ", "), display.Dim("(hooks · mcp · skill)"))
 	default:
-		fmt.Fprintf(out, "%s %s\n", display.Dim("synced    "), display.Dim("no wired agents (run 'oberth init-hooks' anytime)"))
+		fmt.Fprintf(out, "%s %s\n", display.Dim("synced    "), display.Dim("no wired agents (run 'oberth hooks' anytime)"))
 	}
 	return nil
 }
@@ -495,7 +495,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				choices = append(choices, terminal.Choice{
 					Value:  p.Slug,
 					Label:  p.DisplayName,
-					Detail: initHooksProbeDetail(p),
+					Detail: hooksProbeDetail(p),
 				})
 			}
 			var notice *terminal.Notice
@@ -513,7 +513,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				ActiveStep: 0,
 				Notice:     notice,
 				Prompt:     "Connect coding agents (hooks · MCP · bundled skill)",
-				Help:       "Detected agents start checked. Uncheck all to skip. Reversible via 'oberth uninit-hooks'.",
+				Help:       "Detected agents start checked. Uncheck all to skip. Reversible via 'oberth hooks remove'.",
 				AllowBack:  false,
 			}
 			nextSel, err := ui.MultiSelect(page, choices, selected)
@@ -733,7 +733,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				Notice: &terminal.Notice{
 					Kind:   terminal.NoticeOK,
 					Title:  "option-berth is ready",
-					Detail: "Adjust anytime: 'oberth init-hooks' · 'oberth attn config' · 'oberth feedback'",
+					Detail: "Adjust anytime: 'oberth hooks' · 'oberth attn config' · 'oberth feedback'",
 				},
 			}
 			ui.Finish(donePage, body)
@@ -744,7 +744,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 
 func renderOnboardingReadyBody(pal display.Palette, state onboardingState, runtimeOnline bool, runtimePID int) []string {
 	var rows []string
-	agentVal := pal.Dim("○ none wired  (run 'oberth init-hooks' anytime)")
+	agentVal := pal.Dim("○ none wired  (run 'oberth hooks' anytime)")
 	if state.agentsSkipped {
 		agentVal = pal.Dim("○ skipped (--no-hooks)")
 	} else if len(state.agentsWired) > 0 {
@@ -813,7 +813,7 @@ func onboardingWizardStop(cmd *cobra.Command, deps onboardingDeps, ui onboarding
 		if deps.writeOnboarding != nil {
 			_ = deps.writeOnboarding(onboardingStatusDismissed)
 		}
-		fmt.Fprintln(cmd.OutOrStdout(), "onboarding stopped; any completed steps were kept (adjust anytime with `oberth init-hooks`, `oberth attn config`, or `oberth feedback`)")
+		fmt.Fprintln(cmd.OutOrStdout(), "onboarding stopped; any completed steps were kept (adjust anytime with `oberth hooks`, `oberth attn config`, or `oberth feedback`)")
 		return nil
 	}
 	return err

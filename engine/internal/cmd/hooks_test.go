@@ -12,54 +12,51 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func resetInitHooksFlags(t *testing.T) {
+func resetHooksFlags(t *testing.T) {
 	t.Helper()
 	reset := func() {
-		initHooksAgent = "detected"
-		initHooksGlobal = true
-		initHooksDir = ""
-		initHooksBinary = "oberth"
-		initHooksNoMCP = false
-		initHooksMCPOnly = false
-		initHooksNoSkill = false
-		initHooksDryRun = false
-		initHooksStatus = false
-		initHooksJSON = false
+		hooksAgent = "detected"
+		hooksGlobal = true
+		hooksDir = ""
+		hooksBinary = "oberth"
+		hooksNoMCP = false
+		hooksMCPOnly = false
+		hooksNoSkill = false
+		hooksDryRun = false
+		hooksJSON = false
 
-		uninitHooksAgent = "all"
-		uninitHooksGlobal = true
-		uninitHooksDir = ""
-		uninitHooksDryRun = false
-		uninitHooksJSON = false
+		hooksRemoveAgent = "all"
+		hooksRemoveGlobal = true
+		hooksRemoveDir = ""
+		hooksRemoveDryRun = false
+		hooksRemoveJSON = false
+
+		hooksStatusDir = ""
+		hooksStatusBinary = "oberth"
+		hooksStatusJSON = false
+
 		jsonMode = false
 	}
 	reset()
 	t.Cleanup(reset)
 }
 
-func TestInitHooksCLIInstallsAndReportsSkillAndSymlink(t *testing.T) {
-	resetInitHooksFlags(t)
+func TestHooksCLIInstallsStatusRemovesAndPreservesSymlink(t *testing.T) {
+	resetHooksFlags(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	// 1. Install hooks + MCP + bundled skill for claude.
 	var out, errOut bytes.Buffer
-	cmd := &cobra.Command{}
+	cmd := &cobra.Command{Use: "install"}
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
-	initHooksAgent = "claude"
-	initHooksGlobal = true
-	initHooksDir = ""
-	initHooksNoSkill = false
-	initHooksMCPOnly = false
-	initHooksNoMCP = false
-	initHooksDryRun = false
-	initHooksStatus = false
-	initHooksJSON = false
+	hooksAgent = "claude"
+	hooksGlobal = true
 
-	if err := runInitHooks(cmd, nil); err != nil {
-		t.Fatalf("runInitHooks: %v", err)
+	// 1. Install hooks + MCP + bundled skill for claude.
+	if err := runHooksInstall(cmd, nil); err != nil {
+		t.Fatalf("runHooksInstall: %v", err)
 	}
 	skillPath := agenthooks.SkillPath(agenthooks.AgentClaude, home, agenthooks.ScopeGlobal)
 	if !strings.Contains(out.String(), ".claude/skills/option-berth") {
@@ -69,29 +66,28 @@ func TestInitHooksCLIInstallsAndReportsSkillAndSymlink(t *testing.T) {
 		t.Fatalf("expected skill installed at %s", skillPath)
 	}
 
-	// 2. Status output shows the readable table with synced skill.
+	// 2. `oberth hooks status` shows the aligned status table with synced skill.
 	out.Reset()
-	initHooksStatus = true
-	if err := runInitHooks(cmd, nil); err != nil {
-		t.Fatalf("runInitHooks --status: %v", err)
+	statusCmd := &cobra.Command{Use: "status"}
+	statusCmd.SetOut(&out)
+	if err := runHooksStatus(statusCmd, nil); err != nil {
+		t.Fatalf("runHooksStatus: %v", err)
 	}
 	if !strings.Contains(out.String(), "✔ synced") || !strings.Contains(out.String(), "AGENT") {
 		t.Fatalf("expected aligned status table with synced skill, got:\n%s", out.String())
 	}
-	initHooksStatus = false
 
-	// 3. Uninit removes managed skill and reports its path.
+	// 3. `oberth hooks remove` removes managed skill and reports its path.
 	out.Reset()
-	uninitHooksAgent = "claude"
-	uninitHooksGlobal = true
-	uninitHooksDir = ""
-	uninitHooksDryRun = false
-	uninitHooksJSON = false
-	if err := runUninitHooks(cmd, nil); err != nil {
-		t.Fatalf("runUninitHooks: %v", err)
+	removeCmd := &cobra.Command{Use: "remove"}
+	removeCmd.SetOut(&out)
+	hooksRemoveAgent = "claude"
+	hooksRemoveGlobal = true
+	if err := runHooksRemove(removeCmd, nil); err != nil {
+		t.Fatalf("runHooksRemove: %v", err)
 	}
 	if !strings.Contains(out.String(), ".claude/skills/option-berth") {
-		t.Fatalf("expected skill path in uninit output, got:\n%s", out.String())
+		t.Fatalf("expected skill path in remove output, got:\n%s", out.String())
 	}
 	if skill.Installed(skillPath) {
 		t.Fatalf("expected managed skill removed at %s", skillPath)
@@ -113,8 +109,8 @@ func TestInitHooksCLIInstallsAndReportsSkillAndSymlink(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runInitHooks(cmd, nil); err != nil {
-		t.Fatalf("runInitHooks with symlink: %v", err)
+	if err := runHooksInstall(cmd, nil); err != nil {
+		t.Fatalf("runHooksInstall with symlink: %v", err)
 	}
 	if !strings.Contains(out.String(), "(symlink kept)") || !strings.Contains(out.String(), ".claude/skills/option-berth") {
 		t.Fatalf("expected preserved symlink notice, got:\n%s", out.String())

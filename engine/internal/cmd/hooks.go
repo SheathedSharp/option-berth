@@ -14,93 +14,139 @@ import (
 )
 
 var (
-	initHooksAgent   string
-	initHooksGlobal  bool
-	initHooksDir     string
-	initHooksBinary  string
-	initHooksNoMCP   bool
-	initHooksMCPOnly bool
-	initHooksNoSkill bool
-	initHooksDryRun  bool
-	initHooksStatus  bool
-	initHooksJSON    bool
+	hooksAgent   string
+	hooksGlobal  bool
+	hooksDir     string
+	hooksBinary  string
+	hooksNoMCP   bool
+	hooksMCPOnly bool
+	hooksNoSkill bool
+	hooksDryRun  bool
+	hooksJSON    bool
 
-	uninitHooksAgent  string
-	uninitHooksGlobal bool
-	uninitHooksDir    string
-	uninitHooksDryRun bool
-	uninitHooksJSON   bool
+	hooksRemoveAgent  string
+	hooksRemoveGlobal bool
+	hooksRemoveDir    string
+	hooksRemoveDryRun bool
+	hooksRemoveJSON   bool
+
+	hooksStatusDir    string
+	hooksStatusBinary string
+	hooksStatusJSON   bool
 )
 
-var initHooksCmd = &cobra.Command{
-	Use:   "init-hooks",
-	Short: "Install Oberth hooks, MCP config and the bundled skill for coding agents",
-	Long: "Connect coding agents to option-berth (hooks, MCP server registration, and the\n" +
-		"bundled option-berth skill). With no flags on an interactive terminal, opens a\n" +
-		"guided TUI checklist to pick agents and integration mode. Pass explicit flags\n" +
-		"(for example --agent detected --global, --mcp-only, or --dry-run) for scripted\n" +
-		"non-interactive runs. Reversible anytime with `oberth uninit-hooks`.",
-	GroupID: commandGroupInfra,
+var hooksCmd = &cobra.Command{
+	Use:   "hooks",
+	Short: "Connect or manage coding-agent hooks, MCP config, and the bundled skill",
+	Long: "Connect coding agents to option-berth (passive Attention hooks, 5-tool MCP\n" +
+		"server registration, and the bundled option-berth skill).\n\n" +
+		"Run bare `oberth hooks` in a terminal to open an interactive multi-select TUI,\n" +
+		"or use `install`, `remove`, and `status` directly for scripts and CI.",
+	GroupID: commandGroupAgents,
 	Args:    cobra.NoArgs,
-	RunE:    runInitHooks,
+	RunE:    runHooksInstall,
 }
 
-var uninitHooksCmd = &cobra.Command{
-	Use:     "uninit-hooks",
-	Short:   "Remove Oberth hooks, MCP config and the bundled skill from coding agents",
-	GroupID: commandGroupInfra,
-	Args:    cobra.NoArgs,
-	RunE:    runUninitHooks,
+var hooksInstallCmd = &cobra.Command{
+	Use:   "install",
+	Short: "Install Oberth hooks, MCP config, and the bundled skill for coding agents",
+	Long: "Idempotently wire detected or named coding agents (claude, codex, cursor,\n" +
+		"grok, pi, omp, agy) with passive Attention hooks, `oberth mcp` registration,\n" +
+		"and the bundled option-berth skill. Preserves unrelated user keys and hooks;\n" +
+		"reversible anytime with `oberth hooks remove`.",
+	Args: cobra.NoArgs,
+	RunE: runHooksInstall,
+}
+
+var hooksRemoveCmd = &cobra.Command{
+	Use:   "remove",
+	Short: "Remove Oberth hooks, MCP config, and the bundled skill from coding agents",
+	Long: "Cleanly remove Oberth-owned hook entries, MCP registration, and the managed\n" +
+		"option-berth skill without touching unrelated user settings or live symlinks.",
+	Args: cobra.NoArgs,
+	RunE: runHooksRemove,
+}
+
+var hooksStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show detection and wiring status for all supported coding agents",
+	Args:  cobra.NoArgs,
+	RunE:  runHooksStatus,
+}
+
+func bindHooksInstallFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&hooksAgent, "agent", "detected", "Agent: claude|codex|cursor|grok|pi|omp|agy|all|detected")
+	cmd.Flags().BoolVar(&hooksGlobal, "global", true, "Install into the user home (default when --dir is omitted)")
+	cmd.Flags().StringVar(&hooksDir, "dir", "", "Repository directory for repo-scoped install")
+	cmd.Flags().StringVar(&hooksBinary, "binary", "oberth", "Oberth executable command written into hook/MCP configs")
+	cmd.Flags().BoolVar(&hooksNoMCP, "no-mcp", false, "Skip MCP registration")
+	cmd.Flags().BoolVar(&hooksMCPOnly, "mcp-only", false, "Install MCP only (skips hooks and skill)")
+	cmd.Flags().BoolVar(&hooksNoSkill, "no-skill", false, "Skip installing the bundled option-berth skill")
+	cmd.Flags().BoolVar(&hooksDryRun, "dry-run", false, "Print what would change without writing")
+	cmd.Flags().BoolVar(&hooksJSON, "json", false, "Emit machine-readable JSON")
 }
 
 func init() {
-	initHooksCmd.Flags().StringVar(&initHooksAgent, "agent", "detected", "Agent: claude|codex|cursor|grok|pi|omp|agy|all|detected")
-	initHooksCmd.Flags().BoolVar(&initHooksGlobal, "global", true, "Install into the user home (default when --dir is omitted)")
-	initHooksCmd.Flags().StringVar(&initHooksDir, "dir", "", "Repository directory for repo-scoped install")
-	initHooksCmd.Flags().StringVar(&initHooksBinary, "binary", "oberth", "Oberth executable command written into hook/MCP configs")
-	initHooksCmd.Flags().BoolVar(&initHooksNoMCP, "no-mcp", false, "Skip MCP registration")
-	initHooksCmd.Flags().BoolVar(&initHooksMCPOnly, "mcp-only", false, "Install MCP only (skips hooks and skill)")
-	initHooksCmd.Flags().BoolVar(&initHooksNoSkill, "no-skill", false, "Skip installing the bundled option-berth skill")
-	initHooksCmd.Flags().BoolVar(&initHooksDryRun, "dry-run", false, "Print what would change without writing")
-	initHooksCmd.Flags().BoolVar(&initHooksStatus, "status", false, "Show probe status for all agents")
-	initHooksCmd.Flags().BoolVar(&initHooksJSON, "json", false, "Emit machine-readable JSON")
-	rootCmd.AddCommand(initHooksCmd)
+	bindHooksInstallFlags(hooksCmd)
+	bindHooksInstallFlags(hooksInstallCmd)
 
-	uninitHooksCmd.Flags().StringVar(&uninitHooksAgent, "agent", "all", "Agent: claude|codex|cursor|grok|pi|omp|agy|all")
-	uninitHooksCmd.Flags().BoolVar(&uninitHooksGlobal, "global", true, "Remove from user home")
-	uninitHooksCmd.Flags().StringVar(&uninitHooksDir, "dir", "", "Repository directory")
-	uninitHooksCmd.Flags().BoolVar(&uninitHooksDryRun, "dry-run", false, "Print what would change without writing")
-	uninitHooksCmd.Flags().BoolVar(&uninitHooksJSON, "json", false, "Emit machine-readable JSON")
-	rootCmd.AddCommand(uninitHooksCmd)
+	hooksRemoveCmd.Flags().StringVar(&hooksRemoveAgent, "agent", "all", "Agent: claude|codex|cursor|grok|pi|omp|agy|all")
+	hooksRemoveCmd.Flags().BoolVar(&hooksRemoveGlobal, "global", true, "Remove from user home")
+	hooksRemoveCmd.Flags().StringVar(&hooksRemoveDir, "dir", "", "Repository directory")
+	hooksRemoveCmd.Flags().BoolVar(&hooksRemoveDryRun, "dry-run", false, "Print what would change without writing")
+	hooksRemoveCmd.Flags().BoolVar(&hooksRemoveJSON, "json", false, "Emit machine-readable JSON")
+
+	hooksStatusCmd.Flags().StringVar(&hooksStatusDir, "dir", "", "Repository directory for repo-scoped probe")
+	hooksStatusCmd.Flags().StringVar(&hooksStatusBinary, "binary", "oberth", "Oberth executable command to match")
+	hooksStatusCmd.Flags().BoolVar(&hooksStatusJSON, "json", false, "Emit machine-readable JSON")
+
+	hooksCmd.AddCommand(hooksInstallCmd, hooksRemoveCmd, hooksStatusCmd)
+	rootCmd.AddCommand(hooksCmd)
 }
 
-func runInitHooks(cmd *cobra.Command, _ []string) error {
+func runHooksStatus(cmd *cobra.Command, _ []string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	repoDir, _ := os.Getwd()
-	if strings.TrimSpace(initHooksDir) != "" {
-		if abs, err := filepath.Abs(initHooksDir); err == nil {
+	if strings.TrimSpace(hooksStatusDir) != "" {
+		if abs, err := filepath.Abs(hooksStatusDir); err == nil {
 			repoDir = abs
 		}
 	}
-	binary := strings.TrimSpace(initHooksBinary)
+	binary := strings.TrimSpace(hooksStatusBinary)
 	if binary == "" {
 		binary = "oberth"
 	}
-	asJSON := initHooksJSON || jsonMode
-	if initHooksStatus {
-		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, binary, asJSON)
-	}
-	if initHooksWizardApplies(cmd, asJSON) {
-		return runInitHooksWizard(cmd, home, repoDir, binary)
-	}
-	base, scope, err := resolveInitBase(initHooksDir, initHooksGlobal, home)
+	asJSON := hooksStatusJSON || jsonMode
+	return printAgentProbe(cmd.OutOrStdout(), home, repoDir, binary, asJSON)
+}
+
+func runHooksInstall(cmd *cobra.Command, _ []string) error {
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	agents, err := selectAgents(initHooksAgent, home, repoDir, scope)
+	repoDir, _ := os.Getwd()
+	if strings.TrimSpace(hooksDir) != "" {
+		if abs, err := filepath.Abs(hooksDir); err == nil {
+			repoDir = abs
+		}
+	}
+	binary := strings.TrimSpace(hooksBinary)
+	if binary == "" {
+		binary = "oberth"
+	}
+	asJSON := hooksJSON || jsonMode
+	if hooksWizardApplies(cmd, asJSON) {
+		return runHooksWizard(cmd, home, repoDir, binary)
+	}
+	base, scope, err := resolveHooksBase(hooksDir, hooksGlobal, home)
+	if err != nil {
+		return err
+	}
+	agents, err := selectAgents(hooksAgent, home, repoDir, scope)
 	if err != nil {
 		return usageError{err}
 	}
@@ -119,8 +165,8 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 	for _, agent := range agents {
 		res, err := agenthooks.InitHooks(agenthooks.InitOptions{
 			Agent: agent, BaseDir: base, Scope: scope, Binary: binary,
-			Worktree: worktree, NoMCP: initHooksNoMCP, MCPOnly: initHooksMCPOnly,
-			NoSkill: initHooksNoSkill, DryRun: initHooksDryRun,
+			Worktree: worktree, NoMCP: hooksNoMCP, MCPOnly: hooksMCPOnly,
+			NoSkill: hooksNoSkill, DryRun: hooksDryRun,
 		})
 		if err != nil {
 			return err
@@ -161,22 +207,22 @@ func runInitHooks(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func runUninitHooks(cmd *cobra.Command, _ []string) error {
+func runHooksRemove(cmd *cobra.Command, _ []string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	base, scope, err := resolveInitBase(uninitHooksDir, uninitHooksGlobal, home)
+	base, scope, err := resolveHooksBase(hooksRemoveDir, hooksRemoveGlobal, home)
 	if err != nil {
 		return err
 	}
-	agents, err := selectAgents(uninitHooksAgent, home, "", scope)
+	agents, err := selectAgents(hooksRemoveAgent, home, "", scope)
 	if err != nil {
 		return usageError{err}
 	}
 	results := make([]agenthooks.UninitHooksResult, 0)
 	for _, agent := range agents {
-		res, err := agenthooks.UninitHooks(agent, base, uninitHooksDryRun)
+		res, err := agenthooks.UninitHooks(agent, base, hooksRemoveDryRun)
 		if err != nil {
 			return err
 		}
@@ -184,7 +230,7 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 			results = append(results, res)
 		}
 	}
-	asJSON := uninitHooksJSON || jsonMode
+	asJSON := hooksRemoveJSON || jsonMode
 	if asJSON {
 		return writePrettyJSON(cmd.OutOrStdout(), results)
 	}
@@ -207,7 +253,7 @@ func runUninitHooks(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func resolveInitBase(dir string, global bool, home string) (string, agenthooks.Scope, error) {
+func resolveHooksBase(dir string, global bool, home string) (string, agenthooks.Scope, error) {
 	if strings.TrimSpace(dir) != "" {
 		abs, err := filepath.Abs(dir)
 		if err != nil {

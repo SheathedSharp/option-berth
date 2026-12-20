@@ -57,7 +57,7 @@ var (
 var attnCmd = &cobra.Command{
 	Use:     "attn",
 	Short:   "Worktree attention notes and optional model triage",
-	GroupID: commandGroupHandoff,
+	GroupID: commandGroupAgents,
 	Long: "Read deterministic local attention notes (`oberth attn notes`, always on with\n" +
 		"no key or network) and optionally enable System-1 model triage (`config` / `on`)\n" +
 		"to rank whether a runtime anomaly needs the person's choice.\n\n" +

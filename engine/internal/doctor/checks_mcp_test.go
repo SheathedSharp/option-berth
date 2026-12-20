@@ -29,7 +29,7 @@ func TestMCPConfigSkipsWhenNoRegistration(t *testing.T) {
 	env := integrationProject(t)
 	row := run(t, env, checkMCPConfig)
 	wantStatus(t, row, StatusSkip)
-	if !strings.Contains(row.Fix, "init-hooks") || !strings.Contains(row.Fix, "print-config") {
+	if !strings.Contains(row.Fix, "oberth hooks") || !strings.Contains(row.Fix, "print-config") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }

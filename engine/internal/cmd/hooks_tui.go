@@ -1,6 +1,6 @@
 package cmd
 
-// Interactive TUI card flow for bare `oberth init-hooks` on a terminal:
+// Interactive TUI card flow for bare `oberth hooks` on a terminal:
 // Step 1 (Agents): multi-select checklist of supported coding agents with
 //                  live detection and current wiring state; detected agents
 //                  start pre-checked.
@@ -9,8 +9,8 @@ package cmd
 // Step 3 (Apply):  writes only Oberth-owned entries and renders a compact
 //                  summary card in place.
 //
-// Passing any flag (including `--agent detected --global` from install.sh)
-// bypasses this wizard so scripted and non-interactive runs stay deterministic.
+// Explicit `oberth hooks install` or any flag bypasses this wizard so scripted
+// and non-interactive runs stay deterministic.
 
 import (
 	"errors"
@@ -23,23 +23,26 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var initHooksWizardSteps = []string{"Agents", "Mode", "Apply"}
+var hooksWizardSteps = []string{"Agents", "Mode", "Apply"}
 
-type initHooksTUIPrompter interface {
+type hooksTUIPrompter interface {
 	MultiSelect(page terminal.Page, choices []terminal.Choice, initialSelected []bool) ([]bool, error)
 	Select(page terminal.Page, choices []terminal.Choice, initial int) (int, error)
 	Finish(page terminal.Page, body []string)
 	Clear()
 }
 
-func initHooksWizardApplies(cmd *cobra.Command, asJSON bool) bool {
-	if asJSON || initHooksDryRun || initHooksStatus || !terminal.Interactive() {
+func hooksWizardApplies(cmd *cobra.Command, asJSON bool) bool {
+	if asJSON || hooksDryRun || !terminal.Interactive() {
 		return false
 	}
-	if strings.TrimSpace(initHooksDir) != "" || !initHooksGlobal ||
-		initHooksNoMCP || initHooksMCPOnly || initHooksNoSkill ||
-		(strings.TrimSpace(initHooksAgent) != "" && strings.ToLower(strings.TrimSpace(initHooksAgent)) != "detected") ||
-		(strings.TrimSpace(initHooksBinary) != "" && strings.TrimSpace(initHooksBinary) != "oberth") {
+	if cmd != nil && cmd.Name() == "install" {
+		return false
+	}
+	if strings.TrimSpace(hooksDir) != "" || !hooksGlobal ||
+		hooksNoMCP || hooksMCPOnly || hooksNoSkill ||
+		(strings.TrimSpace(hooksAgent) != "" && strings.ToLower(strings.TrimSpace(hooksAgent)) != "detected") ||
+		(strings.TrimSpace(hooksBinary) != "" && strings.TrimSpace(hooksBinary) != "oberth") {
 		return false
 	}
 	if cmd != nil {
@@ -52,15 +55,15 @@ func initHooksWizardApplies(cmd *cobra.Command, asJSON bool) bool {
 	return true
 }
 
-func runInitHooksWizard(cmd *cobra.Command, home, repoDir, binary string) error {
+func runHooksWizard(cmd *cobra.Command, home, repoDir, binary string) error {
 	session := terminal.NewSession(os.Stderr)
-	return runInitHooksWizardWith(cmd, home, repoDir, binary, session, agenthooks.ProbeAgents, agenthooks.InitHooks)
+	return runHooksWizardWith(cmd, home, repoDir, binary, session, agenthooks.ProbeAgents, agenthooks.InitHooks)
 }
 
-func runInitHooksWizardWith(
+func runHooksWizardWith(
 	cmd *cobra.Command,
 	home, repoDir, binary string,
-	ui initHooksTUIPrompter,
+	ui hooksTUIPrompter,
 	probeFn func(homeDir, repoDir, binary string) []agenthooks.AgentProbeInfo,
 	applyFn func(agenthooks.InitOptions) (agenthooks.InitResult, error),
 ) error {
@@ -76,7 +79,7 @@ func runInitHooksWizardWith(
 		choices = append(choices, terminal.Choice{
 			Value:  p.Slug,
 			Label:  p.DisplayName,
-			Detail: initHooksProbeDetail(p),
+			Detail: hooksProbeDetail(p),
 		})
 	}
 
@@ -115,17 +118,17 @@ func runInitHooksWizardWith(
 			page := terminal.Page{
 				Title:      "Connect coding agents",
 				Subtitle:   "oberth",
-				Steps:      initHooksWizardSteps,
+				Steps:      hooksWizardSteps,
 				ActiveStep: 0,
 				Notice:     notice,
 				Prompt:     "Select coding agents to wire (global user config)",
-				Help:       "Reversible anytime with 'oberth uninit-hooks'. Unrelated settings are never touched.",
+				Help:       "Reversible anytime with 'oberth hooks remove'. Unrelated settings are never touched.",
 				AllowBack:  false,
 			}
 			nextSel, err := ui.MultiSelect(page, choices, selected)
 			notice = nil
 			if err != nil {
-				return initHooksWizardStop(cmd, ui, err)
+				return hooksWizardStop(cmd, ui, err)
 			}
 			selected = nextSel
 			picked := chosenProbes(probes, selected)
@@ -148,7 +151,7 @@ func runInitHooksWizardWith(
 			page := terminal.Page{
 				Title:      "Connect coding agents",
 				Subtitle:   "oberth",
-				Steps:      initHooksWizardSteps,
+				Steps:      hooksWizardSteps,
 				ActiveStep: 1,
 				Summary: []terminal.Field{
 					{Label: "agents", Value: strings.Join(names, ", ")},
@@ -164,7 +167,7 @@ func runInitHooksWizardWith(
 				continue
 			}
 			if err != nil {
-				return initHooksWizardStop(cmd, ui, err)
+				return hooksWizardStop(cmd, ui, err)
 			}
 			modeIdx = idx
 			mode := modeChoices[modeIdx].Value
@@ -172,14 +175,14 @@ func runInitHooksWizardWith(
 			results := make([]agenthooks.InitResult, 0, len(picked))
 			for _, p := range picked {
 				res, applyErr := applyFn(agenthooks.InitOptions{
-					Agent:    p.Agent,
-					BaseDir:  home,
-					Scope:    agenthooks.ScopeGlobal,
-					Binary:   binary,
-					NoMCP:    mode == "no_mcp",
-					MCPOnly:  mode == "mcp_only",
-					NoSkill:  false,
-					DryRun:   false,
+					Agent:   p.Agent,
+					BaseDir: home,
+					Scope:   agenthooks.ScopeGlobal,
+					Binary:  binary,
+					NoMCP:   mode == "no_mcp",
+					MCPOnly: mode == "mcp_only",
+					NoSkill: false,
+					DryRun:  false,
 				})
 				if applyErr != nil {
 					ui.Clear()
@@ -194,10 +197,10 @@ func runInitHooksWizardWith(
 				if res.Changed {
 					changedCount++
 				}
-				body = append(body, formatInitHooksResultRow(res))
+				body = append(body, formatHooksResultRow(res))
 			}
 			doneTitle := fmt.Sprintf("Connected %d coding agent(s)", len(results))
-			doneDetail := "Updated Oberth entries only. Run 'oberth uninit-hooks' anytime to remove them."
+			doneDetail := "Updated Oberth entries only. Run 'oberth hooks remove' anytime to undo."
 			if changedCount == 0 {
 				doneTitle = fmt.Sprintf("%d coding agent(s) already up to date", len(results))
 				doneDetail = "All selected Oberth entries were already current."
@@ -205,8 +208,8 @@ func runInitHooksWizardWith(
 			donePage := terminal.Page{
 				Title:      "Connect coding agents",
 				Subtitle:   "oberth",
-				Steps:      initHooksWizardSteps,
-				ActiveStep: len(initHooksWizardSteps),
+				Steps:      hooksWizardSteps,
+				ActiveStep: len(hooksWizardSteps),
 				Summary: []terminal.Field{
 					{Label: "agents", Value: strings.Join(names, ", ")},
 					{Label: "mode", Value: modeChoices[modeIdx].Label},
@@ -233,7 +236,7 @@ func chosenProbes(probes []agenthooks.AgentProbeInfo, selected []bool) []agentho
 	return out
 }
 
-func initHooksProbeDetail(p agenthooks.AgentProbeInfo) string {
+func hooksProbeDetail(p agenthooks.AgentProbeInfo) string {
 	var parts []string
 	if p.DetectedGlobal {
 		parts = append(parts, "detected")
@@ -256,7 +259,7 @@ func initHooksProbeDetail(p agenthooks.AgentProbeInfo) string {
 	return strings.Join(parts, " · ")
 }
 
-func formatInitHooksResultRow(res agenthooks.InitResult) string {
+func formatHooksResultRow(res agenthooks.InitResult) string {
 	var parts []string
 	if res.HookChanged {
 		parts = append(parts, "hooks")
@@ -276,7 +279,7 @@ func formatInitHooksResultRow(res agenthooks.InitResult) string {
 	return fmt.Sprintf("• %-7s updated: %s", res.Agent, strings.Join(parts, ", "))
 }
 
-func initHooksWizardStop(cmd *cobra.Command, ui initHooksTUIPrompter, err error) error {
+func hooksWizardStop(cmd *cobra.Command, ui hooksTUIPrompter, err error) error {
 	if ui != nil {
 		ui.Clear()
 	}

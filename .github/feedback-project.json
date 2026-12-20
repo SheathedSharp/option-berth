@@ -8,16 +8,14 @@
   "kinds": ["misleading", "observation", "coarse", "slow", "stalled", "other"],
   "command_options": [
     "status", "up", "restart", "down", "start", "kill", "logs", "events",
-    "attn", "workplace", "init", "doctor", "runtime", "feedback", "other"
+    "mcp", "attn", "hooks", "init", "doctor", "runtime", "feedback", "other"
   ],
   "command_area": {
     "status": {"area": "Core Engine", "label": "area:core"},
     "logs": {"area": "Core Engine", "label": "area:core"},
     "events": {"area": "Core Engine", "label": "area:core"},
     "worktrees": {"area": "Core Engine", "label": "area:core"},
-    "workplace": {"area": "Core Engine", "label": "area:core"},
     "init": {"area": "Core Engine", "label": "area:core"},
-    "git": {"area": "Core Engine", "label": "area:core"},
     "config": {"area": "Core Engine", "label": "area:core"},
     "runtime": {"area": "Core Engine", "label": "area:core"},
     "doctor": {"area": "Observation", "label": "area:observation"},
@@ -26,8 +24,9 @@
     "restart": {"area": "Lifecycle", "label": "area:lifecycle"},
     "start": {"area": "Lifecycle", "label": "area:lifecycle"},
     "kill": {"area": "Lifecycle", "label": "area:lifecycle"},
+    "mcp": {"area": "Attention", "label": "area:attn"},
     "attn": {"area": "Attention", "label": "area:attn"},
-    "agent": {"area": "Attention", "label": "area:attn"},
+    "hooks": {"area": "Attention", "label": "area:attn"},
     "feedback": {"area": "Feedback & Tooling", "label": "area:feedback"}
   },
   "kind_default_priority": {

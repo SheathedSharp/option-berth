@@ -284,17 +284,40 @@ function Install-Oberth {
         # Handled silently in the post-upgrade refresh below.
     }
     else {
+        $hasHooksInstall = $false
         $hasInitHooks = $false
         try {
-            $helpOut = (& $installed init-hooks --help 2>$null) -join "`n"
+            $helpOut = (& $installed hooks install --help 2>$null) -join "`n"
             if ($LASTEXITCODE -eq 0 -and $helpOut -match 'detected') {
-                $hasInitHooks = $true
+                $hasHooksInstall = $true
             }
         }
         catch {
-            $hasInitHooks = $false
+            $hasHooksInstall = $false
         }
-        if ($hasInitHooks) {
+        if (-not $hasHooksInstall) {
+            try {
+                $helpOut = (& $installed init-hooks --help 2>$null) -join "`n"
+                if ($LASTEXITCODE -eq 0 -and $helpOut -match 'detected') {
+                    $hasInitHooks = $true
+                }
+            }
+            catch {
+                $hasInitHooks = $false
+            }
+        }
+        if ($hasHooksInstall) {
+            try {
+                & $installed hooks install --agent detected --global
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "hooks install failed (installation still succeeded); run ``$installed hooks install --agent detected --global``"
+                }
+            }
+            catch {
+                Write-Warning "hooks install failed (installation still succeeded): $($_.Exception.Message)"
+            }
+        }
+        elseif ($hasInitHooks) {
             try {
                 & $installed init-hooks --agent detected --global
                 if ($LASTEXITCODE -ne 0) {
@@ -306,7 +329,7 @@ function Install-Oberth {
             }
         }
         else {
-            Write-Warning 'hooks not run: this release predates init-hooks; upgrade and rerun, or pass -NoHooks'
+            Write-Warning 'hooks not run: this release predates hooks installation; upgrade and rerun, or pass -NoHooks'
         }
     }
 
@@ -332,7 +355,7 @@ function Install-Oberth {
         if ($hasOnboard) {
             try { & $installed __onboard --mark-skipped *> $null } catch { }
         }
-        Write-Host "onboarding skipped (-NoSetup); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'"
+        Write-Host "onboarding skipped (-NoSetup); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'"
     }
     elseif ($env:CI) {
         Write-Host 'onboarding skipped (CI)'
@@ -367,13 +390,13 @@ function Install-Oberth {
                 }
             }
 
-            $agentsSummary = "none detected (run 'oberth init-hooks' anytime)"
+            $agentsSummary = "none detected (run 'oberth hooks' anytime)"
             if ($NoHooks) {
                 $agentsSummary = 'skipped (-NoHooks)'
             }
             else {
                 try {
-                    $probes = (& $installed init-hooks --status --json 2>$null) -join "`n" | ConvertFrom-Json
+                    $probes = (& $installed hooks status --json 2>$null) -join "`n" | ConvertFrom-Json
                     $wired = @($probes | Where-Object { $_.hook_configured_global -or $_.mcp_configured -or $_.skill_configured_global } | ForEach-Object { $_.slug })
                     if ($wired.Count -gt 0) {
                         $agentsSummary = ($wired -join ', ') + ' (hooks · mcp · skill)'
@@ -509,11 +532,11 @@ function Install-Oberth {
             Write-CardLine "feedback   $fbSummary"
             Write-CardLine "new repo   cd <project> && oberth init" 'Green'
             Write-CardLine "existing   cd <project> && oberth up --wait" 'Green'
-            Write-CardLine "Check or change settings anytime: 'oberth init-hooks', 'oberth attn config', 'oberth feedback'."
+            Write-CardLine "Check or change settings anytime: 'oberth hooks', 'oberth attn config', 'oberth feedback'."
             Write-CardClose
         }
         catch {
-            Write-Warning "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'"
+            Write-Warning "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'"
         }
     }
     else {

@@ -609,6 +609,10 @@ supports_persistent() {
 	"$DIR/oberth" runtime service run --help 2>/dev/null | grep -q -- '--persistent'
 }
 
+supports_hooks_install() {
+	"$DIR/oberth" hooks install --help 2>/dev/null | grep -q -- 'detected'
+}
+
 supports_init_hooks() {
 	"$DIR/oberth" init-hooks --help 2>/dev/null | grep -q -- 'detected'
 }
@@ -706,12 +710,16 @@ elif [ "$INTERACTIVE_ONBOARD" = 1 ]; then
 elif [ "$IS_UPGRADE" = 1 ] && supports_onboard; then
 	# Already-wired agents are refreshed silently in run_upgrade_refresh below.
 	:
+elif supports_hooks_install; then
+	if ! "$DIR/oberth" hooks install --agent detected --global; then
+		echo "hooks      hooks install failed (installation still succeeded); run \`$DIR/oberth hooks install --agent detected --global\`" >&2
+	fi
 elif supports_init_hooks; then
 	if ! "$DIR/oberth" init-hooks --agent detected --global; then
 		echo "hooks      init-hooks failed (installation still succeeded); run \`$DIR/oberth init-hooks --agent detected --global\`" >&2
 	fi
 else
-	echo "hooks      not run: this release predates init-hooks; upgrade and rerun, or pass --no-hooks" >&2
+	echo "hooks      not run: this release predates hooks installation; upgrade and rerun, or pass --no-hooks" >&2
 fi
 
 # The unit starts the runtime service on its own, so this process's own listener
@@ -753,18 +761,18 @@ elif [ "$NO_SETUP" = 1 ]; then
 	if supports_onboard; then
 		"$DIR/oberth" __onboard --mark-skipped >/dev/null 2>&1 || true
 	fi
-	echo "onboarding skipped (--no-setup); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'"
+	echo "onboarding skipped (--no-setup); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'"
 elif [ -n "${CI:-}" ]; then
 	echo "onboarding skipped (CI)"
 elif [ "$INTERACTIVE_ONBOARD" = 1 ]; then
 	echo
 	if [ "$NO_HOOKS" = 1 ]; then
-		"$DIR/oberth" __onboard --no-hooks </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'" >&2
+		"$DIR/oberth" __onboard --no-hooks </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'" >&2
 	else
-		"$DIR/oberth" __onboard </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'" >&2
+		"$DIR/oberth" __onboard </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'" >&2
 	fi
 elif [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
-	echo "onboarding not run: this release predates first-run onboarding; run 'oberth init-hooks', 'oberth attn', or 'oberth feedback' anytime"
+	echo "onboarding not run: this release predates first-run onboarding; run 'oberth hooks', 'oberth attn', or 'oberth feedback' anytime"
 else
 	echo "onboarding skipped (non-interactive); run 'oberth' in a terminal to finish setup"
 fi

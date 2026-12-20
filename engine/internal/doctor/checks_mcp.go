@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	mcpFixHint            = "run `oberth init-hooks` or `oberth mcp --print-config` to review a launcher snippet"
+	mcpFixHint            = "run `oberth hooks` or `oberth mcp --print-config` to review a launcher snippet"
 	globalClaudeJSONLimit = 16 * 1024 * 1024
 )
 

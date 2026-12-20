@@ -25,7 +25,7 @@ var (
 var mcpCmd = &cobra.Command{
 	Use:     "mcp",
 	Short:   "Serve option-berth over Model Context Protocol (stdio)",
-	GroupID: commandGroupHandoff,
+	GroupID: commandGroupAgents,
 	Hidden:  false,
 	Long: "Start a stdio Model Context Protocol (MCP) server backed by the same runtime facts chain\n" +
 		"as the CLI: five fixed O(1) tools (oberth_inspect, oberth_logs, oberth_up, oberth_restart,\n" +
@@ -34,7 +34,7 @@ var mcpCmd = &cobra.Command{
 		"carries newline-delimited JSON-RPC.\n\n" +
 		"MCP owns the agent's daily inspect/log/up/restart/down loop. Setup, manifest editing,\n" +
 		"destructive port takeover (`oberth up --replace`), ad-hoc `start`/`kill`, `doctor`,\n" +
-		"`init-hooks`, and `attn config` stay on the CLI by design.\n\n" +
+		"`hooks`, and `attn config` stay on the CLI by design.\n\n" +
 		"Use --print-config to print a reviewable client snippet without modifying disk.",
 	Args: cobra.MaximumNArgs(1),
 	RunE: mcpRun,

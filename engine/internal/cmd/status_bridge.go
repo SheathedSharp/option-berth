@@ -149,7 +149,7 @@ func (b *statusBridge) collectAgentFacts(root string) {
 	report, _ := runner.QualityReport(0, "")
 	loop := collectAttnLoopFacts(root, report.Activity)
 
-	// Either host wiring project or global init-hooks counts as wired; the
+	// Either host wiring project or global hooks counts as wired; the
 	// delivery counts below come from the worktree's NoteStore.
 	b.HooksPresent = loop.hooks.Present || loop.codexHooks.Present || len(loop.agentHooks) > 0
 	b.HooksEnabled = loop.hooksWired()
@@ -233,7 +233,7 @@ func (b *statusBridge) nextHint() string {
 	case "offline":
 		return "`oberth runtime service run -d` starts the runtime service"
 	case "unwired":
-		return "`oberth init-hooks --agent detected --global` wires the agent"
+		return "`oberth hooks install --agent detected --global` wires the agent"
 	default:
 		return ""
 	}

@@ -281,7 +281,7 @@ func TestCommandVocabularyCoversPublicCommands(t *testing.T) {
 		"status", "logs", "events", "worktrees",
 		"up", "restart", "down", "start", "kill",
 		"init",
-		"attn",
+		"mcp", "attn", "hooks",
 		"runtime", "config", "version", "completion", "doctor", "feedback",
 		"other",
 	}

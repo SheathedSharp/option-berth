@@ -91,7 +91,7 @@ func noteWasDelivered(note attnengine.Note) bool {
 }
 
 // hooksWired is true when either host's committable project hook file or an
-// `oberth init-hooks` global/repo installation enables oberth hooks.
+// `oberth hooks` global/repo installation enables oberth hooks.
 func (f attnLoopFacts) hooksWired() bool {
 	return f.hooks.Enabled || f.codexHooks.Enabled || len(f.agentHooks) > 0
 }
@@ -153,7 +153,7 @@ func writeAttnLoopText(b *strings.Builder, facts attnLoopFacts) {
 	case facts.hooks.Enabled:
 		b.WriteString("  hooks     project .claude/settings.json enables oberth hooks\n")
 	case len(facts.agentHooks) > 0:
-		b.WriteString("  hooks     oberth init-hooks enabled (" + strings.Join(facts.agentHooks, ", ") + ")\n")
+		b.WriteString("  hooks     oberth hooks enabled (" + strings.Join(facts.agentHooks, ", ") + ")\n")
 	case facts.hooks.Present:
 		b.WriteString("  hooks     project .claude/settings.json does not enable oberth hooks\n")
 	default:
@@ -191,7 +191,7 @@ func attnLoopNext(facts attnLoopFacts, consent model.Resolved, activity model.Ac
 		return model.ReasonHint(consent.Reason)
 	}
 	if facts.inRepo && !facts.hooksWired() {
-		return "run `oberth init-hooks --agent detected --global`; this command does not write hook files"
+		return "run `oberth hooks install --agent detected --global`; this command does not write hook files"
 	}
 	if facts.delivery.Undelivered > 0 {
 		return "hook findings were not delivered into the current agent turn; model calls alone do not mean Attention helped"

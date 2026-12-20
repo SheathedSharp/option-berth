@@ -48,7 +48,7 @@ import json, sys
 
 args = sys.argv[1:]
 
-if args[:1] == ["init-hooks"]:
+if args[:2] == ["hooks", "install"]:
     import os
     agent, dir_path, binary = "claude", ".", "oberth"
     index = 0
@@ -1067,7 +1067,7 @@ class StageAgentHooksTests(unittest.TestCase):
 
         def fake_oberth(_root, argv, **_kwargs):
             calls.append(argv)
-            if argv[:1] == ["init-hooks"]:
+            if argv[:2] == ["hooks", "install"]:
                 target = primary / ".codex" / "hooks.json"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(
@@ -1086,7 +1086,7 @@ class StageAgentHooksTests(unittest.TestCase):
             target = (primary / ".codex" / "hooks.json").resolve()
             self.assertEqual(path.resolve(), target)
             self.assertTrue(target.is_file())
-            hook_calls = [argv for argv in calls if argv[:1] == ["init-hooks"]]
+            hook_calls = [argv for argv in calls if argv[:2] == ["hooks", "install"]]
             self.assertEqual(len(hook_calls), 1)
             dir_arg = hook_calls[0][hook_calls[0].index("--dir") + 1]
             self.assertEqual(Path(dir_arg).resolve(), primary.resolve())
@@ -1119,7 +1119,7 @@ class StageAgentHooksTests(unittest.TestCase):
         try:
             with self.assertRaises(RuntimeError) as caught:
                 lib.stage_agent_hooks(env, "claude", self.project)
-            self.assertIn("init-hooks", str(caught.exception))
+            self.assertIn("hooks install", str(caught.exception))
             self.assertFalse((self.project / ".claude" / "settings.json").exists())
         finally:
             env.cleanup({})
