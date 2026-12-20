@@ -119,6 +119,9 @@ func configSupportProblem(cfg *groups.Config, hello rpc.RuntimeServiceHelloResul
 	if starting && cfg.UsesReadyTimeout() && !hasCapability(hello, rpc.CapabilityReadyTimeout) {
 		return unsupportedConfig(cfg, hello, "`ready_timeout:`")
 	}
+	if starting && cfg.UsesStateBranches() && !hasCapability(hello, rpc.CapabilityStateBranches) {
+		return unsupportedConfig(cfg, hello, "`state:`")
+	}
 	return nil
 }
 

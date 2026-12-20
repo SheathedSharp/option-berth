@@ -109,6 +109,10 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 		PrimaryFailures:         loadedConfig.RuntimeService.ResolvedObservePrimaryFailures(),
 		PrimaryCooldown:         loadedConfig.RuntimeService.ResolvedObservePrimaryCooldown(),
 		Logger:                  logger,
+		StateBranchGCEnabled:    loadedConfig.StateBranch.ResolvedAutoPruneGone() || loadedConfig.StateBranch.ResolvedIdleSuspend() > 0,
+		StateBranchAutoPrune:    loadedConfig.StateBranch.ResolvedAutoPruneGone(),
+		StateBranchIdleSuspend:  loadedConfig.StateBranch.ResolvedIdleSuspend(),
+		StateBranchGCInterval:   loadedConfig.StateBranch.ResolvedGCInterval(),
 	})
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
