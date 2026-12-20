@@ -20,7 +20,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   或传入 `--project`，而不会建议在这里执行 `oberth init`。
   `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth hooks install`。
   `--only mcp_config` 校验项目与用户 MCP 启动配置中的 `oberth mcp`（JSON `mcpServers`、Codex `[mcp_servers.option_berth]` 及所需 `env_vars`）；见 [MCP](../mcp.zh.md#doctor-mcp_config)。
-- `oberth hooks`（`install` / `remove` / `status`）：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装、查询或干净移除被动 Attention hooks（`post-tool` 与 `stop`）、`oberth mcp` 注册与内置 `option-berth` skill。在交互终端运行裸命令 `oberth hooks` 打开多选 TUI 卡片；脚本化使用 `oberth hooks install`（默认 `--agent detected --global`，在没有 `oberth.yaml` 或提示文件的无关仓库保持静默）、`oberth hooks status` 与 `oberth hooks remove`。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`（仅 MCP，不装 hooks 与 skill）、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`。skill 内嵌在二进制中；技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，完整保留用户无关字段、其他 hooks 与 TOML 注释。
+- `oberth hooks`（`install` / `remove` / `status`）：幂等安装、查询或干净移除 Attention hooks、`oberth mcp` 注册与内置 skill；完整参数与规则见 [Agent attention hooks](handoff.zh.md#agent-attention-hooks)。
 - oberth runtime service run|status|path|stop|restart|log|schema：管理或查看后台采集器。`runtime service status --json`
   带 `observation`（`state`、`code`、`detail`、`hint`、`checked_at`），表示 runtime service 自己能否看见监听；
   `runtime.service.hello` 也带同一份结果，客户端不能把失明 runtime service 的空端口表当成事实。
@@ -59,11 +59,11 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
 `latest.version` 是发布源报告的最新标签；只有本机版本严格更旧时 `update_available` 才为 `true`，
 本机版本更新（例如从 `main` 构建）或无法比较（例如 `dev`）都为 `false`。
 
-### Runtime Service 协议 3 切换
+### Runtime Service 协议切换
 
-Runtime 运行领域仍是 worktree → manifest → service → run → runtime-facts 事实链，Runtime Service 是后台宿主。产品 3.0.0 / 协议 3.0.0 直接移除旧公共宿主命名空间，不保留别名。能力协商仅适用于协议主版本一致的双方，不能让 v2 宿主变成可接受的目标。
+Runtime 运行领域仍是 worktree → manifest → service → run → runtime-facts 事实链，Runtime Service 是后台宿主。产品 3.0.0 / 协议 3.0.0 移除了旧 v2 公共宿主命名空间，不保留别名。能力协商仅适用于协议主版本一致的双方，不能让 v2 宿主变成可接受的目标。
 
-协议 `3.1.0` 新增了 `runtime.world` 与 `runtime.world.read`；协议 `4.0.0` 移除已废弃的 `workplace.*` RPC 方法，客户端须匹配主版本 `4`（切换宿主前先用旧 CLI 执行 `oberth runtime service stop`）。
+协议 `3.1.0` 新增了 `runtime.world` 与 `runtime.world.read`；协议 `4.0.0` 移除已废弃的 `workplace.*` RPC 方法，常规 RPC 客户端须匹配协议主版本 `4`。从协议 3 宿主升级时，`oberth runtime service stop`、`oberth runtime service restart` 与 `oberth doctor --fix` 可直接干净停止旧协议 3 宿主后再启动 v4。
 
 <!-- retired-runtime-v2-begin: refused names and manual switching only -->
 | 退役的 v2 输入 | 协议 3 替代项 |
@@ -95,7 +95,7 @@ Runtime 运行领域仍是 worktree → manifest → service → run → runtime
 
 Runtime Service 的存储及控制文件目录必须位于已验证的本地文件系统：macOS 为带本地标记的 APFS/HFS/tmpfs，Linux 为明确支持的本地文件系统类型，Windows 为本地固定/可移动/RAM 卷。网络、FUSE 及未知文件系统在创建存储 sidecar 前被拒绝；换 socket 不能削弱数据库所有权。坏库及未来 schema 阻止启动并保留可检查证据，不会静默挪走、重置或替换。命名改造不改变数据库 schema 及历史记录。
 
-默认根 `BERTH_HOME` / `.option-berth`、数据库 schema/内容、`oberth` 可执行文件和公共 Go module 路径不变。Windows 使用 `\\.\pipe\option-berth-runtime-service`。外部客户端必须先适配协议 3、新端点及字段/检查名才能控制此宿主。
+默认根 `BERTH_HOME` / `.option-berth`、数据库 schema/内容、`oberth` 可执行文件和公共 Go module 路径不变。Windows 使用 `\\.\pipe\option-berth-runtime-service`。外部客户端必须先适配协议主版本 `4`、当前端点及字段/检查名才能控制此宿主。
 
 ### oberth feedback
 

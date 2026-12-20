@@ -9,7 +9,7 @@
 本页讲引擎 CLI 的安装、升级与卸载。内置 coding agent skill 随引擎二进制分发，
 由 `oberth hooks` 安装（见下文）。
 
-协议 3 是后台接口的破坏性切换。替换旧安装前，先用匹配旧后台的 CLI 正常停止它。新命令不能停止旧端点；不要删除锁、socket 或数据来强起第二个实例。持久数据仍保存在同一根目录和数据库。见[切换合同](cli/infrastructure.zh.md#runtime-service-协议-3-切换)。
+当前后台宿主接口为协议 4（`4.0.0`）。从 v3 升级可直接接管：`oberth runtime service stop`、`oberth runtime service restart`、`oberth doctor --fix` 与安装脚本都会先干净停止旧协议 3 宿主，再启动 v4。从退役的 v2 宿主升级仍须先用配套 v2 CLI 正常停止；不要删除锁、socket 或数据来强起第二个实例。持久数据仍保存在同一根目录和数据库。见[切换合同](cli/infrastructure.zh.md#runtime-service-协议切换)。
 
 ## 一行脚本（macOS / Linux）
 
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 
 ```sh
 # Pin a version
-curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v3.7.0
+curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v4.0.0
 
 # Change the install directory
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --dir "$HOME/tools/bin"
@@ -99,7 +99,7 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | 当前用户的 PATH（不改系统 PATH） |
 | 运行状态 | `%USERPROFILE%\.option-berth` |
 
-固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v3.7.0 -NoModifyPath -NoHooks -NoSetup`。
+固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v4.0.0 -NoModifyPath -NoHooks -NoSetup`。
 Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth hooks install --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。接着在控制台可交互、标准输入输出都未被重定向时给出两项可选的安装后引导；传 `-NoSetup` 或设 `BERTH_INSTALL_NO_SETUP=1` 可跳过，重定向控制台或 CI 静默跳过。
 
 ## 首次安装引导
@@ -122,12 +122,12 @@ Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正�
 下载对应平台的压缩包，先核对 `SHA256SUMS`，再把 `oberth` 放到 PATH 中的目录：
 
 ```sh
-# darwin-arm64 and v3.7.0 as an example
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
-shasum -a 256 -c option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
-tar -xzf option-berth-v3.7.0-darwin-arm64.tar.gz
-install -m 0755 option-berth-v3.7.0-darwin-arm64/oberth ~/.local/bin/oberth
+# darwin-arm64 and v4.0.0 as an example
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v4.0.0/option-berth-v4.0.0-darwin-arm64.tar.gz
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v4.0.0/option-berth-v4.0.0-darwin-arm64.tar.gz.sha256
+shasum -a 256 -c option-berth-v4.0.0-darwin-arm64.tar.gz.sha256
+tar -xzf option-berth-v4.0.0-darwin-arm64.tar.gz
+install -m 0755 option-berth-v4.0.0-darwin-arm64/oberth ~/.local/bin/oberth
 ```
 
 压缩包内的 `LICENSE`、`licenses/` 与 `build-manifest.json` 建议保留；手动安装时它们不会自动复制。
@@ -138,11 +138,11 @@ install -m 0755 option-berth-v3.7.0-darwin-arm64/oberth ~/.local/bin/oberth
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./option-berth_3.7.0_amd64.deb
+sudo apt install ./option-berth_4.0.0_amd64.deb
 sudo apt remove option-berth
 
 # Fedora / RHEL
-sudo dnf install ./option-berth-3.7.0-1.x86_64.rpm
+sudo dnf install ./option-berth-4.0.0-1.x86_64.rpm
 sudo dnf remove option-berth
 ```
 
@@ -169,8 +169,8 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/uninstall.
 卸载器会：
 
 - 先注销用户级常驻服务并删除单元文件，避免 supervisor 去启动一个马上要被删掉的二进制；
+- 在改动 hooks 或二进制前先用 `oberth runtime service stop` 停掉仍在运行的进程，避免停机失败时 hooks 已被提前删掉；
 - 尽力运行 `oberth hooks remove --agent all --global`，只移除 oberth 自身的 hook、MCP 与受管 skill 条目，不动无关的助手配置（`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` 可跳过）；
-- 再用 `oberth runtime service stop` 停掉仍在运行的进程；
 - 删除 `oberth`；
 - 删除安装器放在 `~/.local/share/option-berth` 的许可与构建清单；
 - 删除安装器写进 shell 启动文件的那一行（只删自己写的精确行，不动其他 PATH 配置）。
@@ -205,9 +205,7 @@ rm -rf ~/.option-berth
 
 ## 升级
 
-重新执行对应平台的安装命令即可替换二进制。除非传了 `--no-service`，替换前安装器会停止旧的
-runtime service 并卸载单元，替换后再写入并启动单元，所以跑起来的是新构建。Windows 先停止正在
-运行的 `oberth`，再重新安装。需要固定版本时使用 `--version` / `-Version`。
+重新执行对应平台的安装命令即可替换二进制。替换前安装器会先停止仍在运行的旧 runtime service（即使传了 `--no-service` 也会停止）；未传 `--no-service` 时还会卸载、重写并启动用户级单元，确保运行的是新构建。Windows 安装器同样在替换 `oberth.exe` 前先停止运行中的 `oberth` 后台服务。需要固定版本时使用 `--version` / `-Version`。
 
 `oberth` 首屏会显示本机版本；有更新时底部直接给出本平台的安装命令和 `oberth runtime service stop`。
 其他输出给人看的终端命令也会以同样的两行升级提示收尾，同一发布只提示一次。

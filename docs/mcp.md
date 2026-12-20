@@ -33,7 +33,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | Registers only `oberth_inspect` and `oberth_logs`; mutation tools are not listed and calls are refused. |
 | `--print-config` | Prints a reviewable client snippet and exits. Targets: `generic`, `claude`, `codex`, `cursor` (default `generic` when the flag is present with no value). Does not modify disk. |
 
-To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth hooks` ([infrastructure](cli/infrastructure.md#infrastructure-commands)). To register MCP without Attention hooks on Codex, use `oberth hooks install --agent codex --mcp-only`.
+To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth hooks` ([agent attention hooks](cli/handoff.md#agent-attention-hooks)). To register MCP without Attention hooks on Codex, use `oberth hooks install --agent codex --mcp-only`.
 
 ## Tools
 

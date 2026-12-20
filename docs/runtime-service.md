@@ -35,7 +35,7 @@ A project operation may autostart the matching host only when its observation pr
 
 ## The Runtime World projection
 
-The host publishes the same reduced document you get from `oberth runtime inspect`: the worktree, its services, the machine dependencies, the coverage of this observation and the causal diagnosis, in one revision-stamped shape (`oberth.runtime.world/v1`). It answers the `runtime.world.read` method under the `runtime.world` capability, which is an additive protocol version `3.1.0`; a client that does not ask for it sees the older surface unchanged.
+The host publishes the same reduced document you get from `oberth runtime inspect`: the worktree, its services, the machine dependencies, the coverage of this observation and the causal diagnosis, in one revision-stamped shape (`oberth.runtime.world/v1`). It answers the `runtime.world.read` method under the `runtime.world` capability (introduced in protocol `3.1.0`, current host protocol `4.0.0`).
 
 In-process components attach through one seam, `Server.RegisterWorldObserver(func(runtimecore.World))`, which receives each world the host reduces. The deterministic notes engine is such a plugin, wired in `cmd/runtime_service_run.go`; the optional model client is not, and a test asserts that the host, the scanner, the reducers and the control-path commands never depend on it. An observer therefore extends what the host already knows without becoming a second source of runtime truth.
 
@@ -43,4 +43,4 @@ In-process components attach through one seam, `Server.RegisterWorldObserver(fun
 
 Only one host may own a database, even with different sockets or `BERTH_HOME` values pointing at the same file. Online history and doctor database reads go through that owner. `--no-runtime-service` does not secretly connect: an occupied database yields `runtime_service_busy`, and offline reads stay read-only.
 
-Protocol 3 deliberately removed the old host command and endpoint names. Before replacing an older installation, stop its host normally with the matching old CLI. Do not clear lock files, delete sockets, reset the database or kill an unknown process. The exact migration names and settings belong to the [switch contract](cli/infrastructure.md#runtime-service-protocol-3-switch).
+Protocol 4 (`4.0.0`) is the current host interface. Upgrading from a protocol-3 host can be stopped or restarted directly with `oberth runtime service stop`, `oberth runtime service restart`, or `oberth doctor --fix`. Protocol 3 deliberately removed the old v2 host command and endpoint names, so before replacing a v2 installation you still stop its host normally with the matching v2 CLI. Do not clear lock files, delete sockets, reset the database or kill an unknown process. The exact migration names and settings belong to the [switch contract](cli/infrastructure.md#runtime-service-protocol-switch).

@@ -86,7 +86,7 @@ worktree 的规范路径、脱敏任务摘要和固定评估选项后，接入�
 
 ## Agent attention hooks
 
-Claude Code 与 Codex 通过 `oberth hooks` 接线，在 agent 的 hook 配置中写入 `oberth hook post-tool` 与 `oberth hook stop`，同时注册 stdio MCP 服务器并同步内置 skill（[Claude 示例](../../examples/claude-hooks/settings.example.json)、[Codex 示例](../../examples/codex-hooks/hooks.example.json)）。在交互终端直接运行 `oberth hooks` 会打开多选 TUI；脚本请使用显式子命令（`install`、`status`、`remove`）。每条 hook 使用 `timeout: 5`；不要传 `--lease`。
+支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）通过 `oberth hooks` 幂等接线：在 agent 的 hook 配置中写入 `oberth hook post-tool` 与 `oberth hook stop`，注册 stdio MCP 服务器并同步内置 `option-berth` skill（[Claude 示例](../../examples/claude-hooks/settings.example.json)、[Codex 示例](../../examples/codex-hooks/hooks.example.json)）。在交互终端直接运行 `oberth hooks` 会打开多选 TUI；脚本请使用显式子命令（`install`、`status`、`remove`，支持 `--dir <repo>`、`--global`、`--no-mcp`、`--mcp-only`、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`）。技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，并完整保留用户无关字段、其他 hooks 与 TOML 注释。每条 hook 使用 `timeout: 5`；不要传 `--lease`。
 
 ```sh
 oberth hooks install --agent detected --global

@@ -147,7 +147,7 @@ Task-context JSON accepts `services` and `run_ids` evaluation filters. A service
 
 ## Agent attention hooks
 
-Claude Code and Codex wire Oberth through `oberth hooks`, which writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration, registers the stdio MCP server, and syncs the bundled skill ([Claude example](../../examples/claude-hooks/settings.example.json), [Codex example](../../examples/codex-hooks/hooks.example.json)). Running bare `oberth hooks` on an interactive terminal opens the multi-select TUI; scripts use explicit subcommands (`install`, `status`, `remove`). Use `timeout: 5` on each hook entry; do not pass `--lease`.
+Supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`) wire Oberth through `oberth hooks`, which idempotently writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration, registers the stdio MCP server, and syncs the bundled `option-berth` skill ([Claude example](../../examples/claude-hooks/settings.example.json), [Codex example](../../examples/codex-hooks/hooks.example.json)). Running bare `oberth hooks` on an interactive terminal opens a multi-select TUI checklist; scripts use explicit subcommands (`install`, `status`, `remove`, with `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`). Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` removes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact. Use `timeout: 5` on each hook entry; do not pass `--lease`.
 
 ```sh
 oberth hooks install --agent detected --global

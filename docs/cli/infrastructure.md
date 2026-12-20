@@ -16,7 +16,7 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
   `--only project_config` still warns when a git worktree has no `oberth.yaml`, and the fix remains `oberth init`. When the directory is not inside a git worktree (for example the home directory), the same row warns that this is not a project and tells you to run doctor inside a project or pass `--project`; it does not recommend `oberth init` there.
   `--only claude_hooks` and `--only codex_hooks` check both project hook files and user-global hooks installed by `oberth hooks` (still ignoring `.claude/settings.local.json`), and point missing setups at `oberth hooks install`.
   `--only mcp_config` validates project and user MCP launcher files for `oberth mcp` (JSON `mcpServers`, Codex `[mcp_servers.option_berth]` with required `env_vars`); see [MCP](../mcp.md#doctor-mcp_config).
-- `oberth hooks` (`install` / `remove` / `status`): idempotently installs, inspects, or cleanly removes passive Attention hooks (`post-tool` and `stop`), `oberth mcp` registration, and the bundled `option-berth` skill for supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`). Run bare `oberth hooks` on an interactive terminal for a multi-select TUI checklist; scripted runs use `oberth hooks install` (defaulting to `--agent detected --global`, staying silent in repositories without `oberth.yaml` or notes), `oberth hooks status`, and `oberth hooks remove`. Supports `--dir <repo>` for repo-scoped config, `--no-mcp`, `--mcp-only` (MCP only, no hooks or skill), `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`. The skill is embedded in the binary; a live symlink at a skill directory is preserved, a dangling symlink is replaced, and `hooks remove` removes only directories carrying its managed marker. Preserves all unrelated user keys, hooks, and TOML comments.
+- `oberth hooks` (`install` / `remove` / `status`): installs, inspects, or cleanly removes Attention hooks, `oberth mcp` registration, and the bundled skill; see [agent attention hooks](handoff.md#agent-attention-hooks).
 - oberth runtime service run|status|path|stop|restart|log|schema: manages or inspects the background collector. `runtime service status --json`
   carries `observation` (`state`, `code`, `detail`, `hint`, `checked_at`), saying whether the runtime service itself can see listeners;
   `runtime.service.hello` carries the same result, and clients must not take a blind runtime service's empty port table as fact.
@@ -55,11 +55,11 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
 when the local version is strictly older, and `false` both when the local version is newer (for example
 a build from `main`) and when they cannot be compared (for example `dev`).
 
-### Runtime Service protocol 3 switch
+### Runtime Service protocol switch
 
-The Runtime domain remains the worktree → manifest → service → run → runtime-facts chain. Runtime Service is its background host. Product 3.0.0 / protocol 3.0.0 removes the old public host namespace rather than keeping aliases. Capability negotiation is only between matching protocol majors; it does not make a v2 host acceptable.
+The Runtime domain remains the worktree → manifest → service → run → runtime-facts chain. Runtime Service is its background host. Product 3.0.0 / protocol 3.0.0 removed the old v2 public host namespace rather than keeping aliases. Capability negotiation is only between matching protocol majors; it does not make a v2 host acceptable.
 
-Protocol `3.1.0` added `runtime.world` and `runtime.world.read`. Protocol `4.0.0` removes the retired `workplace.*` RPC methods; clients must match protocol major `4` (`oberth runtime service stop` with the older CLI before switching hosts).
+Protocol `3.1.0` added `runtime.world` and `runtime.world.read`. Protocol `4.0.0` removes the retired `workplace.*` RPC methods; regular RPC clients must match protocol major `4`. When upgrading from a protocol-3 host, `oberth runtime service stop`, `oberth runtime service restart`, and `oberth doctor --fix` can stop the v3 host cleanly before starting v4.
 
 <!-- retired-runtime-v2-begin: refused names and manual switching only -->
 | Retired v2 input | Protocol 3 replacement |
@@ -91,7 +91,7 @@ The owner serializes SQL reads and writes on its single connection; it does not 
 
 Runtime Service ownership requires verified local filesystems for storage and its control-file directories: APFS/HFS/tmpfs with the local flag on macOS, the explicitly supported local Linux filesystem types, and local fixed/removable/RAM volumes on Windows. Network, FUSE and unknown filesystems are refused before creating storage sidecars; moving a socket does not weaken database ownership. Bad or future-schema databases prevent startup and remain inspectable, never silently parked/reset or replaced. The database schema and historical records do not change as part of naming.
 
-The default root `BERTH_HOME` / `.option-berth`, database schema/content, `oberth` executable and public Go module path do not change. Windows uses `\\.\pipe\option-berth-runtime-service`. An external client must adopt protocol 3, the new endpoint and field/check names before it can control this host.
+The default root `BERTH_HOME` / `.option-berth`, database schema/content, `oberth` executable and public Go module path do not change. Windows uses `\\.\pipe\option-berth-runtime-service`. An external client must adopt protocol major `4`, the current endpoint, and the current field/check names before it can control this host.
 
 ### oberth feedback
 

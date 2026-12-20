@@ -33,7 +33,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | 只注册 `oberth_inspect` 与 `oberth_logs`；变更类工具不列出且调用会被拒绝。 |
 | `--print-config` | 打印供审阅的客户端片段后退出。目标：`generic`、`claude`、`codex`、`cursor`（仅写 `--print-config` 时默认为 `generic`）。不改写磁盘。 |
 
-一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth hooks`（见[基础设施](cli/infrastructure.zh.md#基础设施命令)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth hooks install --agent codex --mcp-only`。
+一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth hooks`（见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth hooks install --agent codex --mcp-only`。
 
 ## 工具
 
