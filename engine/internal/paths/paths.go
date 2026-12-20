@@ -54,11 +54,6 @@ const (
 	// file is a general, human-readable settings map and must never become a
 	// place where an API key can be printed by config commands.
 	AttnConfigFile = "attn.json"
-	// AttnTipFile records when `status` last showed the one-line optional
-	// assessment hint. It is advisory: deleting it only makes the hint
-	// eligible again, so it is never read as a fact about the user's
-	// configuration.
-	AttnTipFile = "attn-tip.json"
 
 	LogsDir     = "logs"
 	DraftsDir   = "drafts"
@@ -236,10 +231,6 @@ func OnboardingPath() string { return filepath.Join(Dir(), OnboardingFile) }
 func FeedbackLedgerPath() string {
 	return filepath.Join(Dir(), FeedbackDir, FeedbackLedgerFile)
 }
-
-// AttnTipPath is where `status` remembers when it last mentioned the optional
-// assessment, so a tip shown in one session does not repeat every read.
-func AttnTipPath() string { return filepath.Join(Dir(), AttnTipFile) }
 
 // LogPath is the runtime service's rotated log file.
 func LogPath() string { return filepath.Join(Dir(), LogFile) }

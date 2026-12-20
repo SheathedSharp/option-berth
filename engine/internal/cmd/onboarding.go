@@ -5,8 +5,9 @@ package cmd
 // Onboarding is a one-time installation event rather than a permanent public
 // CLI subcommand:
 //   - Fresh `install.sh` on a terminal invokes the hidden `__onboard` entry
-//     directly so the person gets one cohesive four-step arrow-key TUI
-//     (Agents -> Attention -> Feedback -> Ready).
+//     directly so the person gets one cohesive three-step arrow-key TUI
+//     (Agents -> Feedback -> Ready). Deterministic local Attention notes and
+//     focus filtering are already on with zero keys.
 //   - Package-manager installs (Homebrew, .deb, .rpm, manual archives) cannot
 //     prompt during installation; the first interactive run of bare `oberth`
 //     opens the exact same TUI once, then never again.
@@ -15,7 +16,7 @@ package cmd
 //     re-opening the wizard.
 //
 // Day-2 changes go directly to each focused command (`oberth hooks`,
-// `oberth attn config`, `oberth feedback`).
+// `oberth feedback`, or `oberth attn config` for optional model triage).
 
 import (
 	"context"
@@ -55,7 +56,7 @@ var (
 	onboardMarkSkippedFlag bool
 )
 
-var onboardWizardSteps = []string{"Agents", "Attention", "Feedback", "Ready"}
+var onboardWizardSteps = []string{"Agents", "Feedback", "Ready"}
 
 // onboardCmd is an internal entry point invoked by install scripts. It stays
 // hidden from `oberth --help` and completion so onboarding does not stack
@@ -105,8 +106,6 @@ type onboardingDeps struct {
 	probeAgents           func(homeDir, repoDir, binary string) []agenthooks.AgentProbeInfo
 	applyAgent            func(agenthooks.InitOptions) (agenthooks.InitResult, error)
 	loadAttn              func() (model.LocalConfig, bool, error)
-	saveAttn              func(model.LocalConfig) error
-	probeAttn             func(context.Context, model.LocalConfig) model.ProbeResult
 	probeGH               func(context.Context) feedback.GHAccount
 	loadFeedback          func() (feedback.Consent, bool, error)
 	saveFeedback          func(feedback.Consent) error
@@ -141,11 +140,7 @@ func defaultOnboardingDeps(noHooks bool) (onboardingDeps, error) {
 		probeAgents: agenthooks.ProbeAgents,
 		applyAgent:  agenthooks.InitHooks,
 		loadAttn:    model.LoadLocalConfig,
-		saveAttn: func(cfg model.LocalConfig) error {
-			return model.WriteSettings(paths.AttnConfigPath(), cfg)
-		},
-		probeAttn: model.ProbeOnce,
-		probeGH:   feedback.GHLogin,
+		probeGH:     feedback.GHLogin,
 		loadFeedback: func() (feedback.Consent, bool, error) {
 			return feedback.LoadConsent(paths.FeedbackPath())
 		},
@@ -443,7 +438,6 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 
 	const (
 		stepAgents = iota
-		stepAttn
 		stepFeedback
 		stepReady
 	)
@@ -486,7 +480,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 
 	step := stepAgents
 	if deps.noHooks {
-		step = stepAttn
+		step = stepFeedback
 	}
 
 	for {
@@ -544,85 +538,6 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				state.agentsWired = wired
 				state.agentsSkipped = false
 			}
-			step = stepAttn
-
-		case stepAttn:
-			allowBack := !deps.noHooks
-			var choices []terminal.Choice
-			var notice *terminal.Notice
-			initial := 0
-			if state.attnEnabled {
-				notice = &terminal.Notice{
-					Kind:   terminal.NoticeOK,
-					Title:  fmt.Sprintf("Attention is already on (%s)", firstNonEmptyString(state.attnModel, "configured")),
-					Detail: fmt.Sprintf("Mode: %s · watches background services and alerts your agent only on relevant issues.", firstNonEmptyString(state.attnMode, "assist")),
-				}
-				choices = []terminal.Choice{
-					{Value: "keep", Label: "Keep current setup", Detail: "continue to feedback step"},
-					{Value: "config", Label: "Reconfigure model", Detail: "choose provider, key, and verify live"},
-					{Value: "off", Label: "Turn off Attention", Detail: "keep key; local notes still stay on"},
-				}
-			} else {
-				notice = &terminal.Notice{
-					Kind:   terminal.NoticeInfo,
-					Title:  "Optional model triage (off by default)",
-					Detail: "Local Attention notes are already on offline. Add a small model to filter noisy failures — never sends source code or secrets.",
-				}
-				choices = []terminal.Choice{
-					{Value: "config", Label: "Enable Attention", Detail: "choose provider, enter key & verify live"},
-					{Value: "skip", Label: "Skip for now", Detail: "keep off; run 'oberth attn config' anytime"},
-				}
-				initial = 1
-			}
-			page := terminal.Page{
-				Title:      "Welcome",
-				Subtitle:   "option-berth",
-				Steps:      onboardWizardSteps,
-				ActiveStep: 1,
-				Summary:    state.summaryFields(true, false, false),
-				Notice:     notice,
-				Prompt:     "Configure Attention model triage?",
-				AllowBack:  allowBack,
-			}
-			picked, err := ui.Select(page, choices, initial)
-			if errors.Is(err, terminal.ErrBack) && allowBack {
-				step = stepAgents
-				continue
-			}
-			if err != nil {
-				return onboardingWizardStop(cmd, deps, ui, err)
-			}
-			switch choices[picked].Value {
-			case "config":
-				nextCfg, probe, subErr := runAttnConfigSubflow(ctx, attnCfg, ui, deps.probeAttn, attnSubflowOptions{
-					Subtitle:           "option-berth",
-					AllowBackFromStart: true,
-					AutoEnableOnVerify: true,
-				})
-				if errors.Is(subErr, terminal.ErrBack) {
-					continue
-				}
-				if subErr != nil {
-					return onboardingWizardStop(cmd, deps, ui, subErr)
-				}
-				if err := deps.saveAttn(nextCfg); err != nil {
-					ui.Clear()
-					return err
-				}
-				attnCfg = nextCfg
-				state.attnEnabled = nextCfg.Enabled
-				state.attnModel = firstNonEmptyString(probe.Model, nextCfg.Model)
-				state.attnMode = model.NormalizeMode(nextCfg.Mode)
-			case "off":
-				attnCfg.Enabled = false
-				if err := deps.saveAttn(attnCfg); err != nil {
-					ui.Clear()
-					return err
-				}
-				state.attnEnabled = false
-			case "keep", "skip":
-				// Keep existing state untouched.
-			}
 			step = stepFeedback
 
 		case stepFeedback:
@@ -630,16 +545,19 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				step = stepReady
 				continue
 			}
+			allowBack := !deps.noHooks
 			if !ghProbed {
 				checkingPage := terminal.Page{
 					Title:      "Welcome",
 					Subtitle:   "option-berth",
 					Steps:      onboardWizardSteps,
-					ActiveStep: 2,
-					Summary:    state.summaryFields(true, true, false),
+					ActiveStep: 1,
+					Summary:    state.summaryFields(true, false, false),
 				}
 				ui.Spin(ctx, checkingPage, "Checking GitHub CLI (gh)", func(c context.Context) {
-					ghAccount = deps.probeGH(c)
+					if deps.probeGH != nil {
+						ghAccount = deps.probeGH(c)
+					}
 				})
 				ghProbed = true
 				state.fbChannel = feedback.ChannelFor(ghAccount)
@@ -689,15 +607,15 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				Title:      "Welcome",
 				Subtitle:   "option-berth",
 				Steps:      onboardWizardSteps,
-				ActiveStep: 2,
-				Summary:    state.summaryFields(true, true, false),
+				ActiveStep: 1,
+				Summary:    state.summaryFields(true, false, false),
 				Notice:     notice,
 				Prompt:     "Help improve option-berth? (optional, redacted only)",
-				AllowBack:  true,
+				AllowBack:  allowBack,
 			}
 			picked, err := ui.Select(page, choices, initial)
-			if errors.Is(err, terminal.ErrBack) {
-				step = stepAttn
+			if errors.Is(err, terminal.ErrBack) && allowBack {
+				step = stepAgents
 				continue
 			}
 			if err != nil {
@@ -735,7 +653,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				Notice: &terminal.Notice{
 					Kind:   terminal.NoticeOK,
 					Title:  "option-berth is ready",
-					Detail: "Adjust anytime: 'oberth hooks' · 'oberth attn config' · 'oberth feedback'",
+					Detail: "Adjust anytime: 'oberth hooks' · 'oberth config edit' · 'oberth feedback'",
 				},
 			}
 			ui.Finish(donePage, body)
@@ -764,12 +682,12 @@ func renderOnboardingReadyBody(pal display.Palette, state onboardingState, runti
 	}
 	rows = append(rows, pal.Dim("runtime   ")+"  "+rtVal)
 
-	attnVal := pal.Dim("○ off  (local notes stay on)")
+	attnVal := pal.Green("●") + " local notes & focus filter on  " + pal.Dim("(zero key)")
 	if state.attnEnabled {
 		if state.attnModel != "" {
-			attnVal = pal.Green("●") + " on (" + state.attnModel + ")"
+			attnVal = pal.Green("●") + " local notes + model (" + state.attnModel + ")"
 		} else {
-			attnVal = pal.Green("●") + " on"
+			attnVal = pal.Green("●") + " local notes + model"
 		}
 	}
 	rows = append(rows, pal.Dim("attention ")+"  "+attnVal)
