@@ -15,11 +15,22 @@ import (
 // keeping the most recently touched services first and preserving unexpired
 // previously focused services up to maxFocusServices.
 func (s NoteStore) RecordFocus(root string, services []string, at time.Time) error {
-	if len(services) == 0 {
-		return nil
-	}
-	incoming := dedupeServices(services, maxFocusServices)
-	if len(incoming) == 0 {
+	return s.RecordFocusSignal(root, FocusSignal{Services: services}, at)
+}
+
+const (
+	maxFocusFiles    = 12
+	maxFocusTaskHint = 200
+)
+
+// RecordFocusSignal merges services, repo-relative touched files, and optional
+// redacted task hints into the worktree focus document without ever storing
+// absolute host paths or secrets.
+func (s NoteStore) RecordFocusSignal(root string, sig FocusSignal, at time.Time) error {
+	incomingSvcs := dedupeServices(sig.Services, maxFocusServices)
+	incomingFiles := normalizeRelativeFocusFiles(root, sig.Files, maxFocusFiles)
+	incomingHint := sanitizeFocusTaskHint(sig.TaskHint)
+	if len(incomingSvcs) == 0 && len(incomingFiles) == 0 && incomingHint == "" {
 		return nil
 	}
 	return s.withLock(root, func() error {
@@ -27,22 +38,92 @@ func (s NoteStore) RecordFocus(root string, services []string, at time.Time) err
 		if err != nil {
 			return err
 		}
-		var combined []string
-		combined = append(combined, incoming...)
-		if existing := preserveFocus(doc.Focus, at); existing != nil {
-			combined = append(combined, existing.Services...)
+		existing := preserveFocus(doc.Focus, at)
+
+		var combinedSvcs []string
+		combinedSvcs = append(combinedSvcs, incomingSvcs...)
+		if existing != nil {
+			combinedSvcs = append(combinedSvcs, existing.Services...)
 		}
-		merged := dedupeServices(combined, maxFocusServices)
+		mergedSvcs := dedupeServices(combinedSvcs, maxFocusServices)
+
+		var combinedFiles []string
+		combinedFiles = append(combinedFiles, incomingFiles...)
+		if existing != nil {
+			combinedFiles = append(combinedFiles, existing.TouchedFiles...)
+		}
+		mergedFiles := dedupeServices(combinedFiles, maxFocusFiles)
+
+		mergedHint := incomingHint
+		if mergedHint == "" && existing != nil {
+			mergedHint = existing.TaskHint
+		}
+
 		stamp := at.UTC().Format(time.RFC3339Nano)
-		if doc.Focus != nil && sameStringSlice(doc.Focus.Services, merged) {
+		if doc.Focus != nil &&
+			sameStringSlice(doc.Focus.Services, mergedSvcs) &&
+			sameStringSlice(doc.Focus.TouchedFiles, mergedFiles) &&
+			doc.Focus.TaskHint == mergedHint {
 			if prev, parseErr := time.Parse(time.RFC3339Nano, doc.Focus.UpdatedAt); parseErr == nil && at.Sub(prev) < focusTouchInterval {
 				return nil
 			}
 		}
-		doc.Focus = &WorktreeFocus{Services: merged, UpdatedAt: stamp}
+		doc.Focus = &WorktreeFocus{
+			Services:     mergedSvcs,
+			TouchedFiles: mergedFiles,
+			TaskHint:     mergedHint,
+			UpdatedAt:    stamp,
+		}
 		doc.UpdatedAt = stamp
 		return s.Save(doc)
 	})
+}
+
+func normalizeRelativeFocusFiles(root string, files []string, limit int) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	cleanRoot := ""
+	if strings.TrimSpace(root) != "" {
+		cleanRoot = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(root), "\\", "/"), "/")
+	}
+	var out []string
+	seen := make(map[string]bool, len(files))
+	for _, raw := range files {
+		p := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		if p == "" {
+			continue
+		}
+		if cleanRoot != "" && strings.HasPrefix(p, cleanRoot+"/") {
+			p = strings.TrimPrefix(p, cleanRoot+"/")
+		}
+		if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.Contains(p, ":") || strings.HasPrefix(p, "..") {
+			continue
+		}
+		p = strings.TrimPrefix(p, "./")
+		if p == "" || p == "." || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func sanitizeFocusTaskHint(raw string) string {
+	s := strings.TrimSpace(model.RedactLine(raw))
+	if s == "" {
+		return ""
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > maxFocusTaskHint {
+		s = string(runes[:maxFocusTaskHint])
+	}
+	return s
 }
 
 func dedupeServices(services []string, limit int) []string {
@@ -83,8 +164,10 @@ func preserveFocus(previous *WorktreeFocus, now time.Time) *WorktreeFocus {
 		return nil
 	}
 	return &WorktreeFocus{
-		Services:  append([]string(nil), previous.Services...),
-		UpdatedAt: previous.UpdatedAt,
+		Services:     append([]string(nil), previous.Services...),
+		TouchedFiles: append([]string(nil), previous.TouchedFiles...),
+		TaskHint:     previous.TaskHint,
+		UpdatedAt:    previous.UpdatedAt,
 	}
 }
 

@@ -120,10 +120,22 @@ type Note struct {
 	Triage             *TriageResult `json:"triage,omitempty"`
 }
 
-// WorktreeFocus names services the agent recently touched in this worktree.
+// WorktreeFocus records what the agent is currently working on in this
+// worktree: recently touched services, repo-relative touched files, and an
+// optional redacted task hint. All fields stay local and bounded; only
+// sanitized summaries cross into the optional semantic `attn` decision model.
 type WorktreeFocus struct {
-	Services  []string `json:"services,omitempty"`
-	UpdatedAt string   `json:"updated_at,omitempty"`
+	Services     []string `json:"services,omitempty"`
+	TouchedFiles []string `json:"touched_files,omitempty"`
+	TaskHint     string   `json:"task_hint,omitempty"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+}
+
+// FocusSignal is one hook-observed activity signal merged into WorktreeFocus.
+type FocusSignal struct {
+	Services []string
+	Files    []string
+	TaskHint string
 }
 
 // WorktreeNotes is the whole document for one worktree.

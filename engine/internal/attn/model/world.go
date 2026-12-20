@@ -47,6 +47,8 @@ type worldPayload struct {
 	Drifts          []worldDrift        `json:"drifts,omitempty"`
 	Loops           []worldLoop         `json:"loops,omitempty"`
 	FocusedServices []string            `json:"focused_services,omitempty"`
+	TouchedFiles    []string            `json:"touched_files,omitempty"`
+	ChangedSymbols  []string            `json:"changed_symbols,omitempty"`
 	ServiceDeps     map[string][]string `json:"service_deps,omitempty"`
 	Target          *worldTarget        `json:"target,omitempty"`
 }

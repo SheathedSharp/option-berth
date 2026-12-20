@@ -108,7 +108,15 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	ensureHookWorktreeObserved(cmd.Context(), root)
-	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocus(root, touchedFocusServices(root, ev), time.Now())
+	taskHint := strings.TrimSpace(ev.TaskHint)
+	if taskHint == "" {
+		taskHint = strings.TrimSpace(os.Getenv("OBERTH_TASK_HINT"))
+	}
+	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocusSignal(root, attnengine.FocusSignal{
+		Services: touchedFocusServices(root, ev),
+		Files:    ev.FilePaths,
+		TaskHint: taskHint,
+	}, time.Now())
 	if agenthooks.IsOberthToolOrCommand(ev) {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
