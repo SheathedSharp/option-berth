@@ -88,6 +88,10 @@ const (
 	// dismissed, or was explicitly skipped so neither bare `oberth` nor
 	// upgrades re-open the first-time wizard.
 	OnboardingFile = "onboarding.json"
+	// ImpactDir holds the append-only local usage ledger of verified agent
+	// assists and evidence metrics, read by bare `oberth` and `oberth stats`.
+	ImpactDir        = "impact"
+	ImpactEventsFile = "events.ndjson"
 )
 
 // Environment variables that override what this package resolves. All three are
@@ -225,6 +229,10 @@ func FeedbackPath() string { return filepath.Join(Dir(), FeedbackFile) }
 // OnboardingPath records whether first-run onboarding has already been handled
 // on this machine.
 func OnboardingPath() string { return filepath.Join(Dir(), OnboardingFile) }
+
+// ImpactEventsPath is the append-only local usage ledger showing verified
+// agent assists and evidence metrics.
+func ImpactEventsPath() string { return filepath.Join(Dir(), ImpactDir, ImpactEventsFile) }
 
 // FeedbackLedgerPath is the append-only record of improvement reports this
 // installation produced, so a repeated pattern is not filed twice.
