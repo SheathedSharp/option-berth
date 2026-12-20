@@ -121,8 +121,11 @@ fi
 if [ "$1" = runtime ] && [ "$3" = run ] && [ "$4" = --help ]; then
 	echo '{persistent_help}'
 fi
-if [ "$1" = init-hooks ] && [ "$2" = --help ]; then
+if [ "$1" = hooks ] && [ "$2" = install ] && [ "$3" = --help ]; then
 	echo '  --agent string   Agent: claude|codex|cursor|grok|pi|omp|agy|all|detected'
+fi
+if [ "$1" = hooks ] && [ "$2" = remove ] && [ "$3" = --help ]; then
+	echo 'Remove Oberth hooks, MCP config, and the bundled skill from coding agents'
 fi
 if [ "$1" = __onboard ] && [ "$2" = --help ]; then
 	if [ "${BERTH_FIXTURE_SUPPORTS_ONBOARD:-1}" != 1 ]; then
@@ -645,7 +648,7 @@ class InstallTests(unittest.TestCase):
             result.stdout,
         )
         calls = self.calls()
-        self.assertIn("oberth init-hooks --agent detected --global", calls)
+        self.assertIn("oberth hooks install --agent detected --global", calls)
         self.assertNotIn("oberth __onboard", calls)
 
     def test_no_setup_flag_and_environment_skip_the_step(self):
@@ -683,7 +686,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(rc, 0, output)
         calls = self.calls()
         self.assertIn("oberth __onboard", calls)
-        self.assertNotIn("oberth init-hooks --agent detected --global", calls)
+        self.assertNotIn("oberth hooks install --agent detected --global", calls)
         self.assertIn("ONBOARD_TTY_OK", output)
 
     def test_interactive_fresh_install_forwards_no_hooks_to_onboard(self):
@@ -713,7 +716,7 @@ class InstallTests(unittest.TestCase):
         upgrade_calls = self.calls(before)
         self.assertIn(f"oberth __onboard --upgrade --from {TAG}", upgrade_calls)
         self.assertNotIn("oberth __onboard", upgrade_calls)
-        self.assertNotIn("oberth init-hooks --agent detected --global", upgrade_calls)
+        self.assertNotIn("oberth hooks install --agent detected --global", upgrade_calls)
         self.assertIn("UPGRADE_REFRESH_OK", output)
         self.assertNotIn("ONBOARD_TTY_OK", output)
 
@@ -739,7 +742,7 @@ class InstallTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0, output)
         calls = self.calls()
-        self.assertIn("oberth init-hooks --agent detected --global", calls)
+        self.assertIn("oberth hooks install --agent detected --global", calls)
         self.assertNotIn("oberth __onboard", calls)
         self.assertIn("predates first-run onboarding", output)
 

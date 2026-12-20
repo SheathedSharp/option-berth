@@ -45,7 +45,7 @@ oberth attn assess --dry-run
 
 `status` 报告生效配置与同意状态，绝不打印密钥。首行把模型分诊同意与项目 hook 接线分开展示，避免把“已开启”误解为“当前仓库的助手一定会收到告警”。`assess --dry-run` 打印将要发出的完整脱敏请求，方便你决定是否允许运行信息离开本机。脱敏不能替代自行检查任务文本。
 
-`on` 和通过的 doctor 检查只说明允许评估，不代表已有会话在观测或人已接受建议。`oberth attn status` 将这些事实分开呈现：近期活动、`.claude/settings.json` / `.codex/hooks.json` / `oberth init-hooks` 的接线情况，以及已交付与未交付提示数。`--quality` 用纯文本输出本地质量账本。
+`on` 和通过的 doctor 检查只说明允许评估，不代表已有会话在观测或人已接受建议。`oberth attn status` 将这些事实分开呈现：近期活动、`.claude/settings.json` / `.codex/hooks.json` / `oberth hooks` 的接线情况，以及已交付与未交付提示数。`--quality` 用纯文本输出本地质量账本。
 
 ## 配置与同意
 
@@ -66,7 +66,7 @@ oberth attn config
 oberth attn on
 ```
 
-写入 `attn.json` 之前，`config` 会发送一次合成探测，检验服务商能否正确回答生产使用的多选决策结构（`next_option`、各选项概率与置信度）。探测失败不会改动现有配置。`oberth attn test` 发送相同探测。通过 flag 运行（`--preset`、`--endpoint`、`--model`）只保存凭据，绝不自动打开开关；需要时再运行 `oberth attn on`。`BERTH_ATTN_KEY`、`BERTH_ATTN_ENDPOINT` 与 `BERTH_ATTN_MODEL` 仅提供配置字段，绝不构成授权。进程级显式开启 `BERTH_ATTN=1` 与同意优先级见 [CLI 交接参考](cli/handoff.zh.md)。
+写入 `attn.json` 之前，`config` 会发送一次合成探测，检验服务商能否正确回答生产使用的多选决策结构（`next_option`、各选项概率与置信度）。探测失败不会改动现有配置。`oberth attn test` 发送相同探测。通过 flag 运行（`--preset`、`--endpoint`、`--model`）只保存凭据，绝不自动打开开关；需要时再运行 `oberth attn on`。`BERTH_ATTN_KEY`、`BERTH_ATTN_ENDPOINT` 与 `BERTH_ATTN_MODEL` 仅提供配置字段，绝不构成授权。进程级显式开启 `BERTH_ATTN=1` 与同意优先级见 [助手与 Attention CLI 参考](cli/handoff.zh.md)。
 
 不要把密钥写进命令行参数、Git、任务上下文 JSON、服务日志或反馈里。脚本化配置请使用 `--key-stdin` 或 `--key-env`（见 `oberth attn config --help`），避免密钥留在 shell 历史中。
 
@@ -78,7 +78,7 @@ oberth attn on
 
 ## Agent hooks 与共享 MCP 投递
 
-用 `oberth init-hooks` 接入支持的编程助手（在终端无参数运行打开交互勾选卡片，或传 `--agent`、`--mcp-only` 用于脚本化配置）。宿主只调用 `oberth hook post-tool` 与 `oberth hook stop`。
+用 `oberth hooks` 接入支持的编程助手（在终端无参数运行打开交互勾选卡片，或传 `--agent`、`--mcp-only` 用于脚本化配置）。宿主只调用 `oberth hook post-tool` 与 `oberth hook stop`。
 
 - **去重的中途投递（`oberth hook post-tool`）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名与真实分诊升级（`needs_human >= 0.5`、`auto_reconcile_eligible` 或动作升级）各交付一次；重复确认和纯文案改写不会重复推送。
 - **与 MCP 共享游标：** `oberth mcp` 随路 `alerts` 在文件锁下读写同一份落盘投递游标，因此同时启用 hooks 与 MCP 绝不会把同一条提示推送两次。
@@ -97,7 +97,7 @@ oberth attn on
 - **熔断退避：** 连续三次传输失败进入 60 秒冷却，之后每个窗口最多放行一次半开探测，失败则按指数退避拉长至最长 8 分钟，避免成批重试。
 - **本地质量账本：** 每次原生分诊都会将状态或固定失败原因码记入本地质量账本（`oberth attn status --quality`），按 `unavailable_reasons` 汇总；记录始终留在本机。
 
-概率不承诺经过校准，也不是安全保证。固定失败原因码与账本字段见 [CLI 交接参考](cli/handoff.zh.md)。
+概率不承诺经过校准，也不是安全保证。固定失败原因码与账本字段见 [助手与 Attention CLI 参考](cli/handoff.zh.md)。
 
 ## 关闭
 

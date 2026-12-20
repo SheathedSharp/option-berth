@@ -16,8 +16,8 @@ import (
 // authorization, and being disabled never invents an answer.
 
 func TestAttnIsInTheHandoffLayer(t *testing.T) {
-	if attnCmd.GroupID != commandGroupHandoff {
-		t.Fatalf("jev group = %q, want %q", attnCmd.GroupID, commandGroupHandoff)
+	if attnCmd.GroupID != commandGroupAgents {
+		t.Fatalf("attn group = %q, want %q", attnCmd.GroupID, commandGroupAgents)
 	}
 	// A model-mediated handoff is not a fact command and not a control command:
 	// pinning the absence here is what keeps a future contributor from

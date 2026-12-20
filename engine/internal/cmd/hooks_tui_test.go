@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type fakeInitHooksUI struct {
+type fakeHooksUI struct {
 	multiSteps [][]bool
 	multiErrs  []error
 	multiPos   int
@@ -24,7 +24,7 @@ type fakeInitHooksUI struct {
 	cleared  int
 }
 
-func (f *fakeInitHooksUI) MultiSelect(page terminal.Page, _ []terminal.Choice, _ []bool) ([]bool, error) {
+func (f *fakeHooksUI) MultiSelect(page terminal.Page, _ []terminal.Choice, _ []bool) ([]bool, error) {
 	f.pages = append(f.pages, page)
 	i := f.multiPos
 	f.multiPos++
@@ -37,7 +37,7 @@ func (f *fakeInitHooksUI) MultiSelect(page terminal.Page, _ []terminal.Choice, _
 	return nil, terminal.ErrCancelled
 }
 
-func (f *fakeInitHooksUI) Select(page terminal.Page, choices []terminal.Choice, _ int) (int, error) {
+func (f *fakeHooksUI) Select(page terminal.Page, choices []terminal.Choice, _ int) (int, error) {
 	f.pages = append(f.pages, page)
 	i := f.selectPos
 	f.selectPos++
@@ -54,20 +54,20 @@ func (f *fakeInitHooksUI) Select(page terminal.Page, choices []terminal.Choice, 
 	return 0, nil
 }
 
-func (f *fakeInitHooksUI) Finish(page terminal.Page, _ []string) {
+func (f *fakeHooksUI) Finish(page terminal.Page, _ []string) {
 	f.pages = append(f.pages, page)
 	f.finished++
 }
 
-func (f *fakeInitHooksUI) Clear() { f.cleared++ }
+func (f *fakeHooksUI) Clear() { f.cleared++ }
 
-func TestInitHooksWizardSelectsAgentsBackNavAndAppliesMCPOnly(t *testing.T) {
+func TestHooksWizardSelectsAgentsBackNavAndAppliesMCPOnly(t *testing.T) {
 	probes := []agenthooks.AgentProbeInfo{
 		{Agent: agenthooks.AgentClaude, Slug: "claude", DisplayName: "Claude Code", DetectedGlobal: true},
 		{Agent: agenthooks.AgentCodex, Slug: "codex", DisplayName: "Codex", DetectedGlobal: true, MCPConfigured: true},
 		{Agent: agenthooks.AgentCursor, Slug: "cursor", DisplayName: "Cursor", DetectedGlobal: false},
 	}
-	ui := &fakeInitHooksUI{
+	ui := &fakeHooksUI{
 		multiSteps: [][]bool{
 			{false, false, false}, // empty -> inline warning
 			{true, true, false},   // select claude + codex
@@ -85,7 +85,7 @@ func TestInitHooksWizardSelectsAgentsBackNavAndAppliesMCPOnly(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 
-	err := runInitHooksWizardWith(cmd, "/tmp/home", "/tmp/repo", "oberth", ui,
+	err := runHooksWizardWith(cmd, "/tmp/home", "/tmp/repo", "oberth", ui,
 		func(_, _, _ string) []agenthooks.AgentProbeInfo { return probes }, applyFn)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -108,11 +108,11 @@ func TestInitHooksWizardSelectsAgentsBackNavAndAppliesMCPOnly(t *testing.T) {
 	}
 }
 
-func TestInitHooksWizardCancelLeavesDiskUntouched(t *testing.T) {
+func TestHooksWizardCancelLeavesDiskUntouched(t *testing.T) {
 	probes := []agenthooks.AgentProbeInfo{
 		{Agent: agenthooks.AgentClaude, Slug: "claude", DisplayName: "Claude Code", DetectedGlobal: true},
 	}
-	ui := &fakeInitHooksUI{
+	ui := &fakeHooksUI{
 		multiErrs: []error{terminal.ErrCancelled},
 	}
 	applyCalled := false
@@ -120,7 +120,7 @@ func TestInitHooksWizardCancelLeavesDiskUntouched(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 
-	err := runInitHooksWizardWith(cmd, "/tmp/home", "/tmp/repo", "oberth", ui,
+	err := runHooksWizardWith(cmd, "/tmp/home", "/tmp/repo", "oberth", ui,
 		func(_, _, _ string) []agenthooks.AgentProbeInfo { return probes },
 		func(agenthooks.InitOptions) (agenthooks.InitResult, error) {
 			applyCalled = true
@@ -141,15 +141,19 @@ func TestInitHooksWizardCancelLeavesDiskUntouched(t *testing.T) {
 	}
 }
 
-func TestInitHooksWizardStaysOutOfFlagAndScriptedPaths(t *testing.T) {
-	resetInitHooksFlags(t)
-	cmd := &cobra.Command{}
-	cmd.Flags().StringVar(&initHooksAgent, "agent", "detected", "")
-	cmd.Flags().BoolVar(&initHooksGlobal, "global", true, "")
+func TestHooksWizardStaysOutOfExplicitInstallAndFlagPaths(t *testing.T) {
+	resetHooksFlags(t)
+	cmd := &cobra.Command{Use: "hooks"}
+	cmd.Flags().StringVar(&hooksAgent, "agent", "detected", "")
+	cmd.Flags().BoolVar(&hooksGlobal, "global", true, "")
 	if err := cmd.Flags().Set("agent", "detected"); err != nil {
 		t.Fatal(err)
 	}
-	if initHooksWizardApplies(cmd, false) {
-		t.Fatal("explicit --agent flag (as used by install.sh) must bypass interactive wizard")
+	if hooksWizardApplies(cmd, false) {
+		t.Fatal("explicit --agent flag must bypass interactive wizard")
+	}
+	installCmd := &cobra.Command{Use: "install"}
+	if hooksWizardApplies(installCmd, false) {
+		t.Fatal("explicit `oberth hooks install` must bypass interactive wizard")
 	}
 }

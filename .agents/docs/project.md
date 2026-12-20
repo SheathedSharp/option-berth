@@ -27,7 +27,6 @@
 | 进程启停、端口预留与运行登记 | `engine/internal/runs/`、`engine/internal/killer/`、`engine/internal/claims/` | — |
 | SQLite 持久化、事务与恢复 | `engine/internal/store/` | [store/AGENTS.md](../../engine/internal/store/AGENTS.md) |
 | Attention 确定性笔记与可选模型评估 | `engine/internal/attn/` | [attn/AGENTS.md](../../engine/internal/attn/AGENTS.md) |
-| 工作交接记录（`workplace`） | `engine/internal/workplace/` | — |
 | 内嵌 skill 与 MCP 服务 | `engine/internal/skill/`、`engine/internal/mcp/` | — |
 
 ## 核心架构不变量

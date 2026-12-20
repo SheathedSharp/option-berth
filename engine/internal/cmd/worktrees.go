@@ -6,7 +6,9 @@ import (
 	"os"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -142,4 +144,26 @@ func printWorktrees(rows []worktreeIdentityRow) {
 		}
 		fmt.Printf("  %s  %s  %s  %s%s\n", row.Identity, group, row.Root, state, running)
 	}
+}
+
+// resolveWorktree canonicalizes the checkout root a directory belongs to.
+// Git decides first; a directory holding oberth.yaml outside git still resolves
+// to its manifest directory.
+func resolveWorktree(dir string) (string, error) {
+	root := git.Root(dir)
+	if root == "" {
+		if _, r := projectAt(dir); r != "" {
+			root = r
+		}
+	}
+	if root == "" {
+		return "", failHint("not_found",
+			fmt.Sprintf("no git checkout at or above %s", shortPath(dir)),
+			"run this from a worktree, or pass --project <path>")
+	}
+	clean, err := store.CleanRoot(root)
+	if err != nil {
+		return "", fail("invalid_params", "%v", err)
+	}
+	return clean, nil
 }

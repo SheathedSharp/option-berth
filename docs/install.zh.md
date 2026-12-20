@@ -7,7 +7,7 @@
 下面的脚本、手动发布包、系统安装包是不同选择，不是要依次执行。首次安装后先用 `oberth version --json` 确认实际版本，再按[快速开始](quickstart.zh.md)运行示例。已经安装过的用户，替换前先读协议切换提示。安装不会启动项目服务；失败时看[常见问题](troubleshooting.zh.md)。
 
 本页讲引擎 CLI 的安装、升级与卸载。内置 coding agent skill 随引擎二进制分发，
-由 `oberth init-hooks` 安装（见下文）。
+由 `oberth hooks` 安装（见下文）。
 
 协议 3 是后台接口的破坏性切换。替换旧安装前，先用匹配旧后台的 CLI 正常停止它。新命令不能停止旧端点；不要删除锁、socket 或数据来强起第二个实例。持久数据仍保存在同一根目录和数据库。见[切换合同](cli/infrastructure.zh.md#runtime-service-协议-3-切换)。
 
@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-安装器不写 Git、不需要管理员权限。macOS / Linux 上它会注册下面说的用户级常驻服务（`--no-service` 可跳过）。首次安装且连着可交互终端时，安装器会直接启动内置的四步引导 TUI（助手接线、Attention、Feedback、就绪总览）；传 `--no-hooks` 跳过第一步，传 `--no-setup` 跳过整个交互引导。再次运行升级时不会重弹向导，而是静默刷新已接入助手的 hooks 与内置 skill，并输出两行升级回执。在非交互首次安装、CI 或 `--no-setup` 下，安装器自动执行 `oberth init-hooks --agent detected --global`（除非同时传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1`）。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。macOS / Linux 上它会注册下面说的用户级常驻服务（`--no-service` 可跳过）。首次安装且连着可交互终端时，安装器会直接启动内置的四步引导 TUI（助手接线、Attention、Feedback、就绪总览）；传 `--no-hooks` 跳过第一步，传 `--no-setup` 跳过整个交互引导。再次运行升级时不会重弹向导，而是静默刷新已接入助手的 hooks 与内置 skill，并输出两行升级回执。在非交互首次安装、CI 或 `--no-setup` 下，安装器自动执行 `oberth hooks install --agent detected --global`（除非同时传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1`）。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -100,7 +100,7 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | 运行状态 | `%USERPROFILE%\.option-berth` |
 
 固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v3.7.0 -NoModifyPath -NoHooks -NoSetup`。
-Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth init-hooks --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。接着在控制台可交互、标准输入输出都未被重定向时给出两项可选的安装后引导；传 `-NoSetup` 或设 `BERTH_INSTALL_NO_SETUP=1` 可跳过，重定向控制台或 CI 静默跳过。
+Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth hooks install --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。接着在控制台可交互、标准输入输出都未被重定向时给出两项可选的安装后引导；传 `-NoSetup` 或设 `BERTH_INSTALL_NO_SETUP=1` 可跳过，重定向控制台或 CI 静默跳过。
 
 ## 首次安装引导
 
@@ -114,7 +114,7 @@ Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正�
 - macOS / Linux 上只有首次安装、标准错误是终端且 `/dev/tty` 可读可写时才启动安装期引导；非交互管道、CI 或 `--no-setup`（`BERTH_INSTALL_NO_SETUP=1`）会跳过 TUI，并自动执行非交互式助手接线（除非同时传 `--no-hooks`）。
 - 升级安装（在已有二进制上重跑 `install.sh` 或 `install.ps1`）会跳过向导，只为此前已全局接入的助手静默刷新 hooks 与内置 skill（保留仅 MCP 或无 MCP 选择），并打印两行升级回执。
 - Windows 上首次交互安装提供对应的 PowerShell 交互引导（`-NoSetup` 或 `BERTH_INSTALL_NO_SETUP=1` 可跳过）。
-- 首次引导完成后，事后修改任一项直接运行对应命令即可：`oberth init-hooks`、`oberth attn config` 或 `oberth feedback`。设置 `BERTH_NO_ONBOARDING=1` 可关闭首次裸 `oberth` 自动引导。
+- 首次引导完成后，事后修改任一项直接运行对应命令即可：`oberth hooks`、`oberth attn config` 或 `oberth feedback`。设置 `BERTH_NO_ONBOARDING=1` 可关闭首次裸 `oberth` 自动引导。
 
 ## 手动下载发布包
 
@@ -169,7 +169,7 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/uninstall.
 卸载器会：
 
 - 先注销用户级常驻服务并删除单元文件，避免 supervisor 去启动一个马上要被删掉的二进制；
-- 尽力运行 `oberth uninit-hooks --agent all --global`，只移除 oberth 自身的 hook、MCP 与受管 skill 条目，不动无关的助手配置（`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` 可跳过）；
+- 尽力运行 `oberth hooks remove --agent all --global`，只移除 oberth 自身的 hook、MCP 与受管 skill 条目，不动无关的助手配置（`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` 可跳过）；
 - 再用 `oberth runtime service stop` 停掉仍在运行的进程；
 - 删除 `oberth`；
 - 删除安装器放在 `~/.local/share/option-berth` 的许可与构建清单；

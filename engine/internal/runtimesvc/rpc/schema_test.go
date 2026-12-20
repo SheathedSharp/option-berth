@@ -31,8 +31,6 @@ var contractMethods = []string{
 	"groups.config.get", "groups.config.set",
 	"runs.register", "runs.unregister", "runs.list", "runs.spawn",
 	"sessions.kill",
-	"workplace.list", "workplace.new", "workplace.use",
-	"workplace.show", "workplace.delete", "workplace.record",
 	"config.get", "config.set", "config.path",
 }
 
@@ -135,6 +133,20 @@ func TestNoExposeMethods(t *testing.T) {
 	}
 	document := string(Marshal())
 	for _, retired := range []string{`"expose.`, "ProviderInfo", "ExposeInstallProvider", `"Tunnel"`, "ChangeTunnel"} {
+		if strings.Contains(document, retired) {
+			t.Errorf("the generated schema still mentions %s", retired)
+		}
+	}
+}
+
+func TestNoWorkplaceMethods(t *testing.T) {
+	for _, method := range MethodNames() {
+		if strings.HasPrefix(method, "workplace.") {
+			t.Errorf("method %q is described; workplace.* was removed in protocol 4.0.0", method)
+		}
+	}
+	document := string(Marshal())
+	for _, retired := range []string{`"workplace.`, `"Workplace"`, `"WorkplaceBlock"`} {
 		if strings.Contains(document, retired) {
 			t.Errorf("the generated schema still mentions %s", retired)
 		}

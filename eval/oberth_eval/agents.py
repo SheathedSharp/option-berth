@@ -100,7 +100,7 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
         env.ensure_agent_ownership(env.home / Path(relative).parts[0])
     return dest
 def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Path | None:
-    """Install unified ``oberth init-hooks`` configuration for the agent arm."""
+    """Install unified ``oberth hooks install`` configuration for the agent arm."""
     if agent_id not in HOOK_CAPABLE_AGENTS:
         return None
     root = Path(project_root)
@@ -124,16 +124,16 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
     else:
         target = hook_root / ".claude" / "settings.json"
     proc = env.oberth(hook_root, [
-        "init-hooks", "--agent", target_agent, "--dir", str(hook_root),
+        "hooks", "install", "--agent", target_agent, "--dir", str(hook_root),
         "--binary", "oberth", "--no-mcp", "--no-skill",
     ])
     if proc.returncode != 0:
         raise RuntimeError(
-            f"oberth init-hooks failed:\n"
+            f"oberth hooks install failed:\n"
             f"{(proc.stderr or proc.stdout or '').strip()[-2000:]}"
         )
     if not target.is_file():
-        raise RuntimeError(f"init-hooks did not create {target}")
+        raise RuntimeError(f"oberth hooks install did not create {target}")
     text = target.read_text(encoding="utf-8")
     if "oberth hook" not in text:
         raise RuntimeError(f"hook file missing oberth hook commands: {target}")

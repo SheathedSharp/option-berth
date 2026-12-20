@@ -13,8 +13,8 @@ Both surfaces read and mutate the same Runtime World. Pick the surface by task, 
 | Task | Interface | Reason |
 | --- | --- | --- |
 | Coding agent daily loop: inspect state, read first error, start/restart/stop services | **MCP** (`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Compact delta projections (`detail=delta`, `since_revision`), O(1) tool schema, no shell quoting, and shared Attention alerts |
-| Human terminal workflows, color tables, live log/event following, interactive TUI setup | **CLI** (`oberth status`, `oberth logs -f`, `oberth attn config`, `oberth init-hooks`) | Built for terminal reading and guided interactive confirmation |
-| Manifest drafting, Git context, diagnostics, hooks, Attention config, runtime host control | **CLI** (`init`, `git`, `doctor`, `init-hooks`, `attn`, `workplace`, `runtime`, `feedback`) | Intentionally kept off the 5-tool MCP surface so the tool catalog stays fixed |
+| Human terminal workflows, color tables, live log/event following, interactive TUI setup | **CLI** (`oberth status`, `oberth logs -f`, `oberth attn config`, `oberth hooks`) | Built for terminal reading and guided interactive confirmation |
+| Manifest drafting, diagnostics, hooks, Attention config, runtime host control | **CLI** (`init`, `doctor`, `hooks`, `attn`, `runtime`, `config`, `feedback`) | Intentionally kept off the 5-tool MCP surface so the tool catalog stays fixed |
 | Unmanaged port takeover (`--replace`) and ad-hoc process control (`start`, `kill`) | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` non-destructive (`destructiveHint: false`) |
 | Agents running without MCP enabled, or CI/orchestrator shell hooks | **CLI `--json`** (`oberth status --json --brief`, `oberth up --wait --json`) | Identical Runtime World facts and error codes over plain stdout |
 
@@ -33,7 +33,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | Registers only `oberth_inspect` and `oberth_logs`; mutation tools are not listed and calls are refused. |
 | `--print-config` | Prints a reviewable client snippet and exits. Targets: `generic`, `claude`, `codex`, `cursor` (default `generic` when the flag is present with no value). Does not modify disk. |
 
-To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth init-hooks` ([infrastructure](cli/infrastructure.md#infrastructure-commands)). To register MCP without Attention hooks on Codex, use `oberth init-hooks --mcp-only`.
+To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth hooks` ([infrastructure](cli/infrastructure.md#infrastructure-commands)). To register MCP without Attention hooks on Codex, use `oberth hooks install --agent codex --mcp-only`.
 
 ## Tools
 
@@ -79,11 +79,11 @@ If multiple MCP roots are present and no explicit `worktree` is passed, the serv
 
 | Step | Command |
 | --- | --- |
-| Install hooks + MCP + bundled skill for detected agents | `oberth init-hooks` |
+| Install hooks + MCP + bundled skill for detected agents | `oberth hooks` |
 | Review snippet only | `oberth mcp --print-config=claude` (or `codex`, `cursor`, `generic`) |
-| Codex MCP without hooks | `oberth init-hooks --mcp-only --agent codex` |
+| Codex MCP without hooks | `oberth hooks install --mcp-only --agent codex` |
 
-Codex launcher snippets from `--print-config=codex` (and `init-hooks`) must pass through runtime service discovery:
+Codex launcher snippets from `--print-config=codex` (and `oberth hooks`) must pass through runtime service discovery:
 
 ```toml
 [mcp_servers.option_berth]
@@ -97,13 +97,13 @@ Add `--worktree` with an **absolute** path to `args` when pinning a checkout. Th
 ## Client boundaries
 
 - **Claude Code Tool Search:** With MCP, all five tools work best when directly callable on the first turn. Claude Code's deferred tool search can hide MCP tools until discovered; set `ENABLE_TOOL_SEARCH=false` if you want all five tools immediately available without deferred discovery.
-- **Codex hooks on third-party Responses gateways:** `oberth mcp` works cleanly over stdio on Codex and carries piggybacked Attention alerts without hooks. Some third-party OpenAI-compatible Responses gateways reject Codex's `PostToolUse` hook `additionalContext` with HTTP 400 (`code: 11148`, mismatched tool call/result records). On such gateways, run `oberth init-hooks --agent codex --mcp-only` to keep `oberth mcp` active without installing hooks.
+- **Codex hooks on third-party Responses gateways:** `oberth mcp` works cleanly over stdio on Codex and carries piggybacked Attention alerts without hooks. Some third-party OpenAI-compatible Responses gateways reject Codex's `PostToolUse` hook `additionalContext` with HTTP 400 (`code: 11148`, mismatched tool call/result records). On such gateways, run `oberth hooks install --agent codex --mcp-only` to keep `oberth mcp` active without installing hooks.
 
 MCP does not replace provider login, permissions, or native hook delivery; it does not write manifests, install skills, or maintain a second worktree ledger.
 
 ## Doctor `mcp_config`
 
-For a project directory with `oberth.yaml`, `oberth doctor --only mcp_config` inspects project MCP config (`.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`) and, when the project has no oberth registration, falls back to user-global Claude/Cursor/Codex files. It reports `ok` when an `oberth mcp` launcher is present and well-formed, `warn` on JSON/TOML, missing `mcp` subcommand, missing `env_vars`, or `--worktree` path problems, and `skip` when no MCP file registers oberth (CLI-only use remains valid). Fixes point at `oberth init-hooks` or `oberth mcp --print-config`.
+For a project directory with `oberth.yaml`, `oberth doctor --only mcp_config` inspects project MCP config (`.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`) and, when the project has no oberth registration, falls back to user-global Claude/Cursor/Codex files. It reports `ok` when an `oberth mcp` launcher is present and well-formed, `warn` on JSON/TOML, missing `mcp` subcommand, missing `env_vars`, or `--worktree` path problems, and `skip` when no MCP file registers oberth (CLI-only use remains valid). Fixes point at `oberth hooks` or `oberth mcp --print-config`.
 
 ```sh
 oberth doctor --only mcp_config

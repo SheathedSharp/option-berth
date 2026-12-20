@@ -32,9 +32,9 @@ type skillInstall struct {
 }
 
 // skillLocations are the per-provider user skill directories where
-// `oberth init-hooks` installs the bundled skill. They are read-only checks:
+// `oberth hooks` installs the bundled skill. They are read-only checks:
 // the doctor compares what is installed against the version embedded in this
-// binary and points at `oberth init-hooks` for repair.
+// binary and points at `oberth hooks` for repair.
 var skillLocations = []struct {
 	provider string
 	parts    []string
@@ -49,12 +49,12 @@ var skillLocations = []struct {
 	{"opencode", []string{".config", "opencode", "skills", "option-berth"}},
 }
 
-const skillInitFix = "run `oberth init-hooks` to install the bundled option-berth skill for detected agents"
+const skillInitFix = "run `oberth hooks` to install the bundled option-berth skill for detected agents"
 
 // checkSkillVersion compares the skill copies installed under HOME with the
 // skill version embedded in this binary. It is offline and read-only: it
 // reports a missing install, a stale copy, disagreeing copies, or a link that
-// no longer resolves, and points at `oberth init-hooks` for repair.
+// no longer resolves, and points at `oberth hooks` for repair.
 func checkSkillVersion(_ context.Context, env *Env) rpc.DoctorCheck {
 	installs := findSkillInstalls(env.Home)
 	bundled := skill.Version()
@@ -72,19 +72,19 @@ func checkSkillVersion(_ context.Context, env *Env) rpc.DoctorCheck {
 
 	if dangling := danglingSkillInstalls(env.Home); len(dangling) > 0 {
 		return warn("a skill link points at a checkout that is gone", detail,
-			fmt.Sprintf("run `oberth init-hooks` to replace the dangling link(s): %s",
+			fmt.Sprintf("run `oberth hooks` to replace the dangling link(s): %s",
 				strings.Join(dangling, ", ")))
 	}
 	if providers, versions := disagreeingSkillVersions(installs); len(providers) > 1 {
 		return warn(fmt.Sprintf("%d installed copies of the skill disagree on its version", len(providers)),
 			detail,
-			fmt.Sprintf("run `oberth init-hooks` to update them: %s declare %s; keep one version",
+			fmt.Sprintf("run `oberth hooks` to update them: %s declare %s; keep one version",
 				strings.Join(providers, " and "), strings.Join(versions, " vs ")))
 	}
 	if bundled != "" && len(outdatedSkillInstalls(installs, bundled)) > 0 {
 		return warn(fmt.Sprintf("installed skill version differs from bundled version %s", bundled),
 			detail,
-			"run `oberth init-hooks` to update the bundled skill")
+			"run `oberth hooks` to update the bundled skill")
 	}
 	return ok("the installed skill copies agree", detail)
 }

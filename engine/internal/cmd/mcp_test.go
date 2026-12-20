@@ -25,8 +25,8 @@ func TestMCPCommandPublicAndUpdateNoticeDisabled(t *testing.T) {
 	if mcpCmd.Hidden {
 		t.Fatal("oberth mcp is a public handoff command")
 	}
-	if mcpCmd.GroupID != commandGroupHandoff {
-		t.Fatalf("mcp group = %q, want %q", mcpCmd.GroupID, commandGroupHandoff)
+	if mcpCmd.GroupID != commandGroupAgents {
+		t.Fatalf("mcp group = %q, want %q", mcpCmd.GroupID, commandGroupAgents)
 	}
 	if noticeEligible(mcpCmd) {
 		t.Fatal("oberth mcp must never trigger background update probe or stderr notice")

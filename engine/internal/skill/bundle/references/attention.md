@@ -85,14 +85,14 @@ bounded next steps. After the person chooses, run only the documented command,
 report its result, and read status again. A low-confidence, stale, conflicting,
 or context-only handoff goes back to the person.
 
-## Native project hooks (`oberth init-hooks`)
+## Native project hooks (`oberth hooks`)
 
-Project enablement is explicit: `oberth init-hooks` reversibly installs Oberth's
-unified `oberth hook post-tool` and `oberth hook stop` entries, `oberth mcp`
-registration, and the bundled option-berth skill for supported agents, and
-`oberth uninit-hooks` removes only Oberth's own entries. An installed skill or
-`attn on` is not proof that a native session attached. Do not install hooks or
-modify the person's settings on your own. The
+Project enablement is explicit: `oberth hooks` (`oberth hooks install`) reversibly
+installs Oberth's unified `oberth hook post-tool` and `oberth hook stop` entries,
+`oberth mcp` registration, and the bundled option-berth skill for supported
+agents, and `oberth hooks remove` removes only Oberth's own entries. An installed
+skill or `attn on` is not proof that a native session attached. Do not install
+hooks or modify the person's settings on your own. The
 [CLI contract](https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/handoff.md#agent-attention-hooks)
 owns flags, configuration examples, support boundaries, and output details.
 
@@ -122,9 +122,9 @@ freshness before returning related read-only or human-required findings through
 official JSON. Stop delivery is bounded; evidence does not grant tool
 permissions, approve side effects, or prove that the agent fixed a fault. Never
 start or stop services because the model suggested it. For Codex linked git
-worktrees, run `init-hooks` on the primary checkout and keep an empty
-`<linked>/.codex/` directory so Codex discovers primary hooks. Other agents have
-no equivalent automatic attachment in this adapter.
+worktrees, run `oberth hooks install --agent codex --dir <primary>` on the primary
+checkout and keep an empty `<linked>/.codex/` directory so Codex discovers primary
+hooks. Other agents have no equivalent automatic attachment in this adapter.
 
 ## Task-scoped runner and ownership
 

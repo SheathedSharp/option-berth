@@ -14,10 +14,10 @@
 |---|---|
 | [运行事实](cli/facts.zh.md) | `status`、`logs`、`events`、`worktrees` |
 | [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`start`、`kill` |
-| [代码与声明](cli/declaration.zh.md) | `git`、`init`、清单边界与引用 |
+| [声明与清单](cli/declaration.zh.md) | `init`、清单边界与引用 |
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
-| [交接](cli/handoff.zh.md) | `workplace`、`attn`、`agent`、`mcp` 指针、原生 Claude/Codex hooks、原生续接 |
-| [基础设施](cli/infrastructure.zh.md) | `doctor`、`init-hooks`、`uninit-hooks`、`runtime service`、`version`、协议 3、`feedback`、首屏 |
+| [助手与 Attention](cli/handoff.zh.md) | `attn`、`hooks`、`mcp` 指针、原生 Claude/Codex hooks |
+| [基础设施](cli/infrastructure.zh.md) | `doctor`、`runtime service`、`config`、`version`、`completion`、`feedback`、协议 4、首屏 |
 | [agent 读取的 JSON 字段](cli/json.zh.md) | `status`、`up`、`restart` 输出里 agent 据此判断的字段 |
 
 ## 共通规则
@@ -94,18 +94,16 @@
 
 ## 按任务查命令
 
-CLI 按 **agent 想做的事**分层，不按内部模块分：事实是「现在是什么状态」，操作是「让它跑起来或
-停下来」，代码与声明是「读代码和清单」，交接是「留下或取回工作、把会话交给外部 agent」，
-基础设施是运行环境本身。根帮助按这五层分组，新的产品能力只能落在已有层里，不能再把一个动作
-塞进另一个命令的选项中。
+CLI 按**调用者想做的事**分层，不按内部模块分：观察运行事实、管理服务与清单、接入编程助手与
+Attention，以及维护本机安装环境。根帮助按这四层分组，新的产品能力只能落在已有层里，不能把一个
+动作塞进另一个命令的选项中。
 
 | 层 | 公开命令 | 边界 |
 |---|---|---|
-| 事实 | `status` · `logs` · `events` · `worktrees` | 当前项目的声明、实况与变化；本机见过的 checkout 身份 |
-| 操作 | `up` · `restart` · `down` · `start` · `kill` | 按清单起停，或明确点名一个低级进程入口 |
-| 代码与声明 | `git` · `init` | 只读代码上下文，以及这份 worktree 的清单 |
-| 交接 | `workplace` · `agent` · `attn` · `mcp` | 工作记录，把会话交给外部 coding agent，stdio MCP 服务器，以及可选的模型评估（默认关闭） |
-| 基础设施 | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | 后台采集器、安装与助手 hooks 配置、自检与可选的改进报告 |
+| 观察（Observe） | `status` · `logs` · `events` · `worktrees` | 当前项目的声明、实况与变化；本机见过的 checkout 身份 |
+| 操作（Operate） | `init` · `up` · `restart` · `down` · `start` · `kill` | 起草/采纳清单、按清单起停，或明确点名低层进程入口 |
+| 助手（Agents） | `mcp` · `attn` · `hooks` | 内置 stdio MCP 服务器、确定性提示与可选模型分诊、编程助手 hooks/MCP/skill 接入 |
+| 系统（System） | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | 自检、后台采集器、引擎配置文件、可选改进报告、构建版本与补全 |
 
 `oberth --help` 末尾另有一节 **For agents**，先指引支持 MCP 的编程助手接入
 `oberth mcp`（固定五工具、增量读取与共享去重告警），再列出未启用 MCP 时的三条 CLI `--json`

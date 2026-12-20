@@ -9,10 +9,7 @@ import (
 //
 // It exists because a run's end is observed in one place — the run registry,
 // where the process exit, the exit code and the reason are already decided —
-// while what that end *means* to a record belongs to whoever recorded the run.
-// The workplace record uses it to close the block a detached run opened: the
-// CLI that asked for the run is long gone by then, and the runtime service is the only
-// thing left that can say how it finished.
+// while observers can react without coupling to the reaper internals.
 //
 // A callback must not block: it runs on the reaper's path, after the exit has
 // been recorded. It must not assume it is the only one, and it must cope with

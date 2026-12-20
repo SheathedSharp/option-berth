@@ -14,8 +14,8 @@ NDJSON for a stream; errors belong on stderr.
 
 This skill ships with the repository and is part of the product, not a summary
 of it: it is how a coding agent is meant to learn `oberth`. Commands are grouped
-by what you are trying to do: facts, operations, code and declaration, handoff,
-runtime. `oberth --help` shows the same grouping.
+by what you are trying to do: observe, operate, agents, system. `oberth --help`
+shows the same four-layer grouping.
 
 `oberth mcp` is a peer first-class agent interface alongside the CLI's `--json`.
 It serves one stdio Model Context Protocol server over the same worktree ->
@@ -29,7 +29,7 @@ fail-closed: an explicit `worktree` argument, the server's `--worktree` pin,
 exactly one client root, or an ancestor manifest walk only when the roots list
 is empty; multiple roots with no explicit worktree return `invalid_params`.
 `oberth mcp --print-config=claude|codex|cursor|generic` prints a reviewable
-snippet without modifying disk, and `oberth init-hooks` registers the same
+snippet without modifying disk, and `oberth hooks` registers the same
 launcher alongside hooks. The two interfaces carry the same facts and bounded
 mutations, not two contracts.
 
@@ -40,7 +40,7 @@ mutations, not two contracts.
 | Daily inspect, logs, start, restart, stop when `oberth_*` tools are available | **MCP** (`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Compact delta reads (`since_revision` / `detail=delta`), smaller wire payloads, O(1) schema, shared Attention alerts |
 | Same daily loop when MCP is not registered or in a plain shell | **CLI** (`oberth status --json --brief`, `oberth logs`, `oberth up --wait --json`, `oberth restart`, `oberth down`) | Same Runtime World facts and error codes over stdout JSON |
 | Destructive port takeover (`--replace`) or ad-hoc processes (`start`, `kill`) | **CLI only** (`oberth up --replace`, `oberth start`, `oberth kill`) | `oberth_up` intentionally omits `replace` so MCP keeps `destructiveHint: false` |
-| Setup, manifest drafting, git diffs, diagnostics, Attention or hook config | **CLI only** (`init`, `git`, `doctor`, `init-hooks`, `attn`, `workplace`, `runtime`, `feedback`) | Kept off the 5-tool MCP catalog to keep agent tool surfaces small |
+| Setup, manifest drafting, diagnostics, Attention, or hook config | **CLI only** (`init`, `doctor`, `hooks`, `attn`, `runtime`, `config`, `feedback`) | Kept off the 5-tool MCP catalog to keep agent tool surfaces small |
 
 ## Default loop
 
@@ -144,13 +144,13 @@ For a service task, the default loop is:
 
 When Oberth's lifecycle hooks are enabled for the project, use that task's
 selected Runtime facts and hook-owned observation. Do not start a second runner.
-`oberth init-hooks` is the explicit enablement: it reversibly installs the
-unified `oberth hook post-tool` and `oberth hook stop` entries, `oberth mcp`
-registration, and the bundled option-berth skill for supported agents; `oberth
-uninit-hooks` removes only Oberth's own entries. Bind or install nothing on the
-person's behalf. The hooks—not this skill—own mid-turn `PostToolUse` note
-delivery and Stop evidence, and stay silent for pure-edit sessions or without a
-manifest and notes. Without reviewed project enablement, there is no automatic
+`oberth hooks` (`oberth hooks install`) is the explicit enablement: it reversibly
+installs the unified `oberth hook post-tool` and `oberth hook stop` entries,
+`oberth mcp` registration, and the bundled option-berth skill for supported
+agents; `oberth hooks remove` removes only Oberth's own entries. Bind or install
+nothing on the person's behalf. The hooks—not this skill—own mid-turn `PostToolUse`
+note delivery and Stop evidence, and stay silent for pure-edit sessions or without
+a manifest and notes. Without reviewed project enablement, there is no automatic
 attachment. See [references/attention.md](references/attention.md) for supported
 versions and limits.
 
@@ -181,13 +181,6 @@ A current follow runner owns event wakeups, reconnect and low-frequency
 calibration; do not add another watcher for the same task. Older engines keep
 the bounded fallback described in the attention guide.
 
-For code changes, read the worktree-scoped Git summary as well:
-
-```sh
-oberth git files --json
-oberth git diff --json --file path/to/file
-```
-
 Read the detailed guide only for the mode the task needs:
 
 - Service start, stop, restart, logs, status reporting, a failed start, an
@@ -196,8 +189,6 @@ Read the detailed guide only for the mode the task needs:
 - Manifest drafting, adoption, `prepare:` / `prepare_inputs:`, `sources:`,
   `env_file:`, health checks, ports, and references such as `${worktree}`,
   `machine:`, or `workspace:` [references/manifest.md](references/manifest.md).
-- What work has been done in this worktree, or which workplace new work belongs
-  to: [references/workplace.md](references/workplace.md).
 - Explicitly related worktrees or repositories:
   [references/cross-worktree.md](references/cross-worktree.md).
 - `attn_path`, the optional assessment, human-in-the-loop, or quality feedback
@@ -244,7 +235,7 @@ the exact steps are in [references/feedback.md](references/feedback.md).
   directory is gone, use `oberth down --identity <wt_…>`.
 - A person owns `oberth.yaml`. The agent may draft and explain a manifest, but
   adoption is an explicit human choice. Do not edit it to hide a failure.
-- Do not run `oberth init-hooks` or edit agent settings (hooks, MCP registrations,
+- Do not run `oberth hooks` or edit agent settings (hooks, MCP registrations,
   or skill files) without explicit user confirmation, and never create a second
   product model. Do not answer the whole-machine port-radar question.
 - A report is about oberth, not the project. Never put a path, service name, log

@@ -79,7 +79,7 @@ func TestBridgeLinkLineOffersTheWiringCommand(t *testing.T) {
 		HooksPresent: true,
 	}).linkLine()
 	for _, want := range []string{
-		"Agent (not wired, 0 delivered)", "init-hooks --agent detected --global",
+		"Agent (not wired, 0 delivered)", "hooks install --agent detected --global",
 		"Runtime (parked, 1 scan)",
 	} {
 		if !strings.Contains(line, want) {

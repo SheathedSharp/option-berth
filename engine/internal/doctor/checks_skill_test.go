@@ -93,7 +93,7 @@ func TestAgentSkillCheck(t *testing.T) {
 		if !strings.Contains(got.Summary, "not installed") {
 			t.Errorf("summary = %q", got.Summary)
 		}
-		if !strings.Contains(got.Fix, "oberth init-hooks") {
+		if !strings.Contains(got.Fix, "oberth hooks") {
 			t.Errorf("fix = %q, want the install command", got.Fix)
 		}
 	})
@@ -142,7 +142,7 @@ func TestAgentSkillCheck(t *testing.T) {
 		if got.Summary != wantSummary {
 			t.Errorf("summary = %q, want %q", got.Summary, wantSummary)
 		}
-		wantFix := "run `oberth init-hooks` to update the bundled skill"
+		wantFix := "run `oberth hooks` to update the bundled skill"
 		if got.Fix != wantFix {
 			t.Errorf("fix = %q, want %q", got.Fix, wantFix)
 		}
@@ -161,7 +161,7 @@ func TestAgentSkillCheck(t *testing.T) {
 		if !strings.Contains(got.Fix, old) || !strings.Contains(got.Fix, bundled) {
 			t.Errorf("fix = %q, want both versions named", got.Fix)
 		}
-		if !strings.Contains(got.Fix, "oberth init-hooks") {
+		if !strings.Contains(got.Fix, "oberth hooks") {
 			t.Errorf("fix = %q, want the repair command", got.Fix)
 		}
 	})
@@ -209,7 +209,7 @@ func TestAgentSkillCheck(t *testing.T) {
 		if !strings.Contains(got.Fix, target) {
 			t.Errorf("fix = %q, want the missing target named", got.Fix)
 		}
-		if !strings.Contains(got.Fix, "oberth init-hooks") {
+		if !strings.Contains(got.Fix, "oberth hooks") {
 			t.Errorf("fix = %q, want the repair command", got.Fix)
 		}
 	})

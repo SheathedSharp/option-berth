@@ -1,6 +1,6 @@
 # engine/internal/store/ 局部约定
 
-负责 SQLite 持久化、事务、迁移、端口预留、工作记录（`workplace`）与 worktree 身份账本。
+负责 SQLite 持久化、事务、迁移、端口预留与 worktree 身份账本。
 
 ## 关键约定
 

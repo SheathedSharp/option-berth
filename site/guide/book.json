@@ -41,7 +41,7 @@
       "foot_cli": "CLI",
       "foot_product": "Product",
       "foot_integrations": "Integrations",
-      "foot_work_records": "Work records",
+      "foot_mcp": "MCP",
       "foot_engine": "Engine",
       "foot_skill": "Coding-agent skill",
       "footer_line": "The runtime facts layer for worktrees",
@@ -86,7 +86,7 @@
       "foot_cli": "CLI 契约",
       "foot_product": "产品定义",
       "foot_integrations": "接入",
-      "foot_work_records": "工作记录",
+      "foot_mcp": "MCP 契约",
       "foot_engine": "引擎",
       "foot_skill": "coding agent skill",
       "footer_line": "worktree 的运行事实层",
@@ -348,41 +348,20 @@
         "en": {
           "nav": "Coding agents",
           "title": "Call oberth from a coding agent",
-          "lede": "CLI (--json) and built-in oberth mcp are peer interfaces. init-hooks wires hooks and MCP; MCP piggybacks alerts without PostToolUse when hooks are off.",
-          "summary": "Lifecycle calls, opening reads, Runtime World, oberth mcp, init-hooks, Attention, recipes, and client pitfalls."
+          "lede": "CLI (--json) and built-in oberth mcp are peer interfaces. oberth hooks wires hooks, MCP, and the bundled skill; MCP piggybacks alerts without PostToolUse when hooks are off.",
+          "summary": "Lifecycle calls, opening reads, Runtime World, oberth mcp, oberth hooks, Attention, recipes, and client pitfalls."
         },
         "zh": {
           "nav": "接入 agent",
           "title": "从 coding agent 调用 oberth",
-          "lede": "CLI（--json）与内置 oberth mcp 是对等接口。init-hooks 可接入 hooks 与 MCP；无 hook 时 MCP 可在工具结果里附带告警。",
-          "summary": "生命周期调用、开局读取、Runtime World、oberth mcp、init-hooks、Attention、接入配方与客户端边界。"
+          "lede": "CLI（--json）与内置 oberth mcp 是对等接口。oberth hooks 可接入 hooks、MCP 与内置 skill；无 hook 时 MCP 可在工具结果里附带告警。",
+          "summary": "生命周期调用、开局读取、Runtime World、oberth mcp、oberth hooks、Attention、接入配方与客户端边界。"
         }
       },
       "refs": [
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/integrations.md", "label": {"en": "Integrating orchestration tools and dev servers", "zh": "接入编排工具与开发服务器"}},
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/mcp.md", "label": {"en": "MCP interface contract", "zh": "MCP 接口契约"}},
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/skills/option-berth/SKILL.md", "label": {"en": "Coding-agent skill", "zh": "coding agent skill"}}
-      ]
-    },
-    {
-      "slug": "workplace",
-      "part": "automation",
-      "locales": {
-        "en": {
-          "nav": "Handoff",
-          "title": "Leave work for the next session",
-          "lede": "A worktree keeps work records: commands the engine ran, rounds handed to an agent, and how each one ended.",
-          "summary": "The workplace commands, what gets recorded automatically, how a record ends, and why it is not runtime truth."
-        },
-        "zh": {
-          "nav": "交接",
-          "title": "把工作留给下一个会话",
-          "lede": "worktree 上保存着工作记录：引擎跑过的命令、交给 agent 的每一轮工作，以及它们各自怎么结束。",
-          "summary": "workplace 命令、自动记录的内容、记录如何结束，以及为什么它不是运行事实。"
-        }
-      },
-      "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/workplace.md", "label": {"en": "Work records contract", "zh": "工作记录契约"}}
       ]
     },
     {

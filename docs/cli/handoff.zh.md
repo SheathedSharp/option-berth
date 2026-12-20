@@ -1,13 +1,8 @@
-# 交接
+# 助手与 Attention
 
 [English](handoff.md) | 中文
 
-工作记录、可选的模型评估，以及把会话交给外部编程助手。这些命令记录或转交工作，不启动也不停止服务。
-
-## oberth workplace
-
-交接层的工作记录：一个 worktree 下做过什么、结果如何，供人和 agent 读回来接手。
-完整契约（子命令、block 字段、记录的产生与边界）在 [工作记录](../workplace.zh.md)。
+可选的模型评估、助手 hooks 与 MCP 服务器。这些命令用于接入编程助手或评估异常，不启动也不停止服务。
 
 ## oberth attn
 
@@ -89,60 +84,26 @@ worktree 的规范路径、脱敏任务摘要和固定评估选项后，接入�
 
 任务上下文 JSON 接受 `services` 和 `run_ids` 评估过滤。服务选择只跟随声明服务；标为 `run_only` 的临时运行事件必须按精确 run ID 关联。过滤进入评估缓存身份；两者都省略时保留既有声明服务范围，不包含任意临时运行。
 
-## oberth agent：外部编程助手交接
-
-`agent list --json` 列出 OpenCode、Codex、Claude Code、DeepSeek Harness 和 Pi，但不执行它们。
-`agent plan codex --worktree <path> --json` 返回精确的可执行文件、argv 和工作目录计划；它不启动、
-不登录、不安装 hooks、不改配置，也不发送模型请求。`--prompt-stdin` 只用于计划，避免把初始 prompt
-留在 shell 历史里。生成的 JSON 可能包含这段 prompt：请只留在本地。`agent run codex --worktree <path>`
-在 macOS/Linux 上明确用原生助手替换当前 CLI。助手保留自己的权限、认证、工具和会话历史；这里不添加任何审批绕过。
-
-OpenCode、Codex、Claude Code 和 Pi 支持原生 prompt。DeepSeek 走 `dsh --profile tui`，针对已经安装的
-自定义原生 profile，不保证随产品提供；带 prompt 时用 `--mode task` 选择它文档化的无头 profile，
-那次一次性任务不是续接的原生会话。不存在跨工作树的隐式“继续上次”。选定的 cwd 不是操作系统沙箱。
-Windows 目前支持 list/plan，不支持原生进程交接。仅仅找到一个可执行文件，不能证明已登录或版本合规；
-provider 失败就是 provider 失败，不会悄悄退回 shell。
-
 ## Agent attention hooks
 
-Claude Code 与 Codex 通过 `oberth init-hooks` 接线，在 agent 的 hook 配置中写入 `oberth hook post-tool` 与 `oberth hook stop`（[Claude 示例](../../examples/claude-hooks/settings.example.json)、[Codex 示例](../../examples/codex-hooks/hooks.example.json)）。每条 hook 使用 `timeout: 5`；不要传 `--lease`。
+Claude Code 与 Codex 通过 `oberth hooks` 接线，在 agent 的 hook 配置中写入 `oberth hook post-tool` 与 `oberth hook stop`，同时注册 stdio MCP 服务器并同步内置 skill（[Claude 示例](../../examples/claude-hooks/settings.example.json)、[Codex 示例](../../examples/codex-hooks/hooks.example.json)）。在交互终端直接运行 `oberth hooks` 会打开多选 TUI；脚本请使用显式子命令（`install`、`status`、`remove`）。每条 hook 使用 `timeout: 5`；不要传 `--lease`。
 
 ```sh
-oberth init-hooks --agent detected --global
-oberth init-hooks --agent claude --dir <worktree>
-oberth init-hooks --agent codex --dir <worktree> --binary oberth
+oberth hooks install --agent detected --global
+oberth hooks install --agent claude --dir <worktree>
+oberth hooks install --agent codex --dir <worktree> --binary oberth
+oberth hooks status
+oberth hooks remove --agent claude --global
 ```
 
 `oberth hook post-tool` 从 stdin 读取宿主 PostToolUse JSON，用 `--project` 或事件 cwd 解析工作树，并可注入中途 Attention 上下文。`oberth hook stop` 读取 Stop JSON；当 `stop_hook_active` 为 true 或 `loop_count > 0` 时保持沉默；当 critical/high 级 notes，或 `needs_human >= 0.5` 的 notes 仍未交付时，可返回带有限原因的 `decision: "block"`。
 
 纯编辑会话设置 `OBERTH_HOOK_MODE=edit`（或各宿主遗留的 edit 环境变量）。两条 hook 都不会 autostart Runtime Service。对工作树已有 manifest 但尚无 notes 文件的首次 hook 事件，可在 200ms 拨号内向**已在运行**的服务登记 manifest。
 
-`oberth doctor --only claude_hooks` 与 `codex_hooks` 检查可提交的项目 hook 文件（以及全局 `~/.claude/settings.json` / `~/.codex/hooks.json`）是否同时包含 `oberth hook post-tool` 与 `oberth hook stop`。修复指引一律指向 `oberth init-hooks`。
+`oberth doctor --only claude_hooks` 与 `codex_hooks` 检查可提交的项目 hook 文件（以及全局 `~/.claude/settings.json` / `~/.codex/hooks.json`）是否同时包含 `oberth hook post-tool` 与 `oberth hook stop`。修复指引一律指向 `oberth hooks install`。
 
-Codex 的 linked git worktree 请在主 checkout 上运行 `init-hooks`，并保留空的 `<linked>/.codex/` 目录以便 Codex 发现主 checkout 的 hooks。`oberth attn status` 报告 hook 接线与 notes 交付计数，不再汇总 lease 会话。
+Codex 的 linked git worktree 请在主 checkout 上运行 `oberth hooks install`，并保留空的 `<linked>/.codex/` 目录以便 Codex 发现主 checkout 的 hooks。`oberth attn status` 报告 hook 接线与 notes 交付计数，不再汇总 lease 会话。
 
 ## oberth mcp
 
-stdio MCP 服务器、工具、资源、工作树解析、客户端配置与 doctor 检查见 [MCP 合同](../mcp.zh.md)。本页只保留与交接相关的 hooks 与 agent 续接。
-
-## 显式原生续接
-
-`oberth agent plan <provider> --worktree /workspace/project --resume-file /absolute/session-file --json`
-产出结构化的续接计划；`agent run` 接受同一个文件参数，并把终端交给该 provider。不存在隐式的
-`--last`、部分 ID 搜索、shell 拼接、自动登录、对话导入或审批绕过。
-
-支持的元数据：Codex JSONL 的 `session_meta` 头；包含 `sessionId`、`cwd` 和语义化 `version` 的
-Claude Code JSONL 记录；Pi session-format v3 的 UUID 头；带 `info.id`、`info.directory` 和
-`info.version` 的 OpenCode JSON 导出。元数据读取上限 256 KiB；transcript 消息不会被复制进计划，
-也不会写进另一个会话数据库。记录里的 worktree 必须解析到与 `--worktree` 相同的目录。计划中的
-`resume` 报告精确 ID、来源元数据版本、来源文件、worktree 和 `approval_owner: provider_native`。
-
-人必须自己挑选原始 provider 会话文件或可信的 OpenCode 导出。这里校验的是该文件的元数据，
-不是用户改过的导出是否真实，也不是当前安装的 CLI 版本。查找 ID、执行权限和读取真实对话仍由
-外部 CLI 负责。未知格式、task 模式续接和 DeepSeek 基于文件的续接一律拒绝。这是一份结构化的
-**启动**合同，不是统一的实时事件/审批协议；后者仍在待办里。
-
-Provider 合同：[OpenCode CLI](https://opencode.ai/docs/cli/)、
-[Codex CLI](https://developers.openai.com/codex/cli/reference/)、
-[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 和
-[Pi CLI](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md)。
+stdio MCP 服务器、工具、资源、工作树解析、客户端配置与 doctor 检查见 [MCP 合同](../mcp.zh.md)。本页同时覆盖 `oberth attn` 与被动式 `oberth hooks`。

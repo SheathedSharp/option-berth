@@ -229,7 +229,8 @@ class LabelTests(unittest.TestCase):
             "up": "area:lifecycle",
             "restart": "area:lifecycle",
             "attn": "area:attn",
-            "agent": "area:attn",
+            "hooks": "area:attn",
+            "mcp": "area:attn",
             "doctor": "area:observation",
             "feedback": "area:feedback",
         }

@@ -1,4 +1,4 @@
-<p class="chapter-intro">CLI（<code>--json</code>）与内置 <code>oberth mcp</code> 是对等接口。集成即在 setup、run、cleanup 槽位调用它们，或用 <code>oberth init-hooks</code> 注册 MCP。Hooks 或 MCP 可附带 Attention 告警；二者都不替代 manifest 确认。</p>
+<p class="chapter-intro">CLI（<code>--json</code>）与内置 <code>oberth mcp</code> 是对等接口。集成即在 setup、run、cleanup 槽位调用它们，或用 <code>oberth hooks</code> 注册 hooks、MCP 与内置 skill。Hooks 或 MCP 可附带 Attention 告警；二者都不替代 manifest 确认。</p>
 
 <h2 id="moments">三个生命周期调用</h2>
 <p>工具提供生命周期槽位时，用同样的三次调用：创建之后启动，运行期间读取，结束时停止。</p>
@@ -48,17 +48,17 @@ oberth attn notes --json</code></pre>
 <p>三档分诊模式是 <code>strict</code>、<code>assist</code> 与 <code>reconcile</code>。原生 hooks（<code>PostToolUse</code>）与 MCP 随路 <code>alerts</code> 共享同一份落盘投递游标，同时启用绝不重复刷屏，且只读探索不会扰动工作树焦点。适配器支持 Decisions API、OpenAI 与 Anthropic。建议不授予权限；有副作用的动作仍由人决定。</p>
 
 <h2 id="mcp">内置 MCP 服务器</h2>
-<p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth init-hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>
+<p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">接入或预览 MCP</figcaption>
-  <pre><code>oberth init-hooks
+  <pre><code>oberth hooks
 oberth mcp --print-config=claude
-oberth init-hooks --agent codex --mcp-only</code></pre>
+oberth hooks install --agent codex --mcp-only</code></pre>
 </figure>
 <p>运行 <code>oberth doctor --only mcp_config</code> 可只读检查项目与用户级 MCP 启动配置。完整工具 schema、资源与客户端边界见 <a href="https://github.com/SheathedSharp/option-berth/blob/main/docs/mcp.zh.md">docs/mcp.zh.md</a>。</p>
 
 <h2 id="recipes">接入配方</h2>
-<p>编排器的 setup 与 cleanup 配置由用户编写并可随仓库提交；编程助手的 hooks 与 MCP 启动项可用 <code>oberth init-hooks</code> / <code>uninit-hooks</code> 可逆接入，且不改动无关字段。</p>
+<p>编排器的 setup 与 cleanup 配置由用户编写并可随仓库提交；编程助手的 hooks 与 MCP 启动项可用 <code>oberth hooks install</code> / <code>oberth hooks remove</code> 可逆接入，且不改动无关字段。</p>
 <table class="chapter-table">
   <caption class="sr-only">常见工具里该在哪里调用 oberth</caption>
   <thead><tr><th scope="col">工具</th><th scope="col">槽位</th><th scope="col">放什么</th></tr></thead>
@@ -94,4 +94,4 @@ Before starting or troubleshooting, read the facts with it first.
 </ul>
 
 <h2 id="skill">内置 skill</h2>
-<p><code>skills/option-berth/</code> 是仓库内的编程助手 skill，并嵌入 <code>oberth</code> 二进制。<code>oberth init-hooks</code> 会在接入 hooks 与 MCP 注册的同时为已检测助手安装它，<code>oberth uninit-hooks</code> 只移除受管副本。技能目录处的有效软链会保留，悬空软链会被替换。<code>oberth doctor --only agent_skill</code> 会把已安装副本与内置版本对比，不一致时指向 <code>oberth init-hooks</code>。安装时传 <code>--no-skill</code> 可跳过 skill。</p>
+<p><code>skills/option-berth/</code> 是仓库内的编程助手 skill，并嵌入 <code>oberth</code> 二进制。<code>oberth hooks install</code>（或终端直接运行 <code>oberth hooks</code>）会在接入 hooks 与 MCP 注册的同时为已检测助手安装它，<code>oberth hooks remove</code> 只移除受管副本。技能目录处的有效软链会保留，悬空软链会被替换。<code>oberth doctor --only agent_skill</code> 会把已安装副本与内置版本对比，不一致时指向 <code>oberth hooks install</code>。安装时传 <code>--no-skill</code> 可跳过 skill。</p>

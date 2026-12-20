@@ -40,7 +40,7 @@ func TestClaudeHooksWarnsWhenSettingsJSONIsMissing(t *testing.T) {
 	if strings.Contains(row.Detail, "settings.local.json") {
 		t.Fatalf("detail mentioned settings.local.json: %q", row.Detail)
 	}
-	if !strings.Contains(row.Fix, "init-hooks") {
+	if !strings.Contains(row.Fix, "oberth hooks install") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }
@@ -82,7 +82,7 @@ func TestClaudeHooksWarnsWhenOnlyOneUnifiedHookIsPresent(t *testing.T) {
 	if !strings.Contains(row.Summary, "incomplete") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
-	if !strings.Contains(row.Fix, "init-hooks") {
+	if !strings.Contains(row.Fix, "oberth hooks install") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }
@@ -112,7 +112,7 @@ func TestCodexHooksWarnsWhenHooksJSONIsMissing(t *testing.T) {
 	if !strings.Contains(row.Summary, "Codex hooks are not enabled") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
-	if !strings.Contains(row.Fix, "init-hooks") {
+	if !strings.Contains(row.Fix, "oberth hooks install") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }
@@ -165,7 +165,7 @@ func TestCodexHooksWarnWhenHooksOnlyInLinkedWorktree(t *testing.T) {
 	if !strings.Contains(row.Summary, "linked git worktree") {
 		t.Fatalf("summary = %q", row.Summary)
 	}
-	if !strings.Contains(row.Fix, "init-hooks") {
+	if !strings.Contains(row.Fix, "oberth hooks install") {
 		t.Fatalf("fix = %q", row.Fix)
 	}
 }

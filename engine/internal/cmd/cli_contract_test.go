@@ -45,22 +45,18 @@ func TestExitCodesMatchTheContract(t *testing.T) {
 // wrong place — and the layering is the contract, not the help text's taste.
 func TestPublicCommandSurfaceLandsInTheDocumentedLayers(t *testing.T) {
 	want := map[string]string{
-		// 事实
+		// 观察（Observe）
 		"status": commandGroupFacts, "logs": commandGroupFacts, "events": commandGroupFacts,
 		"worktrees": commandGroupFacts,
-		// 操作
-		"up": commandGroupOperations, "restart": commandGroupOperations,
+		// 操作（Operate）
+		"init": commandGroupOperations, "up": commandGroupOperations, "restart": commandGroupOperations,
 		"down": commandGroupOperations, "start": commandGroupOperations, "kill": commandGroupOperations,
-		// 代码与声明
-		"git": commandGroupCode, "init": commandGroupCode,
-		// 交接
-		"workplace": commandGroupHandoff, "agent": commandGroupHandoff, "attn": commandGroupHandoff, "mcp": commandGroupHandoff,
-		"init-hooks": commandGroupInfra, "uninit-hooks": commandGroupInfra,
-		// 基础设施
-		"runtime": commandGroupInfra,
-		"config":  commandGroupInfra, "version": commandGroupInfra,
-		"completion": commandGroupInfra, "doctor": commandGroupInfra,
-		"feedback": commandGroupInfra,
+		// 助手与分诊（Agents）
+		"mcp": commandGroupAgents, "attn": commandGroupAgents, "hooks": commandGroupAgents,
+		// 系统（System）
+		"doctor": commandGroupInfra, "runtime": commandGroupInfra,
+		"config": commandGroupInfra, "feedback": commandGroupInfra,
+		"version": commandGroupInfra, "completion": commandGroupInfra,
 	}
 	public := 0
 	for _, command := range rootCmd.Commands() {

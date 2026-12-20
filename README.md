@@ -93,7 +93,7 @@ Both interfaces read and mutate the same Runtime World (`worktree -> manifest ->
 | --- | --- | --- |
 | Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), smaller payloads, and deduplicated Attention alerts |
 | Human terminal work and live dashboard | **CLI** (`oberth status`, `oberth status --watch`, `oberth logs -f`, `oberth up --wait`) | Color tables, live status dashboard, and guided interactive TUI flows |
-| Setup, manifest drafting, diagnostics, and hooks | **CLI** (`init`, `init-hooks`, `doctor`, `attn config`, `git`, `workplace`, `runtime`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
+| Setup, manifest drafting, diagnostics, and hooks | **CLI** (`init`, `hooks`, `doctor`, `attn config`, `runtime`, `config`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
 | Destructive port takeover and ad-hoc processes | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` strictly non-destructive (`destructiveHint: false`) |
 
 Agents running without MCP fall back to `oberth status --json --brief`, `oberth up --wait --json`, and `oberth logs <service> --once --json --run current --first-error`. See [MCP](docs/mcp.md) and the [bundled skill](skills/option-berth/SKILL.md).
@@ -116,7 +116,6 @@ Review consent rules and privacy boundaries in the [Attention guide](docs/attent
 | Connecting Claude Code, Codex, Cursor, and orchestrators | [Integrations](docs/integrations.md), [coding-agent skill](skills/option-berth/SKILL.md) |
 | Attention notes, model triage, and hooks | [Attention](docs/attention.md) |
 | Background Runtime Service lifecycle | [Runtime Service](docs/runtime-service.md) |
-| Structured worktree handoffs | [Work records](docs/workplace.md) |
 | Startup, port, and sandbox troubleshooting | [Troubleshooting](docs/troubleshooting.md) |
 | Full CLI flags, JSON contracts, RPC, and manifest schema | [CLI reference](docs/cli.md) |
 

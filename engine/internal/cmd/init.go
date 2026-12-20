@@ -45,7 +45,7 @@ const initNote = `
 var initCmd = &cobra.Command{
 	Use:     "init",
 	Short:   "Create the starter oberth.yaml",
-	GroupID: commandGroupCode,
+	GroupID: commandGroupOperations,
 	Long: "Create a starter oberth.yaml for the current worktree. It records the\n" +
 		"project identity and leaves the service list for a person to review.\n\n" +
 		"Use `oberth init draft` when a local agent should prepare a draft, and\n" +
@@ -704,4 +704,8 @@ func pluralWord(n int, word string) string {
 		return word
 	}
 	return word + "s"
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
