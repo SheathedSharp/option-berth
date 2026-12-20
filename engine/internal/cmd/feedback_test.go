@@ -386,15 +386,14 @@ func TestFeedbackOnAndOffWriteTheRecord(t *testing.T) {
 	}
 }
 
-func TestFeedbackPromptStaysOffUnderTheEnvironmentSwitch(t *testing.T) {
+func TestFeedbackDisabledByEnvironmentSwitch(t *testing.T) {
 	t.Setenv(feedbackOffEnv, "1")
-	file, err := os.CreateTemp(t.TempDir(), "not-a-terminal")
-	if err != nil {
-		t.Fatal(err)
+	if !feedbackDisabledByEnv() {
+		t.Fatal("feedbackDisabledByEnv must be true when BERTH_NO_FEEDBACK=1")
 	}
-	defer file.Close()
-	if feedbackPromptApplies(file, file) {
-		t.Fatal("the question must not be asked when the switch is set")
+	t.Setenv(feedbackOffEnv, "0")
+	if feedbackDisabledByEnv() {
+		t.Fatal("feedbackDisabledByEnv must be false when BERTH_NO_FEEDBACK=0")
 	}
 }
 

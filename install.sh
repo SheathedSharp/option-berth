@@ -613,8 +613,19 @@ supports_init_hooks() {
 	"$DIR/oberth" init-hooks --help 2>/dev/null | grep -q -- 'detected'
 }
 
-supports_setup() {
-	"$DIR/oberth" setup --help >/dev/null 2>&1
+supports_onboard() {
+	"$DIR/oberth" __onboard --help >/dev/null 2>&1
+}
+
+run_upgrade_refresh() {
+	set -- __onboard --upgrade
+	if [ -n "$PREV_VERSION" ]; then
+		set -- "$@" --from "$PREV_VERSION"
+	fi
+	if [ "$NO_HOOKS" = 1 ]; then
+		set -- "$@" --no-hooks
+	fi
+	"$DIR/oberth" "$@"
 }
 
 build_sources
@@ -638,6 +649,13 @@ root="$tmp/option-berth-$VERSION-$os-$arch"
 for name in oberth; do
 	[ -f "$root/$name" ] || fail "archive is missing $name"
 done
+
+IS_UPGRADE=0
+PREV_VERSION=""
+if [ -x "$DIR/oberth" ]; then
+	IS_UPGRADE=1
+	PREV_VERSION=$("$DIR/oberth" --version 2>/dev/null | awk '{print $2}' || true)
+fi
 
 stop_service_for_upgrade
 
@@ -675,15 +693,18 @@ fi
 echo
 "$DIR/oberth" version || fail "installed $DIR/oberth, but it did not run"
 
-INTERACTIVE_SETUP=0
-if [ "$NO_SETUP" = 0 ] && [ -z "${CI:-}" ] && [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ] && supports_setup; then
-	INTERACTIVE_SETUP=1
+INTERACTIVE_ONBOARD=0
+if [ "$IS_UPGRADE" = 0 ] && [ "$NO_SETUP" = 0 ] && [ -z "${CI:-}" ] && [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ] && supports_onboard; then
+	INTERACTIVE_ONBOARD=1
 fi
 
 if [ "$NO_HOOKS" = 1 ]; then
 	echo "hooks      skipped (--no-hooks)"
-elif [ "$INTERACTIVE_SETUP" = 1 ]; then
-	# Handled cleanly inside the unified `oberth setup` TUI (Step 1: Agents).
+elif [ "$INTERACTIVE_ONBOARD" = 1 ]; then
+	# Handled cleanly inside first-run onboarding TUI (Step 1: Agents).
+	:
+elif [ "$IS_UPGRADE" = 1 ] && supports_onboard; then
+	# Already-wired agents are refreshed silently in run_upgrade_refresh below.
 	:
 elif supports_init_hooks; then
 	if ! "$DIR/oberth" init-hooks --agent detected --global; then
@@ -720,22 +741,30 @@ else
 	echo "service    so a unit started here would be blind; fix that check and rerun, or pass --no-service" >&2
 fi
 
-# Post-install onboarding delegates straight into `oberth setup`, so the person
-# walks through one cohesive four-step arrow-key TUI (Agents -> Attention ->
-# Feedback -> Ready) instead of shell [y/N] prompts stitched onto subcommands.
-if [ "$NO_SETUP" = 1 ]; then
-	echo "setup      skipped (--no-setup)"
+# First-time installs on a terminal launch the built-in four-step onboarding
+# TUI directly (via hidden `__onboard`). Upgrades skip the wizard, silently
+# refresh already-wired agent hooks/skills, and print a compact receipt.
+if [ "$IS_UPGRADE" = 1 ]; then
+	if supports_onboard; then
+		echo
+		run_upgrade_refresh || echo "upgrade    post-upgrade refresh did not complete (binary updated)" >&2
+	fi
+elif [ "$NO_SETUP" = 1 ]; then
+	if supports_onboard; then
+		"$DIR/oberth" __onboard --mark-skipped >/dev/null 2>&1 || true
+	fi
+	echo "onboarding skipped (--no-setup); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'"
 elif [ -n "${CI:-}" ]; then
-	echo "setup      skipped (CI); run 'oberth setup' anytime"
-elif [ "$INTERACTIVE_SETUP" = 1 ]; then
+	echo "onboarding skipped (CI)"
+elif [ "$INTERACTIVE_ONBOARD" = 1 ]; then
 	echo
 	if [ "$NO_HOOKS" = 1 ]; then
-		"$DIR/oberth" setup --no-hooks </dev/tty || echo "setup      did not complete (installation still succeeded); run 'oberth setup' anytime" >&2
+		"$DIR/oberth" __onboard --no-hooks </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'" >&2
 	else
-		"$DIR/oberth" setup </dev/tty || echo "setup      did not complete (installation still succeeded); run 'oberth setup' anytime" >&2
+		"$DIR/oberth" __onboard </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'" >&2
 	fi
 elif [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
-	echo "setup      not run: this release predates 'oberth setup'; run 'oberth attn' or 'oberth feedback' anytime"
+	echo "onboarding not run: this release predates first-run onboarding; run 'oberth init-hooks', 'oberth attn', or 'oberth feedback' anytime"
 else
-	echo "setup      skipped (non-interactive); run 'oberth setup' anytime"
+	echo "onboarding skipped (non-interactive); run 'oberth' in a terminal to finish setup"
 fi

@@ -117,7 +117,7 @@ type attnSubflowOptions struct {
 // runAttnConfigSubflow drives the interactive Provider -> Model -> Mode -> Key
 // -> Verify flow inside an existing TUI session and returns the verified
 // configuration without writing it or finishing the session. Both standalone
-// `oberth attn config` and embedded `oberth setup` share this single flow.
+// `oberth attn config` and first-run onboarding share this single flow.
 func runAttnConfigSubflow(
 	ctx context.Context,
 	current model.LocalConfig,

@@ -109,6 +109,8 @@ FIXTURE_BINARY = """#!/bin/sh
 if [ -n "${BERTH_TEST_LOG:-}" ]; then printf 'oberth %s\\n' "$*" >>"$BERTH_TEST_LOG"; fi
 if [ "$1" = version ]; then
 	echo 'option-berth {tag} (fixture)'
+elif [ "$1" = --version ]; then
+	echo 'option-berth {tag}'
 fi
 if [ "$1" = doctor ] && [ "${BERTH_FIXTURE_DOCTOR_OK:-1}" != 1 ]; then
 	exit 1
@@ -122,22 +124,29 @@ fi
 if [ "$1" = init-hooks ] && [ "$2" = --help ]; then
 	echo '  --agent string   Agent: claude|codex|cursor|grok|pi|omp|agy|all|detected'
 fi
-if [ "$1" = setup ] && [ "$2" = --help ]; then
-	if [ "${BERTH_FIXTURE_SUPPORTS_SETUP:-1}" != 1 ]; then
+if [ "$1" = __onboard ] && [ "$2" = --help ]; then
+	if [ "${BERTH_FIXTURE_SUPPORTS_ONBOARD:-1}" != 1 ]; then
 		exit 1
 	fi
-	echo 'Guided setup for coding agents, Attention, and feedback'
+	echo 'Internal first-run onboarding and upgrade refresh'
 	exit 0
 fi
-if [ "$1" = setup ]; then
-	if [ "${BERTH_FIXTURE_SETUP_FAIL:-0}" = 1 ]; then
-		echo 'setup failed' >&2
+if [ "$1" = __onboard ]; then
+	if [ "${BERTH_FIXTURE_ONBOARD_FAIL:-0}" = 1 ]; then
+		echo 'onboarding failed' >&2
 		exit 1
 	fi
+	if [ "$2" = --upgrade ]; then
+		echo 'UPGRADE_REFRESH_OK'
+		exit 0
+	fi
+	if [ "$2" = --mark-skipped ]; then
+		exit 0
+	fi
 	if [ -t 0 ]; then
-		echo 'SETUP_TTY_OK'
+		echo 'ONBOARD_TTY_OK'
 	else
-		echo 'SETUP_NO_TTY'
+		echo 'ONBOARD_NO_TTY'
 	fi
 	exit 0
 fi
@@ -627,39 +636,45 @@ class InstallTests(unittest.TestCase):
             os.close(master)
         return proc.returncode, "".join(chunks)
 
-    def test_non_interactive_install_skips_setup_and_wires_hooks(self):
+    def test_non_interactive_install_skips_onboarding_and_wires_hooks(self):
         self.start()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "setup      skipped (non-interactive); run 'oberth setup' anytime",
+            "onboarding skipped (non-interactive); run 'oberth' in a terminal to finish setup",
             result.stdout,
         )
         calls = self.calls()
         self.assertIn("oberth init-hooks --agent detected --global", calls)
-        self.assertNotIn("oberth setup", calls)
+        self.assertNotIn("oberth __onboard", calls)
 
     def test_no_setup_flag_and_environment_skip_the_step(self):
         self.start()
         result = self.install("--no-setup")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("setup      skipped (--no-setup)", result.stdout)
-        self.assertNotIn("oberth setup", self.calls())
+        self.assertIn("onboarding skipped (--no-setup)", result.stdout)
+        calls = self.calls()
+        self.assertIn("oberth __onboard --mark-skipped", calls)
+        self.assertNotIn("oberth __onboard", calls)
 
+        # Remove installed binary to verify fresh install with env switch.
+        self.installed("oberth").unlink()
         before = len(self.calls())
         result = self.install(extra_env={"BERTH_INSTALL_NO_SETUP": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("setup      skipped (--no-setup)", result.stdout)
-        self.assertNotIn("oberth setup", self.calls(before))
+        self.assertIn("onboarding skipped (--no-setup)", result.stdout)
+        env_calls = self.calls(before)
+        self.assertIn("oberth __onboard --mark-skipped", env_calls)
+        self.assertNotIn("oberth __onboard", env_calls)
 
-    def test_ci_skips_the_interactive_setup_step(self):
+    def test_ci_skips_the_interactive_onboarding_step(self):
         self.start()
         result = self.install(extra_env={"CI": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("setup      skipped (CI); run 'oberth setup' anytime", result.stdout)
-        self.assertNotIn("oberth setup", self.calls())
+        self.assertIn("onboarding skipped (CI)", result.stdout)
+        self.assertNotIn("oberth __onboard", self.calls())
 
-    def test_interactive_install_delegates_to_unified_oberth_setup_on_tty(self):
+    def test_interactive_fresh_install_delegates_to_hidden_onboard_on_tty(self):
         self.start()
         rc, output = self.install_with_pty(
             replies=[],
@@ -667,11 +682,11 @@ class InstallTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0, output)
         calls = self.calls()
-        self.assertIn("oberth setup", calls)
+        self.assertIn("oberth __onboard", calls)
         self.assertNotIn("oberth init-hooks --agent detected --global", calls)
-        self.assertIn("SETUP_TTY_OK", output)
+        self.assertIn("ONBOARD_TTY_OK", output)
 
-    def test_interactive_install_forwards_no_hooks_to_oberth_setup(self):
+    def test_interactive_fresh_install_forwards_no_hooks_to_onboard(self):
         self.start()
         rc, output = self.install_with_pty(
             replies=[],
@@ -679,32 +694,64 @@ class InstallTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0, output)
         calls = self.calls()
-        self.assertIn("oberth setup --no-hooks", calls)
+        self.assertIn("oberth __onboard --no-hooks", calls)
         self.assertIn("hooks      skipped (--no-hooks)", output)
-        self.assertIn("SETUP_TTY_OK", output)
+        self.assertIn("ONBOARD_TTY_OK", output)
 
-    def test_interactive_install_handles_older_release_without_setup(self):
+    def test_interactive_upgrade_skips_wizard_and_runs_silent_refresh(self):
+        self.start()
+        # First install (non-interactive) puts oberth in place.
+        first = self.install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = len(self.calls())
+        # Second install on a real PTY is an upgrade: must NOT pop the wizard.
+        rc, output = self.install_with_pty(
+            replies=[],
+            install_args=("--no-modify-path", "--no-service"),
+        )
+        self.assertEqual(rc, 0, output)
+        upgrade_calls = self.calls(before)
+        self.assertIn(f"oberth __onboard --upgrade --from {TAG}", upgrade_calls)
+        self.assertNotIn("oberth __onboard", upgrade_calls)
+        self.assertNotIn("oberth init-hooks --agent detected --global", upgrade_calls)
+        self.assertIn("UPGRADE_REFRESH_OK", output)
+        self.assertNotIn("ONBOARD_TTY_OK", output)
+
+    def test_interactive_upgrade_forwards_no_hooks_to_refresh(self):
+        self.start()
+        self.assertEqual(self.install().returncode, 0)
+        before = len(self.calls())
+        rc, output = self.install_with_pty(
+            replies=[],
+            install_args=("--no-modify-path", "--no-service", "--no-hooks"),
+        )
+        self.assertEqual(rc, 0, output)
+        upgrade_calls = self.calls(before)
+        self.assertIn(f"oberth __onboard --upgrade --from {TAG} --no-hooks", upgrade_calls)
+        self.assertIn("hooks      skipped (--no-hooks)", output)
+
+    def test_interactive_install_handles_older_release_without_onboard(self):
         self.start()
         rc, output = self.install_with_pty(
             replies=[],
-            extra_env={"BERTH_FIXTURE_SUPPORTS_SETUP": "0"},
+            extra_env={"BERTH_FIXTURE_SUPPORTS_ONBOARD": "0"},
             install_args=("--no-modify-path", "--no-service"),
         )
         self.assertEqual(rc, 0, output)
         calls = self.calls()
         self.assertIn("oberth init-hooks --agent detected --global", calls)
-        self.assertNotIn("oberth setup", calls)
-        self.assertIn("predates 'oberth setup'", output)
+        self.assertNotIn("oberth __onboard", calls)
+        self.assertIn("predates first-run onboarding", output)
 
-    def test_interactive_install_succeeds_even_if_setup_fails(self):
+    def test_interactive_install_succeeds_even_if_onboard_fails(self):
         self.start()
         rc, output = self.install_with_pty(
             replies=[],
-            extra_env={"BERTH_FIXTURE_SETUP_FAIL": "1"},
+            extra_env={"BERTH_FIXTURE_ONBOARD_FAIL": "1"},
             install_args=("--no-modify-path", "--no-service"),
         )
         self.assertEqual(rc, 0, output)
-        self.assertIn("setup      did not complete (installation still succeeded)", output)
+        self.assertIn("onboarding did not complete (installation still succeeded)", output)
 
     def test_uninstall_without_a_supervisor_is_not_a_failure(self):
         self.start()

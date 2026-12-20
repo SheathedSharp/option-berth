@@ -6,7 +6,6 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
 
 ## 基础设施命令
 
-- `oberth setup [--no-hooks] [--json]`：打开四步交互式引导 TUI（`Agents -> Attention -> Feedback -> Ready`），在同一个终端会话内完成编程助手多选接线（hooks、MCP、内置 skill）、可选 Attention 模型实时探活配置，以及脱敏反馈授权（支持 `gh` 提交，无 `gh` 时给出编程助手快捷提单提示词与浏览器预填链接）。可随时重复运行；`--no-hooks` 跳过第一步，`--json` 输出当前引导状态（`oberth.setup.status/v1`），非交互终端打印简洁状态摘要不阻塞。
 - oberth doctor：检查清单、runtime service、CLI 路径、日志目录和当前进程能否看见监听，给出可操作的修复提示。
   `--only listener_observation` 绑定一个真实本地端口，再用与 `status` 相同的采集器确认能否看到它：
   报告 observable / blind / bind_denied；CLI 模式下同时附带 runtime service 的自证结果，runtime service 失明也会失败。
@@ -100,10 +99,10 @@ Runtime Service 的存储及控制文件目录必须位于已验证的本地文�
 
 ### oberth feedback
 
-改进报告是可选的，说的是引擎自身。发布构建在首屏（无参数的 `oberth`）问一次，而且必须两端都是
-终端。答案以仅本人可读的方式记在 `BERTH_HOME/feedback.json`（默认 `~/.option-berth/feedback.json`）：
-跳过只会在升级后再问一次，已做的决定不再问；`BERTH_NO_FEEDBACK`（只要存在就关闭，和 `NO_COLOR`
-一样）同时关掉询问和发送。
+改进报告是可选的，说的是引擎自身。首次安装引导中会提供一次开关选择（事后也可随时运行
+`oberth feedback on` / `off`）。答案以仅本人可读的方式记在 `BERTH_HOME/feedback.json`
+（默认 `~/.option-berth/feedback.json`）；`BERTH_NO_FEEDBACK`（只要存在就关闭，和 `NO_COLOR`
+一样）同时关掉引导中的询问和发送。
 
 | 命令 | 做什么 |
 |---|---|
@@ -156,13 +155,13 @@ unreachable; a report is still attempted through gh`、`not signed in (...)` 或
 
 ## 显示与欢迎页细节
 
-无参数运行 `oberth` 显示首屏：品牌标记与字标、一句定位、本机版本、一次工作会话起步的三条命令
-（`status`、`up`、`down`）、接着可能会用到的可选能力（`setup`、`attn` 与 `feedback report`，
+在全新安装后的交互终端里首次无参数运行 `oberth`，会打开一次性四步引导 TUI
+（`Agents -> Attention -> Feedback -> Ready`）并在 `BERTH_HOME/onboarding.json` 记录状态
+（设置 `BERTH_NO_ONBOARDING=1` 或 `CI` 可跳过）。此后的无参数 `oberth` 均直接显示首屏：品牌标记与字标、一句定位、本机版本、一次工作会话起步的三条命令
+（`status`、`up`、`down`）、接着可能会用到的可选能力（`init-hooks`、`attn` 与 `feedback report`，
 单独成组以免读成必需）和到完整帮助的指引。它是指路牌不是手册，分组命令清单只在 `oberth --help`。版本行在发布版本检查
 成功时带 `(latest)` 或 `(latest version vX.Y.Z)`；检查未知时只打印本机版本，不把“没查到”写成
-“最新”。发现更新时，首屏底部给出对应平台的安装命令和 `oberth runtime service stop`。还没有记录过改进报告
-的决定时，首屏也可能问一次是否发送关于 oberth 自身的脱敏报告；这个问题和报告携带什么，写在
-基础设施命令一节的 `oberth feedback` 里。标记是 `engine/internal/cmd/mark_gen.go` 里的静态生成资产，不手写；字标是轮廓字，终端里用粗体文字表示。
+“最新”。发现更新时，首屏底部给出对应平台的安装命令和 `oberth runtime service stop`。标记是 `engine/internal/cmd/mark_gen.go` 里的静态生成资产，不手写；字标是轮廓字，终端里用粗体文字表示。
 
 标记按品牌自己的分工上两色：两条轨用墨色（深色终端用纸色），胶囊用陶土色。涂成一色时
 胶囊会和两个轨帽并成三个一样的块，看起来像一张脸，所以这个分工是语义的一部分，不是配色

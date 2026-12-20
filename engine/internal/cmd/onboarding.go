@@ -1,17 +1,29 @@
 package cmd
 
-// `oberth setup` is the unified, guided four-step onboarding TUI
-// (Agents -> Attention -> Feedback -> Ready). Both `install.sh` and people
-// running `oberth setup` later share this exact flow, so onboarding stays one
-// coherent terminal experience instead of shell `[y/N]` prompts stitched around
-// separate subcommands.
+// First-run onboarding and silent upgrade refresh.
+//
+// Onboarding is a one-time installation event rather than a permanent public
+// CLI subcommand:
+//   - Fresh `install.sh` on a terminal invokes the hidden `__onboard` entry
+//     directly so the person gets one cohesive four-step arrow-key TUI
+//     (Agents -> Attention -> Feedback -> Ready).
+//   - Package-manager installs (Homebrew, .deb, .rpm, manual archives) cannot
+//     prompt during installation; the first interactive run of bare `oberth`
+//     opens the exact same TUI once, then never again.
+//   - Upgrades invoke `__onboard --upgrade` to refresh already-wired agent
+//     hooks/skills silently and print a two-line upgrade receipt without
+//     re-opening the wizard.
+//
+// Day-2 changes go directly to each focused command (`oberth init-hooks`,
+// `oberth attn config`, `oberth feedback`).
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,44 +38,70 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	setupNoHooksFlag bool
-	setupJSONFlag    bool
+const (
+	onboardingSchema       = "oberth.onboarding/v1"
+	onboardingOffEnv       = "BERTH_NO_ONBOARDING"
+	onboardingLegacyOffEnv = "BERTH_NO_SETUP"
+
+	onboardingStatusCompleted = "completed"
+	onboardingStatusDismissed = "dismissed"
+	onboardingStatusSkipped   = "skipped"
 )
 
-var setupWizardSteps = []string{"Agents", "Attention", "Feedback", "Ready"}
+var (
+	onboardNoHooksFlag     bool
+	onboardUpgradeFlag     bool
+	onboardFromVersionFlag string
+	onboardMarkSkippedFlag bool
+)
 
-var setupCmd = &cobra.Command{
-	Use:     "setup",
-	Short:   "Guided setup for coding agents, Attention, and feedback",
-	GroupID: commandGroupInfra,
-	Long: "Walk through a four-step interactive TUI to wire detected coding agents\n" +
-		"(hooks, MCP server, and bundled skill), optionally configure and live-test\n" +
-		"Attention model triage, and choose redacted bug reporting (via gh or a\n" +
-		"coding-agent / browser link).\n\n" +
-		"Safe to re-run anytime: existing settings are detected and preserved unless\n" +
-		"you change them. Outside an interactive terminal (or with --json), reports\n" +
-		"current setup state without blocking for input.",
-	Args: cobra.NoArgs,
-	RunE: runSetup,
+var onboardWizardSteps = []string{"Agents", "Attention", "Feedback", "Ready"}
+
+// onboardCmd is an internal entry point invoked by install scripts. It stays
+// hidden from `oberth --help` and completion so onboarding does not stack
+// another top-level CLI verb on top of `init-hooks`, `attn`, and `feedback`.
+var onboardCmd = &cobra.Command{
+	Use:          "__onboard",
+	Hidden:       true,
+	SilenceUsage: true,
+	Short:        "Internal first-run onboarding and upgrade refresh",
+	Args:         cobra.NoArgs,
+	RunE:         runOnboardCommand,
 }
 
 func init() {
-	setupCmd.Flags().BoolVar(&setupNoHooksFlag, "no-hooks", false, "Skip the coding agent integration step")
-	setupCmd.Flags().BoolVar(&setupJSONFlag, "json", false, "Print current setup status as JSON without prompting")
-	rootCmd.AddCommand(setupCmd)
+	onboardCmd.Flags().BoolVar(&onboardNoHooksFlag, "no-hooks", false, "Skip coding agent integration or refresh")
+	onboardCmd.Flags().BoolVar(&onboardUpgradeFlag, "upgrade", false, "Silently refresh already-wired agents after an upgrade")
+	onboardCmd.Flags().StringVar(&onboardFromVersionFlag, "from", "", "Previous version before upgrade")
+	onboardCmd.Flags().BoolVar(&onboardMarkSkippedFlag, "mark-skipped", false, "Record that onboarding was skipped and exit")
+	rootCmd.AddCommand(onboardCmd)
 }
 
-type setupPrompter interface {
+type onboardingRecord struct {
+	Schema  string `json:"schema"`
+	Status  string `json:"status"`
+	Version string `json:"version,omitempty"`
+	At      string `json:"at,omitempty"`
+}
+
+type onboardingPrompter interface {
 	tuiPrompter
 	MultiSelect(page terminal.Page, choices []terminal.Choice, initialSelected []bool) ([]bool, error)
 }
 
-type setupDeps struct {
+type onboardingDeps struct {
 	home                  string
 	repoDir               string
 	binary                string
 	noHooks               bool
+	onboardingPath        string
+	feedbackPath          string
+	attnPath              string
+	dbPath                string
+	version               string
+	now                   func() time.Time
+	fileExists            func(string) bool
+	writeOnboarding       func(status string) error
 	probeAgents           func(homeDir, repoDir, binary string) []agenthooks.AgentProbeInfo
 	applyAgent            func(agenthooks.InitOptions) (agenthooks.InitResult, error)
 	loadAttn              func() (model.LocalConfig, bool, error)
@@ -74,19 +112,32 @@ type setupDeps struct {
 	saveFeedback          func(feedback.Consent) error
 	probeRuntime          func(context.Context) (bool, int)
 	feedbackDisabledByEnv func() bool
+	onboardingDisabled    func() bool
 }
 
-func defaultSetupDeps() (setupDeps, error) {
+func defaultOnboardingDeps(noHooks bool) (onboardingDeps, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return setupDeps{}, err
+		return onboardingDeps{}, err
 	}
 	repoDir, _ := os.Getwd()
-	return setupDeps{
-		home:        home,
-		repoDir:     repoDir,
-		binary:      "oberth",
-		noHooks:     setupNoHooksFlag,
+	onboardPath := paths.OnboardingPath()
+	ver := buildinfo.VersionValue()
+	return onboardingDeps{
+		home:           home,
+		repoDir:        repoDir,
+		binary:         "oberth",
+		noHooks:        noHooks,
+		onboardingPath: onboardPath,
+		feedbackPath:   paths.FeedbackPath(),
+		attnPath:       paths.AttnConfigPath(),
+		dbPath:         paths.DB(),
+		version:        ver,
+		now:            time.Now,
+		fileExists:     pathExists,
+		writeOnboarding: func(status string) error {
+			return writeOnboardingRecord(onboardPath, status, ver, time.Now())
+		},
 		probeAgents: agenthooks.ProbeAgents,
 		applyAgent:  agenthooks.InitHooks,
 		loadAttn:    model.LoadLocalConfig,
@@ -103,7 +154,131 @@ func defaultSetupDeps() (setupDeps, error) {
 		},
 		probeRuntime:          probeRuntimeQuick,
 		feedbackDisabledByEnv: feedbackDisabledByEnv,
+		onboardingDisabled:    onboardingDisabledByEnv,
 	}, nil
+}
+
+func pathExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func envTruthy(key string) bool {
+	switch strings.TrimSpace(strings.ToLower(os.Getenv(key))) {
+	case "", "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+func onboardingDisabledByEnv() bool {
+	return envTruthy("CI") || envTruthy(onboardingOffEnv) || envTruthy(onboardingLegacyOffEnv)
+}
+
+func writeOnboardingRecord(path, status, version string, now time.Time) error {
+	rec := onboardingRecord{
+		Schema:  onboardingSchema,
+		Status:  status,
+		Version: version,
+		At:      now.UTC().Format(time.RFC3339),
+	}
+	body, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding onboarding record: %w", err)
+	}
+	body = append(body, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".onboarding-*.json")
+	if err != nil {
+		return fmt.Errorf("creating temp onboarding record: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+// needsFirstRunOnboarding reports whether bare `oberth` should open the
+// one-time onboarding wizard. Any existing installation state (a recorded
+// onboarding status, feedback consent, Attention config, database, or a
+// globally wired coding agent) means the person already uses oberth and should
+// go straight to the welcome signpost.
+func needsFirstRunOnboarding(deps onboardingDeps) bool {
+	if deps.onboardingDisabled != nil && deps.onboardingDisabled() {
+		return false
+	}
+	if deps.fileExists(deps.onboardingPath) ||
+		deps.fileExists(deps.feedbackPath) ||
+		deps.fileExists(deps.attnPath) ||
+		deps.fileExists(deps.dbPath) {
+		return false
+	}
+	for _, p := range deps.probeAgents(deps.home, "", deps.binary) {
+		if p.HookConfiguredGlobal || p.MCPConfigured || p.SkillConfiguredGlobal {
+			return false
+		}
+	}
+	return true
+}
+
+// maybeRunFirstRunOnboarding runs the one-time onboarding TUI on the first
+// interactive invocation of bare `oberth` (covering Homebrew, .deb/.rpm, and
+// manual tarball installs that cannot prompt during package installation).
+func maybeRunFirstRunOnboarding(cmd *cobra.Command) (bool, error) {
+	if !terminal.Interactive() || onboardingDisabledByEnv() {
+		return false, nil
+	}
+	deps, err := defaultOnboardingDeps(false)
+	if err != nil {
+		return false, nil
+	}
+	if !needsFirstRunOnboarding(deps) {
+		return false, nil
+	}
+	session := terminal.NewSession(os.Stderr)
+	return true, runOnboardingWizardWith(cmd, deps, session)
+}
+
+func runOnboardCommand(cmd *cobra.Command, _ []string) error {
+	deps, err := defaultOnboardingDeps(onboardNoHooksFlag)
+	if err != nil {
+		return err
+	}
+	if onboardMarkSkippedFlag {
+		return deps.writeOnboarding(onboardingStatusSkipped)
+	}
+	if onboardUpgradeFlag {
+		return runUpgradeRefreshWith(cmd, deps, onboardFromVersionFlag)
+	}
+	if !terminal.Interactive() {
+		return nil
+	}
+	session := terminal.NewSession(os.Stderr)
+	return runOnboardingWizardWith(cmd, deps, session)
 }
 
 func probeRuntimeQuick(ctx context.Context) (bool, int) {
@@ -127,142 +302,84 @@ func probeRuntimeQuick(ctx context.Context) (bool, int) {
 	return true, conn.Hello().PID
 }
 
-type setupStatusDoc struct {
-	Schema    string               `json:"schema"`
-	Agents    setupAgentsSummary   `json:"agents"`
-	Runtime   setupRuntimeSummary  `json:"runtime"`
-	Attention setupAttnSummary     `json:"attention"`
-	Feedback  setupFeedbackSummary `json:"feedback"`
-}
-
-type setupAgentsSummary struct {
-	Detected []string `json:"detected"`
-	Wired    []string `json:"wired"`
-}
-
-type setupRuntimeSummary struct {
-	Running bool `json:"running"`
-	PID     int  `json:"pid,omitempty"`
-}
-
-type setupAttnSummary struct {
-	Enabled  bool   `json:"enabled"`
-	Preset   string `json:"preset,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Mode     string `json:"mode,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-}
-
-type setupFeedbackSummary struct {
-	Decision      string `json:"decision"`
-	Enabled       bool   `json:"enabled"`
-	DisabledByEnv bool   `json:"disabled_by_env"`
-	Channel       string `json:"channel"`
-	Account       string `json:"account,omitempty"`
-}
-
-func collectSetupStatus(ctx context.Context, deps setupDeps) setupStatusDoc {
-	probes := deps.probeAgents(deps.home, deps.repoDir, deps.binary)
-	detected := make([]string, 0, len(probes))
-	wired := make([]string, 0, len(probes))
-	for _, p := range probes {
-		if p.DetectedGlobal || p.DetectedRepo {
-			detected = append(detected, p.Slug)
+// runUpgradeRefreshWith runs after an upgrade install: it never re-opens the
+// onboarding wizard, silently refreshes hooks/MCP/bundled skill only for agents
+// that were already wired globally (preserving MCP-only and no-MCP choices),
+// marks onboarding complete for pre-onboarding installations, and prints a
+// compact two-line upgrade receipt.
+func runUpgradeRefreshWith(cmd *cobra.Command, deps onboardingDeps, fromVersion string) error {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var synced []string
+	if !deps.noHooks {
+		probes := deps.probeAgents(deps.home, "", deps.binary)
+		for _, p := range probes {
+			if !p.HookConfiguredGlobal && !p.MCPConfigured && !p.SkillConfiguredGlobal {
+				continue
+			}
+			opts := agenthooks.InitOptions{
+				Agent:   p.Agent,
+				BaseDir: deps.home,
+				Scope:   agenthooks.ScopeGlobal,
+				Binary:  deps.binary,
+			}
+			if p.MCPConfigured && !p.HookConfiguredGlobal && !p.SkillConfiguredGlobal {
+				opts.MCPOnly = true
+			} else {
+				opts.NoMCP = !p.MCPConfigured
+			}
+			if _, err := deps.applyAgent(opts); err != nil {
+				return err
+			}
+			synced = append(synced, p.Slug)
 		}
-		if p.HookConfiguredGlobal || p.HookConfiguredRepo || p.MCPConfigured || p.SkillConfiguredGlobal || p.SkillConfiguredRepo {
-			wired = append(wired, p.Slug)
-		}
+	}
+	if !deps.fileExists(deps.onboardingPath) && deps.writeOnboarding != nil {
+		_ = deps.writeOnboarding(onboardingStatusCompleted)
 	}
 
 	online, pid := deps.probeRuntime(ctx)
+	out := cmd.OutOrStdout()
+	cur := strings.TrimSpace(deps.version)
+	prev := strings.TrimSpace(fromVersion)
 
-	attnCfg, attnPresent, attnErr := deps.loadAttn()
-	attnSummary := setupAttnSummary{}
-	if attnPresent && attnErr == nil {
-		attnSummary = setupAttnSummary{
-			Enabled:  attnCfg.Enabled,
-			Preset:   attnCfg.Preset,
-			Model:    attnCfg.Model,
-			Mode:     model.NormalizeMode(attnCfg.Mode),
-			Endpoint: attnCfg.Endpoint,
-		}
-	}
-
-	fbConsent, fbPresent, fbErr := deps.loadFeedback()
-	fbDisabled := deps.feedbackDisabledByEnv()
-	ghAccount := deps.probeGH(ctx)
-	fbSummary := setupFeedbackSummary{
-		Decision:      feedbackDecision(fbConsent, fbPresent, fbErr),
-		Enabled:       fbErr == nil && fbPresent && fbConsent.Enabled() && !fbDisabled,
-		DisabledByEnv: fbDisabled,
-		Channel:       feedback.ChannelFor(ghAccount),
-		Account:       ghAccount.Account,
-	}
-
-	return setupStatusDoc{
-		Schema:    "oberth.setup.status/v1",
-		Agents:    setupAgentsSummary{Detected: detected, Wired: wired},
-		Runtime:   setupRuntimeSummary{Running: online, PID: pid},
-		Attention: attnSummary,
-		Feedback:  fbSummary,
-	}
-}
-
-func runSetup(cmd *cobra.Command, _ []string) error {
-	deps, err := defaultSetupDeps()
-	if err != nil {
-		return err
-	}
-	asJSON := setupJSONFlag || jsonMode
-	if asJSON {
-		doc := collectSetupStatus(cmd.Context(), deps)
-		return printJSON(doc)
-	}
-	if !terminal.Interactive() {
-		doc := collectSetupStatus(cmd.Context(), deps)
-		renderSetupPlainStatus(cmd.OutOrStdout(), doc)
-		return nil
-	}
-	session := terminal.NewSession(os.Stderr)
-	return runSetupWizardWith(cmd, deps, session)
-}
-
-func renderSetupPlainStatus(w io.Writer, doc setupStatusDoc) {
-	fmt.Fprintln(w, display.Bold("option-berth setup status"))
-	if len(doc.Agents.Wired) > 0 {
-		fmt.Fprintf(w, "  agents     %s %s  %s\n", display.GlyphOK(), strings.Join(doc.Agents.Wired, ", "), display.Dim("(hooks · mcp · skill)"))
-	} else {
-		fmt.Fprintf(w, "  agents     %s %s\n", display.GlyphIdle(), display.Dim("none wired — run `oberth init-hooks --agent detected --global`"))
-	}
-	if doc.Runtime.Running {
-		fmt.Fprintf(w, "  runtime    %s running (pid %d)\n", display.GlyphOK(), doc.Runtime.PID)
-	} else {
-		fmt.Fprintf(w, "  runtime    %s %s\n", display.GlyphIdle(), display.Dim("offline — run `oberth runtime service run --detach`"))
-	}
-	if doc.Attention.Enabled {
-		fmt.Fprintf(w, "  attention  %s on (%s)\n", display.GlyphOK(), firstNonEmptyString(doc.Attention.Model, "configured"))
-	} else {
-		fmt.Fprintf(w, "  attention  %s %s\n", display.GlyphIdle(), display.Dim("off (local notes stay on) — run `oberth attn config` in a terminal"))
-	}
+	label := "upgraded  "
+	verPart := cur
 	switch {
-	case doc.Feedback.DisabledByEnv:
-		fmt.Fprintf(w, "  feedback   %s %s\n", display.GlyphIdle(), display.Dim("disabled by "+feedbackOffEnv))
-	case doc.Feedback.Enabled && doc.Feedback.Channel == "gh":
-		who := "gh"
-		if doc.Feedback.Account != "" {
-			who = "gh @" + doc.Feedback.Account
-		}
-		fmt.Fprintf(w, "  feedback   %s enabled (%s)\n", display.GlyphOK(), who)
-	case doc.Feedback.Enabled:
-		fmt.Fprintf(w, "  feedback   %s enabled (coding agent / browser)\n", display.GlyphOK())
-	default:
-		fmt.Fprintf(w, "  feedback   %s %s\n", display.GlyphIdle(), display.Dim("off — run `oberth feedback on` to enable"))
+	case prev != "" && cur != "" && prev != cur:
+		verPart = prev + " → " + cur
+	case prev != "" && cur != "" && prev == cur:
+		label = "reinstalled"
+		verPart = cur
+	case cur == "":
+		label = "updated   "
+		verPart = "oberth"
 	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, display.Dim("Run `oberth setup` in an interactive terminal for the guided TUI."))
+
+	rtPart := display.Dim("runtime offline")
+	if online {
+		if pid > 0 {
+			rtPart = display.Green("●") + fmt.Sprintf(" runtime running (pid %d)", pid)
+		} else {
+			rtPart = display.Green("●") + " runtime running"
+		}
+	}
+	fmt.Fprintf(out, "%s %s  %s  %s\n", display.Dim(label), display.Bold(verPart), display.Dim("·"), rtPart)
+
+	switch {
+	case deps.noHooks:
+		fmt.Fprintf(out, "%s %s\n", display.Dim("synced    "), display.Dim("skipped (--no-hooks)"))
+	case len(synced) > 0:
+		fmt.Fprintf(out, "%s %s %s  %s\n", display.Dim("synced    "), display.Green("✔"), strings.Join(synced, ", "), display.Dim("(hooks · mcp · skill)"))
+	default:
+		fmt.Fprintf(out, "%s %s\n", display.Dim("synced    "), display.Dim("no wired agents (run 'oberth init-hooks' anytime)"))
+	}
+	return nil
 }
 
-type setupState struct {
+type onboardingState struct {
 	agentsSkipped bool
 	agentsWired   []string
 	attnEnabled   bool
@@ -274,7 +391,7 @@ type setupState struct {
 	fbAccount     string
 }
 
-func (s setupState) summaryFields(includeAgents, includeAttn, includeFeedback bool) []terminal.Field {
+func (s onboardingState) summaryFields(includeAgents, includeAttn, includeFeedback bool) []terminal.Field {
 	var fields []terminal.Field
 	if includeAgents {
 		switch {
@@ -316,25 +433,24 @@ func (s setupState) summaryFields(includeAgents, includeAttn, includeFeedback bo
 	return fields
 }
 
-func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) error {
+func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboardingPrompter) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	const (
-		setupStepAgents = iota
-		setupStepAttn
-		setupStepFeedback
-		setupStepReady
+		stepAgents = iota
+		stepAttn
+		stepFeedback
+		stepReady
 	)
 
-	state := setupState{
+	state := onboardingState{
 		agentsSkipped: deps.noHooks,
 		fbDisabledEnv: deps.feedbackDisabledByEnv(),
 	}
 
-	// Seed agent state so skipping step 1 still reflects already-wired agents.
 	probes := deps.probeAgents(deps.home, deps.repoDir, deps.binary)
 	selected := make([]bool, len(probes))
 	detectedCount := 0
@@ -348,7 +464,6 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 		}
 	}
 
-	// Seed Attention state.
 	attnCfg, attnPresent, attnErr := deps.loadAttn()
 	if attnErr != nil {
 		attnCfg = model.LocalConfig{}
@@ -360,7 +475,6 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 		state.attnMode = model.NormalizeMode(attnCfg.Mode)
 	}
 
-	// Seed Feedback state (gh probe runs once when reaching step 3).
 	fbConsent, fbPresent, fbErr := deps.loadFeedback()
 	if fbErr == nil && fbPresent && fbConsent.Enabled() && !state.fbDisabledEnv {
 		state.fbEnabled = true
@@ -368,14 +482,14 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 	ghProbed := false
 	var ghAccount feedback.GHAccount
 
-	step := setupStepAgents
+	step := stepAgents
 	if deps.noHooks {
-		step = setupStepAttn
+		step = stepAttn
 	}
 
 	for {
 		switch step {
-		case setupStepAgents:
+		case stepAgents:
 			choices := make([]terminal.Choice, 0, len(probes))
 			for _, p := range probes {
 				choices = append(choices, terminal.Choice{
@@ -393,9 +507,9 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 				}
 			}
 			page := terminal.Page{
-				Title:      "Setup",
+				Title:      "Welcome",
 				Subtitle:   "option-berth",
-				Steps:      setupWizardSteps,
+				Steps:      onboardWizardSteps,
 				ActiveStep: 0,
 				Notice:     notice,
 				Prompt:     "Connect coding agents (hooks · MCP · bundled skill)",
@@ -404,7 +518,7 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 			}
 			nextSel, err := ui.MultiSelect(page, choices, selected)
 			if err != nil {
-				return setupWizardStop(cmd, ui, err)
+				return onboardingWizardStop(cmd, deps, ui, err)
 			}
 			selected = nextSel
 			picked := chosenProbes(probes, selected)
@@ -428,9 +542,9 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 				state.agentsWired = wired
 				state.agentsSkipped = false
 			}
-			step = setupStepAttn
+			step = stepAttn
 
-		case setupStepAttn:
+		case stepAttn:
 			allowBack := !deps.noHooks
 			var choices []terminal.Choice
 			var notice *terminal.Notice
@@ -459,9 +573,9 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 				initial = 1
 			}
 			page := terminal.Page{
-				Title:      "Setup",
+				Title:      "Welcome",
 				Subtitle:   "option-berth",
-				Steps:      setupWizardSteps,
+				Steps:      onboardWizardSteps,
 				ActiveStep: 1,
 				Summary:    state.summaryFields(true, false, false),
 				Notice:     notice,
@@ -470,16 +584,16 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 			}
 			picked, err := ui.Select(page, choices, initial)
 			if errors.Is(err, terminal.ErrBack) && allowBack {
-				step = setupStepAgents
+				step = stepAgents
 				continue
 			}
 			if err != nil {
-				return setupWizardStop(cmd, ui, err)
+				return onboardingWizardStop(cmd, deps, ui, err)
 			}
 			switch choices[picked].Value {
 			case "config":
 				nextCfg, probe, subErr := runAttnConfigSubflow(ctx, attnCfg, ui, deps.probeAttn, attnSubflowOptions{
-					Subtitle:           "oberth setup",
+					Subtitle:           "option-berth",
 					AllowBackFromStart: true,
 					AutoEnableOnVerify: true,
 				})
@@ -487,7 +601,7 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 					continue
 				}
 				if subErr != nil {
-					return setupWizardStop(cmd, ui, subErr)
+					return onboardingWizardStop(cmd, deps, ui, subErr)
 				}
 				if err := deps.saveAttn(nextCfg); err != nil {
 					ui.Clear()
@@ -507,18 +621,18 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 			case "keep", "skip":
 				// Keep existing state untouched.
 			}
-			step = setupStepFeedback
+			step = stepFeedback
 
-		case setupStepFeedback:
+		case stepFeedback:
 			if state.fbDisabledEnv {
-				step = setupStepReady
+				step = stepReady
 				continue
 			}
 			if !ghProbed {
 				checkingPage := terminal.Page{
-					Title:      "Setup",
+					Title:      "Welcome",
 					Subtitle:   "option-berth",
-					Steps:      setupWizardSteps,
+					Steps:      onboardWizardSteps,
 					ActiveStep: 2,
 					Summary:    state.summaryFields(true, true, false),
 				}
@@ -570,9 +684,9 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 				initial = 1
 			}
 			page := terminal.Page{
-				Title:      "Setup",
+				Title:      "Welcome",
 				Subtitle:   "option-berth",
-				Steps:      setupWizardSteps,
+				Steps:      onboardWizardSteps,
 				ActiveStep: 2,
 				Summary:    state.summaryFields(true, true, false),
 				Notice:     notice,
@@ -581,11 +695,11 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 			}
 			picked, err := ui.Select(page, choices, initial)
 			if errors.Is(err, terminal.ErrBack) {
-				step = setupStepAttn
+				step = stepAttn
 				continue
 			}
 			if err != nil {
-				return setupWizardStop(cmd, ui, err)
+				return onboardingWizardStop(cmd, deps, ui, err)
 			}
 			decision := feedback.DecisionDeclined
 			state.fbEnabled = false
@@ -593,26 +707,33 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 				decision = feedback.DecisionEnabled
 				state.fbEnabled = true
 			}
-			record := feedback.Decide(decision, buildinfo.VersionValue(), time.Now())
+			nowFn := deps.now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			record := feedback.Decide(decision, firstNonEmptyString(deps.version, buildinfo.VersionValue()), nowFn())
 			if err := deps.saveFeedback(record); err != nil {
 				ui.Clear()
 				return err
 			}
-			step = setupStepReady
+			step = stepReady
 
-		case setupStepReady:
+		case stepReady:
+			if deps.writeOnboarding != nil {
+				_ = deps.writeOnboarding(onboardingStatusCompleted)
+			}
 			online, pid := deps.probeRuntime(ctx)
 			pal := display.PaletteForWriter(os.Stderr)
-			body := renderSetupReadyBody(pal, state, online, pid)
+			body := renderOnboardingReadyBody(pal, state, online, pid)
 			donePage := terminal.Page{
-				Title:      "Setup",
+				Title:      "Welcome",
 				Subtitle:   "option-berth",
-				Steps:      setupWizardSteps,
-				ActiveStep: len(setupWizardSteps),
+				Steps:      onboardWizardSteps,
+				ActiveStep: len(onboardWizardSteps),
 				Notice: &terminal.Notice{
 					Kind:   terminal.NoticeOK,
 					Title:  "option-berth is ready",
-					Detail: "Run 'oberth setup' anytime to update coding agents, Attention, or feedback.",
+					Detail: "Adjust anytime: 'oberth init-hooks' · 'oberth attn config' · 'oberth feedback'",
 				},
 			}
 			ui.Finish(donePage, body)
@@ -621,7 +742,7 @@ func runSetupWizardWith(cmd *cobra.Command, deps setupDeps, ui setupPrompter) er
 	}
 }
 
-func renderSetupReadyBody(pal display.Palette, state setupState, runtimeOnline bool, runtimePID int) []string {
+func renderOnboardingReadyBody(pal display.Palette, state onboardingState, runtimeOnline bool, runtimePID int) []string {
 	var rows []string
 	agentVal := pal.Dim("○ none wired  (run 'oberth init-hooks' anytime)")
 	if state.agentsSkipped {
@@ -684,12 +805,15 @@ func renderSetupReadyBody(pal display.Palette, state setupState, runtimeOnline b
 	return rows
 }
 
-func setupWizardStop(cmd *cobra.Command, ui setupPrompter, err error) error {
+func onboardingWizardStop(cmd *cobra.Command, deps onboardingDeps, ui onboardingPrompter, err error) error {
 	if ui != nil {
 		ui.Clear()
 	}
 	if errors.Is(err, terminal.ErrCancelled) {
-		fmt.Fprintln(cmd.OutOrStdout(), "setup stopped; any completed steps were kept (run `oberth setup` anytime)")
+		if deps.writeOnboarding != nil {
+			_ = deps.writeOnboarding(onboardingStatusDismissed)
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "onboarding stopped; any completed steps were kept (adjust anytime with `oberth init-hooks`, `oberth attn config`, or `oberth feedback`)")
 		return nil
 	}
 	return err

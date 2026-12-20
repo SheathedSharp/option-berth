@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-安装器不写 Git、不需要管理员权限。macOS / Linux 上它会注册下面说的用户级常驻服务（`--no-service` 可跳过）。连着可交互终端时，安装器会直接启动统一的四步引导 TUI `oberth setup`（助手接线、Attention、Feedback、就绪总览）；传 `--no-hooks` 跳过第一步，传 `--no-setup` 跳过整个交互引导。在非交互管道、CI 或 `--no-setup` 下，安装器自动执行 `oberth init-hooks --agent detected --global`（除非同时传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1`）并打印一行指向 `oberth setup` 的提示。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。macOS / Linux 上它会注册下面说的用户级常驻服务（`--no-service` 可跳过）。首次安装且连着可交互终端时，安装器会直接启动内置的四步引导 TUI（助手接线、Attention、Feedback、就绪总览）；传 `--no-hooks` 跳过第一步，传 `--no-setup` 跳过整个交互引导。再次运行升级时不会重弹向导，而是静默刷新已接入助手的 hooks 与内置 skill，并输出两行升级回执。在非交互首次安装、CI 或 `--no-setup` 下，安装器自动执行 `oberth init-hooks --agent detected --global`（除非同时传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1`）。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -102,18 +102,19 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 固定版本、不动 PATH 或跳过 hooks 与 setup：`.\install.ps1 -Version v3.7.0 -NoModifyPath -NoHooks -NoSetup`。
 Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正在运行就先执行 `oberth runtime service stop`，再重新安装。安装完成后默认尽力执行 `oberth init-hooks --agent detected --global`，传 `-NoHooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过。接着在控制台可交互、标准输入输出都未被重定向时给出两项可选的安装后引导；传 `-NoSetup` 或设 `BERTH_INSTALL_NO_SETUP=1` 可跳过，重定向控制台或 CI 静默跳过。
 
-## 安装后引导
+## 首次安装引导
 
-在 macOS / Linux 上完成二进制安装并注册后台服务后，只要连着可交互终端，安装器会直接进入统一的四步方向键引导 TUI `oberth setup`（`Agents -> Attention -> Feedback -> Ready`），事后也可以随时重新运行 `oberth setup`：
+在 macOS / Linux 上首次完成二进制安装并注册后台服务后，只要连着可交互终端，安装器会直接进入内置的四步方向键引导 TUI（`Agents -> Attention -> Feedback -> Ready`）。包管理器或手动压缩包安装无法在安装期交互，首次在交互终端运行裸命令 `oberth` 时会自动弹出同一套引导一次，完成后不再重复打扰：
 
 1. **编程助手接线（Agents）：** 自动探测并默认勾选本机已安装的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`），回车即可一次性全局接入 hooks、`oberth mcp` 与内置 skill，全部取消勾选即可跳过。
 2. **Attention 模型分诊（默认关闭）：** 选择是否开启模型辅助异常过滤。选择启用后会留在同一个 TUI 会话内完成服务商、模型、自治模式、密钥与实时连通性探活，失败可在页内重试或换密钥。
 3. **改进报告（默认关闭）：** 自动检测本机 `gh` 登录态。已登录 `gh` 时可选择通过 `gh` 提交脱敏问题报告（每次发送前都会页内预览并确认）；未安装或未登录 `gh` 时无需安装任何额外 CLI，直接启用编程助手提单指引与浏览器预填链接。
 4. **就绪总览（Ready）：** 汇总已接入助手、后台 Runtime Service、Attention 与反馈状态；无 `gh` 且开启反馈时会给出可直接粘贴给编程助手的提单提示词，并列出新项目（`oberth init`）或已有清单项目（`oberth up --wait`）的下一步命令。
 
-- macOS / Linux 上只有标准错误是终端且 `/dev/tty` 可读可写时才启动 `oberth setup`；非交互管道、CI 或 `--no-setup`（`BERTH_INSTALL_NO_SETUP=1`）会跳过 TUI，并自动执行非交互式助手接线（除非同时传 `--no-hooks`）。
-- Windows 上 `install.ps1` 提供对应的 PowerShell 交互引导（`-NoSetup` 或 `BERTH_INSTALL_NO_SETUP=1` 可跳过）。
-- 事后随时运行 `oberth setup` 调整全部设置，或单独运行 `oberth init-hooks`、`oberth attn`、`oberth feedback`。
+- macOS / Linux 上只有首次安装、标准错误是终端且 `/dev/tty` 可读可写时才启动安装期引导；非交互管道、CI 或 `--no-setup`（`BERTH_INSTALL_NO_SETUP=1`）会跳过 TUI，并自动执行非交互式助手接线（除非同时传 `--no-hooks`）。
+- 升级安装（在已有二进制上重跑 `install.sh` 或 `install.ps1`）会跳过向导，只为此前已全局接入的助手静默刷新 hooks 与内置 skill（保留仅 MCP 或无 MCP 选择），并打印两行升级回执。
+- Windows 上首次交互安装提供对应的 PowerShell 交互引导（`-NoSetup` 或 `BERTH_INSTALL_NO_SETUP=1` 可跳过）。
+- 首次引导完成后，事后修改任一项直接运行对应命令即可：`oberth init-hooks`、`oberth attn config` 或 `oberth feedback`。设置 `BERTH_NO_ONBOARDING=1` 可关闭首次裸 `oberth` 自动引导。
 
 ## 手动下载发布包
 
