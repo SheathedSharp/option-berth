@@ -200,6 +200,18 @@ function Install-Oberth {
             throw 'oberth is running; stop its services before installing'
         }
 
+        $installed = Join-Path $Dir 'oberth.exe'
+        $isUpgrade = Test-Path -LiteralPath $installed -PathType Leaf
+        $prevVersion = ''
+        if ($isUpgrade) {
+            try {
+                $verLine = (& $installed --version 2>$null) -join ' '
+                $parts = @($verLine -split '\s+' | Where-Object { $_ })
+                if ($parts.Count -ge 2) { $prevVersion = $parts[1] }
+            }
+            catch { }
+        }
+
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
         foreach ($name in 'oberth.exe') {
             $target = Join-Path $Dir $name
@@ -256,8 +268,20 @@ function Install-Oberth {
     }
 
     $skipHooks = $NoHooks -or $env:BERTH_INSTALL_NO_HOOKS -eq '1'
+    $hasOnboard = $false
+    try {
+        & $installed __onboard --help *> $null
+        if ($LASTEXITCODE -eq 0) { $hasOnboard = $true }
+    }
+    catch {
+        $hasOnboard = $false
+    }
+
     if ($skipHooks) {
         Write-Host 'hooks      skipped (-NoHooks)'
+    }
+    elseif ($isUpgrade -and $hasOnboard) {
+        # Handled silently in the post-upgrade refresh below.
     }
     else {
         $hasInitHooks = $false
@@ -286,15 +310,32 @@ function Install-Oberth {
         }
     }
 
-    # Post-install onboarding runs directly inside this installer when attached
-    # to a real console, composing the existing `oberth attn` and `oberth feedback`
-    # commands instead of adding another CLI subcommand.
+    # First-time installs prompt interactively on a real console; upgrades skip
+    # the wizard, silently refresh already-wired hooks/skills, and print a short
+    # upgrade receipt.
     $skipSetup = $NoSetup -or $env:BERTH_INSTALL_NO_SETUP -eq '1'
-    if ($skipSetup) {
-        Write-Host 'setup      skipped (-NoSetup)'
+    if ($isUpgrade) {
+        if ($hasOnboard) {
+            Write-Host ''
+            $upArgs = @('__onboard', '--upgrade')
+            if ($prevVersion) { $upArgs += @('--from', $prevVersion) }
+            if ($skipHooks) { $upArgs += '--no-hooks' }
+            try {
+                & $installed @upArgs
+            }
+            catch {
+                Write-Warning 'upgrade post-upgrade refresh did not complete (binary updated)'
+            }
+        }
+    }
+    elseif ($skipSetup) {
+        if ($hasOnboard) {
+            try { & $installed __onboard --mark-skipped *> $null } catch { }
+        }
+        Write-Host "onboarding skipped (-NoSetup); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'"
     }
     elseif ($env:CI) {
-        Write-Host "setup      skipped (CI); run 'oberth setup' anytime"
+        Write-Host 'onboarding skipped (CI)'
     }
     elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
         try {
@@ -468,15 +509,15 @@ function Install-Oberth {
             Write-CardLine "feedback   $fbSummary"
             Write-CardLine "new repo   cd <project> && oberth init" 'Green'
             Write-CardLine "existing   cd <project> && oberth up --wait" 'Green'
-            Write-CardLine "Check or change settings anytime: 'oberth setup', 'oberth attn', 'oberth feedback'."
+            Write-CardLine "Check or change settings anytime: 'oberth init-hooks', 'oberth attn config', 'oberth feedback'."
             Write-CardClose
         }
         catch {
-            Write-Warning "setup did not complete (installation still succeeded); run 'oberth setup' anytime"
+            Write-Warning "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth init-hooks', 'oberth attn config', or 'oberth feedback'"
         }
     }
     else {
-        Write-Host "setup      skipped (non-interactive); run 'oberth setup' anytime"
+        Write-Host "onboarding skipped (non-interactive); run 'oberth' in a terminal to finish setup"
     }
 }
 
