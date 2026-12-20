@@ -338,7 +338,7 @@ type Config struct {
 	// Workspace are services in other checkouts this worktree may address by
 	// ${<name>.port} and ${<name>.url}. They are read-only references: nothing
 	// here starts or stops the other worktree.
-	Workspace []WorkspaceRef `yaml:"workspace,omitempty" jsonschema_description:"Services in other checkouts, addressable by ${name.port} and ${name.url}. Read-only references: option-berth never starts or stops them."`
+	Workspace []WorkspaceRef  `yaml:"workspace,omitempty" jsonschema_description:"Services in other checkouts, addressable by ${name.port} and ${name.url}. Read-only references: option-berth never starts or stops them."`
 	State     []StateResource `yaml:"state,omitempty" jsonschema_description:"Stateful middleware or data resources branched per worktree as a coordinated state unit, addressable by services as ${state.<name>.<field>}."`
 	Ports     []int           `yaml:"ports,omitempty" jsonschema_description:"Extra ports the project claims beyond its services."`
 	// WorktreePorts is how many ports a claim for this project takes when the
