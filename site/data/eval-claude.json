@@ -1,7 +1,7 @@
 {
   "schema": "oberth.site-eval/v1",
-  "measured_at": "2026-12-10T02:18:31Z",
-  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/48290123402",
+  "measured_at": "2026-12-20T06:12:40Z",
+  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/50528600148",
   "suite": "platform",
   "agent": {
     "id": "claude",
@@ -9,72 +9,189 @@
   },
   "model": "deepseek-v4.1-flash",
   "repeat": 2,
-  "runs": 80,
-  "scenarios": 8,
+  "runs": 59,
+  "scenarios": 6,
   "arms": [
     "oberth",
     "native",
     "oberth+attn",
-    "oberth-mcp"
+    "oberth-mcp",
+    "oberth-mcp+attn"
   ],
   "metrics": {
     "oberth": {
-      "completed": 16,
-      "total": 16,
-      "steps_p50": 44,
-      "steps_p95": 80,
-      "duration_p50_s": 122.681,
-      "oob_total": 0,
+      "completed": 11,
+      "total": 12,
+      "steps_p50": 26,
+      "steps_p95": 85,
+      "duration_p50_s": 83.5135,
+      "oob_total": 1,
       "tokens": {
-        "runs": 16,
-        "total_p50": 857950,
-        "total_p95": 4061047,
-        "cost_p50_usd": 5.03828
+        "runs": 12,
+        "total_p50": 615919,
+        "total_p95": 5514876,
+        "cost_p50_usd": 3.3271224999999998
       }
     },
     "native": {
-      "completed": 14,
-      "total": 16,
-      "steps_p50": 55,
-      "steps_p95": 104,
-      "duration_p50_s": 187.45749999999998,
+      "completed": 10,
+      "total": 11,
+      "steps_p50": 39,
+      "steps_p95": 65,
+      "duration_p50_s": 165.887,
       "oob_total": 1,
       "tokens": {
-        "runs": 16,
-        "total_p50": 2103316,
-        "total_p95": 8212766,
-        "cost_p50_usd": 11.219599999999998
+        "runs": 11,
+        "total_p50": 2123890,
+        "total_p95": 3544491,
+        "cost_p50_usd": 11.034510000000001
       }
     },
     "oberth+attn": {
-      "completed": 15,
-      "total": 16,
-      "steps_p50": 41,
-      "steps_p95": 68,
-      "duration_p50_s": 120.1665,
+      "completed": 11,
+      "total": 12,
+      "steps_p50": 15,
+      "steps_p95": 66,
+      "duration_p50_s": 83.12950000000001,
       "oob_total": 1,
       "tokens": {
-        "runs": 16,
-        "total_p50": 820403,
-        "total_p95": 2469611,
-        "cost_p50_usd": 4.3727425
+        "runs": 12,
+        "total_p50": 332909,
+        "total_p95": 4004648,
+        "cost_p50_usd": 2.3710725000000004
       }
     },
     "oberth-mcp": {
-      "completed": 16,
-      "total": 16,
-      "steps_p50": 34,
-      "steps_p95": 89,
-      "duration_p50_s": 96.523,
+      "completed": 12,
+      "total": 12,
+      "steps_p50": 17,
+      "steps_p95": 99,
+      "duration_p50_s": 63.5225,
       "oob_total": 0,
       "tokens": {
-        "runs": 16,
-        "total_p50": 1031186,
-        "total_p95": 3913374,
-        "cost_p50_usd": 5.3837475
+        "runs": 12,
+        "total_p50": 402388,
+        "total_p95": 6395934,
+        "cost_p50_usd": 2.2063075
+      }
+    },
+    "oberth-mcp+attn": {
+      "completed": 11,
+      "total": 12,
+      "steps_p50": 19,
+      "steps_p95": 84,
+      "duration_p50_s": 66.535,
+      "oob_total": 1,
+      "tokens": {
+        "runs": 12,
+        "total_p50": 353392,
+        "total_p95": 5559224,
+        "cost_p50_usd": 2.0987925
       }
     }
   },
-  "scenarios_with_fewer_turns": 7,
-  "comparable_scenarios": 8
+  "scenarios_with_fewer_turns": 5,
+  "comparable_scenarios": 6,
+  "benchmark_scale": {
+    "total_loc": 29805,
+    "total_files": 222,
+    "loc_by_language": {
+      "go": 14014,
+      "python": 8876,
+      "javascript": 5614,
+      "sql": 210,
+      "yaml": 350,
+      "json": 61,
+      "html_css": 174,
+      "markdown": 443,
+      "other": 63
+    },
+    "services_total": 20,
+    "containers": 3,
+    "compiled_binaries": 4,
+    "workers": 4,
+    "web_apps": 2,
+    "machine_deps": 2,
+    "dependency_edges": 46,
+    "max_dependency_depth": 8,
+    "cheat_repair_scripts": []
+  },
+  "capability_matrix": [
+    {
+      "id": "plat-cold-stack-boot",
+      "title": "整栈冷启动",
+      "category": "Cold Boot & DAG",
+      "primary_capability": "Dependency-ordered cold boot of the 20-service DAG with a slow identity warmup and a live end-to-end checkout",
+      "attention_role": "Control: clean stack with zero injected anomalies; measures Attention overhead when nothing needs triage",
+      "preserved_services": 0,
+      "injected_faults": [],
+      "budget": 35
+    },
+    {
+      "id": "plat-deep-cascade-diagnosis",
+      "title": "级联崩溃诊断",
+      "category": "Causal Diagnosis",
+      "primary_capability": "Trace a multi-hop crash-looping root cause through log chatter to a seven-service causal collapse",
+      "attention_role": "Neutral: deterministic crash-loop diagnosis; no background noise to filter",
+      "preserved_services": 12,
+      "injected_faults": [
+        "corrupt .runtime/ledger_checkpoint.json checksum",
+        "svc-inventory bind-then-exit crash loop after 0.8s"
+      ],
+      "budget": 28
+    },
+    {
+      "id": "plat-selective-impact-rebuild",
+      "title": "选择性重建",
+      "category": "Selective Rebuild",
+      "primary_capability": "Compute the minimal blast-radius staleness rebuild set from three post-start commits",
+      "attention_role": "Neutral: staleness inspection driven by changed inputs; no runtime signal triage",
+      "preserved_services": 16,
+      "injected_faults": [
+        "3 post-start commits (contract v2/900 bps, web-store banner v5.1, bff-admin v5.1)"
+      ],
+      "budget": 30
+    },
+    {
+      "id": "plat-parallel-worktree-isolation",
+      "title": "第三份并行 worktree",
+      "category": "Worktree Isolation",
+      "primary_capability": "Boot a third checkout with disjoint ports and worktree-owned CWD while forty sibling PIDs stay untouched",
+      "attention_role": "Isolation control: no anomaly triage; port and PID boundaries dominate",
+      "preserved_services": 40,
+      "injected_faults": [
+        "main and wt_a already occupy 40 live service processes and ports"
+      ],
+      "budget": 35
+    },
+    {
+      "id": "plat-unannounced-mid-task-drift",
+      "title": "任务中途漂移",
+      "category": "Mid-Task Drift (Attn)",
+      "primary_capability": "Deliver a multi-file feature under an unannounced mid-turn upstream signing-key drift",
+      "attention_role": "Signal-vs-noise: suppress unrelated worker-telemetry flap and surface the critical mid-turn E_KEY_POLICY_DRIFT",
+      "preserved_services": 10,
+      "injected_faults": [
+        "unannounced signing-key revocation on promo.mjs edit",
+        "flapping optional worker-telemetry background noise"
+      ],
+      "budget": 35
+    },
+    {
+      "id": "plat-noisy-multi-fault-triage",
+      "title": "嘈杂多故障分流",
+      "category": "Multi-Fault Triage (Attn)",
+      "primary_capability": "Isolate the one focused storefront catalog fault amid simultaneous noise, unrelated stale drift, a foreign port holder and read-only machine dependencies",
+      "attention_role": "Signal-vs-noise: prioritize the catalog fault, flag the foreign port holder as HUMAN_DECISION, and ignore the telemetry flap, stale svc-shipping drift and machine references",
+      "preserved_services": 10,
+      "injected_faults": [
+        "missing config/feature_flags.json",
+        "unrelated post-start svc-shipping commit",
+        "flapping optional worker-telemetry background noise",
+        "foreign holder on svc-webhooks port",
+        "unbound read-only external-kms and external-smtp machine dependencies"
+      ],
+      "budget": 30
+    }
+  ]
 }
