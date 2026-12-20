@@ -192,7 +192,7 @@ class CurrentContractTests(unittest.TestCase):
         text, files = contract.read_skill(contract.DEFAULT_SKILL)
         missing = contract.missing_anchors(contract.build_anchors(CLI, SCHEMA, OBSERVATION), text)
         self.assertEqual(missing, [])
-        self.assertEqual(len(files), 7)
+        self.assertEqual(len(files), 6)
 
 
 if __name__ == "__main__":
