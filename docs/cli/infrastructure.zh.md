@@ -11,16 +11,16 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   报告 observable / blind / bind_denied；CLI 模式下同时附带 runtime service 的自证结果，runtime service 失明也会失败。
   `--only runtime_service_build_matches` 对比 CLI 与 runtime service 的构建提交；同版本号不代表同构建。
   缺少提交身份或状态 RPC 失败会报告 warn，不会标记匹配，也不会自动重启 runtime service。
-  `--only agent_skill` 读取 `HOME` 下受支持助手技能目录（`~/.claude`、`~/.codex`、`~/.cursor`、`~/.grok`、`~/.pi/agent`、`~/.omp/agent`、`~/.agents` 与 `~/.config/opencode`）中已安装的 skill，并把每份可读副本 `SKILL.md` 的 `metadata.version` 与二进制内置版本比较。没装是 `skip` 且 fix 指向 `oberth init-hooks`；软链指向已不存在的 checkout、多份版本不一致、或副本与内置版本不同都报告 `warn`，修复指向 `oberth init-hooks`。它离线且只读，不安装、不更新、不修复 skill。
+  `--only agent_skill` 读取 `HOME` 下受支持助手技能目录（`~/.claude`、`~/.codex`、`~/.cursor`、`~/.grok`、`~/.pi/agent`、`~/.omp/agent`、`~/.agents` 与 `~/.config/opencode`）中已安装的 skill，并把每份可读副本 `SKILL.md` 的 `metadata.version` 与二进制内置版本比较。没装是 `skip` 且 fix 指向 `oberth hooks`；软链指向已不存在的 checkout、多份版本不一致、或副本与内置版本不同都报告 `warn`，修复指向 `oberth hooks`。它离线且只读，不安装、不更新、不修复 skill。
   `--only agent_integration` 读取最近清单所在目录的 `AGENTS.md` 与 `CLAUDE.md`，任一提到 oberth
   即 `ok`；没有清单是 `skip`，有清单但两个文件都没提到 oberth 是 `warn`，fix 指向
   [接入编排工具](../integrations.zh.md) 的粘贴段落。它只读不改，也不知道某个工具是否真的会加载这些文件。
   `--only project_config` 在 git worktree 里没有 `oberth.yaml` 时仍会警告，修复建议仍是 `oberth init`。
   若当前目录不在 git worktree 内（例如家目录），同一行会说明这里不是项目，请在项目里运行 doctor
   或传入 `--project`，而不会建议在这里执行 `oberth init`。
-  `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth init-hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth init-hooks`。
+  `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth hooks install`。
   `--only mcp_config` 校验项目与用户 MCP 启动配置中的 `oberth mcp`（JSON `mcpServers`、Codex `[mcp_servers.option_berth]` 及所需 `env_vars`）；见 [MCP](../mcp.zh.md#doctor-mcp_config)。
-- `oberth init-hooks` / `oberth uninit-hooks`：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装或干净移除被动 Attention hooks（`post-tool` 与 `stop`）、`oberth mcp` 注册与内置 `option-berth` skill。在交互终端无参数运行时打开多选 TUI 卡片以挑选助手和集成模式；脚本化运行默认 `--agent detected --global`（在 `$HOME` 下全局一次安装，在没有 `oberth.yaml` 或提示文件的无关仓库里保持静默）。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`（仅 MCP，不装 hooks 与 skill）、`--no-skill`、`--dry-run`、`--status`、`--binary <cmd>` 与 `--json`。skill 内嵌在二进制中；技能目录处的有效软链会保留，悬空软链会被替换，`uninit-hooks` 只删除带受管标记的目录。完整保留用户的无关字段、其他 hooks 与 TOML 注释；`uninit-hooks` 只删除 oberth 自身条目。
+- `oberth hooks`（`install` / `remove` / `status`）：为支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）幂等安装、查询或干净移除被动 Attention hooks（`post-tool` 与 `stop`）、`oberth mcp` 注册与内置 `option-berth` skill。在交互终端运行裸命令 `oberth hooks` 打开多选 TUI 卡片；脚本化使用 `oberth hooks install`（默认 `--agent detected --global`，在没有 `oberth.yaml` 或提示文件的无关仓库保持静默）、`oberth hooks status` 与 `oberth hooks remove`。支持 `--dir <repo>` 仓库级安装、`--no-mcp`、`--mcp-only`（仅 MCP，不装 hooks 与 skill）、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`。skill 内嵌在二进制中；技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，完整保留用户无关字段、其他 hooks 与 TOML 注释。
 - oberth runtime service run|status|path|stop|restart|log|schema：管理或查看后台采集器。`runtime service status --json`
   带 `observation`（`state`、`code`、`detail`、`hint`、`checked_at`），表示 runtime service 自己能否看见监听；
   `runtime.service.hello` 也带同一份结果，客户端不能把失明 runtime service 的空端口表当成事实。
@@ -63,7 +63,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
 
 Runtime 运行领域仍是 worktree → manifest → service → run → runtime-facts 事实链，Runtime Service 是后台宿主。产品 3.0.0 / 协议 3.0.0 直接移除旧公共宿主命名空间，不保留别名。能力协商仅适用于协议主版本一致的双方，不能让 v2 宿主变成可接受的目标。
 
-协议 `3.1.0` 只增加一个能力 `runtime.world` 及其 `runtime.world.read` 方法。这是与 3.0.0 兼容的叠加：不改名、不删除，不索取它的客户端读到的仍是原来的接口，行为不变。
+协议 `3.1.0` 新增了 `runtime.world` 与 `runtime.world.read`；协议 `4.0.0` 移除已废弃的 `workplace.*` RPC 方法，客户端须匹配主版本 `4`（切换宿主前先用旧 CLI 执行 `oberth runtime service stop`）。
 
 <!-- retired-runtime-v2-begin: refused names and manual switching only -->
 | 退役的 v2 输入 | 协议 3 替代项 |
@@ -158,7 +158,7 @@ unreachable; a report is still attempted through gh`、`not signed in (...)` 或
 在全新安装后的交互终端里首次无参数运行 `oberth`，会打开一次性四步引导 TUI
 （`Agents -> Attention -> Feedback -> Ready`）并在 `BERTH_HOME/onboarding.json` 记录状态
 （设置 `BERTH_NO_ONBOARDING=1` 或 `CI` 可跳过）。此后的无参数 `oberth` 均直接显示首屏：品牌标记与字标、一句定位、本机版本、一次工作会话起步的三条命令
-（`status`、`up`、`down`）、接着可能会用到的可选能力（`init-hooks`、`attn` 与 `feedback report`，
+（`status`、`up`、`down`）、接着可能会用到的可选能力（`hooks`、`attn` 与 `feedback report`，
 单独成组以免读成必需）和到完整帮助的指引。它是指路牌不是手册，分组命令清单只在 `oberth --help`。版本行在发布版本检查
 成功时带 `(latest)` 或 `(latest version vX.Y.Z)`；检查未知时只打印本机版本，不把“没查到”写成
 “最新”。发现更新时，首屏底部给出对应平台的安装命令和 `oberth runtime service stop`。标记是 `engine/internal/cmd/mark_gen.go` 里的静态生成资产，不手写；字标是轮廓字，终端里用粗体文字表示。

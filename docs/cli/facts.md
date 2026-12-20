@@ -73,7 +73,7 @@ width.
 In the full human view only, two summary rows sit below the header: `link` renders
 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)` (showing runtime scanner status and agent hook
 delivery, plus `oberth runtime service run -d` when offline or
-`oberth init-hooks --agent detected --global` when unwired), and `help` summarizes declared running
+`oberth hooks install --agent detected --global` when unwired), and `help` summarizes declared running
 services, failures, root causes, open/resolved notes, hook deliveries, and triage state. `--brief`,
 `--json`, and `oberth runtime inspect` skip this bridge read completely.
 
@@ -169,12 +169,8 @@ The JSON top level always contains:
 ~~~
 
 The full document's `git.files` holds at most 100 entries; `files_total` is the total before
-truncation, and `files_truncated` being true means the list is only a prefix. Use
-`oberth git files --json` for the complete file list; it does not truncate.
-
-`oberth git diff --file <path>` relative to the repository root exits `0` with an empty `files`
-array when the path exists but differs from HEAD in no way; exit `1` with `not_found` when the path
-is not in the repository. Without `--file`, a clean checkout is also exit `0` with `"files":[]`.
+truncation, and `files_truncated` being true means the list is only a prefix. Use native `git status`
+or `git diff` for full file lists or line-by-line patches.
 
 `--brief --json` is a separate, brief document:
 

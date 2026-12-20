@@ -1,14 +1,8 @@
-# Handoff
+# Agents and Attention
 
 English | [中文](handoff.zh.md)
 
-Work records, the optional model assessment, and handing the session to an external coding agent. These commands record or hand over work; they do not start or stop services.
-
-## oberth workplace
-
-The handoff layer's work record: what was done under a worktree and how it turned out, for humans and
-agents to read back and take over. The full contract (subcommands, block fields, how records are
-produced and their boundaries) is in [Work records](../workplace.md).
+Optional model assessment, agent hooks, and the MCP server. These commands wire coding agents or assess anomalies; they do not start or stop services.
 
 ## oberth attn
 
@@ -151,66 +145,26 @@ so an absent record is not a provider billing statement or proof that a request 
 
 Task-context JSON accepts `services` and `run_ids` evaluation filters. A service selector follows only the declared service; an ad-hoc event marked `run_only` needs an exact run ID. Filters enter the assessment cache identity. Omitting both keeps the existing declared-service scope, not arbitrary ad-hoc runs.
 
-## oberth agent: external coding-agent handoff
-
-`agent list --json` lists OpenCode, Codex, Claude Code, DeepSeek Harness and Pi without executing them.
-`agent plan codex --worktree <path> --json` returns an exact executable/argv/cwd plan; it does not launch,
-log in, install hooks, modify configuration, or send a model request. `--prompt-stdin` is plan-only and
-avoids putting the initial prompt in shell history. The resulting JSON can contain that prompt: keep it local.
-`agent run codex --worktree <path>` explicitly replaces the CLI with the native agent on macOS/Linux.
-The agent keeps its own permissions, authentication, tools and conversation history; no approval bypass is added.
-
-Native prompts are supported for OpenCode, Codex, Claude Code and Pi. DeepSeek uses `dsh --profile tui`
-for an already installed custom native profile; it is not a shipped-profile guarantee. Use `--mode task`
-with a prompt to select its documented headless profile. That one-shot task is not a resumed native conversation.
-No implicit “resume last” crosses worktree boundaries. The selected cwd is not an operating-system sandbox.
-Windows currently supports plan/list, not native process handoff. Merely finding a binary does not validate login
-or a particular installed version; a provider failure remains a provider failure, never a silent shell fallback.
-
 ## Agent attention hooks
 
-Claude Code and Codex wire Oberth through `oberth init-hooks`, which writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration ([Claude example](../../examples/claude-hooks/settings.example.json), [Codex example](../../examples/codex-hooks/hooks.example.json)). Use `timeout: 5` on each hook entry; do not pass `--lease`.
+Claude Code and Codex wire Oberth through `oberth hooks`, which writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration, registers the stdio MCP server, and syncs the bundled skill ([Claude example](../../examples/claude-hooks/settings.example.json), [Codex example](../../examples/codex-hooks/hooks.example.json)). Running bare `oberth hooks` on an interactive terminal opens the multi-select TUI; scripts use explicit subcommands (`install`, `status`, `remove`). Use `timeout: 5` on each hook entry; do not pass `--lease`.
 
 ```sh
-oberth init-hooks --agent detected --global
-oberth init-hooks --agent claude --dir <worktree>
-oberth init-hooks --agent codex --dir <worktree> --binary oberth
+oberth hooks install --agent detected --global
+oberth hooks install --agent claude --dir <worktree>
+oberth hooks install --agent codex --dir <worktree> --binary oberth
+oberth hooks status
+oberth hooks remove --agent claude --global
 ```
 
 `oberth hook post-tool` reads the host PostToolUse JSON from stdin, resolves the worktree from `--project` or the event cwd, and may inject mid-turn Attention context. `oberth hook stop` reads the Stop JSON; it stays silent when `stop_hook_active` is true or `loop_count > 0`, and may return `decision: "block"` with a bounded reason when critical or high-severity notes, or notes with `needs_human >= 0.5`, remain undelivered.
 
 Set `OBERTH_HOOK_MODE=edit` (or the legacy per-host edit env vars) for pure-edit sessions. Neither hook autostarts the Runtime Service. The first hook event for a worktree that has a manifest but no notes file may register the manifest with an already-running service within a 200ms dial.
 
-`oberth doctor --only claude_hooks` and `codex_hooks` check committed project hook files (and global `~/.claude/settings.json` / `~/.codex/hooks.json`) for both `oberth hook post-tool` and `oberth hook stop`. Remediation always points to `oberth init-hooks`.
+`oberth doctor --only claude_hooks` and `codex_hooks` check committed project hook files (and global `~/.claude/settings.json` / `~/.codex/hooks.json`) for both `oberth hook post-tool` and `oberth hook stop`. Remediation always points to `oberth hooks install`.
 
-For Codex linked git worktrees, run `init-hooks` on the primary checkout and keep an empty `<linked>/.codex/` directory so Codex discovers primary hooks. `oberth attn status` reports hook wiring and note delivery counts, not lease sessions.
+For Codex linked git worktrees, run `oberth hooks install` on the primary checkout and keep an empty `<linked>/.codex/` directory so Codex discovers primary hooks. `oberth attn status` reports hook wiring and note delivery counts, not lease sessions.
 
 ## oberth mcp
 
-The stdio MCP server, tools, resources, worktree resolution, client setup, and doctor checks live in the [MCP contract](../mcp.md). This page keeps handoff-adjacent hooks and agent continuation only.
-
-## Explicit native continuation
-
-`oberth agent plan <provider> --worktree /workspace/project --resume-file /absolute/session-file --json`
-produces a structured continuation plan; `agent run` accepts the same file option and hands the
-terminal to the provider. There is no implicit `--last`, partial ID search, shell interpolation,
-automatic login, conversation import, or approval bypass.
-
-Supported metadata: Codex JSONL `session_meta` header; Claude Code JSONL records containing
-`sessionId`, `cwd`, and a semantic `version`; Pi session-format v3 UUID headers; OpenCode JSON
-exports with `info.id`, `info.directory`, and `info.version`. Metadata reads are bounded to 256 KiB;
-transcript messages are not copied into plans or another conversation database. The recorded
-worktree must resolve to the same directory as `--worktree`. Plan `resume` reports the exact ID,
-source metadata version, source file, worktree, and `approval_owner: provider_native`.
-
-The person must select an original provider session file or a trusted OpenCode export. This checks
-that file's metadata, not the authenticity of a user-edited export or the currently installed CLI's
-version. The external CLI remains responsible for finding the ID, enforcing permissions and
-reading its actual conversation. Unknown formats, task-mode continuation and DeepSeek file-based
-continuation fail closed. This is a structured **launch** contract, not a unified live event/approval
-protocol; those capabilities remain in backlog.
-
-Provider contracts: [OpenCode CLI](https://opencode.ai/docs/cli/),
-[Codex CLI](https://developers.openai.com/codex/cli/reference/),
-[Claude Code CLI](https://code.claude.com/docs/en/cli-reference), and
-[Pi CLI](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md).
+The stdio MCP server, tools, resources, worktree resolution, client setup, and doctor checks live in the [MCP contract](../mcp.md). This page covers `oberth attn` and passive `oberth hooks` alongside it.

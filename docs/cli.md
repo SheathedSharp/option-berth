@@ -14,10 +14,10 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 |---|---|
 | [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees` |
 | [Operations](cli/operations.md) | `up`, `restart`, `down`, `start`, `kill` |
-| [Code and declaration](cli/declaration.md) | `git`, `init`, the manifest boundaries and references |
+| [Declaration and manifest](cli/declaration.md) | `init`, the manifest boundaries and references |
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
-| [Handoff](cli/handoff.md) | `workplace`, `attn`, `agent`, `mcp` pointer, native Claude/Codex hooks, native continuation |
-| [Infrastructure](cli/infrastructure.md) | `doctor`, `init-hooks`, `uninit-hooks`, `runtime service`, `version`, protocol 3, `feedback`, the first screen |
+| [Agents and Attention](cli/handoff.md) | `attn`, `hooks`, `mcp` pointer, native Claude/Codex hooks |
+| [Infrastructure](cli/infrastructure.md) | `doctor`, `runtime service`, `config`, `version`, `completion`, `feedback`, protocol 4, the first screen |
 | [Agent-facing JSON fields](cli/json.md) | The fields an agent branches on in `status`, `up` and `restart` output |
 
 ## Common rules
@@ -96,20 +96,17 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 
 ## Command surface
 
-The CLI is layered by **what an agent wants to do**, not by internal modules: facts are "what state is
-it in now", operations are "make it run or stop", code and declaration are "read the code and the
-manifest", handoff is "leave or retrieve work, hand the session to an external agent", and
-infrastructure is the runtime environment itself. The root help groups by these five layers; a new
-product capability may only land in an existing layer, and may no longer stuff one action into another
-command's options.
+The CLI is layered by **what the caller wants to do**, not by internal modules: observe runtime facts,
+operate services and manifests, connect coding agents and Attention, or maintain the local installation.
+The root help groups by these four layers; a new product capability may only land in an existing layer,
+and may not stuff one action into another command's options.
 
 | Layer | Public commands | Boundary |
 |---|---|---|
-| Facts | `status` · `logs` · `events` · `worktrees` | The current project's declarations, runtime facts and changes; checkout identities this machine has seen |
-| Operations | `up` · `restart` · `down` · `start` · `kill` | Start and stop by manifest, or explicitly name a low-level process entry point |
-| Code and declaration | `git` · `init` | Read-only code context, and this worktree's manifest |
-| Handoff | `workplace` · `agent` · `attn` · `mcp` | Work records, handing the session to an external coding agent, the stdio MCP server, and the optional model assessment (off by default) |
-| Infrastructure | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | Background collector, install and agent-hook configuration, self-check and optional improvement reports |
+| Observe | `status` · `logs` · `events` · `worktrees` | The current project's declarations, runtime facts and changes; checkout identities this machine has seen |
+| Operate | `init` · `up` · `restart` · `down` · `start` · `kill` | Declare a manifest, start and stop by manifest, or explicitly name a low-level process entry point |
+| Agents | `mcp` · `attn` · `hooks` | Built-in stdio MCP server, deterministic attention notes with optional model triage, and coding-agent hooks/MCP/skill wiring |
+| System | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | Self-check, background collector, engine configuration, optional improvement reports, build identity and shell completion |
 
 `oberth --help` ends with a **For agents** section that points MCP-capable assistants to
 `oberth mcp` first (five O(1) tools with delta reads and shared Attention alerts), followed by the

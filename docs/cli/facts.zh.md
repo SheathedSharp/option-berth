@@ -57,7 +57,7 @@ service 下次启动时会将其持久化并清理 mirror 条目。
 
 仅完整人读视图在标题行下方展示两行摘要：`link` 绘制 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)`
 （展示 runtime 扫描状态与 agent hook 交付数，离线时附 `oberth runtime service run -d`，未接线
-时附 `oberth init-hooks --agent detected --global`）；`help` 汇总运行/声明服务数、失败数、
+时附 `oberth hooks install --agent detected --global`）；`help` 汇总运行/声明服务数、失败数、
 根因数、未解决/已解决提示数、hook 交付数与分诊状态。`--brief`、`--json` 与 `oberth runtime inspect`
 不执行这层桥接读取。
 
@@ -137,11 +137,7 @@ JSON 顶层固定包含：
 ~~~
 
 完整文档的 `git.files` 最多 100 条；`files_total` 是截断前的总数，`files_truncated` 为 true
-时表示列表只是一个前缀。完整文件列表用 `oberth git files --json`，它不截断。
-
-`oberth git diff --file <path>`（相对仓库根）在路径存在且与 HEAD 无任何差异时以 exit `0` 返回空
-`files` 数组；路径不在仓库中则 exit `1`、`not_found`。省略 `--file` 时，干净 checkout 同样 exit
-`0` 且 `"files":[]`。
+时表示列表只是一个前缀。完整文件列表或逐行补丁请直接使用原生 `git status` 或 `git diff`。
 
 `--brief --json` 是独立的精简文档：
 

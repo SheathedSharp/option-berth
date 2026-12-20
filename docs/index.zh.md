@@ -17,7 +17,6 @@
 | 读 Attention 提示，或开启模型建议 | [Attention 辅助判断](attention.zh.md) |
 | 让编程助手学会操作 | [工具接入](integrations.zh.md) |
 | 经 MCP 从编程助手读取运行事实 | [MCP](mcp.zh.md) |
-| 记录临时任务、交接工作 | [工作记录](workplace.zh.md) |
 
 ## 查询接口细节
 
