@@ -93,6 +93,14 @@ const (
 	// dismissed, or was explicitly skipped so neither bare `oberth` nor
 	// upgrades re-open the first-time wizard.
 	OnboardingFile = "onboarding.json"
+	// StateBranchesDir holds per-worktree state branch workspaces (CoW data,
+	// minimal config delta overlays, checkpoints, and branch metadata). Only
+	// directories inside this root carrying an ownership marker are ever
+	// destroyed by `oberth state destroy` / `prune`.
+	StateBranchesDir = "branches"
+	// StateBasesDir holds shared immutable golden base snapshots that multiple
+	// worktrees CoW-clone from, deduplicating baseline storage across worktrees.
+	StateBasesDir = "state-bases"
 )
 
 // Environment variables that override what this package resolves. All three are
@@ -288,6 +296,12 @@ func SeenCLI() string { return filepath.Join(Dir(), SeenCLIFile) }
 // Runs is the run registry that lets a restarted CLI find what a previous run
 // started.
 func Runs() string { return filepath.Join(Dir(), RunsFile) }
+
+// StateBranches is the root holding per-worktree state branch workspaces.
+func StateBranches() string { return filepath.Join(Dir(), StateBranchesDir) }
+
+// StateBases is the shared immutable golden base snapshot pool.
+func StateBases() string { return filepath.Join(Dir(), StateBasesDir) }
 
 // without returns getenv with one key hidden, so a default can be resolved even
 // when the caller overrode it.

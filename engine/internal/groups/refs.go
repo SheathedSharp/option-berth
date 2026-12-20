@@ -53,8 +53,12 @@ type reference struct {
 }
 
 // parseReference reads the inside of ${...} as a service address. It answers
-// false for ${worktree} and for every shape this engine does not expand.
+// false for ${worktree}, ${state.<name>.<field>} and for every shape this
+// engine does not expand.
 func parseReference(inner string) (reference, bool) {
+	if _, isState := parseStateReference(inner); isState {
+		return reference{}, false
+	}
 	switch field := refField(inner); field {
 	case fieldPort, fieldURL:
 		return reference{field: field}, true
@@ -73,6 +77,26 @@ func parseReference(inner string) (reference, bool) {
 // URL is what ${url} expands to for a port.
 func URL(port int) string { return "http://localhost:" + strconv.Itoa(port) }
 
+// stateReference is a parsed `${state.<name>.<field>}` reference. `<field>` is
+// open so built-in and custom external state providers can export arbitrary
+// bindings (url, port, host, dir, config, dsn, branch, socket, bucket, ...).
+type stateReference struct {
+	name  string
+	field string
+}
+
+func parseStateReference(inner string) (stateReference, bool) {
+	rest, ok := strings.CutPrefix(inner, "state.")
+	if !ok {
+		return stateReference{}, false
+	}
+	name, field, ok := strings.Cut(rest, ".")
+	if !ok || name == "" || field == "" || strings.Contains(field, ".") {
+		return stateReference{}, false
+	}
+	return stateReference{name: name, field: field}, true
+}
+
 // Values are what the references in one service's text expand to.
 type Values struct {
 	// Self is the service the text belongs to: a bare ${port} and ${url} mean it.
@@ -82,6 +106,9 @@ type Values struct {
 	Worktree string
 	// Ports are the ports of the services the text names.
 	Ports map[string]int
+	// State holds resolved per-worktree state branch bindings keyed by
+	// state resource name -> binding field (url, port, host, dir, config, ...).
+	State map[string]map[string]string
 }
 
 // WorktreeToken is the stable identity ${worktree} expands to for the checkout
@@ -129,10 +156,13 @@ func HasWorktreeRef(text string) bool {
 }
 
 // isReference reports whether the inside of ${...} is a shape the runtime service
-// expands. ${worktree} names no service, so callers resolving service names
-// use parseReference instead.
+// expands. ${worktree} and ${state.<name>.<field>} name no service, so callers
+// resolving service names use parseReference instead.
 func isReference(inner string) bool {
 	if inner == refWorktree {
+		return true
+	}
+	if _, ok := parseStateReference(inner); ok {
 		return true
 	}
 	_, ok := parseReference(inner)
@@ -150,6 +180,14 @@ func Expand(text string, v Values) string {
 				return match
 			}
 			return v.Worktree
+		}
+		if sref, ok := parseStateReference(inner); ok {
+			if bindings, found := v.State[sref.name]; found {
+				if val, has := bindings[sref.field]; has && val != "" {
+					return val
+				}
+			}
+			return match
 		}
 		ref, ok := parseReference(inner)
 		if !ok {
@@ -239,6 +277,14 @@ func (c *Config) refProblems(s Service, where string) []string {
 	var problems []string
 	check := func(field, text string) {
 		for _, match := range refPattern.FindAllStringSubmatch(text, -1) {
+			if sref, ok := parseStateReference(match[1]); ok {
+				if _, found := c.StateNamed(sref.name); !found {
+					problems = append(problems, fmt.Sprintf("%s: %s %s names no state resource %q", where, field, match[0], sref.name))
+				} else if field == "health" {
+					problems = append(problems, fmt.Sprintf("%s: health %s names a state reference; state bindings are expanded in prepare, cmd and env only", where, match[0]))
+				}
+				continue
+			}
 			ref, ok := parseReference(match[1])
 			if !ok {
 				continue

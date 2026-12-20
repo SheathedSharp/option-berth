@@ -60,6 +60,19 @@ func ManifestSchema() *jsonschema.Schema {
 			setPortRange(port)
 		}
 	}
+	if sr := s.Definitions["StateResource"]; sr != nil && sr.Properties != nil {
+		if mode, ok := sr.Properties.Get("mode"); ok {
+			mode.Enum = []any{StateModeBranch, StateModeEphemeral, StateModeShared, StateModeReadonly}
+		}
+		if compute, ok := sr.Properties.Get("compute"); ok {
+			compute.Enum = []any{StateComputeDedicated, StateComputeShared, StateComputeNone}
+		}
+	}
+	if sb := s.Definitions["StateBudget"]; sb != nil && sb.Properties != nil {
+		if maxBytes, ok := sb.Properties.Get("max_delta_bytes"); ok {
+			maxBytes.Minimum = json.Number("0")
+		}
+	}
 	if s.Properties != nil {
 		if ports, ok := s.Properties.Get("ports"); ok && ports.Items != nil {
 			setPortRange(ports.Items)

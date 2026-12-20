@@ -339,7 +339,8 @@ type Config struct {
 	// ${<name>.port} and ${<name>.url}. They are read-only references: nothing
 	// here starts or stops the other worktree.
 	Workspace []WorkspaceRef `yaml:"workspace,omitempty" jsonschema_description:"Services in other checkouts, addressable by ${name.port} and ${name.url}. Read-only references: option-berth never starts or stops them."`
-	Ports     []int          `yaml:"ports,omitempty" jsonschema_description:"Extra ports the project claims beyond its services."`
+	State     []StateResource `yaml:"state,omitempty" jsonschema_description:"Stateful middleware or data resources branched per worktree as a coordinated state unit, addressable by services as ${state.<name>.<field>}."`
+	Ports     []int           `yaml:"ports,omitempty" jsonschema_description:"Extra ports the project claims beyond its services."`
 	// WorktreePorts is how many ports a claim for this project takes when the
 	// caller does not name a count. Nil means the key is absent
 	// and the claims default applies.
@@ -616,7 +617,9 @@ func (c *Config) validate() []string {
 	problems = append(problems, serviceProblems...)
 	machineProblems, machines := c.machineProblems(services)
 	problems = append(problems, machineProblems...)
-	problems = append(problems, c.workspaceProblems(services, machines)...)
+	workspaceProblems, workspaces := c.workspaceProblems(services, machines)
+	problems = append(problems, workspaceProblems...)
+	problems = append(problems, c.stateProblems(services, machines, workspaces)...)
 	problems = append(problems, c.dependencyProblems(services)...)
 	sort.Strings(problems)
 	return problems
@@ -738,7 +741,7 @@ func (c *Config) machineProblems(services map[string]bool) ([]string, map[string
 
 // workspaceProblems checks address references without adding them to the
 // services that a start plan may select.
-func (c *Config) workspaceProblems(services, machines map[string]bool) []string {
+func (c *Config) workspaceProblems(services, machines map[string]bool) ([]string, map[string]bool) {
 	declared := newDeclarationNames("workspace")
 	var problems []string
 	for position, ref := range c.Workspace {
@@ -752,7 +755,7 @@ func (c *Config) workspaceProblems(services, machines map[string]bool) []string 
 			problems = append(problems, where+": service is required")
 		}
 	}
-	return problems
+	return problems, declared.names
 }
 
 // dependencyProblems checks depends_on: every name must be a service in this
