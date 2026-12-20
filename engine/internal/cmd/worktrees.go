@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 
+	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -46,22 +51,40 @@ func init() {
 
 // worktreeIdentityRow is one line of the public document. Existence is a
 // filesystem fact read now, not a stored flag: a checkout that comes back at
-// the same path has the same identity again.
+// the same path has the same identity again. Runtime fields (status, service
+// counts, ports) are joined at read time from groups.list and omitted when no
+// runtime service answers; health and open_alerts come from persisted Attention
+// notes when present and are omitted otherwise.
 type worktreeIdentityRow struct {
 	Identity string `json:"identity"`
 	Root     string `json:"root"`
 	Group    string `json:"group,omitempty"`
+	Branch   string `json:"branch,omitempty"`
 	Exists   bool   `json:"exists"`
 	LastSeen string `json:"last_seen,omitempty"`
+	Status   string `json:"status,omitempty"`
 	// RunningServices is how many declared services are running for this
 	// identity now. It is absent when no runtime service answered: the ledger does not
 	// store runtime facts, and zero would claim a measurement the command did
 	// not make.
-	RunningServices *int `json:"running_services,omitempty"`
+	RunningServices  *int   `json:"running_services,omitempty"`
+	DeclaredServices *int   `json:"declared_services,omitempty"`
+	Ports            []int  `json:"ports,omitempty"`
+	Health           string `json:"health,omitempty"`
+	OpenAlerts       *int   `json:"open_alerts,omitempty"`
 }
 
 type worktreesDocument struct {
-	Worktrees []worktreeIdentityRow `json:"worktrees"`
+	Worktrees        []worktreeIdentityRow `json:"worktrees"`
+	runtimeReachable bool
+}
+
+type worktreeRuntimeFact struct {
+	Branch           string
+	Status           string
+	RunningServices  int
+	DeclaredServices int
+	Ports            []int
 }
 
 func worktreesRun(cmd *cobra.Command, _ []string) error {
@@ -79,35 +102,126 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// runningServicesByIdentity asks the runtime service for the running count per
-// `${worktree}` identity. The ledger is the authority on identity; this is a
-// read-time join against group facts. No runtime service means no entry, which the JSON
-// omits, rather than a zero the command did not observe.
-func runningServicesByIdentity(ctx context.Context) map[string]int {
-	return runningServicesByIdentityWith(ctx, noRuntimeServiceFlag)
-}
-
-func runningServicesByIdentityWith(ctx context.Context, noRuntimeService bool) map[string]int {
+// worktreeRuntimeFactsByIdentityWith asks the runtime service for live group
+// facts per `${worktree}` identity. The ledger is the authority on identity;
+// this is a read-time join against group facts. No runtime service means no
+// entries and reachable=false, so JSON omits runtime fields rather than
+// claiming a zero the command did not observe.
+func worktreeRuntimeFactsByIdentityWith(ctx context.Context, noRuntimeService bool) (map[string]worktreeRuntimeFact, bool) {
 	if noRuntimeService {
-		return nil
+		return nil, false
 	}
 	c, err := dialRuntimeService(ctx)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer c.Close()
 	var listed rpc.GroupsListResult
 	if err := c.Call(ctx, "groups.list", rpc.Empty{}, &listed); err != nil {
-		return nil
+		return nil, false
 	}
-	out := make(map[string]int, len(listed.Groups))
-	for _, group := range listed.Groups {
-		if group.Identity == "" {
+	return aggregateWorktreeGroups(listed.Groups), true
+}
+
+func aggregateWorktreeGroups(list []state.Group) map[string]worktreeRuntimeFact {
+	type accum struct {
+		branch   string
+		status   string
+		groups   int
+		running  int
+		declared int
+		ports    map[int]struct{}
+	}
+	byID := make(map[string]*accum, len(list))
+	for _, g := range list {
+		if g.Identity == "" {
 			continue
 		}
-		out[group.Identity] += group.RunningServices
+		acc := byID[g.Identity]
+		if acc == nil {
+			acc = &accum{ports: map[int]struct{}{}}
+			byID[g.Identity] = acc
+		}
+		acc.groups++
+		if acc.branch == "" && g.Branch != "" {
+			acc.branch = g.Branch
+		}
+		if acc.groups == 1 {
+			acc.status = g.Status
+		}
+		acc.running += g.RunningServices
+		acc.declared += len(g.Services)
+		for _, p := range g.Members {
+			if p > 0 {
+				acc.ports[p] = struct{}{}
+			}
+		}
+		for _, svc := range g.Services {
+			if svc.Running && svc.PortActual != nil && *svc.PortActual > 0 {
+				acc.ports[*svc.PortActual] = struct{}{}
+			}
+		}
+	}
+	out := make(map[string]worktreeRuntimeFact, len(byID))
+	for id, acc := range byID {
+		status := acc.status
+		if acc.groups > 1 || status == "" {
+			switch {
+			case acc.running == 0:
+				status = "stopped"
+			case acc.declared > 0 && acc.running >= acc.declared:
+				status = "running"
+			default:
+				status = "partial"
+			}
+		}
+		var ports []int
+		if len(acc.ports) > 0 {
+			ports = make([]int, 0, len(acc.ports))
+			for p := range acc.ports {
+				ports = append(ports, p)
+			}
+			sort.Ints(ports)
+		}
+		out[id] = worktreeRuntimeFact{
+			Branch:           acc.branch,
+			Status:           status,
+			RunningServices:  acc.running,
+			DeclaredServices: acc.declared,
+			Ports:            ports,
+		}
 	}
 	return out
+}
+
+// offlineWorktreeBranch reads a checkout's Git HEAD directly when the runtime
+// service did not already report one. It verifies the located git root matches
+// the recorded checkout root so a non-git directory inside another repository
+// never claims the parent repository's branch.
+func offlineWorktreeBranch(root string) string {
+	co, ok := groups.Locate(root)
+	if !ok {
+		return ""
+	}
+	if co.Root != groups.Canonical(root) {
+		return ""
+	}
+	return co.Branch()
+}
+
+// worktreeNotesSummary reads persisted Attention notes for one worktree root
+// without writing or deriving a live Runtime World. Absent notes stay nil/"".
+func worktreeNotesSummary(root string) (string, *int) {
+	if root == "" {
+		return "", nil
+	}
+	ns := attnengine.NoteStore{Home: paths.Dir()}
+	doc, err := ns.Load(root)
+	if err != nil || (len(doc.Notes) == 0 && doc.WorldRevision == "") {
+		return "", nil
+	}
+	active := len(attnengine.ActiveNotes(doc))
+	return string(doc.WorldHealth), &active
 }
 
 // checkoutExists is the only definition of "gone" this command uses: the

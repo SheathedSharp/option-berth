@@ -119,12 +119,18 @@ func (b *cmdMCPBackend) Worktrees(ctx context.Context, req mcp.WorktreesRequest)
 	rows := make([]mcp.WorktreeEntry, 0, len(doc.Worktrees))
 	for _, w := range doc.Worktrees {
 		rows = append(rows, mcp.WorktreeEntry{
-			Root:            w.Root,
-			Identity:        w.Identity,
-			Group:           w.Group,
-			Exists:          w.Exists,
-			LastSeen:        w.LastSeen,
-			RunningServices: w.RunningServices,
+			Root:             w.Root,
+			Identity:         w.Identity,
+			Group:            w.Group,
+			Branch:           w.Branch,
+			Exists:           w.Exists,
+			LastSeen:         w.LastSeen,
+			Status:           w.Status,
+			RunningServices:  w.RunningServices,
+			DeclaredServices: w.DeclaredServices,
+			Ports:            w.Ports,
+			Health:           w.Health,
+			OpenAlerts:       w.OpenAlerts,
 		})
 	}
 	return mcp.WorktreesSnapshot{Worktrees: rows}, nil
