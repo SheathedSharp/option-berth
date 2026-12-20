@@ -569,14 +569,14 @@ func runFeedbackReport(cmd *cobra.Command, _ []string) error {
 		if copied {
 			fmt.Println(display.Green("✓ copied prompt to clipboard"))
 		}
-		fmt.Println(display.Dim("Or open directly in your browser: " + delivery.URL))
+		fmt.Println(display.Dim("Or open the URL above directly in your browser (or rerun with --open)."))
 		return nil
 	}
 	fmt.Println("open this page and press submit to file the report:")
 	fmt.Println(delivery.URL)
 	fmt.Println()
-	fmt.Println(display.Dim("Using a coding agent without gh? Paste this prompt:"))
-	fmt.Println(display.Dim("  " + feedbackCodingAgentPrompt(delivery.URL, report)))
+	fmt.Println(display.Dim("Using a coding agent without gh? Ask it:"))
+	fmt.Printf("  %s\n", display.Dim(fmt.Sprintf(`"Help me file this redacted option-berth bug report to %s (title: %q) using the prefilled URL above."`, feedback.DefaultRepo, report.Title())))
 	return nil
 }
 
