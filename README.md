@@ -47,7 +47,7 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh
 ```
 
-The installer verifies SHA256 checksums, installs `oberth`, registers the user-level background Runtime Service, runs `oberth init-hooks --agent detected --global` (wiring hooks, `oberth mcp`, and the bundled skill for detected coding agents such as Claude Code, Codex, Cursor, Grok, Pi, OpenMP, and Agy), and walks through two optional terminal TUI cards for Attention and redacted feedback. Pass `--no-setup` or `--no-hooks` to skip either step; Windows PowerShell, manual archives, `.deb`/`.rpm`, and uninstall instructions live in the [installation guide](docs/install.md).
+The installer verifies SHA256 checksums, installs `oberth`, registers the user-level background Runtime Service, and launches `oberth setup` — a unified four-step arrow-key TUI that wires detected coding agents (Claude Code, Codex, Cursor, Grok, Pi, OpenMP, Agy) with hooks, `oberth mcp`, and the bundled skill, optionally configures and live-tests Attention, and sets up redacted feedback (via `gh` or a coding-agent prompt). Re-run `oberth setup` anytime, or pass `--no-setup` / `--no-hooks` for scripted installs; Windows PowerShell, manual archives, `.deb`/`.rpm`, and uninstall instructions live in the [installation guide](docs/install.md).
 
 Full service lifecycle verification covers macOS and Linux. Windows provides native builds and smoke verification.
 
@@ -91,7 +91,7 @@ Both interfaces read and mutate the same Runtime World (`worktree -> manifest ->
 | --- | --- | --- |
 | Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), smaller payloads, and deduplicated Attention alerts |
 | Human terminal work and live dashboard | **CLI** (`oberth status`, `oberth status --watch`, `oberth logs -f`, `oberth up --wait`) | Color tables, live status dashboard, and guided interactive TUI flows |
-| Setup, manifest drafting, diagnostics, and hooks | **CLI** (`init`, `init-hooks`, `doctor`, `attn config`, `git`, `workplace`, `runtime`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
+| Setup, manifest drafting, diagnostics, and hooks | **CLI** (`setup`, `init`, `init-hooks`, `doctor`, `attn config`, `git`, `workplace`, `runtime`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
 | Destructive port takeover and ad-hoc processes | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` strictly non-destructive (`destructiveHint: false`) |
 
 Agents running without MCP fall back to `oberth status --json --brief`, `oberth up --wait --json`, and `oberth logs <service> --once --json --run current --first-error`. See [MCP](docs/mcp.md) and the [bundled skill](skills/option-berth/SKILL.md).

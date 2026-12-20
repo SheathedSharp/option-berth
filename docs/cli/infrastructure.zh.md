@@ -6,6 +6,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
 
 ## 基础设施命令
 
+- `oberth setup [--no-hooks] [--json]`：打开四步交互式引导 TUI（`Agents -> Attention -> Feedback -> Ready`），在同一个终端会话内完成编程助手多选接线（hooks、MCP、内置 skill）、可选 Attention 模型实时探活配置，以及脱敏反馈授权（支持 `gh` 提交，无 `gh` 时给出编程助手快捷提单提示词与浏览器预填链接）。可随时重复运行；`--no-hooks` 跳过第一步，`--json` 输出当前引导状态（`oberth.setup.status/v1`），非交互终端打印简洁状态摘要不阻塞。
 - oberth doctor：检查清单、runtime service、CLI 路径、日志目录和当前进程能否看见监听，给出可操作的修复提示。
   `--only listener_observation` 绑定一个真实本地端口，再用与 `status` 相同的采集器确认能否看到它：
   报告 observable / blind / bind_denied；CLI 模式下同时附带 runtime service 的自证结果，runtime service 失明也会失败。
@@ -119,8 +120,7 @@ Runtime Service 的存储及控制文件目录必须位于已验证的本地文�
 `--services` 按档位提交，不是原始数字；构建自己补上版本、提交和平台。`--note` 是报告人自己的话：
 先脱敏，上限 800 字节，看起来像凭据时直接拒绝，并且在传 `--yes` 之前要给人看过并确认。
 
-终端上没有 `--kind` 或 `--command` 时，`report` 用方向键从同一份固定词汇里问，再问可选的
-描述；提交前展示完整报告并要求确认。`--json`、`--yes` 和管道仍走纯参数路径，脚本不会卡在提问上。
+终端上没有 `--kind` 或 `--command` 时，`report` 打开四步框线 TUI（`Issue -> Command -> Details -> Review`），用方向键选择固定词汇并直接在卡片内预览脱敏后的完整标题与摘要；确认时支持通过 `gh` 直接提交，没有 `gh` 时可直接打开浏览器预填页或打印并复制给编程助手的快捷提单提示词。交互终端中若反馈尚处于关闭状态，`report` 会先在卡片内询问是否启用。`--json`、`--yes` 和管道仍走纯参数 fail-closed 路径，脚本不会卡在提问上。
 
 `gh` 已安装并持有凭据时，报告通过 `gh issue create` 用报告人自己的 GitHub 凭据提交，因此那个账号在
 issue 上可见；只有没有凭据时，命令才打印一条预填好的 `issues/new` 链接由人提交，`--open` 会打开它。
@@ -157,7 +157,7 @@ unreachable; a report is still attempted through gh`、`not signed in (...)` 或
 ## 显示与欢迎页细节
 
 无参数运行 `oberth` 显示首屏：品牌标记与字标、一句定位、本机版本、一次工作会话起步的三条命令
-（`status`、`up`、`down`）、接着可能会用到的可选能力（`init-hooks`、`attn` 与 `feedback report`，
+（`status`、`up`、`down`）、接着可能会用到的可选能力（`setup`、`attn` 与 `feedback report`，
 单独成组以免读成必需）和到完整帮助的指引。它是指路牌不是手册，分组命令清单只在 `oberth --help`。版本行在发布版本检查
 成功时带 `(latest)` 或 `(latest version vX.Y.Z)`；检查未知时只打印本机版本，不把“没查到”写成
 “最新”。发现更新时，首屏底部给出对应平台的安装命令和 `oberth runtime service stop`。还没有记录过改进报告

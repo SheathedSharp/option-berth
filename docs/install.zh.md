@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-安装器不写 Git、不需要管理员权限。在 `oberth version` 跑通后，它会尽力执行 `oberth init-hooks --agent detected --global`，让本机已检测到的编程助手开箱获得被动 hooks、`oberth mcp` 与内置 skill（传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1` 可跳过；之后在终端直接运行 `oberth init-hooks` 可打开交互式助手勾选卡片）。macOS / Linux 上它还会注册下面说的用户级常驻服务；`--no-service` 可以跳过。连着可交互终端时，最后会直接给出[安装后引导](#安装后引导)的两项可选确认；管道、CI 或 `--no-setup` 自动跳过，只打印一行指向 `oberth attn` 与 `oberth feedback` 的提示。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
+安装器不写 Git、不需要管理员权限。macOS / Linux 上它会注册下面说的用户级常驻服务（`--no-service` 可跳过）。连着可交互终端时，安装器会直接启动统一的四步引导 TUI `oberth setup`（助手接线、Attention、Feedback、就绪总览）；传 `--no-hooks` 跳过第一步，传 `--no-setup` 跳过整个交互引导。在非交互管道、CI 或 `--no-setup` 下，安装器自动执行 `oberth init-hooks --agent detected --global`（除非同时传 `--no-hooks` 或设 `BERTH_INSTALL_NO_HOOKS=1`）并打印一行指向 `oberth setup` 的提示。安装后可以运行 `oberth version` 与 `oberth doctor` 确认。
 
 ### 用户级常驻服务
 
@@ -104,16 +104,16 @@ Windows 安装器在替换文件前会检查 `oberth` 是否正在运行；正�
 
 ## 安装后引导
 
-完成二进制安装、自动接线编程助手并注册后台服务后，只要连着可交互终端，安装器会直接呈现两张可选的终端 TUI 卡片，无需记住新的配置命令：
+在 macOS / Linux 上完成二进制安装并注册后台服务后，只要连着可交互终端，安装器会直接进入统一的四步方向键引导 TUI `oberth setup`（`Agents -> Attention -> Feedback -> Ready`），事后也可以随时重新运行 `oberth setup`：
 
-1. **Attention（默认关闭）：** 通过五步 `oberth attn config` 交互卡片（服务商、模型、自治模式、密钥、探活）开启模型辅助异常过滤。落盘前会做一次实时连通性测试，失败可在页内重试或换密钥，通过后可直接选择立即启用或仅保存配置。
-2. **改进报告（默认关闭）：** 自动检测本机 `gh` 登录态。已登录 `gh` 时可选择允许通过 `gh` 提交脱敏问题报告（每次发送前都会展示全文并确认）；未登录 `gh` 时不要求安装，而是给出可直接发给编程助手的提报指引与 `oberth feedback report --open`。
+1. **编程助手接线（Agents）：** 自动探测并默认勾选本机已安装的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`），回车即可一次性全局接入 hooks、`oberth mcp` 与内置 skill，全部取消勾选即可跳过。
+2. **Attention 模型分诊（默认关闭）：** 选择是否开启模型辅助异常过滤。选择启用后会留在同一个 TUI 会话内完成服务商、模型、自治模式、密钥与实时连通性探活，失败可在页内重试或换密钥。
+3. **改进报告（默认关闭）：** 自动检测本机 `gh` 登录态。已登录 `gh` 时可选择通过 `gh` 提交脱敏问题报告（每次发送前都会页内预览并确认）；未安装或未登录 `gh` 时无需安装任何额外 CLI，直接启用编程助手提单指引与浏览器预填链接。
+4. **就绪总览（Ready）：** 汇总已接入助手、后台 Runtime Service、Attention 与反馈状态；无 `gh` 且开启反馈时会给出可直接粘贴给编程助手的提单提示词，并列出新项目（`oberth init`）或已有清单项目（`oberth up --wait`）的下一步命令。
 
-流程结束时会展示 `Ready` 总结卡，列出已接入的编程助手、Attention 与反馈状态，以及新项目（`oberth init`）或已有清单项目（`oberth up --wait`）的下一步命令。
-
-- macOS / Linux 上只有标准错误是终端且 `/dev/tty` 可读可写时才触发引导；否则干净跳过。
-- `--no-setup` 或 `BERTH_INSTALL_NO_SETUP=1` 跳过引导（Windows 用 `-NoSetup` 或同名环境变量）；CI 环境（设置了 `CI`）同样跳过。
-- 之后随时修改配置，直接运行 `oberth init-hooks`、`oberth attn` 或 `oberth feedback` 即可。
+- macOS / Linux 上只有标准错误是终端且 `/dev/tty` 可读可写时才启动 `oberth setup`；非交互管道、CI 或 `--no-setup`（`BERTH_INSTALL_NO_SETUP=1`）会跳过 TUI，并自动执行非交互式助手接线（除非同时传 `--no-hooks`）。
+- Windows 上 `install.ps1` 提供对应的 PowerShell 交互引导（`-NoSetup` 或 `BERTH_INSTALL_NO_SETUP=1` 可跳过）。
+- 事后随时运行 `oberth setup` 调整全部设置，或单独运行 `oberth init-hooks`、`oberth attn`、`oberth feedback`。
 
 ## 手动下载发布包
 

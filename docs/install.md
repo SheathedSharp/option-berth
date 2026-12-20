@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --no-setup
 ```
 
-The installer writes no Git state and needs no administrator rights. After `oberth version` succeeds, it runs `oberth init-hooks --agent detected --global` best-effort so detected coding agents get passive hooks, `oberth mcp`, and the bundled skill out of the box (`--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` skips it; run bare `oberth init-hooks` later in a terminal for an interactive agent checklist). On macOS and Linux it also registers the user-level runtime service described below; `--no-service` skips that. When an interactive terminal is attached it finishes with two optional prompts described under [Post-install onboarding](#post-install-onboarding); a pipe, CI job or `--no-setup` skips them and prints a one-line pointer to `oberth attn` and `oberth feedback`. After installing, run `oberth version` and `oberth doctor` to confirm.
+The installer writes no Git state and needs no administrator rights. On macOS and Linux it registers the user-level runtime service described below (`--no-service` skips that). When attached to an interactive terminal it launches `oberth setup` directly so you walk through one unified four-step TUI (Agents, Attention, Feedback, Ready); pass `--no-hooks` to skip Step 1 or `--no-setup` to skip the TUI. In non-interactive shells, CI jobs, or with `--no-setup`, it wires detected coding agents automatically via `oberth init-hooks --agent detected --global` (unless `--no-hooks` or `BERTH_INSTALL_NO_HOOKS=1` is set) and prints a one-line pointer to `oberth setup`. After installing, run `oberth version` and `oberth doctor` to confirm.
 
 ### The runtime service unit
 
@@ -112,16 +112,16 @@ Before replacing files, the Windows installer checks whether `oberth` is running
 
 ## Post-install onboarding
 
-Right after installing `oberth`, wiring detected coding agents, and registering the background service, the installer presents two optional TUI cards when attached to an interactive terminal, with no separate setup CLI to learn:
+Right after installing `oberth` and registering the background service on macOS and Linux, the installer launches `oberth setup` inside an interactive terminal — one unified four-step arrow-key TUI (`Agents -> Attention -> Feedback -> Ready`) that you can also re-run anytime with `oberth setup`:
 
-1. **Attention (off by default):** opt in to model-assisted anomaly filtering through the five-step `oberth attn config` TUI (Provider, Model, Mode, Key, Verify). It runs a live connectivity check before saving, lets you retry or change keys in place on failure, and asks whether to enable Attention immediately or save it off.
-2. **Improvement reports (off by default):** detects whether `gh` is signed in. With `gh`, lets you opt in to redacted GitHub issue reports (always previewed and confirmed before sending). Without `gh`, shows a copyable prompt for your coding agent plus `oberth feedback report --open` instead of asking you to install `gh`.
+1. **Agents:** shows detected coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`) pre-checked; press Enter to wire hooks, `oberth mcp`, and the bundled skill globally, or uncheck all to skip.
+2. **Attention (off by default):** choose whether to enable model-assisted anomaly triage. Picking enable stays in the same TUI session for Provider, Model, Mode, Key, and a live connectivity probe with in-page retry on failure.
+3. **Feedback (off by default):** detects whether `gh` is signed in. With `gh`, offers redacted GitHub issue filing (always previewed first). Without `gh`, enables reporting through your coding agent or a prefilled browser link with zero extra CLI tools to install.
+4. **Ready summary:** displays wired agents, runtime service status, Attention and feedback states, a copyable coding-agent reporting prompt when `gh` is absent, and next commands for new (`oberth init`) or existing (`oberth up --wait`) projects.
 
-The flow finishes with a `Ready` summary card listing wired coding agents, Attention and feedback states, and the next command for new (`oberth init`) or existing (`oberth up --wait`) projects.
-
-- On macOS and Linux, prompts run only when stderr is a terminal and `/dev/tty` is readable and writable; otherwise they are skipped cleanly.
-- `--no-setup` or `BERTH_INSTALL_NO_SETUP=1` skips the prompts (on Windows use `-NoSetup` or the same environment variable); `CI` also skips them.
-- To change any setting later, run `oberth init-hooks`, `oberth attn`, or `oberth feedback`.
+- On macOS and Linux, `oberth setup` runs only when stderr is a terminal and `/dev/tty` is readable and writable; non-interactive shells, CI jobs, or `--no-setup` (`BERTH_INSTALL_NO_SETUP=1`) skip the TUI and wire detected agents non-interactively unless `--no-hooks` is also set.
+- On Windows, `install.ps1` runs an interactive PowerShell equivalent (`-NoSetup` or `BERTH_INSTALL_NO_SETUP=1` skips it).
+- Re-run `oberth setup` anytime (or tune one piece directly with `oberth init-hooks`, `oberth attn`, or `oberth feedback`).
 
 ## Download a release manually
 
