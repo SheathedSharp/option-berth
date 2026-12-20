@@ -67,8 +67,7 @@ With `--json`, `status` prints the decision document: consent and configuration 
 `feedback_records`, `unique_cases`, `labeled_cases`, `unlabeled_cases`, and `sessions`). `--quality`
 replaces that summary with the full quality report; `--since` and `--quality-project` imply
 `--quality`. Zero counts stay explicit in the JSON rather than being omitted. `oberth doctor` adds
-one offline row for the same state, and human `status` mentions Attention once every two weeks when
-it is off and an anomaly is present (`BERTH_NO_TIPS=1` silences that hint).
+one offline row for the same state.
 
 `oberth attn assess` is the one-shot runner. `--dry-run` prints the exact redacted
 request for the current event without sending it, and `--follow` keeps the same

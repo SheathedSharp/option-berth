@@ -310,7 +310,7 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 
 `oberth status` 与 `status --brief` 以新增字段的形式带上同一份 `diagnosis`，一次读取既拿到逐服务事实，
 也拿到收敛后的原因。runtime service 通过 `runtime.world` 能力下的 `runtime.world.read` 用 RPC 返回同一份文档
-（自协议 `3.1.0` 引入，当前协议 `4.0.0`）；版本规则见[基础设施参考](infrastructure.zh.md#runtime-service-协议切换)。
+（自协议 `3.1.0` 引入，当前协议 `4.1.0`）；版本规则见[基础设施参考](infrastructure.zh.md#runtime-service-协议切换)。
 
 ## oberth logs <service|port> [--once] [--lines N] [--follow] [--ip address] [--json] [--run current|<id>] [--first-error]
 
@@ -409,3 +409,18 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 没有 runtime service 或还没有账本时返回空列表，不会为了读这份事实启动 runtime service 或新建数据库。
 runtime service 是账本的唯一写者：它在扫描到清单时记录身份，重启后按已记录的根路径补齐；
 `status` 等读命令和 `down` 都不写账本。
+
+## oberth stats [--explain] [--json] [--reset [--yes]]
+
+展示自安装以来本机实际记录的编码助手协助次数，以及基于真实证据的节省 token、步数与时间估算。
+实测计数与模型估算严格分开呈现：
+
+- **实测事实**只来自本机真实发生的 MCP 工具调用（`oberth_inspect`、`oberth_logs`、`oberth_up`、
+  `oberth_restart`、`oberth_down`）、实际递送的 agent hooks（`post-tool` 与 `stop`）以及 CLI
+  `--json` 调用，以无天数上限、无工作树上限的开放式追加日志写入 `BERTH_HOME/impact/events.ndjson`。
+  人工交互式 CLI 操作单独记在 `human_ops` 下，不虚增 `agent_assists`。
+- **节省估算**按真实采集的证据规模计算（过滤掉的载荷字节数、编排的服务数、折叠的根因与下游服务数、
+  随路推送告警数），并辅以透明基准权重。`--explain` 打印基准表与证据缩放规则；可在 `config.yaml`
+  的 `impact:` 下覆盖任意 action 名称的权重，或设置 `usd_per_million_tokens` 计算可选参考费用。
+- 工作树路径在落盘前单向哈希（不记录原始路径、命令或密钥）。可通过 `impact.enabled: false` 或
+  `BERTH_NO_IMPACT=1` 关闭记录，或用 `oberth stats --reset`（非交互场景加 `--yes`）清空账本。

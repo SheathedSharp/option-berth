@@ -26,17 +26,11 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
 - `oberth -v` / `oberth --version`: prints the current CLI version concisely; `oberth config init|path|edit`, `oberth runtime service run`, `oberth version`, `oberth completion`: configuration and runtime environment entry points.
 - `oberth version --json` outputs `version`, `commit`, `built` and `platform` for the current build, for install check scripts to confirm the build actually running.
 - `oberth version --check` reads the latest release tag and reports whether this machine is behind; `--check --json` adds
-  `latest` on top of the original fields. It only reads release information: it does not download, does not install, and does not replace the running binary. Terminal commands reuse the same
-  check result: the first screen shows the local version with a full upgrade block, and any other command that writes human output ends with a two-line upgrade footer when this build is behind.
-  A release is announced once per build. A successful result is cached for 5 minutes. The first screen may wait up to 2 seconds for the answer, because it is
-  where the version was asked for; every other command only reads an answer that is ready or nearly ready, waiting at most 250 milliseconds; an explicit
-  `--check` may wait up to 6 seconds. A failure is remembered with its kind: a check this budget cut off is retried after 2 minutes, while an unreachable
-  release feed or an answer that is not a release is remembered for 30 minutes. `BERTH_NO_UPDATE_CHECK=1` turns the automatic notices off. JSON output,
-  `--help` and an explicit `--check` never add the footer.
-  The check reads GitHub's release metadata and a CDN copy of the tag list, so a slow or blocked GitHub does not hide a release.
-  When no source answers, `--check` exits non-zero and explains why, and no terminal path turns an unknown answer into "latest": the first screen says the
-  update check is unavailable and names `oberth version --check`, while the footer stays silent. The check result is cached in `BERTH_HOME/update-check.json`
-  (default `~/.option-berth/update-check.json`), reused only for these notices and not a runtime fact.
+  `latest` on top of the original fields. It only reads release information: it does not download, does not install, and does not replace the running binary.
+  On release builds, the background **Runtime Service** periodically checks for new releases (`update_check.interval`, default `6h`, floor `30m`), writes `BERTH_HOME/update-check.json`, exposes `update` in `runtime service status --json`, and triggers a single native OS notification once per new release (`update_check.notify`: `auto` | `os` | `terminal` | `off`) so users do not have to run bare `oberth` manually to learn about updates.
+  Terminal commands read that cached result instantaneously (0ms) and only fall back to a bounded lookup when the Runtime Service is offline and the cache is stale.
+  A release is announced once per build. The first screen may wait up to 2 seconds only on the offline fallback; other terminal commands wait at most 250 milliseconds; explicit `--check` waits up to 6 seconds. A failure is remembered with its kind (2 minutes for local timeout, 30 minutes for unreachable/protocol errors). `BERTH_NO_UPDATE_CHECK=1` or `update_check.enabled: false` disables automatic checks and notifications. JSON output, `--help`, `mcp`, `hook`, and explicit `--check` never add a terminal footer.
+  The check races GitHub's release metadata and a CDN tag list. When no source answers, `--check` exits non-zero and no terminal path turns an unknown answer into "latest". The cache at `BERTH_HOME/update-check.json` is advisory and not a runtime fact.
 
 `oberth version --json`'s stdout is one JSON value:
 
@@ -59,7 +53,7 @@ a build from `main`) and when they cannot be compared (for example `dev`).
 
 The Runtime domain remains the worktree → manifest → service → run → runtime-facts chain. Runtime Service is its background host. Product 3.0.0 / protocol 3.0.0 removed the old v2 public host namespace rather than keeping aliases. Capability negotiation is only between matching protocol majors; it does not make a v2 host acceptable.
 
-Protocol `3.1.0` added `runtime.world` and `runtime.world.read`. Protocol `4.0.0` removes the retired `workplace.*` RPC methods; regular RPC clients must match protocol major `4`. When upgrading from a protocol-3 host, `oberth runtime service stop`, `oberth runtime service restart`, and `oberth doctor --fix` can stop the v3 host cleanly before starting v4.
+Protocol `3.1.0` added `runtime.world` and `runtime.world.read`. Protocol `4.0.0` removes the retired `workplace.*` RPC methods; protocol `4.1.0` adds optional `update` status to `runtime.service.status`. Regular RPC clients must match protocol major `4`. When upgrading from a protocol-3 host, `oberth runtime service stop`, `oberth runtime service restart`, and `oberth doctor --fix` can stop the v3 host cleanly before starting v4.
 
 <!-- retired-runtime-v2-begin: refused names and manual switching only -->
 | Retired v2 input | Protocol 3 replacement |
@@ -163,22 +157,29 @@ the exact title and body and sends nothing.
 ## Display and welcome-page details
 
 Running `oberth` with no arguments on a clean installation in an interactive terminal opens the
-one-time four-step onboarding TUI (`Agents -> Attention -> Feedback -> Ready`) and records
-completion in `BERTH_HOME/onboarding.json` (suppressed by `BERTH_NO_ONBOARDING=1` or `CI`). Every
-subsequent bare `oberth` run shows the welcome screen: the brand mark and wordmark, a one-line
-positioning statement, the local version, the three commands a work session starts with (`status`,
-`up`, `down`), the optional capabilities a person reaches for next (`hooks`, `attn`, and
-`feedback report`, in their own group so they do not read as required), and a pointer to the full
-help. It is a signpost, not a manual; the grouped command list appears only in `oberth --help`. The version line carries `(latest)` or `(latest version vX.Y.Z)` when the release
-version check succeeds; when the check is unknown it prints only the local version and does not write
-"not found" as "latest". When an update is found, the bottom of the first screen gives the install
-command for the corresponding platform and `oberth runtime service stop`. The mark is a static generated asset in `engine/internal/cmd/mark_gen.go`, never written by hand;
-the wordmark is an outline type rendered as bold text in the terminal.
+one-time three-step onboarding TUI (`Agents -> Feedback -> Ready`) and records
+completion in `BERTH_HOME/onboarding.json` (suppressed by `BERTH_NO_ONBOARDING=1` or `CI`);
+deterministic local Attention notes and focus filtering are enabled automatically with zero keys. Every
+subsequent bare `oberth` run renders a fast, read-only **human cockpit**: the adaptive brand mark
+and wordmark, local version and instant cached update status, a live `Status` pulse (Runtime
+Service state/PID/uptime, wired coding agents, current worktree or active worktrees count, and
+verified agent assists + estimated savings from `oberth stats`), followed by a clear division
+between **For you (human CLI)** (`hooks`, `init`, `worktrees`, `status -w`, `stats`, `doctor`) and
+**Handled by your coding agent** (`oberth mcp` and passive hooks). Set `display.welcome_compact: true`
+in `config.yaml` to trim bare `oberth` to the logo and status block. The full grouped command
+manual lives in `oberth --help`. When an update is available, the upgrade block recommends
+`brew upgrade option-berth` for Homebrew binaries or the platform install script otherwise, followed
+by `oberth runtime service restart`. The mark is a static generated asset in
+`engine/internal/cmd/mark_gen.go`, never written by hand; the wordmark is rendered as bold text.
 
-The mark uses two colors per the brand's own division of labor: the two rails take ink (paper on dark
-terminals) and the capsule takes terracotta. Painted in a single color, the capsule and the two rail
-caps merge into three identical blocks that look like a face, so this division is part of the
-semantics, not a color preference. Under truecolor it uses `#23262B` / `#F8F6F2` and `#A8543E` /
-`#DB9378`, taking the latter pair when `COLORFGBG` reports a dark background; 256-color terminals take
-the nearest slots (235 / 255 / 131 / 174); on 8-color terminals the rails keep the terminal's own
-foreground color and the capsule degrades to yellow. Nothing is colored under `NO_COLOR`.
+The mark uses two colors per the brand's own division of labor: the two rails take ink (paper on
+dark terminals) and the capsule takes terracotta. Theme detection runs lazily only on human screens
+(`oberth`, `oberth --help`) in order: explicit override (`BERTH_THEME` or `display.theme`: `auto` |
+`dark` | `light` | `ansi`), `COLORFGBG` luminance across ANSI 0–15 and xterm-256 indices, live
+OSC 11 background query paired with a DA1 sentinel (skipped over SSH/tmux/screen so replies never
+leak into prompts), and OS appearance fallback. Whenever the terminal's own background is not
+directly confirmed, the rails stay on the terminal's native foreground color so dark-on-dark or
+light-on-light invisibility is impossible, while the capsule selects dark terracotta (`#DB9378`),
+light terracotta (`#A8543E`), or balanced mid-tone terracotta (`#C86D55`). Users can also customize
+`display.logo_rail` and `display.logo_accent` (`#RRGGBB` or `native`) in `config.yaml`. Nothing is
+colored under `NO_COLOR` or `--no-color`.

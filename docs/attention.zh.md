@@ -83,8 +83,8 @@ oberth attn on
 - **去重的中途投递（`oberth hook post-tool`）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名与真实分诊升级（`needs_human >= 0.5`、`auto_reconcile_eligible` 或动作升级）各交付一次；重复确认和纯文案改写不会重复推送。
 - **与 MCP 共享游标：** `oberth mcp` 随路 `alerts` 在文件锁下读写同一份落盘投递游标，因此同时启用 hooks 与 MCP 绝不会把同一条提示推送两次。
 - **焦点感知分诊与降噪：** 文件写入、定向测试/构建命令以及带服务范围的 MCP 调用会更新短时工作树焦点（仅记录声明服务名；`Read`、`Grep`、`cat`、`ps` 等只读探索不会扰动焦点）。焦点摘要按单条提示相关性计算（`direct`、`impacted` 或 `unrelated`），无关焦点变化不会导致未受影响的提示反复重分诊。
-- **立即投递与暂缓降噪：** 级联严重故障（存在受影响下游）、聚焦服务故障与安全类 `human_decision` 立即交付；与焦点无关的孤立叶子故障和低相关性已分诊提示（`task_relevant < 0.35`）允许短暂等待分诊（超时自动放行）并在无关时被抑制。
-- **退出守卫（`oberth hook stop`）：** 仅当严重/高危、`human_decision`、可 `reconcile` 或 `needs_human >= 0.5` 的提示尚未交付时阻止退出（已分诊为低相关的非焦点孤立叶子故障除外）。
+- **立即投递与零模型确定性焦点降噪：** 级联严重故障（存在受影响下游）、聚焦服务故障、安全类 `human_decision` 与用户声明的 `attention.always_alert` 服务始终立即交付。一旦工作树焦点建立，与焦点完全无关（`unrelated`）的孤立叶子故障和机械过期漂移默认在零密钥、零延迟下确定性抑制（可在 `config.yaml` 中配置 `attention.focus_filter`、`attention.suppress_stale_unfocused`、`attention.mute_services` 与 `attention.always_alert`）；被抑制的提示仍完整保留在 `oberth attn notes` 与 `oberth status` 中随时可查。
+- **退出守卫（`oberth hook stop`）：** 仅当严重/高危、`human_decision`、可 `reconcile` 或 `needs_human >= 0.5` 的提示尚未交付且通过同一确定性焦点/DIY 过滤策略时阻止退出。
 - **静默边界：** 在 `OBERTH_HOOK_MODE=edit`、被调用工具本身是 Oberth、或工作树既无清单也无 notes 文件时，两条 hook 命令都保持静默。
 
 工作树有清单但 notes 文件尚无 `world_revision` 时，首次 hook 事件可能向已在运行的 Runtime Service 登记清单（绝不 autostart）。`oberth attn status` 从项目与用户级 hook 配置读取接线状态，并直接从 notes 存储统计已交付条数。完整合同见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。

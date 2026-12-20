@@ -12,7 +12,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 
 | Page | Covers |
 |---|---|
-| [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees` |
+| [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees`, `stats` |
 | [Operations](cli/operations.md) | `up`, `restart`, `down`, `start`, `kill` |
 | [Declaration and manifest](cli/declaration.md) | `init`, the manifest boundaries and references |
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
@@ -103,7 +103,7 @@ and may not stuff one action into another command's options.
 
 | Layer | Public commands | Boundary |
 |---|---|---|
-| Observe | `status` · `logs` · `events` · `worktrees` | The current project's declarations, runtime facts and changes; checkout identities this machine has seen |
+| Observe | `status` · `logs` · `events` · `worktrees` · `stats` | The current project's declarations, runtime facts, checkout identities, and local agent-assistance impact |
 | Operate | `init` · `up` · `restart` · `down` · `start` · `kill` | Declare a manifest, start and stop by manifest, or explicitly name a low-level process entry point |
 | Agents | `mcp` · `attn` · `hooks` | Built-in stdio MCP server, deterministic attention notes with optional model triage, and coding-agent hooks/MCP/skill wiring |
 | System | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | Self-check, background collector, engine configuration, optional improvement reports, build identity and shell completion |
