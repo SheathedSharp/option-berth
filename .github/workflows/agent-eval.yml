@@ -42,7 +42,7 @@ on:
         description: >-
           JSON tuning object; unknown keys are rejected. Keys and defaults:
           compare (auto), shard_minutes (60), per_run_seconds (240),
-          budget_minutes (240), max_parallel (4), shard_timeout_minutes (120),
+          budget_minutes (240), max_parallel (6), shard_timeout_minutes (120),
           run_timeout (600), max_consecutive_failures (3), resume_run (""),
           retry_agent_errors (false),
           attn_model (repo var AGENT_EVAL_ATTN_MODEL or jev-latest),
@@ -129,7 +129,7 @@ jobs:
               "shard_minutes": 60,
               "per_run_seconds": 240,
               "budget_minutes": 240,
-              "max_parallel": 4,
+              "max_parallel": 6,
               "shard_timeout_minutes": 120,
               "run_timeout": 600,
               "max_consecutive_failures": 3,
