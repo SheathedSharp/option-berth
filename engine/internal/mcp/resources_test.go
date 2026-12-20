@@ -12,9 +12,14 @@ import (
 )
 
 func TestResourcesReadAndSubscribe(t *testing.T) {
+	running, declared, alerts := 2, 3, 1
 	mb := &mockBackend{
 		worktrees: mcp.WorktreesSnapshot{Worktrees: []mcp.WorktreeEntry{
-			{Root: "/tmp/wt", Identity: "wt_abc"},
+			{
+				Root: "/tmp/wt", Identity: "wt_abc", Group: "demo@feat", Branch: "feat/demo",
+				Exists: true, Status: "partial", RunningServices: &running, DeclaredServices: &declared,
+				Ports: []int{3000, 5432}, Health: "degraded", OpenAlerts: &alerts,
+			},
 		}},
 		inspectSnap: mcp.InspectSnapshot{World: sampleWorld("/tmp/wt", "rev")},
 	}
@@ -25,6 +30,16 @@ func TestResourcesReadAndSubscribe(t *testing.T) {
 	res, err := mcp.ReadResourceForTest(s, ctx, "oberth://worktrees")
 	if err != nil || len(res.Contents) != 1 {
 		t.Fatalf("worktrees read: %v %+v", err, res)
+	}
+	var decoded mcp.WorktreesSnapshot
+	if err := json.Unmarshal([]byte(res.Contents[0].Text), &decoded); err != nil {
+		t.Fatalf("decode oberth://worktrees: %v", err)
+	}
+	if len(decoded.Worktrees) != 1 || decoded.Worktrees[0].Branch != "feat/demo" ||
+		decoded.Worktrees[0].DeclaredServices == nil || *decoded.Worktrees[0].DeclaredServices != 3 ||
+		len(decoded.Worktrees[0].Ports) != 2 || decoded.Worktrees[0].Health != "degraded" ||
+		decoded.Worktrees[0].OpenAlerts == nil || *decoded.Worktrees[0].OpenAlerts != 1 {
+		t.Fatalf("worktrees overview fields = %+v", decoded.Worktrees)
 	}
 	res, err = mcp.ReadResourceForTest(s, ctx, "oberth://worktree/wt_abc/world")
 	if err != nil || len(res.Contents) != 1 {

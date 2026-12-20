@@ -70,7 +70,7 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 	if err != nil {
 		return worktreesDocument{}, storageReadError(err)
 	}
-	running := runningServicesByIdentityWith(ctx, opts.NoRuntimeService)
+	facts, reachable := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
 	rows := make([]worktreeIdentityRow, 0, len(identities))
 	for _, identity := range identities {
 		exists := checkoutExists(identity.Root)
@@ -83,8 +83,20 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 			Group:    identity.Group,
 			Exists:   exists,
 		}
-		if count, ok := running[identity.Identity]; ok {
-			row.RunningServices = &count
+		if fact, ok := facts[identity.Identity]; ok {
+			running := fact.RunningServices
+			declared := fact.DeclaredServices
+			row.RunningServices = &running
+			row.DeclaredServices = &declared
+			row.Status = fact.Status
+			row.Branch = fact.Branch
+			row.Ports = fact.Ports
+		}
+		if row.Branch == "" && exists {
+			row.Branch = offlineWorktreeBranch(identity.Root)
+		}
+		if exists || (row.RunningServices != nil && *row.RunningServices > 0) {
+			row.Health, row.OpenAlerts = worktreeNotesSummary(identity.Root)
 		}
 		if !identity.LastSeen.IsZero() {
 			row.LastSeen = identity.LastSeen.UTC().Format(time.RFC3339)
@@ -97,7 +109,7 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 		}
 		return rows[i].Identity < rows[j].Identity
 	})
-	return worktreesDocument{Worktrees: rows}, nil
+	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable}, nil
 }
 
 type logsExecOpts struct {

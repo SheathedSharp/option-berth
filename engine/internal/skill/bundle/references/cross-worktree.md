@@ -7,7 +7,10 @@ person does not need to start a watcher for the agent.
 `workspace:` in `oberth.yaml` is a read-only address reference to another
 checkout's service ([manifest.md](manifest.md)). `--workspace NAME` on
 `oberth events` is an ephemeral subscription label. They are different things;
-do not infer one from the other. The identity ledger is `oberth worktrees`; it
+do not infer one from the other. `oberth worktrees` (and MCP resource
+`oberth://worktrees`) is the read-only bird's-eye overview over the identity
+ledger—joined at read time with branch, `running_services` / `declared_services`,
+active `ports`, and persisted Attention `health` / `open_alerts` when available—it
 is not an events subscription and does not start or stop anything.
 
 ## Select and subscribe

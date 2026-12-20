@@ -1,7 +1,7 @@
 <p class="chapter-intro">一次运行属于启动它的 checkout。两个 worktree 可以同时跑同一个仓库，不共享端口、数据库或停止动作。</p>
 
 <h2 id="ownership">运行属于它的 checkout</h2>
-<p>同一个仓库的不同 worktree 发布为 <code>&lt;project&gt;</code> 与 <code>&lt;project&gt;@&lt;worktree&gt;</code>，所以对其中一个做组作用域停止，不会碰到另一个。<code>status --json</code> 发布 checkout 的身份，目录消失之后 <code>down --identity</code> 用的就是它。</p>
+<p>同一个仓库的不同 worktree 发布为 <code>&lt;project&gt;</code> 与 <code>&lt;project&gt;@&lt;worktree&gt;</code>，所以对其中一个做组作用域停止，不会碰到另一个。<code>status --json</code> 发布 checkout 的身份，<code>oberth worktrees</code> 只读总览所有工作树的分支、运行/声明服务数、活跃端口与未关闭告警，目录消失之后 <code>down --identity</code> 仍可按身份停掉遗留服务。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">看看这台机器见过的身份</figcaption>
   <pre><code>oberth status --json

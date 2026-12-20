@@ -86,12 +86,18 @@ type WorktreesRequest struct {
 
 // WorktreeEntry is one known checkout row.
 type WorktreeEntry struct {
-	Root            string `json:"root"`
-	Identity        string `json:"identity,omitempty"`
-	Group           string `json:"group,omitempty"`
-	Exists          bool   `json:"exists"`
-	LastSeen        string `json:"last_seen,omitempty"`
-	RunningServices *int   `json:"running_services,omitempty"`
+	Root             string `json:"root"`
+	Identity         string `json:"identity,omitempty"`
+	Group            string `json:"group,omitempty"`
+	Branch           string `json:"branch,omitempty"`
+	Exists           bool   `json:"exists"`
+	LastSeen         string `json:"last_seen,omitempty"`
+	Status           string `json:"status,omitempty"`
+	RunningServices  *int   `json:"running_services,omitempty"`
+	DeclaredServices *int   `json:"declared_services,omitempty"`
+	Ports            []int  `json:"ports,omitempty"`
+	Health           string `json:"health,omitempty"`
+	OpenAlerts       *int   `json:"open_alerts,omitempty"`
 }
 
 // WorktreesSnapshot is worktrees list output.

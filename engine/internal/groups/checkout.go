@@ -85,19 +85,25 @@ func checkoutAt(root, gitPath string, isFile bool) Checkout {
 // headIn is the HEAD file inside a git directory.
 func headIn(gitDir string) string { return filepath.Join(gitDir, "HEAD") }
 
+// Branch reads this checkout's HEAD directly from disk without spawning git.
+// Returns "" for a detached HEAD, a missing file, or a non-branch ref.
+func (c Checkout) Branch() string {
+	if c.head == "" {
+		return ""
+	}
+	data, err := os.ReadFile(c.head)
+	if err != nil {
+		return ""
+	}
+	return parseHead(data)
+}
+
 // Branch reads this checkout's HEAD. Equal mtime and length do not prove equal
 // bytes — same-length branch switches and atomic replacement are both valid —
 // so the file is read. A resolution pass shares one read per HEAD, never across
 // passes.
 func (x *Index) Branch(co Checkout) string {
-	if co.head == "" {
-		return ""
-	}
-	data, err := os.ReadFile(co.head)
-	if err != nil {
-		return ""
-	}
-	return parseHead(data)
+	return co.Branch()
 }
 
 // parseHead reads the branch out of a HEAD file: `ref: refs/heads/<branch>`.

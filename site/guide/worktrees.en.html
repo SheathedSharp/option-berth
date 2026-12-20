@@ -1,7 +1,7 @@
 <p class="chapter-intro">A run belongs to the checkout that started it. Two worktrees can run the same repository at once without sharing a port, a database or a stop.</p>
 
 <h2 id="ownership">A run belongs to its checkout</h2>
-<p>Different worktrees of one repository publish as <code>&lt;project&gt;</code> and <code>&lt;project&gt;@&lt;worktree&gt;</code>, so a group-scoped stop on one does not reach the other. <code>status --json</code> publishes the checkout's identity, and <code>down --identity</code> uses that identity after the directory is gone.</p>
+<p>Different worktrees of one repository publish as <code>&lt;project&gt;</code> and <code>&lt;project&gt;@&lt;worktree&gt;</code>, so a group-scoped stop on one does not reach the other. <code>status --json</code> publishes the checkout's identity, <code>oberth worktrees</code> gives a read-only overview of every worktree's branch, running/declared services, ports, and open alerts, and <code>down --identity</code> stops services left behind after a directory is gone.</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">see the identities this machine has seen</figcaption>
   <pre><code>oberth status --json
