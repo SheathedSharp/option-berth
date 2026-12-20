@@ -1050,7 +1050,7 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-arm {
   display: grid;
-  grid-template-columns: minmax(112px, auto) minmax(0, 1fr) minmax(44px, auto);
+  grid-template-columns: minmax(126px, auto) minmax(0, 1fr) minmax(44px, auto);
   align-items: center;
   gap: 10px;
   font-size: 0.8125rem;
@@ -1077,6 +1077,11 @@ body.landing-page .band-tint summary:focus-visible {
   font-weight: 600;
 }
 
+.arm-name.is-mcp-attn {
+  color: #2f6d63;
+  font-weight: 600;
+}
+
 .arm-value {
   font-family: var(--font-mono);
   font-weight: 600;
@@ -1086,58 +1091,47 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-bar {
   appearance: none;
-  -webkit-appearance: none;
   width: 100%;
   height: 9px;
-  border: 0;
+  border: 0 solid;
   border-radius: var(--radius-pill);
   background: rgba(29, 29, 31, 0.08);
-  overflow: hidden;
+  overflow: clip;
+  --progress-bar-fill: var(--light-accent);
 }
 
 .proof-bar::-webkit-progress-bar {
-  background: rgba(29, 29, 31, 0.08);
+  background: transparent;
+}
+
+.proof-bar::-webkit-progress-value {
+  background: var(--progress-bar-fill);
   border-radius: var(--radius-pill);
 }
 
-.proof-bar.bar-accent::-webkit-progress-value {
-  background: var(--light-accent);
+.proof-bar::-moz-progress-bar {
+  background: var(--progress-bar-fill);
   border-radius: var(--radius-pill);
 }
 
-.proof-bar.bar-accent::-moz-progress-bar {
-  background: var(--light-accent);
-  border-radius: var(--radius-pill);
+.proof-bar.bar-accent {
+  --progress-bar-fill: var(--light-accent);
 }
 
-.proof-bar.bar-attn::-webkit-progress-value {
-  background: var(--light-ink);
-  border-radius: var(--radius-pill);
+.proof-bar.bar-attn {
+  --progress-bar-fill: var(--light-ink);
 }
 
-.proof-bar.bar-attn::-moz-progress-bar {
-  background: var(--light-ink);
-  border-radius: var(--radius-pill);
+.proof-bar.bar-mcp {
+  --progress-bar-fill: #5c6b7a;
 }
 
-.proof-bar.bar-mcp::-webkit-progress-value {
-  background: #8a9aaa;
-  border-radius: var(--radius-pill);
+.proof-bar.bar-mcp-attn {
+  --progress-bar-fill: #2f6d63;
 }
 
-.proof-bar.bar-mcp::-moz-progress-bar {
-  background: #8a9aaa;
-  border-radius: var(--radius-pill);
-}
-
-.proof-bar.bar-slate::-webkit-progress-value {
-  background: #a1a1a6;
-  border-radius: var(--radius-pill);
-}
-
-.proof-bar.bar-slate::-moz-progress-bar {
-  background: #a1a1a6;
-  border-radius: var(--radius-pill);
+.proof-bar.bar-slate {
+  --progress-bar-fill: #8d8d93;
 }
 
 .proof-table-wrap {
@@ -1184,6 +1178,10 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-table thead th.col-mcp {
   color: #5c6b7a;
+}
+
+.proof-table thead th.col-mcp-attn {
+  color: #2f6d63;
 }
 
 .proof-table .proof-group-row th {

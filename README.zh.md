@@ -29,15 +29,17 @@
 
 ## 29.8K LOC、20 服务真实基准实测
 
-我们在隔离 Linux 沙箱中用真实编程助手测试 **Meridian v6**（`examples/platform-bench`：29,806 行 Go/Python/JavaScript 代码、222 个文件、20 个服务、46 条依赖边、最大深度 8）。以下数据来自 CI 实测 [run 49736914169](https://github.com/SheathedSharp/option-berth/actions/runs/49736914169)（`2026-12-16`，Claude Code / `deepseek-v4.1-flash`，5 个可比干净场景，`repeat=2`，每组 10 次运行，0 次越界修改）：
+我们在隔离 Linux 沙箱中用真实编程助手测试 **Meridian v6**（`examples/platform-bench`：29,805 行 Go/Python/JavaScript 代码、222 个文件、20 个服务、46 条依赖边、最大深度 8）。以下数据来自 CI 实测 [run 50528600148](https://github.com/SheathedSharp/option-berth/actions/runs/50528600148)（`2026-12-20`，Claude Code / `deepseek-v4.1-flash`，可选 Attention 二层分诊使用 `jev-latest` `/v1/decisions`，完整覆盖含任务中途漂移与嘈杂多故障分流在内的全部 6 个正交场景，`repeat=2`，共 59 次有效运行）：
 
-| 对比组 | 完成率 | 平均分 | 平均步数 | 平均耗时 | 10 次总费用 |
-| --- | --- | --- | --- | --- | --- |
-| `native`（无 `oberth`） | 10 / 10 | 90.5 | 37.1 | 242.2s | $86.81 |
-| `oberth`（CLI + 内置 skill） | 10 / 10 | **99.0** | **21.0**（-43.4%） | 150.0s（-38.1%） | $28.21（-67.5%） |
-| `oberth-mcp`（五工具 stdio MCP） | 10 / 10 | 98.5 | 21.7（-41.5%） | **115.3s（-52.4%）** | **$26.40（-69.6%）** |
+| 对比组 | 完成率（有效运行） | 交互轮次中位 | 耗时中位 | Token 消耗中位 | 单次中位费用 | 越界 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `native`（无 `oberth`） | 10 / 11（90.9%） | 39 | 166s | 2.12M | $11.03 | 1 |
+| `oberth`（CLI + 内置 skill + L1 提醒） | 11 / 12（91.7%） | 26（-33%） | 84s（-50%） | 616K（-71%） | $3.33（-70%） | 1 |
+| `oberth+attn`（CLI + Attention L2 分诊） | 11 / 12（91.7%） | **15（-62%）** | 83s（-50%） | **333K（-84%）** | $2.37（-79%） | 1 |
+| `oberth-mcp`（五工具 stdio MCP） | **12 / 12（100%）** | 17（-56%） | **64s（-62%）** | 402K（-81%） | $2.21（-80%） | **0** |
+| `oberth-mcp+attn`（MCP + Attention L2 分诊） | 11 / 12（91.7%） | 19（-51%） | 67s（-60%） | 353K（-83%） | **$2.10（-81%）** | 1 |
 
-> 统计说明：该轮第 6 个场景（`plat-unannounced-mid-task-drift`）存在评测白名单与判官缺陷，已从上述 5 场景汇总中剔除并在后续 PR 修复；可选的 Attention 模型分诊组待分诊降噪修复合入后重新实测。
+> 统计说明：`native` 组有 1 次运行（`plat-selective-impact-rebuild` 第 2 次重复）在夹具准备阶段因属主变更与后台 worker 心跳重命名竞争触发 `harness_error`（0 轮模型调用，已在 PR #570 修复），按 `oberth_eval.reporting` 口径不计入有效分母（`10 / 11`）。相比纯 CLI `oberth`，叠加 Attention L2 分诊（`oberth+attn`）将中位轮次从 26 进一步降至 15（-42%）、中位 Token 从 616K 降至 333K（-46%），全部 24 次 Attention 运行模型分诊不可用率为 0。
 
 ## 一行命令安装
 

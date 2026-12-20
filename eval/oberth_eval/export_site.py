@@ -103,11 +103,15 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         if not runs:
             raise ExportError(f"the report has no runs for agent {agent_id!r}")
 
+    valid_runs = [run for run in runs if run.get("status") != "harness_error"]
+    if not valid_runs:
+        raise ExportError("the report has no valid runs (all runs hit harness_error)")
+
     by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
     by_arm[ATTENTION_ARM] = []
     by_arm[MCP_ARM] = []
     by_arm[MCP_ATTN_ARM] = []
-    for run in runs:
+    for run in valid_runs:
         arm = run.get("arm")
         if arm in by_arm:
             by_arm[arm].append(run)
@@ -135,7 +139,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         )
     model = models[agent_id]
 
-    scenarios = sorted({run["scenario"] for run in runs})
+    scenarios = sorted({run["scenario"] for run in valid_runs})
     if not scenarios:
         raise ExportError("the report names no scenario")
 
@@ -211,7 +215,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         "agent": {"id": agent_id, "version": agent_version},
         "model": model,
         "repeat": repeat,
-        "runs": len(runs),
+        "runs": len(valid_runs),
         "scenarios": len(scenarios),
         "arms": published_arms,
         "metrics": metrics,
