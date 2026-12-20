@@ -294,7 +294,7 @@ function Install-Oberth {
         Write-Host 'setup      skipped (-NoSetup)'
     }
     elseif ($env:CI) {
-        Write-Host "setup      skipped (CI); run 'oberth attn' or 'oberth feedback' anytime"
+        Write-Host "setup      skipped (CI); run 'oberth setup' anytime"
     }
     elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
         try {
@@ -448,7 +448,7 @@ function Install-Oberth {
                     if ($ans -match '^(?i)y(es)?$') {
                         & $installed feedback on | Out-Null
                         Write-CardLine 'Report a bug with your coding agent (Claude Code, Codex, Cursor, ...):' 'Green'
-                        Write-CardLine '  Ask it: "Run ''oberth feedback report --dry-run'' (redacted only) and give me the prefilled GitHub issue link for SheathedSharp/option-berth."'
+                        Write-CardLine '  Ask: "Run ''oberth feedback report --dry-run'' and help me file the redacted issue at SheathedSharp/option-berth."'
                         Write-CardLine 'Or open a prefilled issue in your browser anytime:'
                         Write-CardLine '  oberth feedback report --open'
                         $fbSummary = 'enabled (coding agent / browser)'
@@ -468,15 +468,15 @@ function Install-Oberth {
             Write-CardLine "feedback   $fbSummary"
             Write-CardLine "new repo   cd <project> && oberth init" 'Green'
             Write-CardLine "existing   cd <project> && oberth up --wait" 'Green'
-            Write-CardLine "Change settings anytime: 'oberth init-hooks', 'oberth attn', 'oberth feedback'."
+            Write-CardLine "Check or change settings anytime: 'oberth setup', 'oberth attn', 'oberth feedback'."
             Write-CardClose
         }
         catch {
-            Write-Warning "setup did not complete (installation still succeeded); run 'oberth attn' or 'oberth feedback' anytime"
+            Write-Warning "setup did not complete (installation still succeeded); run 'oberth setup' anytime"
         }
     }
     else {
-        Write-Host "setup      skipped (non-interactive); run 'oberth attn' or 'oberth feedback' anytime"
+        Write-Host "setup      skipped (non-interactive); run 'oberth setup' anytime"
     }
 }
 
