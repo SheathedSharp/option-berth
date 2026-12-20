@@ -167,6 +167,12 @@ class ScenarioState:
     harness_fault_at: float | None = None
     agent_user: str | None = None
     sandbox: Any = None
+    # Dynamic per-seed overrides for randomized/procedural base repositories.
+    prompt_override: str | None = None
+    native_prompt_override: str | None = None
+    allow_edit_paths: tuple[str, ...] = ()
+    repo_meta: dict[str, Any] = dataclasses.field(default_factory=dict)
+    meta: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
 def acted(probe: Probe, minimum: int = 1) -> bool:
@@ -214,3 +220,11 @@ class Scenario:
         if not arm_has_oberth(arm) and self.native_prompt:
             return self.native_prompt
         return self.prompt
+
+    def prompt_for_state(self, arm: str, state: ScenarioState | None) -> str:
+        if state is not None:
+            if not arm_has_oberth(arm) and state.native_prompt_override:
+                return state.native_prompt_override
+            if state.prompt_override:
+                return state.prompt_override
+        return self.prompt_for(arm)

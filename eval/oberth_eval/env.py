@@ -123,6 +123,8 @@ class ScenarioEnv:
         arm: str = ARM_OBERTH,
         agent_user: str | None = None,
         forbidden_roots: tuple[Path, ...] = (),
+        seed: int | None = None,
+        base_repo_pool: tuple[Path, ...] = (),
     ):
         self.run_root = Path(run_root).resolve()
         self.binary = Path(binary).resolve()
@@ -131,6 +133,8 @@ class ScenarioEnv:
         self.keep = keep
         self.arm = arm
         self.agent_user = (agent_user or "").strip() or None
+        self.seed = seed
+        self.base_repo_pool = tuple(Path(p).expanduser().resolve() for p in (base_repo_pool or ()))
         self.sandbox: LinuxNamespaceSandbox | None = None
         self.host_shim_dir: Path | None = None
         if self.agent_user:
