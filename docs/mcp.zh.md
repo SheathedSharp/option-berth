@@ -13,8 +13,8 @@
 | 任务场景 | 推荐入口 | 原因 |
 | --- | --- | --- |
 | 编程助手日常闭环：查运行态、读首错日志、启动/重启/停止服务 | **MCP**（`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 支持增量投影（`detail=delta`、`since_revision`）、O(1) 工具表、无 shell 转义开销，并自带共享去重的 Attention 告警 |
-| 人类终端操作：彩色表格、实时跟随日志/事件、交互式 TUI 配置 | **CLI**（`oberth status`、`oberth logs -f`、`oberth attn config`、`oberth init-hooks`） | 面向终端阅读与交互式确认设计 |
-| 清单起草、Git 上下文、自检、钩子接入、Attention 配置、后台宿主运维 | **CLI**（`init`、`git`、`doctor`、`init-hooks`、`attn`、`workplace`、`runtime`、`feedback`） | 刻意留在五工具 MCP 目录之外，保持助手工具面固定精简 |
+| 人类终端操作：彩色表格、实时跟随日志/事件、交互式 TUI 配置 | **CLI**（`oberth status`、`oberth logs -f`、`oberth attn config`、`oberth hooks`） | 面向终端阅读与交互式确认设计 |
+| 清单起草、自检、钩子接入、Attention 配置、后台宿主运维 | **CLI**（`init`、`doctor`、`hooks`、`attn`、`runtime`、`config`、`feedback`） | 刻意留在五工具 MCP 目录之外，保持助手工具面固定精简 |
 | 接管未托管端口占用（`--replace`）与临时进程控制（`start`、`kill`） | **CLI**（`oberth up --replace`、`oberth start`、`oberth kill`） | 保证 MCP 的 `oberth_up` 始终非破坏性（`destructiveHint: false`） |
 | 未注册 MCP 的助手，或 CI 与编排器 shell 钩子 | **CLI `--json`**（`oberth status --json --brief`、`oberth up --wait --json`） | 通过标准输出 JSON 提供完全一致的 Runtime World 事实与错误码 |
 
@@ -33,7 +33,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | 只注册 `oberth_inspect` 与 `oberth_logs`；变更类工具不列出且调用会被拒绝。 |
 | `--print-config` | 打印供审阅的客户端片段后退出。目标：`generic`、`claude`、`codex`、`cursor`（仅写 `--print-config` 时默认为 `generic`）。不改写磁盘。 |
 
-一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth init-hooks`（见[基础设施](cli/infrastructure.zh.md#基础设施命令)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth init-hooks --mcp-only`。
+一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth hooks`（见[基础设施](cli/infrastructure.zh.md#基础设施命令)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth hooks install --agent codex --mcp-only`。
 
 ## 工具
 
@@ -79,11 +79,11 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 
 | 步骤 | 命令 |
 | --- | --- |
-| 为检测到的助手安装 hooks + MCP + 内置 skill | `oberth init-hooks` |
+| 为检测到的助手安装 hooks + MCP + 内置 skill | `oberth hooks` |
 | 仅审阅片段 | `oberth mcp --print-config=claude`（或 `codex`、`cursor`、`generic`） |
-| Codex 仅 MCP、无 hooks | `oberth init-hooks --mcp-only --agent codex` |
+| Codex 仅 MCP、无 hooks | `oberth hooks install --mcp-only --agent codex` |
 
-Codex 的 `--print-config=codex`（及 `init-hooks`）生成的启动片段必须透传 runtime service 发现环境：
+Codex 的 `--print-config=codex`（及 `oberth hooks`）生成的启动片段必须透传 runtime service 发现环境：
 
 ```toml
 [mcp_servers.option_berth]
@@ -97,13 +97,13 @@ env_vars = ["BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET"]
 ## 客户端边界
 
 - **Claude Code Tool Search：** 使用 MCP 时，五个工具在首轮直接可见效果最好。Claude Code 的延迟工具搜索可能会先隐藏 MCP 工具；若希望五个工具开局立即可调用、不经延迟发现，可设置 `ENABLE_TOOL_SEARCH=false`。
-- **Codex 在第三方 Responses 网关上的 hooks 兼容：** `oberth mcp` 在 Codex 上通过 stdio 稳定工作，并可在无 hooks 情况下随工具结果附带 Attention 告警。部分第三方 OpenAI 兼容 Responses 网关会拒绝 Codex `PostToolUse` hook 注入的 `additionalContext` 并返回 HTTP 400（`code: 11148`，工具调用与结果不匹配）。遇到此类网关时，运行 `oberth init-hooks --agent codex --mcp-only` 仅注册 `oberth mcp`、不装 hooks 即可。
+- **Codex 在第三方 Responses 网关上的 hooks 兼容：** `oberth mcp` 在 Codex 上通过 stdio 稳定工作，并可在无 hooks 情况下随工具结果附带 Attention 告警。部分第三方 OpenAI 兼容 Responses 网关会拒绝 Codex `PostToolUse` hook 注入的 `additionalContext` 并返回 HTTP 400（`code: 11148`，工具调用与结果不匹配）。遇到此类网关时，运行 `oberth hooks install --agent codex --mcp-only` 仅注册 `oberth mcp`、不装 hooks 即可。
 
 MCP 不替代提供商登录、权限或原生 hook 投递；不写清单、不安装 skill、不维护第二份工作树账本。
 
 ## Doctor `mcp_config`
 
-在有 `oberth.yaml` 的项目目录下，`oberth doctor --only mcp_config` 检查项目 MCP 配置（`.mcp.json`、`.cursor/mcp.json`、`.codex/config.toml`）；项目未注册 oberth 时再查看用户级 Claude/Cursor/Codex 文件。已注册且格式正确的 `oberth mcp` 启动器为 `ok`；JSON/TOML、缺少 `mcp` 子命令、缺少 `env_vars` 或 `--worktree` 路径问题为 `warn`；未注册 oberth 的 MCP 文件为 `skip`（仅用 CLI 仍合法）。修复指引指向 `oberth init-hooks` 或 `oberth mcp --print-config`。
+在有 `oberth.yaml` 的项目目录下，`oberth doctor --only mcp_config` 检查项目 MCP 配置（`.mcp.json`、`.cursor/mcp.json`、`.codex/config.toml`）；项目未注册 oberth 时再查看用户级 Claude/Cursor/Codex 文件。已注册且格式正确的 `oberth mcp` 启动器为 `ok`；JSON/TOML、缺少 `mcp` 子命令、缺少 `env_vars` 或 `--worktree` 路径问题为 `warn`；未注册 oberth 的 MCP 文件为 `skip`（仅用 CLI 仍合法）。修复指引指向 `oberth hooks` 或 `oberth mcp --print-config`。
 
 ```sh
 oberth doctor --only mcp_config

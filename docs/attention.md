@@ -45,7 +45,7 @@ oberth attn assess --dry-run
 
 `status` reports the resolved configuration and consent state without printing the key. Its first line keeps model-triage consent separate from project hook wiring, so "on" never reads as "an agent in this repo will receive alerts". `assess --dry-run` prints the exact redacted payload so you can review what would leave this machine. Redaction is not a substitute for reviewing your own task text.
 
-`on` and a passing doctor check mean assessment is allowed, not that a session is being observed or that a person agreed with the advice. `oberth attn status` keeps those facts apart: recent activity, whether `.claude/settings.json`, `.codex/hooks.json`, or `oberth init-hooks` wires hooks, and how many notes were delivered versus still undelivered. `--quality` prints the local quality ledger in plain text.
+`on` and a passing doctor check mean assessment is allowed, not that a session is being observed or that a person agreed with the advice. `oberth attn status` keeps those facts apart: recent activity, whether `.claude/settings.json`, `.codex/hooks.json`, or `oberth hooks` wires hooks, and how many notes were delivered versus still undelivered. `--quality` prints the local quality ledger in plain text.
 
 ## Configure and consent
 
@@ -66,7 +66,7 @@ oberth attn config
 oberth attn on
 ```
 
-Before writing `attn.json`, `config` sends one synthetic probe asking the exact multi-option decision schema used in production (`next_option`, per-option probabilities, and confidence). A failed probe leaves existing settings untouched. `oberth attn test` runs the same probe. Flag-based runs (`--preset`, `--endpoint`, `--model`) store credentials only and never flip consent; run `oberth attn on` to enable them. `BERTH_ATTN_KEY`, `BERTH_ATTN_ENDPOINT`, and `BERTH_ATTN_MODEL` supply fields only and never grant consent. Explicit process opt-in (`BERTH_ATTN=1`) and consent precedence are defined in the [CLI handoff reference](cli/handoff.md).
+Before writing `attn.json`, `config` sends one synthetic probe asking the exact multi-option decision schema used in production (`next_option`, per-option probabilities, and confidence). A failed probe leaves existing settings untouched. `oberth attn test` runs the same probe. Flag-based runs (`--preset`, `--endpoint`, `--model`) store credentials only and never flip consent; run `oberth attn on` to enable them. `BERTH_ATTN_KEY`, `BERTH_ATTN_ENDPOINT`, and `BERTH_ATTN_MODEL` supply fields only and never grant consent. Explicit process opt-in (`BERTH_ATTN=1`) and consent precedence are defined in the [Agents and Attention CLI reference](cli/handoff.md).
 
 Never put keys in command arguments, Git, task-context JSON, service logs, or feedback. For scripted setup, use `--key-stdin` or `--key-env` (see `oberth attn config --help`) instead of putting a key in shell history.
 
@@ -78,7 +78,7 @@ The task context must authorize a subset of the fixed option vocabulary. Options
 
 ## Agent hooks and shared MCP delivery
 
-Wire supported agents with `oberth init-hooks` (run with no flags in a terminal for an interactive checklist, or pass `--agent` and `--mcp-only` for scripted setup). Hooks call only `oberth hook post-tool` and `oberth hook stop`.
+Wire supported agents with `oberth hooks` (run with no flags in a terminal for an interactive checklist, or use `oberth hooks install --agent ... --mcp-only` for scripted setup). Hooks call only `oberth hook post-tool` and `oberth hook stop`.
 
 - **Deduplicated mid-turn delivery (`oberth hook post-tool`):** reads this worktree's notes file and emits host-formatted context (at most 500 runes for Claude `additionalContext`). Each note delivers once per finding signature and once per real triage escalation (`needs_human >= 0.5`, `auto_reconcile_eligible`, or an escalated action); redundant confirmations and prose-only rewrites never re-deliver.
 - **Shared cursor with MCP:** `oberth mcp` piggybacked `alerts` read and update the same on-disk delivery cursor under the note store lock, so enabling both hooks and MCP never delivers the same note twice.
@@ -97,7 +97,7 @@ Missing keys, refused requests, rate limits, network errors, timeouts (including
 - **Circuit breaker:** three consecutive transport failures open a 60-second cooldown, then allow one half-open probe per cooldown with exponential backoff up to eight minutes instead of burst retries.
 - **Local quality ledger:** every native triage appends its status or fixed failure code to the local quality ledger (`oberth attn status --quality`), rolled up under `unavailable_reasons`. Records stay on this machine.
 
-Probabilities are not claimed to be calibrated and are no guarantee of safety. Fixed failure reasons and ledger fields are defined in the [CLI handoff reference](cli/handoff.md).
+Probabilities are not claimed to be calibrated and are no guarantee of safety. Fixed failure reasons and ledger fields are defined in the [Agents and Attention CLI reference](cli/handoff.md).
 
 ## Turn it off
 

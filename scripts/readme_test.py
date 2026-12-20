@@ -15,7 +15,7 @@ class ReadmeTests(unittest.TestCase):
             self.assertIn("SheathedSharp", text)
             # The entry page routes to the home of each contract instead of restating it.
             for target in ("docs/product.", "docs/cli.", "docs/install.",
-                           "docs/integrations.", "docs/workplace.",
+                           "docs/integrations.", "docs/mcp.",
                            "CONTRIBUTING.", "AGENTS.md"):
                 self.assertIn(target, text, (name, target))
             for match in re.finditer(r'\]\(([^)]+)\)|(?:src|srcset|href)="([^"]+)"', text):

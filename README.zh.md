@@ -93,7 +93,7 @@ oberth down               # 只停当前工作树的运行并归还自动端口
 | --- | --- | --- |
 | 编程助手日常闭环（查态、读日志、启动、重启、停止） | **MCP**（`oberth mcp`：`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 固定 O(1) 工具表、增量读取（`since_revision` / `detail=delta`）、更小响应体积与共享去重告警 |
 | 人类终端操作与实时看板 | **CLI**（`oberth status`、`oberth status --watch`、`oberth logs -f`、`oberth up --wait`） | 彩色表格、实时看板与交互式 TUI 配置流程 |
-| 初始化、清单起草、自检与助手接入 | **CLI**（`init`、`init-hooks`、`doctor`、`attn config`、`git`、`workplace`、`runtime`、`feedback`） | 刻意留在五工具 MCP 之外，保持助手工具面精简 |
+| 初始化、清单起草、自检与助手接入 | **CLI**（`init`、`hooks`、`doctor`、`attn config`、`runtime`、`config`、`feedback`） | 刻意留在五工具 MCP 之外，保持助手工具面精简 |
 | 破坏性端口接管与临时进程控制 | **CLI**（`oberth up --replace`、`oberth start`、`oberth kill`） | 确保 MCP `oberth_up` 始终非破坏性（`destructiveHint: false`） |
 
 未注册 MCP 的助手可直接回退到 `oberth status --json --brief`、`oberth up --wait --json` 与 `oberth logs <service> --once --json --run current --first-error`。详见 [MCP 说明](docs/mcp.zh.md)与[内置 skill](skills/option-berth/SKILL.md)。
@@ -116,7 +116,6 @@ oberth down               # 只停当前工作树的运行并归还自动端口
 | 接入 Claude Code、Codex、Cursor 与编排器 | [工具接入](docs/integrations.zh.md)、[编程助手 skill](skills/option-berth/SKILL.md) |
 | Attention 提示、模型分诊与钩子 | [Attention 说明](docs/attention.zh.md) |
 | 后台 Runtime Service 生命周期 | [Runtime Service](docs/runtime-service.zh.md) |
-| 结构化工作树交接记录 | [工作记录](docs/workplace.zh.md) |
 | 启动、端口与沙箱排障 | [常见问题](docs/troubleshooting.zh.md) |
 | 完整命令参数、JSON 契约、RPC 与清单规范 | [接口参考](docs/cli.zh.md) |
 

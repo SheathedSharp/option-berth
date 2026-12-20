@@ -17,7 +17,6 @@
 | 产品定义与明确不做 | `docs/product.md` | 内部实现细节 |
 | CLI、错误码、JSON 字段、manifest | `docs/cli.md` 及 `docs/cli/` 专题页 | `README.md`、skill 仓库 |
 | 运行时服务运维与生命周期 | `docs/runtime-service.md` | 内部架构实现 |
-| 工作记录与交接 | `docs/workplace.md` | `docs/cli/`（仅可留链接） |
 | Attention 授权与用户控制 | `docs/attention.md` | 内部 adapter 实现细节 |
 | 安装、升级与卸载 | `docs/install.md` | `README.md`（仅留摘要） |
 | 编排器与 dev-server 集成 | `docs/integrations.md` | 内部工程文档 |
