@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 )
@@ -141,33 +142,23 @@ func NoteNeedsDelivery(note Note, worldRev string) bool {
 	return triageSig != "" && note.DeliveredTriageSig != triageSig
 }
 
-// shouldDeferLowRelevance reports whether a completed triage classified a
-// deferrable note as low task relevance. Human decisions, cascading critical
-// faults, and focused critical faults never defer; an isolated leaf service
-// outside the active focus may defer once triage judges it low relevance.
-func shouldDeferLowRelevance(note Note, focus *WorktreeFocus) bool {
-	if note.Safety == runtimecore.SafetyHumanDecision {
-		return false
+func deterministicInputFor(note Note, focus *WorktreeFocus) attn.DeterministicInput {
+	in := attn.DeterministicInput{
+		Service:       note.Service,
+		Kind:          string(note.Kind),
+		Severity:      string(note.Severity),
+		Safety:        note.Safety,
+		ImpactedCount: len(note.Impacted),
+		FocusRelation: noteFocusDigest(note, focus),
 	}
-	if note.Triage == nil || note.Triage.UnavailableReason != "" {
-		return false
+	if note.Triage != nil && note.Triage.UnavailableReason == "" {
+		in.TriageAvailable = true
+		in.TriageTaskRelevant = note.Triage.TaskRelevant
+		in.TriageNeedsHuman = note.Triage.NeedsHuman
+		in.TriageAutoReconcile = note.Triage.AutoReconcileEligible
+		in.TriageFocusDigest = note.Triage.FocusDigest
 	}
-	if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
-		return false
-	}
-	if note.Triage.AutoReconcileEligible {
-		return false
-	}
-	if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
-		return false
-	}
-	if note.Severity == runtimecore.SeverityCritical {
-		if len(note.Impacted) > 0 {
-			return false
-		}
-		return noteFocusDigest(note, focus) == "unrelated" || note.Triage.FocusDigest == "unrelated"
-	}
-	return true
+	return in
 }
 
 // ShouldDeferMidTurn is ShouldDeferMidTurnAt evaluated against the current
@@ -181,17 +172,26 @@ func ShouldDeferMidTurnAt(note Note, now time.Time) bool {
 	return ShouldDeferMidTurnWithFocus(note, nil, now)
 }
 
-// ShouldDeferMidTurnWithFocus is true when a note may be hidden mid-turn:
-// either a triage answer with low task relevance arrived, or asynchronous
-// triage is still in flight and its bounded holdback deadline has not passed.
-// Safety overrides and focused/cascading critical failures always win, and past
-// the deadline delivery fails open so a stalled triage can never starve a fact.
+// ShouldDeferMidTurnWithFocus evaluates mid-turn deferral under the default
+// deterministic focus policy.
 func ShouldDeferMidTurnWithFocus(note Note, focus *WorktreeFocus, now time.Time) bool {
-	if note.Safety == runtimecore.SafetyHumanDecision {
-		return false
+	return ShouldDeferMidTurnWithFocusPolicy(note, focus, now, attn.DefaultDeliveryPolicy())
+}
+
+// ShouldDeferMidTurnWithFocusPolicy is true when a note should not interrupt
+// the active agent turn:
+//   - Deterministic focus filter & DIY mute/always_alert rules (zero LLM)
+//   - Optional low-relevance triage verdict
+//   - Bounded holdback while asynchronous triage is in flight (fails open)
+//
+// Safety overrides (`human_decision`), cascading faults, and `always_alert`
+// services never defer.
+func ShouldDeferMidTurnWithFocusPolicy(note Note, focus *WorktreeFocus, now time.Time, policy attn.DeliveryPolicy) bool {
+	if attn.ShouldDeferDeterministic(deterministicInputFor(note, focus), policy) {
+		return true
 	}
-	if note.Triage != nil {
-		return shouldDeferLowRelevance(note, focus)
+	if note.Safety == runtimecore.SafetyHumanDecision || note.Triage != nil {
+		return false
 	}
 	if noteMustDeliverImmediately(note, focus) {
 		return false
@@ -212,12 +212,16 @@ func NoteEligibleForStopDelivery(note Note) bool {
 	return NoteEligibleForStopDeliveryWithFocus(note, nil)
 }
 
-// NoteEligibleForStopDeliveryWithFocus is the single decision for whether an
-// undelivered note should block a Stop hook. Low-relevance noise already
-// classified by triage is deferred, while an untriaged high-severity or
-// critical finding in its mid-turn pending window is never dropped at Stop.
+// NoteEligibleForStopDeliveryWithFocus evaluates Stop-hook eligibility under
+// the default deterministic focus policy.
 func NoteEligibleForStopDeliveryWithFocus(note Note, focus *WorktreeFocus) bool {
-	if shouldDeferLowRelevance(note, focus) {
+	return NoteEligibleForStopDeliveryWithFocusPolicy(note, focus, attn.DefaultDeliveryPolicy())
+}
+
+// NoteEligibleForStopDeliveryWithFocusPolicy is the single decision for
+// whether an undelivered note should block a Stop hook.
+func NoteEligibleForStopDeliveryWithFocusPolicy(note Note, focus *WorktreeFocus, policy attn.DeliveryPolicy) bool {
+	if attn.ShouldDeferDeterministic(deterministicInputFor(note, focus), policy) {
 		return false
 	}
 	switch note.Severity {

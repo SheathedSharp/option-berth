@@ -426,11 +426,14 @@ func (s NoteStore) TakeMidTurnBrief(root string) (MidTurnBrief, bool) {
 }
 
 // TakeMidTurnBriefFor narrows the brief to services the caller's task scope
-// includes. An empty scope is every service: a caller that named none asked
-// about the worktree. Load, filter and delivery-cursor update run under one
-// per-worktree lock so parallel PostToolUse hooks cannot deliver the same
-// revision twice and out-of-scope notes keep their own delivery cursor.
+// includes under the default deterministic delivery policy.
 func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnBrief, bool) {
+	return s.TakeMidTurnBriefWithPolicy(root, services, attn.DefaultDeliveryPolicy())
+}
+
+// TakeMidTurnBriefWithPolicy narrows the brief to services the caller's task
+// scope includes and applies policy (focus filtering + DIY mute/always_alert).
+func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, policy attn.DeliveryPolicy) (MidTurnBrief, bool) {
 	if _, err := os.Stat(NotesPath(s.Home, root)); err != nil {
 		return MidTurnBrief{}, false
 	}
@@ -451,7 +454,7 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
-			if ShouldDeferMidTurnWithFocus(note, doc.Focus, nowTime) {
+			if ShouldDeferMidTurnWithFocusPolicy(note, doc.Focus, nowTime, policy) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
