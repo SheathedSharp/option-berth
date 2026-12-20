@@ -33,11 +33,12 @@ func restartAdHocRun(cmd *cobra.Command, args []string) error {
 		}
 	}
 	res, err := execRestartRun(cmd.Context(), restartRunExecOpts{
-		WorktreeDir:     wd,
-		Project:         project,
-		Run:             restartRunFlag,
-		Force:           restartForce,
-		CaptureSnapshot: !restartJSON,
+		WorktreeDir:      wd,
+		Project:          project,
+		Run:              restartRunFlag,
+		Force:            restartForce,
+		AllowOutsideHome: restartAllowOutsideHome,
+		CaptureSnapshot:  !restartJSON,
 	})
 	doc := res.Document
 	if !restartJSON && doc.Stopped != nil {

@@ -25,18 +25,22 @@ func TestBetweenTakesWhatTheMarkersFence(t *testing.T) {
 }
 
 func TestMergePutsTheLoginShellFirstAndKeepsWhatIsThere(t *testing.T) {
-	got := Merge("/opt/homebrew/bin:/usr/bin", "/usr/bin:/usr/sbin:/opt/homebrew/bin")
-	want := "/opt/homebrew/bin:/usr/bin:/usr/sbin"
+	sep := string(os.PathListSeparator)
+	join := func(parts ...string) string { return strings.Join(parts, sep) }
+
+	got := Merge(join("/opt/homebrew/bin", "/usr/bin"), join("/usr/bin", "/usr/sbin", "/opt/homebrew/bin"))
+	want := join("/opt/homebrew/bin", "/usr/bin", "/usr/sbin")
 	if got != want {
 		t.Errorf("Merge = %q, want %q", got, want)
 	}
 	// A runtime service started from a terminal already has the right PATH: its own
 	// order is kept, and nothing is appended twice.
-	if got := Merge("/usr/bin:/bin", "/usr/bin:/bin"); got != "/usr/bin:/bin" {
+	same := join("/usr/bin", "/bin")
+	if got := Merge(same, same); got != same {
 		t.Errorf("Merge of the same list = %q", got)
 	}
-	// Empty entries — a leading or trailing colon — are not directories.
-	if got := Merge(":/usr/bin:", "::/bin::"); got != "/usr/bin:/bin" {
+	// Empty entries — a leading or trailing separator — are not directories.
+	if got := Merge(sep+"/usr/bin"+sep, sep+sep+"/bin"+sep+sep); got != same {
 		t.Errorf("Merge with blanks = %q", got)
 	}
 	if got := Merge("", "/usr/bin"); got != "/usr/bin" {

@@ -545,10 +545,10 @@ func reloadConfig(rt *HostContext, path string) (*groups.Config, error) {
 	return cfg, nil
 }
 
-// configAtDir is loadConfig for the manifest at a checkout root, accepting the
-// legacy file name too.
+// configAtDir is loadConfig for the manifest at a checkout root, accepting
+// every supported manifest file name.
 func configAtDir(rt *HostContext, dir string) *groups.Config {
-	for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+	for _, name := range groups.ConfigNames() {
 		path := filepath.Join(dir, name)
 		if info, err := os.Stat(path); err != nil || info.IsDir() {
 			continue

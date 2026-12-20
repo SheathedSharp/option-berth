@@ -83,8 +83,8 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	shutdown := func() {
 		serveCancel()
 		s.cancelAllInflight()
-		s.resources.shutdown()
 		s.wg.Wait()
+		s.resources.shutdown()
 	}
 	for {
 		select {
@@ -301,14 +301,6 @@ func (s *Server) setRoots(paths []string) {
 	s.rootsMu.Lock()
 	s.roots = append(s.roots[:0], paths...)
 	s.rootsMu.Unlock()
-}
-
-func (s *Server) rootsList() []Root {
-	out := make([]Root, 0, len(s.roots))
-	for _, p := range s.roots {
-		out = append(out, Root{URI: "file://" + p, Name: p})
-	}
-	return out
 }
 
 func (s *Server) startRefreshRoots(ctx context.Context) {

@@ -62,6 +62,8 @@ type HostContext struct {
 	observationMu sync.Mutex
 	observation   *rpc.ObservationStatus
 	observedAt    time.Time
+
+	sessionSweep sessionMaintenance
 }
 
 // RefreshObservation returns the runtime service's self-probe verdict, running the probe

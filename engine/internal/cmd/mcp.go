@@ -128,7 +128,7 @@ func mcpDefaultWorktreeFromCWD() string {
 		if cleanHome != "" && dir == cleanHome {
 			return ""
 		}
-		for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+		for _, name := range groups.ConfigNames() {
 			if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Mode().IsRegular() {
 				return dir
 			}

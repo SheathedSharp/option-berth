@@ -272,9 +272,9 @@ func refreshConfigIndexWith(ctx context.Context, dir string, noRuntimeService bo
 }
 
 // manifestAt is the path of a project's manifest in dir, if one exists. It
-// prefers the current spelling and falls back to the legacy dotted one.
+// prefers the current spelling and falls back to the supported aliases.
 func manifestAt(dir string) string {
-	for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+	for _, name := range groups.ConfigNames() {
 		p := filepath.Join(dir, name)
 		if _, err := os.Stat(p); err == nil {
 			return p
