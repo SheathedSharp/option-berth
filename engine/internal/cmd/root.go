@@ -418,8 +418,10 @@ func init() {
 			return nil
 		}
 		// Errors are rendered in Execute, after this command has returned and
-		// its flags are out of reach — so the JSON answer is captured here.
-		// --json is a per-command flag, never a persistent one.
+		// its flags are out of reach — so the JSON answer and active command
+		// path are captured here. --json is a per-command flag, never a
+		// persistent one.
+		activeCommandPath = cmd.CommandPath()
 		if f := cmd.Flags().Lookup("json"); f != nil {
 			jsonMode = f.Value.String() == "true"
 		}

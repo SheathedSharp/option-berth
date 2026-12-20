@@ -203,11 +203,18 @@ func runFeedbackStatus(cmd *cobra.Command, _ []string) error {
 	if loadErr != nil {
 		fmt.Printf("record     %s\n", display.Yellow("unreadable: "+loadErr.Error()))
 	}
-	fmt.Printf("sending    %s\n", yesNo(out.Enabled))
+	sendingText := display.Dim("off")
+	if out.Enabled {
+		sendingText = display.Green("on")
+	}
+	fmt.Printf("sending    %s\n", sendingText)
 	// Who files a report is part of the decision, so it is on the status
 	// screen rather than a line the person only meets after composing one.
 	fmt.Printf("github     %s\n", githubLine(account))
-	fmt.Printf("recorded   %s\n", out.Path)
+	if !account.AttemptsGH() {
+		fmt.Printf("agent tip  %s\n", display.Dim("no gh needed — run `oberth feedback report` for a prefilled link or coding-agent prompt"))
+	}
+	fmt.Printf("recorded   %s\n", shortPath(out.Path))
 	fmt.Printf("reports    %s\n", feedbackTotalsLine(totals))
 	if totals.Filed > 0 {
 		fmt.Printf("           `oberth feedback log` shows each issue's state\n")
@@ -325,78 +332,173 @@ func runFeedbackReport(cmd *cobra.Command, _ []string) error {
 		return failHint("invalid_config", err.Error(),
 			"run `oberth feedback off` and then `oberth feedback on` to rewrite the record")
 	}
-	if !present || !consent.Enabled() {
-		return failHint("invalid_config",
-			"improvement reports are off for this installation",
-			"run `oberth feedback on` if you want to send this one")
-	}
+	var ui *terminal.Session
+	interactiveFlow := !feedbackReportJSON && !feedbackYesFlag && terminal.Interactive()
 
-	// With no kind or command and a terminal to draw on, ask instead of
-	// refusing: the fixed vocabulary is easier to pick than to memorise.
-	composed := false
-	if feedbackComposeApplies() {
-		if err := composeFeedback(); err != nil {
-			if errors.Is(err, terminal.ErrCancelled) {
-				fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was sent")
+	if !present || !consent.Enabled() {
+		if interactiveFlow && !feedbackDryRunFlag {
+			ui = terminal.NewSession(os.Stderr)
+			enabled, askErr := promptFeedbackConsentTUI(ui)
+			if askErr != nil {
+				if errors.Is(askErr, terminal.ErrCancelled) {
+					fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was sent")
+					return nil
+				}
+				return askErr
+			}
+			if !enabled {
+				fmt.Fprintln(cmd.OutOrStdout(), "cancelled; improvement reports stay off")
 				return nil
 			}
-			return err
+			record := feedback.Decide(feedback.DecisionEnabled, buildinfo.VersionValue(), time.Now())
+			if err := feedback.WriteConsent(paths.FeedbackPath(), record); err != nil {
+				ui.Clear()
+				return err
+			}
+		} else {
+			return failHint("invalid_config",
+				"improvement reports are off for this installation",
+				"run `oberth feedback on` if you want to send this one")
 		}
-		composed = true
 	}
 
-	report, err := feedback.Build(feedback.Input{
-		Kind:        feedbackKindFlag,
-		Command:     feedbackCommandFlag,
-		ErrorCode:   feedbackErrorCodeFlag,
-		Observation: feedbackObservationFlag,
-		Elapsed:     feedbackElapsedFlag,
-		Services:    feedbackServicesFlag,
-		Note:        feedbackNoteFlag,
-		Version:     buildinfo.VersionValue(),
-		Commit:      buildinfo.Commit,
-		Platform:    feedback.Platform(),
-		Now:         time.Now(),
-		Redactor:    feedback.NewRedactor(),
-	})
-	if err != nil {
-		return usageError{err}
+	buildCurrentReport := func() (feedback.Report, error) {
+		return feedback.Build(feedback.Input{
+			Kind:        feedbackKindFlag,
+			Command:     feedbackCommandFlag,
+			ErrorCode:   feedbackErrorCodeFlag,
+			Observation: feedbackObservationFlag,
+			Elapsed:     feedbackElapsedFlag,
+			Services:    feedbackServicesFlag,
+			Note:        feedbackNoteFlag,
+			Version:     buildinfo.VersionValue(),
+			Commit:      buildinfo.Commit,
+			Platform:    feedback.Platform(),
+			Now:         time.Now(),
+			Redactor:    feedback.NewRedactor(),
+		})
 	}
 
-	now := time.Now()
-	entries, _ := feedback.ReadLedger(paths.FeedbackLedgerPath())
-	if !feedbackDryRunFlag {
-		// The limits are checked before the note is shown: asking someone to
-		// confirm a report that will be refused wastes the very round trip this
-		// feature exists to remove.
-		if duplicate, ok := feedback.DuplicateSince(entries, report.Fingerprint(), now, feedback.DuplicateWindow); ok {
-			message := fmt.Sprintf("the same report was filed at %s; nothing was sent", duplicate.At)
-			if feedbackReportJSON {
-				return printJSON(map[string]any{
-					"schema": feedback.ReportSchema, "sent": false,
-					"reason": "duplicate", "url": duplicate.URL,
-				})
+	// With no kind or command and a terminal to draw on, walk through the
+	// framed 4-step TUI (Issue -> Command -> Details -> Review) inside one
+	// continuous session instead of dropping out to a plain [y/N] prompt.
+	composed := false
+	tuiConfirmed := false
+	wantAgentPrompt := false
+	wantOpenBrowser := feedbackOpenFlag
+	var report feedback.Report
+	var now time.Time
+	var entries []feedback.Entry
+
+	for {
+		if feedbackComposeApplies() || (composed && interactiveFlow) {
+			if ui == nil {
+				ui = terminal.NewSession(os.Stderr)
 			}
-			fmt.Println(message)
-			if duplicate.URL != "" {
-				fmt.Println(duplicate.URL)
-			}
-			return nil
-		}
-		if count := feedback.CountSince(entries, now, 24*time.Hour); count >= feedback.DailyLimit {
-			return failHint("permission_denied",
-				fmt.Sprintf("%d reports were filed in the last day, which is the limit", count),
-				"nothing was sent and nothing was recorded; existing records are at "+paths.FeedbackLedgerPath())
-		}
-		// A note is the reporter's own words, so it never leaves the machine
-		// without the person seeing it. A report composed interactively gets
-		// the same look even without a note: the person just built it, so the
-		// last step should show the exact thing that will be filed.
-		if (report.Note != "" || composed) && !feedbackYesFlag {
-			if !confirmFeedbackReport(report.Preview()) {
-				return usageError{errors.New("nothing was sent: the report needs confirmation, or pass --yes after reading it with --dry-run")}
+			if !composed {
+				clearAfter := feedbackDryRunFlag
+				if err := composeFeedbackSession(ui, clearAfter); err != nil {
+					if errors.Is(err, terminal.ErrCancelled) {
+						fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was sent")
+						return nil
+					}
+					return err
+				}
+				composed = true
 			}
 		}
+
+		report, err = buildCurrentReport()
+		if err != nil {
+			if ui != nil {
+				ui.Clear()
+			}
+			return usageError{err}
+		}
+
+		now = time.Now()
+		entries, _ = feedback.ReadLedger(paths.FeedbackLedgerPath())
+		if !feedbackDryRunFlag {
+			// The limits are checked before confirmation: asking someone to
+			// confirm a report that will be refused wastes the round trip.
+			if duplicate, ok := feedback.DuplicateSince(entries, report.Fingerprint(), now, feedback.DuplicateWindow); ok {
+				if ui != nil {
+					ui.Clear()
+				}
+				message := fmt.Sprintf("the same report was filed at %s; nothing was sent", duplicate.At)
+				if feedbackReportJSON {
+					return printJSON(map[string]any{
+						"schema": feedback.ReportSchema, "sent": false,
+						"reason": "duplicate", "url": duplicate.URL,
+					})
+				}
+				fmt.Println(message)
+				if duplicate.URL != "" {
+					fmt.Println(duplicate.URL)
+				}
+				return nil
+			}
+			if count := feedback.CountSince(entries, now, 24*time.Hour); count >= feedback.DailyLimit {
+				if ui != nil {
+					ui.Clear()
+				}
+				return failHint("permission_denied",
+					fmt.Sprintf("%d reports were filed in the last day, which is the limit", count),
+					"nothing was sent and nothing was recorded; existing records are at "+paths.FeedbackLedgerPath())
+			}
+
+			if (report.Note != "" || composed) && !feedbackYesFlag {
+				if interactiveFlow {
+					if ui == nil {
+						ui = terminal.NewSession(os.Stderr)
+					}
+					account := feedback.GHLogin(cmd.Context())
+					action, revErr := reviewFeedbackReportWith(ui, report, account, composed)
+					if revErr != nil {
+						if errors.Is(revErr, terminal.ErrCancelled) {
+							fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was sent")
+							return nil
+						}
+						return revErr
+					}
+					switch action {
+					case feedbackActionBack:
+						// Re-open Details step keeping current kind/command/note.
+						savedKind, savedCmd, savedNote := feedbackKindFlag, feedbackCommandFlag, feedbackNoteFlag
+						feedbackKindFlag, feedbackCommandFlag, feedbackNoteFlag = savedKind, savedCmd, ""
+						if editErr := composeFeedbackSession(ui, false); editErr != nil {
+							if errors.Is(editErr, terminal.ErrCancelled) {
+								fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was sent")
+								return nil
+							}
+							return editErr
+						}
+						if feedbackNoteFlag == "" {
+							feedbackNoteFlag = savedNote
+						}
+						continue
+					case feedbackActionCancel:
+						fmt.Fprintln(cmd.OutOrStdout(), "cancelled; nothing was sent")
+						return nil
+					case feedbackActionOpenBrowser:
+						wantOpenBrowser = true
+						tuiConfirmed = true
+					case feedbackActionAgentPrompt:
+						wantAgentPrompt = true
+						tuiConfirmed = true
+					case feedbackActionSubmitGH:
+						tuiConfirmed = true
+					}
+				} else if !confirmFeedbackReport(report.Preview()) {
+					return usageError{errors.New("nothing was sent: the report needs confirmation, or pass --yes after reading it with --dry-run")}
+				}
+			}
+		}
+		break
+	}
+
+	if ui != nil {
+		ui.Clear()
 	}
 
 	if feedbackDryRunFlag {
@@ -415,7 +517,7 @@ func runFeedbackReport(cmd *cobra.Command, _ []string) error {
 	}
 
 	delivery := feedback.Deliver(cmd.Context(), feedback.DefaultRepo, report)
-	if delivery.Channel == "url" && delivery.Reason != "" {
+	if delivery.Channel == "url" && delivery.Reason != "" && !tuiConfirmed {
 		fmt.Fprintln(os.Stderr, display.Dim("gh was not used: "+delivery.Reason))
 	}
 	if err := feedback.AppendLedger(paths.FeedbackLedgerPath(), feedback.Entry{
@@ -432,7 +534,7 @@ func runFeedbackReport(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(os.Stderr, display.Dim("the report went out but the local record could not be written: "+err.Error()))
 	}
 
-	if delivery.Channel == "url" && feedbackOpenFlag {
+	if delivery.Channel == "url" && wantOpenBrowser {
 		if err := feedback.OpenBrowser(cmd.Context(), delivery.URL); err != nil {
 			fmt.Fprintln(os.Stderr, display.Dim(err.Error()))
 		}
@@ -457,8 +559,24 @@ func runFeedbackReport(cmd *cobra.Command, _ []string) error {
 		fmt.Printf("filed %s\n", delivery.URL)
 		return nil
 	}
+	if wantAgentPrompt {
+		prompt := feedbackCodingAgentPrompt(delivery.URL, report)
+		copied := copyToClipboard(prompt)
+		fmt.Println(display.Bold("Paste this into your coding agent (Claude Code, Codex, Cursor, ...):"))
+		fmt.Println()
+		fmt.Println("  " + prompt)
+		fmt.Println()
+		if copied {
+			fmt.Println(display.Green("✓ copied prompt to clipboard"))
+		}
+		fmt.Println(display.Dim("Or open directly in your browser: " + delivery.URL))
+		return nil
+	}
 	fmt.Println("open this page and press submit to file the report:")
 	fmt.Println(delivery.URL)
+	fmt.Println()
+	fmt.Println(display.Dim("Using a coding agent without gh? Paste this prompt:"))
+	fmt.Println(display.Dim("  " + feedbackCodingAgentPrompt(delivery.URL, report)))
 	return nil
 }
 

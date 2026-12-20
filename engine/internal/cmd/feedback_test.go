@@ -799,3 +799,59 @@ func TestFeedbackLogWithoutGHKeepsTheLocalRecord(t *testing.T) {
 		t.Fatalf("issue_reason = %q", doc.IssueReason)
 	}
 }
+
+func TestFeedbackReviewTUIActionsWithoutAndWithGH(t *testing.T) {
+	report, err := feedback.Build(feedback.Input{
+		Kind:     "slow",
+		Command:  "up",
+		Note:     "took 40s",
+		Version:  "v3.8.0",
+		Platform: "darwin/arm64",
+		Now:      time.Now(),
+		Redactor: feedback.NewRedactor(),
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// Without gh: index 0 = OpenBrowser, index 1 = AgentPrompt, index 2 = Cancel
+	uiNoGH := &fakeTUIPrompter{
+		steps: []fakeTUIStep{
+			{kind: "select", index: 1}, // Coding agent prompt
+		},
+	}
+	action, err := reviewFeedbackReportWith(uiNoGH, report, feedback.GHAccount{State: feedback.GHNotInstalled}, true)
+	if err != nil || action != feedbackActionAgentPrompt {
+		t.Fatalf("no-gh action = (%v, %v), want feedbackActionAgentPrompt", action, err)
+	}
+
+	// With gh: index 0 = SubmitGH
+	uiWithGH := &fakeTUIPrompter{
+		steps: []fakeTUIStep{
+			{kind: "select", index: 0},
+		},
+	}
+	action, err = reviewFeedbackReportWith(uiWithGH, report, feedback.GHAccount{State: feedback.GHSignedIn, Account: "octocat"}, true)
+	if err != nil || action != feedbackActionSubmitGH {
+		t.Fatalf("gh action = (%v, %v), want feedbackActionSubmitGH", action, err)
+	}
+
+	// Prompt helper includes repo, title, and prefilled URL
+	prompt := feedbackCodingAgentPrompt("https://github.com/SheathedSharp/option-berth/issues/new?title=x", report)
+	for _, want := range []string{feedback.DefaultRepo, report.Title(), "https://github.com/SheathedSharp/option-berth/issues/new?title=x"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("agent prompt missing %q: %s", want, prompt)
+		}
+	}
+}
+
+func TestUsageErrorHintPointsToActiveSubcommand(t *testing.T) {
+	prev := activeCommandPath
+	t.Cleanup(func() { activeCommandPath = prev })
+
+	activeCommandPath = "oberth feedback report"
+	_, _, hint := describe(usageError{errors.New("bad kind")})
+	if hint != "run `oberth feedback report --help` for usage" {
+		t.Fatalf("hint = %q, want subcommand help pointer", hint)
+	}
+}
