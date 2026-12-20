@@ -41,13 +41,31 @@ function Install-Oberth {
         'https://ghfast.top https://gh-proxy.com'
     }
     $mirrors = @($mirrorSetting -split '\s+' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('/') })
-    $assetBases = @($baseUrl) + @($mirrors | ForEach-Object { "$_/https://github.com/$repo/releases/download" })
-    $latestUrls = @($latestUrl)
-    if (-not $env:BERTH_INSTALL_LATEST_URL) {
-        # The API and the redirect are different hosts; keep both.
-        $latestUrls += "https://github.com/$repo/releases/latest"
+    $officialReachable = $true
+    if ($mirrors.Count -gt 0 -and -not $env:BERTH_INSTALL_BASE_URL) {
+        try {
+            $null = Invoke-WebRequest -Uri "https://github.com/$repo/releases/latest" -Method Head `
+                -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 5 -ErrorAction Stop
+        }
+        catch {
+            $resp = $_.Exception.Response
+            if (-not $resp) { $officialReachable = $false }
+        }
+    }
+    $mirrorAssetBases = @($mirrors | ForEach-Object { "$_/https://github.com/$repo/releases/download" })
+    $assetBases = if ($officialReachable) { @($baseUrl) + $mirrorAssetBases } else { $mirrorAssetBases + @($baseUrl) }
+    $latestUrls = @()
+    if ($officialReachable) {
+        $latestUrls += $latestUrl
+        if (-not $env:BERTH_INSTALL_LATEST_URL) {
+            # The API and the redirect are different hosts; keep both.
+            $latestUrls += "https://github.com/$repo/releases/latest"
+        }
     }
     $latestUrls += @($mirrors | ForEach-Object { "$_/https://github.com/$repo/releases/latest" })
+    if (-not $officialReachable) {
+        $latestUrls += $latestUrl
+    }
 
     if ($env:OS -ne 'Windows_NT') {
         throw 'this installer is for Windows; use install.sh on macOS or Linux'
@@ -193,13 +211,6 @@ function Install-Oberth {
             }
         }
 
-        # A running executable is locked on Windows; refuse before replacing
-        # either file so the install cannot end up half old and half new.
-        $running = @(Get-Process -Name 'oberth' -ErrorAction SilentlyContinue)
-        if ($running.Count) {
-            throw 'oberth is running; stop its services before installing'
-        }
-
         $installed = Join-Path $Dir 'oberth.exe'
         $isUpgrade = Test-Path -LiteralPath $installed -PathType Leaf
         $prevVersion = ''
@@ -210,6 +221,19 @@ function Install-Oberth {
                 if ($parts.Count -ge 2) { $prevVersion = $parts[1] }
             }
             catch { }
+            # Stop any running runtime service with the existing CLI before replacing
+            # oberth.exe so locked-binary upgrades (including v3 -> v4) succeed cleanly.
+            try {
+                & $installed runtime service stop --json *> $null
+            }
+            catch { }
+        }
+
+        # A running executable is locked on Windows; refuse before replacing
+        # either file so the install cannot end up half old and half new.
+        $running = @(Get-Process -Name 'oberth' -ErrorAction SilentlyContinue)
+        if ($running.Count) {
+            throw 'oberth is running; stop its services before installing'
         }
 
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -345,6 +369,9 @@ function Install-Oberth {
             if ($skipHooks) { $upArgs += '--no-hooks' }
             try {
                 & $installed @upArgs
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "upgrade refresh exited $LASTEXITCODE (binary updated)"
+                }
             }
             catch {
                 Write-Warning 'upgrade post-upgrade refresh did not complete (binary updated)'
@@ -391,7 +418,7 @@ function Install-Oberth {
             }
 
             $agentsSummary = "none detected (run 'oberth hooks' anytime)"
-            if ($NoHooks) {
+            if ($skipHooks) {
                 $agentsSummary = 'skipped (-NoHooks)'
             }
             else {
