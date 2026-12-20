@@ -96,7 +96,6 @@ const (
 	CommandWorkplace  Command = "workplace"
 	CommandInit       Command = "init"
 	CommandGit        Command = "git"
-	CommandAgent      Command = "agent"
 	CommandAttn       Command = "attn"
 	CommandDoctor     Command = "doctor"
 	CommandRuntime    Command = "runtime"
@@ -110,7 +109,7 @@ const (
 var commands = []Command{
 	CommandStatus, CommandUp, CommandRestart, CommandDown, CommandStart, CommandKill,
 	CommandLogs, CommandEvents, CommandWorktrees, CommandWorkplace, CommandInit,
-	CommandGit, CommandAgent, CommandAttn, CommandDoctor, CommandRuntime,
+	CommandGit, CommandAttn, CommandDoctor, CommandRuntime,
 	CommandConfig, CommandVersion, CommandCompletion, CommandFeedback, CommandOther,
 }
 
