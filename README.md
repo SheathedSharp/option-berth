@@ -58,15 +58,17 @@ Create `oberth.yaml` at the root of a project (or draft one with `oberth init`):
 ```yaml
 name: demo
 services:
-  db:
+  - name: db
     cmd: postgres -D .data/${worktree} -p ${port}
     port: auto
-    health: { command: "pg_isready -h 127.0.0.1 -p ${port}" }
-  api:
+    health:
+      command: pg_isready -h 127.0.0.1 -p ${port}
+  - name: api
     cmd: go run ./cmd/api
     port: auto
     depends_on: [db]
-    env: { DATABASE_URL: "postgres://127.0.0.1:${db.port}/app_${worktree}" }
+    env:
+      DATABASE_URL: "postgres://127.0.0.1:${db.port}/app_${worktree}"
     health: /healthz
 ```
 
