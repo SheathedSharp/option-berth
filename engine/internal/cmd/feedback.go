@@ -13,7 +13,6 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/feedback"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
-	"github.com/sheathedsharp/option-berth/engine/internal/versioncheck"
 	"github.com/spf13/cobra"
 )
 
@@ -723,87 +722,4 @@ func issueContext(issue *feedback.Issue) string {
 		return ""
 	}
 	return " · " + strings.Join(parts, " · ")
-}
-
-// askFeedbackOnce is the first screen's question. It asks at most once per
-// version, never in a pipe, and never in a build that is not a release: a
-// report from a development build has no version to improve.
-func askFeedbackOnce() {
-	if !feedbackPromptApplies(os.Stdin, os.Stdout) {
-		return
-	}
-	consent, present, err := feedback.LoadConsent(paths.FeedbackPath())
-	if err != nil {
-		present = false
-	}
-	if !feedback.ShouldAsk(consent, present, buildinfo.VersionValue()) {
-		return
-	}
-	decision, answered := promptFeedbackDecision()
-	if !answered {
-		return
-	}
-	record := feedback.Decide(decision, buildinfo.VersionValue(), time.Now())
-	if err := feedback.WriteConsent(paths.FeedbackPath(), record); err != nil {
-		fmt.Fprintln(os.Stderr, display.Dim("could not record the answer: "+err.Error()))
-		return
-	}
-	switch decision {
-	case feedback.DecisionEnabled:
-		fmt.Println(display.Dim("  improvement reports are on; change this with `oberth feedback off`"))
-	case feedback.DecisionDeclined:
-		fmt.Println(display.Dim("  improvement reports are off; change this with `oberth feedback on`"))
-	default:
-		fmt.Println(display.Dim("  skipped; the next version will ask once more"))
-	}
-}
-
-// feedbackPromptApplies is the whole gate for the question: both ends of the
-// conversation are this terminal, the environment has not switched it off, and
-// this build is a release.
-func feedbackPromptApplies(stdin, stdout *os.File) bool {
-	if feedbackDisabledByEnv() {
-		return false
-	}
-	if !versioncheck.IsRelease(buildinfo.VersionValue()) {
-		return false
-	}
-	for _, file := range []*os.File{stdin, stdout} {
-		info, err := file.Stat()
-		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// promptFeedbackDecision asks the one question and reads the answer. An empty
-// line, end of input or anything unrecognized means "skip": no record is
-// written, so the question returns on the next version rather than inventing
-// consent.
-func promptFeedbackDecision() (feedback.Decision, bool) {
-	fmt.Println()
-	fmt.Println("  " + display.Bold("Help improve option-berth?"))
-	fmt.Println("    With your permission, oberth files a redacted report when a fixed problem")
-	fmt.Println("    pattern shows up: version, platform, command, error code and a timing")
-	fmt.Println("    bucket — never paths, logs, commands, manifest content or environment.")
-	fmt.Println("    It goes through your own GitHub account, so your username is visible;")
-	fmt.Println("    without gh you get a prefilled issue page instead.")
-	fmt.Println("    Change this any time with `oberth feedback on|off`.")
-	fmt.Println()
-	fmt.Print("    Send improvement reports? [y]es / [n]o / [s]kip (default): ")
-
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && strings.TrimSpace(line) == "" {
-		fmt.Println()
-		return feedback.DecisionSkipped, false
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return feedback.DecisionEnabled, true
-	case "n", "no":
-		return feedback.DecisionDeclined, true
-	default:
-		return feedback.DecisionSkipped, true
-	}
 }

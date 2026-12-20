@@ -164,7 +164,7 @@ var quickStart = []signpostRow{
 // real, commonly reached for, and not part of starting a worktree. They stay
 // out of quickStart so a reader does not mistake "optional" for "required".
 var optionalStart = []signpostRow{
-	{"oberth setup", "Guided TUI: connect coding agents, Attention, and feedback"},
+	{"oberth init-hooks", "Connect coding agents (hooks, MCP, bundled skill)"},
 	{"oberth attn", "Read local attention notes or manage optional model triage"},
 	{"oberth feedback report", "File a problem with oberth itself"},
 }
@@ -274,11 +274,10 @@ var rootCmd = &cobra.Command{
 			fmt.Printf("option-berth %s\n", buildinfo.VersionValue())
 			return nil
 		}
+		if ran, err := maybeRunFirstRunOnboarding(cmd); ran || err != nil {
+			return err
+		}
 		printWelcome(cmd.OutOrStdout(), welcomeVersion())
-		// The first screen is the only place the product asks. It is also the
-		// only place that reaches every install channel — the scripts and
-		// deb/rpm all end up running this binary.
-		askFeedbackOnce()
 		return nil
 	},
 }

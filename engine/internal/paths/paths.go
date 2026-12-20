@@ -89,6 +89,10 @@ const (
 	FeedbackDir = "feedback"
 	// FeedbackLedgerFile is the append-only list of reports and their outcome.
 	FeedbackLedgerFile = "reports.ndjson"
+	// OnboardingFile records that first-run onboarding completed, was
+	// dismissed, or was explicitly skipped so neither bare `oberth` nor
+	// upgrades re-open the first-time wizard.
+	OnboardingFile = "onboarding.json"
 )
 
 // Environment variables that override what this package resolves. All three are
@@ -222,6 +226,10 @@ func AttnConfigPath() string { return filepath.Join(Dir(), AttnConfigFile) }
 
 // FeedbackPath is the consent record for optional improvement reports.
 func FeedbackPath() string { return filepath.Join(Dir(), FeedbackFile) }
+
+// OnboardingPath records whether first-run onboarding has already been handled
+// on this machine.
+func OnboardingPath() string { return filepath.Join(Dir(), OnboardingFile) }
 
 // FeedbackLedgerPath is the append-only record of improvement reports this
 // installation produced, so a repeated pattern is not filed twice.

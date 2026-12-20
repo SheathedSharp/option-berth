@@ -57,7 +57,7 @@ func noticeEligible(cmd *cobra.Command) bool {
 		return false
 	}
 	for c := cmd; c != nil; c = c.Parent() {
-		if c.Name() == "hook" {
+		if c.Hidden || c.Name() == "hook" {
 			return false
 		}
 	}
