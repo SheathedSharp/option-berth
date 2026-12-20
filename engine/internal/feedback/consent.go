@@ -88,20 +88,6 @@ func LoadConsent(path string) (consent Consent, present bool, err error) {
 	return decoded, true, nil
 }
 
-// ShouldAsk reports whether the first screen may ask at currentVersion. It
-// asks when nothing was ever written, and once more after an upgrade when the
-// last answer was a skip. A decline is final until the person changes it with
-// `oberth feedback on`.
-func ShouldAsk(consent Consent, present bool, currentVersion string) bool {
-	if !present {
-		return true
-	}
-	if consent.Decision != DecisionSkipped {
-		return false
-	}
-	return consent.Version != currentVersion
-}
-
 // WriteConsent writes c to path owner-only, atomically: a crash mid-write
 // leaves the previous answer rather than half a file.
 func WriteConsent(path string, c Consent) error {

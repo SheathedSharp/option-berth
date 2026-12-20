@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -84,11 +85,20 @@ func runtimeServiceClient(ctx context.Context) *client.Client {
 
 // runtimeServiceClientWith is runtimeServiceClient with an explicit flag value.
 func runtimeServiceClientWith(ctx context.Context, noRuntimeService bool) *client.Client {
-	c := dialOrNilWith(ctx, noRuntimeService)
-	if c == nil && !noRuntimeService {
-		noteFallback()
+	if noRuntimeService {
+		return nil
 	}
-	return c
+	c, err := dialRuntimeService(ctx)
+	if err == nil {
+		return c
+	}
+	var mismatch *client.ProtocolMismatchError
+	if errors.As(err, &mismatch) {
+		noteFallbackBecause(err)
+		return nil
+	}
+	noteFallback()
+	return nil
 }
 
 // runtimeServiceUp reports whether a runtime service is listening, without the note
@@ -122,18 +132,6 @@ func runtimeServiceList(ctx context.Context, c *client.Client) ([]ports.Listenin
 		return nil, err
 	}
 	return state.ToListeningAll(snap.Ports), nil
-}
-
-// listInclude maps the CLI's --stats / --health onto the wire's include list.
-func listInclude(stats, health bool) rpc.Include {
-	include := rpc.Include{}
-	if stats {
-		include = append(include, "stats")
-	}
-	if health {
-		include = append(include, "health")
-	}
-	return include
 }
 
 // strPtrOrNil is the helper the params builders share: an empty string means

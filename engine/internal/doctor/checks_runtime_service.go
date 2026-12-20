@@ -22,7 +22,14 @@ func checkRuntimeServiceReachable(ctx context.Context, env *Env) rpc.DoctorCheck
 	}
 	detail := env.SocketPath
 	if info.Err != nil {
-		detail = fmt.Sprintf("%s: %v", env.SocketPath, info.Err)
+		msg := info.Err.Error()
+		if env.SocketPath != "" && strings.Contains(msg, env.SocketPath) {
+			detail = msg
+		} else if env.SocketPath != "" {
+			detail = fmt.Sprintf("%s: %s", env.SocketPath, msg)
+		} else {
+			detail = msg
+		}
 	}
 	return failFixable("no runtime service is listening", detail, "oberth runtime service run --detach")
 }
@@ -54,10 +61,13 @@ func checkRuntimeServiceProtocol(ctx context.Context, env *Env) rpc.DoctorCheck 
 			"oberth runtime service restart")
 	}
 	if got != want {
-		return fail(fmt.Sprintf("protocol major %d, this build speaks %d", got, want),
-			fmt.Sprintf("runtime service protocol %s, client protocol %s; only the major has to match",
-				info.ProtocolVersion, rpc.ProtocolVersion),
-			"oberth runtime service restart")
+		summary := fmt.Sprintf("protocol major %d, this build speaks %d", got, want)
+		detail := fmt.Sprintf("runtime service protocol %s, client protocol %s; only the major has to match",
+			info.ProtocolVersion, rpc.ProtocolVersion)
+		if got >= 3 {
+			return failFixable(summary, detail, "oberth runtime service restart")
+		}
+		return fail(summary, detail, "oberth runtime service restart")
 	}
 	return ok(fmt.Sprintf("protocol %s", info.ProtocolVersion),
 		fmt.Sprintf("this build speaks %s; majors match", rpc.ProtocolVersion))
@@ -81,6 +91,17 @@ func checkDBOK(ctx context.Context, env *Env) rpc.DoctorCheck {
 	path := env.DBPath
 	if path == "" {
 		return skip("no database path resolved", "")
+	}
+	if env.RuntimeService != nil {
+		rs := env.RuntimeService(ctx)
+		if rs.Reachable && rs.ProtocolVersion != "" {
+			got, gotErr := protocolMajor(rs.ProtocolVersion)
+			want, wantErr := protocolMajor(rpc.ProtocolVersion)
+			if gotErr == nil && wantErr == nil && got != want {
+				return skip("runtime service speaks another protocol major",
+					"run oberth runtime service restart, then re-run doctor")
+			}
+		}
 	}
 	var info rpc.RuntimeStorageSchema
 	var err error

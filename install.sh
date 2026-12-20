@@ -27,7 +27,7 @@
 #   --version TAG      install a pinned release instead of the latest
 #   --no-modify-path   leave shell startup files alone
 #   --no-service       do not register the user-level runtime service
-#   --no-hooks         do not run oberth init-hooks after install
+#   --no-hooks         do not run oberth hooks install after install
 #   --no-setup         skip the interactive post-install prompts
 #
 # Environment:
@@ -57,7 +57,7 @@ DIR="${BERTH_INSTALL_DIR:-$HOME/.local/bin}"
 DATA_DIR="${BERTH_INSTALL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/option-berth}"
 MODIFY_PATH=1
 NO_SERVICE=0
-NO_HOOKS=${BERTH_INSTALL_NO_HOOKS:-0}
+NO_HOOKS=0
 NO_SETUP=0
 CHECKSUM=""
 
@@ -83,7 +83,7 @@ Flags:
   --version TAG      install a pinned release instead of the latest
   --no-modify-path   leave shell startup files alone
   --no-service       do not register the user-level runtime service
-  --no-hooks         do not run oberth init-hooks after install
+  --no-hooks         do not run oberth hooks install after install
   --no-setup         skip the interactive post-install prompts
 
 Environment:
@@ -142,6 +142,11 @@ esac
 case "${BERTH_INSTALL_NO_SERVICE:-0}" in
 0 | "") ;;
 *) NO_SERVICE=1 ;;
+esac
+
+case "${BERTH_INSTALL_NO_HOOKS:-0}" in
+0 | "") ;;
+*) NO_HOOKS=1 ;;
 esac
 
 case "${BERTH_INSTALL_NO_SETUP:-0}" in
@@ -560,13 +565,10 @@ start_service() {
 # `run --detach` would hold the socket and the lock — the new unit would exit
 # "already running" and be restarted on every throttle.
 stop_service_for_upgrade() {
-	if [ "$NO_SERVICE" = 1 ]; then
-		return 0
-	fi
 	if [ -x "$DIR/oberth" ] && "$DIR/oberth" runtime service --help >/dev/null 2>&1; then
 		"$DIR/oberth" runtime service stop >/dev/null 2>&1 || true
 	fi
-	if [ "$SERVICE_PRESENT" != 1 ]; then
+	if [ "$NO_SERVICE" = 1 ] || [ "$SERVICE_PRESENT" != 1 ]; then
 		return 0
 	fi
 	case "$os" in

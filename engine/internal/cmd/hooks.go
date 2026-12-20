@@ -146,7 +146,7 @@ func runHooksInstall(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	agents, err := selectAgents(hooksAgent, home, repoDir, scope)
+	agents, err := selectAgents(hooksAgent, home, repoDir, binary, scope)
 	if err != nil {
 		return usageError{err}
 	}
@@ -154,7 +154,11 @@ func runHooksInstall(cmd *cobra.Command, _ []string) error {
 		if asJSON {
 			return writePrettyJSON(cmd.OutOrStdout(), []agenthooks.InitResult{})
 		}
-		fmt.Fprintln(cmd.ErrOrStderr(), "No supported coding agents detected. Pass --agent <name> to install anyway.")
+		if scope == agenthooks.ScopeGlobal {
+			fmt.Fprintln(cmd.ErrOrStderr(), "No globally installed coding agents detected. Pass --agent <name> to install anyway.")
+		} else {
+			fmt.Fprintln(cmd.ErrOrStderr(), "No supported coding agents detected. Pass --agent <name> to install anyway.")
+		}
 		return printAgentProbe(cmd.OutOrStdout(), home, repoDir, binary, false)
 	}
 	worktree := ""
@@ -216,7 +220,7 @@ func runHooksRemove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	agents, err := selectAgents(hooksRemoveAgent, home, "", scope)
+	agents, err := selectAgents(hooksRemoveAgent, home, "", "oberth", scope)
 	if err != nil {
 		return usageError{err}
 	}
@@ -267,12 +271,12 @@ func resolveHooksBase(dir string, global bool, home string) (string, agenthooks.
 	return agenthooks.ResolveInstallBase(".", false, home)
 }
 
-func selectAgents(spec, home, repo string, scope agenthooks.Scope) ([]agenthooks.AgentKind, error) {
+func selectAgents(spec, home, repo, binary string, scope agenthooks.Scope) ([]agenthooks.AgentKind, error) {
 	spec = strings.ToLower(strings.TrimSpace(spec))
 	switch spec {
 	case "", "detected":
 		var out []agenthooks.AgentKind
-		probes := agenthooks.ProbeAgents(home, repo, "oberth")
+		probes := agenthooks.ProbeAgents(home, repo, binary)
 		for _, p := range probes {
 			if scope == agenthooks.ScopeGlobal {
 				if p.DetectedGlobal {

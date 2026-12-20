@@ -491,15 +491,20 @@ services:
 
 	// 7. Start crashing service and verify oberth_logs first_error extracts the exact error line!
 	_, _ = mc.callTool("oberth_up", map[string]any{"services": []string{"broken"}, "wait": false}, nil, 15*time.Second, collectServerMsg)
-	// Give the tiny python script a moment to print and exit.
-	time.Sleep(400 * time.Millisecond)
-	logsRes, logsBody := mc.callTool("oberth_logs", map[string]any{"service": "broken"}, nil, 10*time.Second, collectServerMsg)
-	if logsRes.IsError {
-		t.Fatalf("oberth_logs failed: %v", logsBody)
-	}
-	firstErr, _ := logsBody["first_error"].(map[string]any)
-	if firstErr == nil || !strings.Contains(fmt.Sprint(firstErr["text"]), "intentional crash in fixture") {
-		t.Fatalf("expected first_error match for broken service, got %v", logsBody)
+	var logsBody map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		logsRes, body := mc.callTool("oberth_logs", map[string]any{"service": "broken"}, nil, 10*time.Second, collectServerMsg)
+		logsBody = body
+		if !logsRes.IsError {
+			if firstErr, _ := body["first_error"].(map[string]any); firstErr != nil && strings.Contains(fmt.Sprint(firstErr["text"]), "intentional crash in fixture") {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected first_error match for broken service before deadline, last=%v", logsBody)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	// 8. oberth_restart(["api"]) stops and restarts api cleanly.

@@ -328,7 +328,9 @@ func runUpgradeRefreshWith(cmd *cobra.Command, deps onboardingDeps, fromVersion 
 			if p.MCPConfigured && !p.HookConfiguredGlobal && !p.SkillConfiguredGlobal {
 				opts.MCPOnly = true
 			} else {
+				opts.NoHooks = !p.HookConfiguredGlobal
 				opts.NoMCP = !p.MCPConfigured
+				opts.NoSkill = !p.SkillConfiguredGlobal
 			}
 			if _, err := deps.applyAgent(opts); err != nil {
 				return err

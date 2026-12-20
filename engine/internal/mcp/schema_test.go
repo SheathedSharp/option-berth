@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -21,7 +22,8 @@ func TestCheckedInMCPSchemaMatchesGenerator(t *testing.T) {
 		t.Fatalf("read checked-in schema: %v", err)
 	}
 	generated := mcp.MarshalToolSchema()
-	if string(onDisk) != string(generated) {
+	normalized := bytes.ReplaceAll(onDisk, []byte("\r\n"), []byte("\n"))
+	if !bytes.Equal(normalized, generated) {
 		t.Fatalf("mcp.schema.json differs from mcp.MarshalToolSchema(); run `cd engine && go run ./cmd/gen-schema`")
 	}
 	var doc struct {

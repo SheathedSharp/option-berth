@@ -277,10 +277,32 @@ func orUnknown(s string) string {
 	return s
 }
 
+// shutdownMismatchedRuntimeService is the test seam for cross-major shutdowns.
+var shutdownMismatchedRuntimeService = func(ctx context.Context) error {
+	return client.ShutdownIgnoringProtocol(ctx, client.ClientInfo{
+		Name:    "cli",
+		Version: buildinfo.Version,
+	})
+}
+
 func runtimeServiceStopRun(cmd *cobra.Command, _ []string) error {
 	socket := runtimesvc.SocketPath()
 	conn, err := runningClient(cmd.Context())
 	if err != nil {
+		var mismatch *client.ProtocolMismatchError
+		if errors.As(err, &mismatch) {
+			if shutErr := shutdownMismatchedRuntimeService(cmd.Context()); shutErr != nil {
+				return shutErr
+			}
+			if waitErr := waitForRuntimeServiceGone(socket, stopTimeout); waitErr != nil {
+				return waitErr
+			}
+			if runtimeServiceJSONFlag {
+				return printJSON(map[string]any{"stopped": true, "socket": socket})
+			}
+			fmt.Println("oberth runtime service stopped")
+			return nil
+		}
 		return err
 	}
 	defer conn.Close()
@@ -312,6 +334,16 @@ func runtimeServiceRestartRun(cmd *cobra.Command, _ []string) error {
 		// replacement waits for the lock rather than for the socket.
 		if waitErr := waitForRuntimeServiceGone(socket, stopTimeout); waitErr != nil {
 			return waitErr
+		}
+	} else {
+		var mismatch *client.ProtocolMismatchError
+		if errors.As(dialErr, &mismatch) {
+			if shutErr := shutdownMismatchedRuntimeService(cmd.Context()); shutErr != nil {
+				return shutErr
+			}
+			if waitErr := waitForRuntimeServiceGone(socket, stopTimeout); waitErr != nil {
+				return waitErr
+			}
 		}
 	}
 	if detachErr := detachRuntimeService(cmd.Context(), socket); detachErr != nil {

@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -42,13 +41,6 @@ func feedbackComposeApplies() bool {
 		return false
 	}
 	return strings.TrimSpace(feedbackKindFlag) == "" || strings.TrimSpace(feedbackCommandFlag) == ""
-}
-
-// composeFeedback fills the two required fields and, when the person has not
-// already stated one, the note. Values already given as flags are never asked
-// again.
-func composeFeedback() error {
-	return composeFeedbackWith(terminal.NewSession(os.Stderr))
 }
 
 func composeFeedbackWith(ui tuiPrompter) error {

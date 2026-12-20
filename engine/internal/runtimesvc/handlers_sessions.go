@@ -26,9 +26,8 @@ func init() {
 		rt.Scanner.SetSessions(func(ports []state.Port) []state.SessionRecord {
 			return sessionFacts{rt: rt}.records(ports)
 		})
-		sessionSweep.begin(rt)
+		rt.sessionSweep.begin(rt)
 	})
-	OnShutdown(func(bool) { sessionSweep.halt() })
 }
 
 // sessionRegistry is the optional half of the run registry that knows which
@@ -191,15 +190,15 @@ func sessionNotFound(id string) error {
 // neither is urgent, and the retention window has a minute of slack in it.
 const sessionSweepInterval = time.Minute
 
-// sessionMaintenance owns the runtime service's only session sweep goroutine. It holds
-// the stop channel behind a mutex so a restart cannot leave two sweeps
-// touching the same table.
+// sessionMaintenance owns one HostContext's session sweep goroutine. It holds
+// stop and done channels behind a mutex so a restart cannot leave two sweeps
+// touching the same table and shutdown waits for any active pass before the
+// store closes.
 type sessionMaintenance struct {
 	mu   sync.Mutex
 	stop chan struct{}
+	done chan struct{}
 }
-
-var sessionSweep sessionMaintenance
 
 func (m *sessionMaintenance) begin(rt *HostContext) {
 	m.halt()
@@ -207,20 +206,28 @@ func (m *sessionMaintenance) begin(rt *HostContext) {
 		return
 	}
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	m.mu.Lock()
 	m.stop = stop
+	m.done = done
 	m.mu.Unlock()
-	go m.run(rt, stop)
+	go func() {
+		defer close(done)
+		m.run(rt, stop)
+	}()
 }
 
 func (m *sessionMaintenance) halt() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.stop == nil {
-		return
+	stop, done := m.stop, m.done
+	m.stop, m.done = nil, nil
+	m.mu.Unlock()
+	if stop != nil {
+		close(stop)
 	}
-	close(m.stop)
-	m.stop = nil
+	if done != nil {
+		<-done
+	}
 }
 
 func (m *sessionMaintenance) run(rt *HostContext, stop chan struct{}) {

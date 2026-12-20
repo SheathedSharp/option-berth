@@ -81,13 +81,9 @@ func runtimeInspectWorldFromDoc(ctx context.Context, doc statusDocument, noRunti
 	}), nil
 }
 
-// runtimeInspectLoops joins the Runtime Service's loop window when that service
+// runtimeInspectLoopsWith joins the Runtime Service's loop window when that service
 // is up and announces the capability. A missing service, an older service or a
 // failed call all mean the same thing here: no loop evidence, not an error.
-func runtimeInspectLoops(ctx context.Context, group, root string) []runtimecore.LoopSignal {
-	return runtimeInspectLoopsWith(ctx, group, root, noRuntimeServiceFlag)
-}
-
 func runtimeInspectLoopsWith(ctx context.Context, group, root string, noRuntimeService bool) []runtimecore.LoopSignal {
 	client := dialOrNilWith(ctx, noRuntimeService)
 	if client == nil {

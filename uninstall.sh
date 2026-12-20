@@ -54,6 +54,7 @@ Flags:
   --dir DIR        install directory (default: $HOME/.local/bin)
   --data-dir DIR   notices directory (default: ~/.local/share/option-berth)
   --keep-path      leave shell startup files untouched
+  --keep-hooks     leave coding-agent hooks, MCP config, and skill untouched
   --purge-state    also remove ~/.option-berth (or $BERTH_HOME)
 EOF
 }
@@ -124,7 +125,25 @@ remove_service() {
 	fi
 }
 
+if [ -x "$DIR/oberth" ]; then
+	# A retired CLI must never be silently treated as an absent new host.
+	# Probe metadata/help first before removing any unit or hook files.
+	"$DIR/oberth" runtime service --help >/dev/null 2>&1 ||
+		fail "the installed CLI predates runtime service; stop its host explicitly with its matching CLI and use its matching uninstaller"
+fi
+
 remove_service
+
+if [ -x "$DIR/oberth" ]; then
+	if stopped=$("$DIR/oberth" runtime service stop --json 2>/dev/null); then
+		echo "runtime service stopped"
+	else
+		case "$stopped" in
+		*'"running": false'*|*'"running":false'*) echo "runtime service not running" ;;
+		*) fail "Runtime Service stop failed; binary and state were left unchanged" ;;
+		esac
+	fi
+fi
 
 supports_hooks_remove() {
 	"$DIR/oberth" hooks remove --help 2>/dev/null | grep -q -- 'remove'
@@ -143,21 +162,6 @@ if [ -x "$DIR/oberth" ] && [ "$KEEP_HOOKS" != 1 ]; then
 		if ! "$DIR/oberth" uninit-hooks --agent all --global; then
 			echo "hooks      uninit-hooks failed (uninstall continues)" >&2
 		fi
-	fi
-fi
-
-if [ -x "$DIR/oberth" ]; then
-	# A retired CLI must never be silently treated as an absent new host.
-	# Only metadata/help is probed; no old command or RPC is attempted.
-	"$DIR/oberth" runtime service --help >/dev/null 2>&1 ||
-		fail "the installed CLI predates runtime service; stop its host explicitly with its matching CLI and use its matching uninstaller"
-	if stopped=$("$DIR/oberth" runtime service stop --json 2>/dev/null); then
-		echo "runtime service stopped"
-	else
-		case "$stopped" in
-		*'"running": false'*|*'"running":false'*) echo "runtime service not running" ;;
-		*) fail "Runtime Service stop failed; installation and state were left unchanged" ;;
-		esac
 	fi
 fi
 

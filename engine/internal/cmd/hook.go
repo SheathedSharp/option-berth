@@ -225,7 +225,7 @@ func ensureHookWorktreeObserved(ctx context.Context, root string) {
 // unreadable or invalid manifest names none: scope the person did not write is
 // not scope this build invents.
 func autoScopeServices(root string) []string {
-	for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+	for _, name := range groups.ConfigNames() {
 		path := filepath.Join(root, name)
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			continue
@@ -294,7 +294,7 @@ func hookWorktreeRoot(start string) (root string, skip bool, err error) {
 }
 
 func manifestInTree(root string) bool {
-	for _, name := range []string{groups.ConfigName, groups.LegacyConfigName} {
+	for _, name := range groups.ConfigNames() {
 		if st, err := os.Stat(filepath.Join(root, name)); err == nil && st.Mode().IsRegular() {
 			return true
 		}

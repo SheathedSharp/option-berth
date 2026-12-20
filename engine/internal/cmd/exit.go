@@ -115,16 +115,6 @@ func exitCodeFor(err error) int {
 	return exitFail
 }
 
-// errorLine renders err the way reportError does, as one string — for the
-// places that print a runtime service error themselves instead of returning it.
-func errorLine(err error) string {
-	_, msg, hint := describe(err)
-	if hint == "" {
-		return msg
-	}
-	return msg + "\nhint: " + hint
-}
-
 // reportError renders err on w and returns the exit status Execute should use.
 //
 // stdout is left alone: docs/cli.md promises a caller that in `--json` mode

@@ -15,8 +15,8 @@ func TestMissingConsentIsNotAnAnswer(t *testing.T) {
 		t.Fatalf("LoadConsent on a missing file = (%+v, %v, %v), want no answer and no error",
 			consent, present, err)
 	}
-	if !ShouldAsk(consent, present, "v2.0.0") {
-		t.Fatal("a missing record must allow the question")
+	if consent.Enabled() {
+		t.Fatal("a missing record must never read as enabled")
 	}
 }
 
@@ -45,33 +45,6 @@ func TestConsentRoundTripIsOwnerOnly(t *testing.T) {
 	if got.DecidedAt != "2026-11-06T10:00:00Z" {
 		t.Fatalf("decided_at = %q", got.DecidedAt)
 	}
-}
-
-func TestShouldAskOnlyOncePerVersionAfterASkip(t *testing.T) {
-	cases := []struct {
-		name    string
-		consent Consent
-		present bool
-		current string
-		want    bool
-	}{
-		{"never asked", Consent{}, false, "v2.0.0", true},
-		{"enabled is final", consentWith(DecisionEnabled, "v1.0.0"), true, "v2.0.0", false},
-		{"declined is final", consentWith(DecisionDeclined, "v1.0.0"), true, "v2.0.0", false},
-		{"skipped at this version", consentWith(DecisionSkipped, "v2.0.0"), true, "v2.0.0", false},
-		{"skipped at an older version", consentWith(DecisionSkipped, "v1.0.0"), true, "v2.0.0", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ShouldAsk(tc.consent, tc.present, tc.current); got != tc.want {
-				t.Fatalf("ShouldAsk = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func consentWith(decision Decision, version string) Consent {
-	return Consent{Schema: ConsentSchema, Decision: decision, Version: version}
 }
 
 func TestLoadConsentRejectsWhatItCannotTrust(t *testing.T) {

@@ -225,9 +225,10 @@ func (b *cmdMCPBackend) Up(ctx context.Context, req mcp.UpRequest, onProgress fu
 func (b *cmdMCPBackend) Restart(ctx context.Context, req mcp.RestartRequest, onProgress func(mcp.StartProgress)) (mcp.RestartSnapshot, error) {
 	if strings.TrimSpace(req.RunID) != "" {
 		res, err := execRestartRun(ctx, restartRunExecOpts{
-			WorktreeDir: req.WorktreeRoot,
-			Run:         req.RunID,
-			Force:       req.Force,
+			WorktreeDir:      req.WorktreeRoot,
+			Run:              req.RunID,
+			Force:            req.Force,
+			AllowOutsideHome: req.AllowOutsideHome,
 		})
 		doc := res.Document
 		if err != nil {

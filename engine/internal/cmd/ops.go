@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -70,7 +71,7 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 	if err != nil {
 		return worktreesDocument{}, storageReadError(err)
 	}
-	facts, reachable := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
+	facts, reachable, runtimeNote := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
 	rows := make([]worktreeIdentityRow, 0, len(identities))
 	for _, identity := range identities {
 		exists := checkoutExists(identity.Root)
@@ -109,7 +110,7 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 		}
 		return rows[i].Identity < rows[j].Identity
 	})
-	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable}, nil
+	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable, runtimeNote: runtimeNote}, nil
 }
 
 type logsExecOpts struct {
@@ -395,11 +396,12 @@ func execRestart(ctx context.Context, opts restartExecOpts) (restartExecResult, 
 }
 
 type restartRunExecOpts struct {
-	WorktreeDir     string
-	Project         string
-	Run             string
-	Force           bool
-	CaptureSnapshot bool
+	WorktreeDir      string
+	Project          string
+	Run              string
+	Force            bool
+	AllowOutsideHome bool
+	CaptureSnapshot  bool
 }
 
 type restartRunExecResult struct {
@@ -449,6 +451,13 @@ func execRestartRun(ctx context.Context, opts restartRunExecOpts) (restartRunExe
 			fmt.Sprintf("run %s has no recorded working directory", rec.ID),
 			"run the recorded start line instead: "+adHocStartCommand(rec))
 	}
+	if !opts.AllowOutsideHome {
+		if home, err := os.UserHomeDir(); err == nil && !groups.Under(rec.Cwd, home) {
+			return restartRunExecResult{}, failHint("outside_home",
+				fmt.Sprintf("%s is outside %s", rec.Cwd, home),
+				"pass --allow-outside-home to restart runs outside your home directory")
+		}
+	}
 
 	var snapshot []ports.ListeningPort
 	if opts.CaptureSnapshot {
@@ -486,7 +495,7 @@ func execRestartRun(ctx context.Context, opts restartRunExecOpts) (restartRunExe
 		Argv:             append([]string(nil), rec.Argv...),
 		Cwd:              rec.Cwd,
 		Env:              callerEnv(),
-		AllowOutsideHome: true,
+		AllowOutsideHome: opts.AllowOutsideHome,
 	}
 	if spawnGroup != "" {
 		params.Group = &spawnGroup

@@ -98,7 +98,7 @@ func TestParseCommitReadsTheFormat(t *testing.T) {
 	}
 }
 
-// Read end to end, against a repository built for the test: the only way to
+// ReadTree end to end, against a repository built for the test: the only way to
 // know the subprocess arguments and the parsing agree.
 func TestReadAgainstARealRepository(t *testing.T) {
 	requireGit(t)
@@ -108,9 +108,9 @@ func TestReadAgainstARealRepository(t *testing.T) {
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-qm", "first")
 
-	snap, err := Read(context.Background(), dir)
+	snap, err := ReadTree(context.Background(), dir)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("ReadTree: %v", err)
 	}
 	if snap.Branch == "" || snap.Detached {
 		t.Fatalf("branch = %q detached = %v", snap.Branch, snap.Detached)
@@ -132,9 +132,9 @@ func TestReadAgainstARealRepository(t *testing.T) {
 	write(t, dir, "a.txt", "changed\n")
 	write(t, dir, "b.txt", "new\n")
 
-	snap, err = Read(context.Background(), dir)
+	snap, err = ReadTree(context.Background(), dir)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("ReadTree: %v", err)
 	}
 	if snap.Unstaged != 1 || snap.Untracked != 1 || snap.Staged != 0 {
 		t.Fatalf("changes = %d staged / %d unstaged / %d untracked, want 0/1/1",
@@ -145,7 +145,7 @@ func TestReadAgainstARealRepository(t *testing.T) {
 	}
 }
 
-// A linked worktree is a berth of the same project, and Read says which one it
+// A linked worktree is a berth of the same project, and ReadTree says which one it
 // was pointed at.
 func TestReadSeesLinkedWorktrees(t *testing.T) {
 	requireGit(t)
@@ -157,9 +157,9 @@ func TestReadSeesLinkedWorktrees(t *testing.T) {
 	wt := filepath.Join(t.TempDir(), "berth-a")
 	run(t, dir, "worktree", "add", "-q", wt, "-b", "feat")
 
-	snap, err := Read(context.Background(), wt)
+	snap, err := ReadTree(context.Background(), wt)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("ReadTree: %v", err)
 	}
 	if snap.Branch != "feat" {
 		t.Errorf("branch in the worktree = %q, want feat", snap.Branch)
@@ -186,9 +186,9 @@ func TestReadDetachedHead(t *testing.T) {
 	run(t, dir, "commit", "-qm", "first")
 	run(t, dir, "checkout", "-q", "--detach")
 
-	snap, err := Read(context.Background(), dir)
+	snap, err := ReadTree(context.Background(), dir)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("ReadTree: %v", err)
 	}
 	if !snap.Detached || snap.Branch != "" {
 		t.Fatalf("branch = %q detached = %v, want detached", snap.Branch, snap.Detached)
@@ -200,7 +200,7 @@ func TestReadDetachedHead(t *testing.T) {
 
 // A directory outside any checkout is a different answer from a failure.
 func TestReadOutsideARepository(t *testing.T) {
-	_, err := Read(context.Background(), t.TempDir())
+	_, err := ReadTree(context.Background(), t.TempDir())
 	if err != ErrNotARepository {
 		t.Fatalf("err = %v, want ErrNotARepository", err)
 	}

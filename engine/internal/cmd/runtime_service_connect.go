@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -37,9 +38,16 @@ var connectForWrite = func(ctx context.Context) (*client.Client, error) {
 	// A runtime service that is already running is used as-is. If it is blind, warn
 	// once and let the command's own observation error carry the next step;
 	// blocking an unrelated write (events, config) would not help.
+	// A protocol mismatch means an older host is live; surface it directly instead
+	// of probing autostart or double-dialling.
 	if c, err := client.Dial(ctx, info); err == nil {
 		warnIfBlindRuntimeService(c)
 		return c, nil
+	} else {
+		var mismatch *client.ProtocolMismatchError
+		if errors.As(err, &mismatch) {
+			return nil, err
+		}
 	}
 
 	// Where the user-level unit is installed, the supervisor is the only thing that

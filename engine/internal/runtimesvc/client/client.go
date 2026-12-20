@@ -49,8 +49,10 @@ var ErrNotRunning = errors.New("oberth runtime service is not running")
 // ProtocolMismatchError reports a runtime service whose major protocol version differs
 // from the one this client was built for.
 type ProtocolMismatchError struct {
-	RuntimeService string
-	Client         string
+	RuntimeService        string
+	Client                string
+	PID                   int
+	RuntimeServiceVersion string
 }
 
 func (e *ProtocolMismatchError) Error() string {
@@ -129,6 +131,42 @@ func Dial(ctx context.Context, info ClientInfo) (*Client, error) {
 	return Connect(ctx, info)
 }
 
+// ShutdownIgnoringProtocol connects to an already-running runtime service on a
+// different major protocol (>= 3) and sends runtime.service.shutdown so
+// `oberth runtime service stop` and `restart` can cleanly replace an older host
+// (for example v3.x -> v4.0.0) without a supervisor unit.
+func ShutdownIgnoringProtocol(ctx context.Context, info ClientInfo) error {
+	if err := paths.RejectRetiredRuntimeServiceEnvironment(os.Getenv); err != nil {
+		return err
+	}
+	socket := socketFor(info)
+	conn, err := runtimesvc.Dial(socket)
+	if err != nil {
+		return fmt.Errorf("%w (socket %s)", ErrNotRunning, socket)
+	}
+	client := &Client{conn: conn, socket: socket, done: make(chan struct{})}
+	client.enc = rpc.NewEncoder(conn)
+	client.pending = map[string]chan rpc.Message{}
+	client.streams = map[string]*Stream{}
+	go client.readLoop()
+	defer client.Close()
+
+	var hello rpc.RuntimeServiceHelloResult
+	params := rpc.RuntimeServiceHelloParams{
+		Client:        info.Name,
+		ClientVersion: info.Version,
+	}
+	if err := client.Call(ctx, "runtime.service.hello", params, &hello); err != nil {
+		return fmt.Errorf("runtime service protocol handshake failed: %w", err)
+	}
+	major, err := majorOf(hello.ProtocolVersion)
+	if err != nil || major < 3 {
+		return fmt.Errorf("refusing cross-protocol shutdown against unsupported runtime service protocol %q; stop the previous host with its own CLI", hello.ProtocolVersion)
+	}
+	var ack rpc.OKResult
+	return client.Call(ctx, "runtime.service.shutdown", rpc.Empty{}, &ack)
+}
+
 // Attach speaks the protocol over an already-open stream instead of a socket
 // this package dialled. Calls, subscriptions and streams behave exactly as on
 // the local socket.
@@ -154,9 +192,14 @@ func handshake(ctx context.Context, conn io.ReadWriteCloser, socket string, info
 	}
 	if err := client.Call(ctx, "runtime.service.hello", params, &hello); err != nil {
 		client.Close()
-		return nil, fmt.Errorf("runtime service protocol 3 handshake failed; do not point this client at a previous host or reuse its endpoint; stop previous hosts explicitly with their own matching CLI: %w", err)
+		return nil, fmt.Errorf("runtime service protocol handshake failed; do not point this client at a previous host or reuse its endpoint; stop previous hosts explicitly with their own matching CLI: %w", err)
 	}
 	if err := CheckProtocol(hello.ProtocolVersion); err != nil {
+		var mismatch *ProtocolMismatchError
+		if errors.As(err, &mismatch) {
+			mismatch.PID = hello.PID
+			mismatch.RuntimeServiceVersion = hello.RuntimeServiceVersion
+		}
 		client.Close()
 		return nil, err
 	}

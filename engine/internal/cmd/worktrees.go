@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
@@ -80,6 +82,7 @@ type worktreeIdentityRow struct {
 type worktreesDocument struct {
 	Worktrees        []worktreeIdentityRow `json:"worktrees"`
 	runtimeReachable bool
+	runtimeNote      string
 }
 
 type worktreeRuntimeFact struct {
@@ -104,6 +107,7 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 	printWorktrees(os.Stdout, doc.Worktrees, worktreesDisplayOpts{
 		GoneOnly:         worktreesGoneFlag,
 		RuntimeReachable: doc.runtimeReachable,
+		RuntimeNote:      doc.runtimeNote,
 		CurrentRoot:      currentWorktreeRoot(),
 	})
 	return nil
@@ -114,20 +118,24 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 // this is a read-time join against group facts. No runtime service means no
 // entries and reachable=false, so JSON omits runtime fields rather than
 // claiming a zero the command did not observe.
-func worktreeRuntimeFactsByIdentityWith(ctx context.Context, noRuntimeService bool) (map[string]worktreeRuntimeFact, bool) {
+func worktreeRuntimeFactsByIdentityWith(ctx context.Context, noRuntimeService bool) (map[string]worktreeRuntimeFact, bool, string) {
 	if noRuntimeService {
-		return nil, false
+		return nil, false, ""
 	}
 	c, err := dialRuntimeService(ctx)
 	if err != nil {
-		return nil, false
+		var mismatch *client.ProtocolMismatchError
+		if errors.As(err, &mismatch) {
+			return nil, false, mismatch.Error()
+		}
+		return nil, false, ""
 	}
 	defer c.Close()
 	var listed rpc.GroupsListResult
 	if err := c.Call(ctx, "groups.list", rpc.Empty{}, &listed); err != nil {
-		return nil, false
+		return nil, false, ""
 	}
-	return aggregateWorktreeGroups(listed.Groups), true
+	return aggregateWorktreeGroups(listed.Groups), true, ""
 }
 
 func aggregateWorktreeGroups(list []state.Group) map[string]worktreeRuntimeFact {
@@ -244,6 +252,7 @@ func checkoutExists(root string) bool {
 type worktreesDisplayOpts struct {
 	GoneOnly         bool
 	RuntimeReachable bool
+	RuntimeNote      string
 	CurrentRoot      string
 }
 
@@ -397,7 +406,11 @@ func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDis
 		alertHints++
 	}
 	if !opts.RuntimeReachable && !opts.GoneOnly && presentCount > 0 {
-		hints = append(hints, fmt.Sprintf("  %s", display.Dim("runtime service not reached — live service counts and ports omitted")))
+		note := opts.RuntimeNote
+		if note == "" {
+			note = "runtime service not reached — live service counts and ports omitted"
+		}
+		hints = append(hints, fmt.Sprintf("  %s", display.Dim(note)))
 	}
 	if len(hints) > 0 {
 		fmt.Fprintln(out)

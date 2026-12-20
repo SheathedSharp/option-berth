@@ -13,7 +13,6 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
-	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/spf13/cobra"
 )
@@ -190,64 +189,6 @@ func reportRestart(doc restartout.Document, complete bool, snapshot []ports.List
 		return errSilent
 	}
 	return nil
-}
-
-// restartRefusal replaces the runtime service's generic "not declared" hint with the
-// equivalent start command when the name belongs to a run started with
-// `oberth start`. Those runs have no manifest entry, so restart cannot rebuild
-// them; the run ledger still carries the command, cwd and port hint the caller
-// needs to do it themselves.
-func restartRefusal(ctx context.Context, c *client.Client, params rpc.GroupsStartParams, err error) error {
-	wd, wdErr := os.Getwd()
-	if wdErr != nil {
-		wd = ""
-	}
-	return restartRefusalIn(ctx, c, wd, params, err)
-}
-
-// restartWithoutManifest answers a restart whose project could not be resolved.
-// The worktree has no usable manifest, but the run ledger still knows which run
-// a name refers to, so a name it recorded gets exactly the start line the
-// manifest-present refusal prints. Only when no requested name is in the ledger
-// does the manifest refusal stand: it is the answer that tells the caller how to
-// make the project usable.
-//
-// A nil client is the point: explaining a refusal is no reason to start a host,
-// and an unreadable store leaves the live runs standing rather than replacing the
-// refusal with a storage error.
-func restartWithoutManifest(ctx context.Context, params rpc.GroupsStartParams, err error) error {
-	wd, _ := os.Getwd()
-	return restartWithoutManifestIn(ctx, wd, params, err)
-}
-
-// adHocRestartRefusal keeps a refusal's code and message and replaces its hint
-// with one recorded start line per name the ledger knows. It is the only place
-// that decides whether a refusal is explained this way, so a restart refusing an
-// undeclared name and a restart with no manifest answer in the same words.
-func adHocRestartRefusal(coded *cliErr, records []rpc.RunRecord, params rpc.GroupsStartParams) error {
-	wd, _ := os.Getwd()
-	return adHocRestartRefusalIn(coded, records, params, restartGroupIn(wd, params))
-}
-
-// restartGroup is the project the request belongs to: the name the caller gave,
-// or the project the working directory sits in. The ledger keeps runs from every
-// worktree, so without it a name would match another project's run.
-func restartGroup(params rpc.GroupsStartParams) string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return restartGroupIn("", params)
-	}
-	return restartGroupIn(wd, params)
-}
-
-// restartCodeWarnings reads the same code comparison status publishes, through
-// the narrow groups.code call, for the services this restart is about to stop.
-// It is best effort: an older runtime service without the method, or a failed
-// read, leaves the restart exactly as it was — a warning is not worth blocking
-// a stop the caller explicitly asked for.
-func restartCodeWarnings(ctx context.Context, c *client.Client, params rpc.GroupsStartParams) []restartout.Warning {
-	wd, _ := os.Getwd()
-	return restartCodeWarningsIn(ctx, c, wd, params, restartOnly)
 }
 
 // restartWarnings projects code facts onto the warnings a restart publishes. A

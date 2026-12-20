@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -469,6 +471,51 @@ func TestLogsOnceReadsAListenerThroughTheRuntimeService(t *testing.T) {
 	}
 }
 
+// captureStdoutUntil captures os.Stdout while fn runs and invokes onMatch once
+// want appears in the streamed output (or after a safety bound so a broken test
+// fails instead of hanging).
+func captureStdoutUntil(t *testing.T, want string, onMatch func(), fn func()) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	saved := os.Stdout
+	os.Stdout = writer
+
+	var once sync.Once
+	trigger := func() { once.Do(onMatch) }
+	timer := time.AfterFunc(10*time.Second, trigger)
+	defer timer.Stop()
+
+	collected := make(chan string, 1)
+	go func() {
+		var sink bytes.Buffer
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := reader.Read(buf)
+			if n > 0 {
+				sink.Write(buf[:n])
+				if strings.Contains(sink.String(), want) {
+					trigger()
+				}
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		collected <- sink.String()
+	}()
+
+	fn()
+
+	os.Stdout = saved
+	writer.Close()
+	text := <-collected
+	reader.Close()
+	return text
+}
+
 // TestLogsFollowThroughTheRuntimeServiceStreamsTheListenersOutput: following prints the
 // attaching header and the lines as they arrive. The follow ends when the runtime service
 // that owned the reader stops; the client delivers that close as an ordinary end
@@ -483,13 +530,10 @@ func TestLogsFollowThroughTheRuntimeServiceStreamsTheListenersOutput(t *testing.
 	stopRuntimeService := startScanningRuntimeService(t)
 	withLogsFlags(t, func() { logsFollow, logsLinesFlag = true, 10 })
 
-	go func() {
-		time.Sleep(700 * time.Millisecond)
-		stopRuntimeService()
-	}()
-
 	var err error
-	out := captureStdout(t, func() { err = logsRun(logsTestCommand(), []string{strconv.Itoa(port)}) })
+	out := captureStdoutUntil(t, "ready on a port", stopRuntimeService, func() {
+		err = logsRun(logsTestCommand(), []string{strconv.Itoa(port)})
+	})
 	if !strings.Contains(out, "Attaching to") {
 		t.Fatalf("stdout = %q, want the attaching header", out)
 	}
@@ -509,13 +553,10 @@ func TestLogsFollowJSONThroughTheRuntimeService(t *testing.T) {
 	stopRuntimeService := startScanningRuntimeService(t)
 	withLogsFlags(t, func() { logsFollow, logsJSONFlag, logsLinesFlag = true, true, 10 })
 
-	go func() {
-		time.Sleep(700 * time.Millisecond)
-		stopRuntimeService()
-	}()
-
 	var err error
-	out := captureStdout(t, func() { err = logsRun(logsTestCommand(), []string{strconv.Itoa(port)}) })
+	out := captureStdoutUntil(t, "ready on a port", stopRuntimeService, func() {
+		err = logsRun(logsTestCommand(), []string{strconv.Itoa(port)})
+	})
 	if err != nil {
 		t.Fatalf("err = %v, want the runtime service's close reported as the end of the stream", err)
 	}

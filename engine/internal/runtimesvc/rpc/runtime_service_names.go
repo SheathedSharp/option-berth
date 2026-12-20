@@ -10,5 +10,5 @@ func RetiredRuntimeServiceMethodError(method string) *Error {
 	}
 	return NewError(CodeNotFound,
 		"the retired host method namespace was removed in runtime service protocol 3",
-		"use a protocol 3 client and runtime.service.*; stop previous hosts explicitly with their own matching CLI before switching")
+		"use a current client and runtime.service.*; stop previous hosts explicitly with their own matching CLI before switching")
 }

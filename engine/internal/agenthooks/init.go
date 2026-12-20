@@ -15,6 +15,7 @@ type InitOptions struct {
 	Scope    Scope
 	Binary   string
 	Worktree string
+	NoHooks  bool
 	NoMCP    bool
 	MCPOnly  bool
 	NoSkill  bool
@@ -77,7 +78,7 @@ func InitHooks(opts InitOptions) (InitResult, error) {
 	res.SkillPath = skillPath
 	res.Path = hookPath
 
-	if !opts.MCPOnly {
+	if !opts.MCPOnly && !opts.NoHooks {
 		if opts.DryRun {
 			need := !hooksConfiguredInFile(opts.Agent, hookPath, binary)
 			res.HookChanged = need

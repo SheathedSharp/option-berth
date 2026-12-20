@@ -12,9 +12,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
+
+func binaryName() string {
+	if runtime.GOOS == "windows" {
+		return "oberth.exe"
+	}
+	return "oberth"
+}
 
 const modulePath = "github.com/sheathedsharp/option-berth/engine"
 
@@ -64,7 +72,7 @@ func RunCLI(args string) error {
 	if err := buildEngine(p); err != nil {
 		return err
 	}
-	return commandWithIO(p.root, filepath.Join(p.root, "bin", "oberth"), argv...)
+	return commandWithIO(p.root, filepath.Join(p.root, "bin", binaryName()), argv...)
 }
 
 // RunRuntimeService builds the CLI and starts the background collector.
@@ -76,7 +84,7 @@ func RunRuntimeService() error {
 	if err := buildEngine(p); err != nil {
 		return err
 	}
-	return commandWithIO(p.root, filepath.Join(p.root, "bin", "oberth"), "runtime", "service", "run", "--detach")
+	return commandWithIO(p.root, filepath.Join(p.root, "bin", binaryName()), "runtime", "service", "run", "--detach")
 }
 
 // Test runs the Go test suite.
@@ -107,7 +115,7 @@ func Version() error {
 	return nil
 }
 
-// Install builds and installs the CLI and adapter.
+// Install builds and installs the oberth CLI.
 func Install() error {
 	p, err := loadProject()
 	if err != nil {
@@ -116,7 +124,7 @@ func Install() error {
 	return installCLI(p)
 }
 
-// InstallCLI builds the CLI and adapter, then configures ~/.local/bin on PATH.
+// InstallCLI builds the oberth CLI, then configures ~/.local/bin on PATH.
 func InstallCLI() error {
 	p, err := loadProject()
 	if err != nil {
@@ -135,9 +143,10 @@ func Stop() error {
 	if err != nil {
 		return err
 	}
-	bin := filepath.Join(p.root, "bin", "oberth")
+	name := binaryName()
+	bin := filepath.Join(p.root, "bin", name)
 	if !fileExists(bin) {
-		bin = filepath.Join(home, ".local", "bin", "oberth")
+		bin = filepath.Join(home, ".local", "bin", name)
 	}
 	if !fileExists(bin) {
 		return errors.New("oberth is not built or installed; run mage install or mage buildEngine first")
@@ -199,7 +208,7 @@ func loadProject() (project, error) {
 }
 
 func buildEngine(p project) error {
-	bin := filepath.Join(p.root, "bin", "oberth")
+	bin := filepath.Join(p.root, "bin", binaryName())
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 		return err
 	}
@@ -228,21 +237,11 @@ func installCLI(p project) error {
 	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		return err
 	}
-	if err := command(p.root, "install", "-m", "0755", filepath.Join(p.root, "bin", "oberth"), filepath.Join(localBin, "oberth")); err != nil {
+	name := binaryName()
+	if err := command(p.root, "install", "-m", "0755", filepath.Join(p.root, "bin", name), filepath.Join(localBin, name)); err != nil {
 		return err
 	}
 	return command(p.root, "sh", filepath.Join(p.root, "scripts", "install-path.sh"), localBin)
-}
-
-func requireCleanTree(root string) error {
-	out, err := gitOutput(root, "status", "--porcelain", "--untracked-files=all")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(out) != "" {
-		return errors.New("release requires a clean git worktree")
-	}
-	return nil
 }
 
 func buildNumber(root string) string {

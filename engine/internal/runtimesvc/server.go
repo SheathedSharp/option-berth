@@ -341,6 +341,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return err
 	}
 	defer s.closeStore()
+	defer s.host.sessionSweep.halt()
 
 	// Restore required ownership before starting the scanner or accepting RPC.
 	// Optional hooks retain their existing adapter, but failed required work

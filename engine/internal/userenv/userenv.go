@@ -99,10 +99,11 @@ func between(s, marker string) (string, bool) {
 // PATH adds that is not already there, so a runtime service launched from a terminal
 // (whose PATH is already right) keeps its own ordering and loses nothing.
 func Merge(login, current string) string {
+	sep := string(os.PathListSeparator)
 	seen := make(map[string]bool)
 	var out []string
 	for _, list := range [2]string{login, current} {
-		for _, dir := range strings.Split(list, ":") {
+		for _, dir := range strings.Split(list, sep) {
 			if dir == "" || seen[dir] {
 				continue
 			}
@@ -110,7 +111,7 @@ func Merge(login, current string) string {
 			out = append(out, dir)
 		}
 	}
-	return strings.Join(out, ":")
+	return strings.Join(out, sep)
 }
 
 // Ensure replaces this process's PATH with Merge(login shell, current) and

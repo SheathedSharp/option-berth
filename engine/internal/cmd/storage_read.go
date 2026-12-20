@@ -36,9 +36,6 @@ func storageReadError(err error) error {
 	}
 	return err
 }
-func storedRunExits(ctx context.Context) ([]store.RunExitRow, error) {
-	return storedRunExitsWith(ctx, noRuntimeServiceFlag)
-}
 func storedRunExitsWith(ctx context.Context, noRuntimeService bool) ([]store.RunExitRow, error) {
 	return storedRead(ctx, store.Path(), "run_exits", noRuntimeService, existingStorageOwner,
 		func(result rpc.RuntimeStorageReadResult) ([]store.RunExitRow, error) {
@@ -51,9 +48,6 @@ func storedRunExitsWith(ctx context.Context, noRuntimeService bool) ([]store.Run
 			}
 			return out, nil
 		}, func(db *store.Store) ([]store.RunExitRow, error) { return db.RunExitsContext(ctx, 0) })
-}
-func storedWorktrees(ctx context.Context) ([]store.WorktreeIdentity, error) {
-	return storedWorktreesWith(ctx, noRuntimeServiceFlag)
 }
 func storedWorktreesWith(ctx context.Context, noRuntimeService bool) ([]store.WorktreeIdentity, error) {
 	return storedRead(ctx, store.Path(), "worktrees", noRuntimeService, existingStorageOwner,
