@@ -14,6 +14,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/docker"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -51,10 +52,25 @@ func logsRun(cmd *cobra.Command, args []string) error {
 	if err := applyLogsFlags(bindIP); err != nil {
 		return err
 	}
+	var err error
 	if logsRunFlag != "" {
-		return logsFromRunTarget(cmd.Context(), args[0], logsRunFlag)
+		err = logsFromRunTarget(cmd.Context(), args[0], logsRunFlag)
+	} else {
+		err = logsFromResolvedTarget(cmd.Context(), args[0], bindIP)
 	}
-	return logsFromResolvedTarget(cmd.Context(), args[0], bindIP)
+	if err == nil && logsJSONFlag {
+		action := impact.ActionLogsTail
+		if logsFirstErr {
+			action = impact.ActionLogsFirstError
+		}
+		wd, _ := os.Getwd()
+		recordImpact(impact.Event{
+			Action:       action,
+			Channel:      impact.ChannelCLIJSON,
+			WorktreeRoot: wd,
+		})
+	}
+	return err
 }
 
 // applyLogsFlags turns the read-once selectors into their effect on following,
