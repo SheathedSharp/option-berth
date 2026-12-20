@@ -40,7 +40,7 @@ import oberth_eval.suites.platform as platform  # noqa: E402
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS  # noqa: E402
 from oberth_eval.suites.platform_fixture import CONTAINER_SERVICES, HTTP_SERVICES, WORKER_SERVICES  # noqa: E402
 
-BINARY = Path(__file__).resolve().parents[2] / "bin" / "oberth"
+BINARY = Path(os.environ.get("OBERTH_BIN") or (Path(__file__).resolve().parents[2] / "bin" / "oberth"))
 
 FAKE_OBERTH = '''#!/usr/bin/env python3
 """A stand-in engine: prints the documents the harness stages and reads."""

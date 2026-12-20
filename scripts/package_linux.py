@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -248,6 +249,16 @@ def retained(root: Path, output: Path, names: dict[str, str], packagers: tuple[s
     return kept
 
 
+def source_date_epoch() -> str | None:
+    if value := os.environ.get("SOURCE_DATE_EPOCH"):
+        return value
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "show", "-s", "--format=%ct", "HEAD"],
+        capture_output=True, text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip().isdigit() else None
+
+
 def build(root: Path, version: str, arch: str, output: Path, packagers: tuple[str, ...],
           resume: bool = False) -> list[Path]:
     output.mkdir(parents=True, exist_ok=True)
@@ -261,6 +272,9 @@ def build(root: Path, version: str, arch: str, output: Path, packagers: tuple[st
         nfpm = shutil.which("nfpm")
         if not nfpm:
             raise RuntimeError("nfpm is required to build the Linux packages")
+        nfpm_env = dict(os.environ)
+        if epoch := source_date_epoch():
+            nfpm_env["SOURCE_DATE_EPOCH"] = epoch
         with tempfile.TemporaryDirectory(prefix="berth-nfpm-") as temporary:
             config = Path(temporary) / "nfpm.yaml"
             config.write_text(nfpm_config(root, version, arch))
@@ -268,7 +282,7 @@ def build(root: Path, version: str, arch: str, output: Path, packagers: tuple[st
                 target = output / names[kind]
                 result = subprocess.run(
                     [nfpm, "package", "--config", str(config), "--packager", kind, "--target", str(target)],
-                    capture_output=True, text=True,
+                    capture_output=True, text=True, env=nfpm_env,
                 )
                 if result.returncode:
                     raise RuntimeError(f"nfpm {kind} failed: {result.stderr.strip() or result.stdout.strip()}")

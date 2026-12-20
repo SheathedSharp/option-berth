@@ -140,6 +140,19 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.build()
 
+    def test_archives_are_byte_deterministic_and_windows_omits_unix_path_script(self):
+        for system, arch in (("linux", "amd64"), ("windows", "arm64")):
+            with self.subTest(system=system):
+                out_a, out_b = self.root / f"a-{system}", self.root / f"b-{system}"
+                with mock.patch.object(package_release, "command", FixtureToolchain(self.module)):
+                    a, = package_release.package(ROOT, system, arch, out_a)
+                with mock.patch.object(package_release, "command", FixtureToolchain(self.module)):
+                    b, = package_release.package(ROOT, system, arch, out_b)
+                self.assertEqual(a.read_bytes(), b.read_bytes())
+                if system == "windows":
+                    with zipfile.ZipFile(a) as zf:
+                        self.assertFalse(any(n.endswith("install-path.sh") for n in zf.namelist()))
+
 
 if __name__ == "__main__":
     unittest.main()

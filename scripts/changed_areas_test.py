@@ -40,6 +40,12 @@ class AreasTests(unittest.TestCase):
     def test_examples_change_only_runs_the_example_smoke(self):
         self.assertEqual(needed(areas.areas_for(["examples/hello-worktree/README.md"])), {"examples"})
 
+    def test_release_metadata_platform_bench_and_windows_lifecycle_route_to_required_areas(self):
+        for path in ("VERSION", "LICENSE", "third_party/README.md"):
+            self.assertEqual(needed(areas.areas_for([path])), {"engine"})
+        self.assertEqual(needed(areas.areas_for(["examples/platform-bench/oberth.yaml"])), {"engine", "examples"})
+        self.assertEqual(needed(areas.areas_for(["scripts/verify_service_lifecycle.py"])), {"engine", "windows"})
+
     def test_routing_script_change_runs_every_area(self):
         self.assertEqual(needed(areas.areas_for(["scripts/changed_areas.py"])), set(areas.AREAS))
 

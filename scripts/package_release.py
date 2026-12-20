@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import shutil
 import subprocess
 import tarfile
@@ -160,7 +160,8 @@ def package(root: Path, system: str, arch: str, output: Path, resume: bool = Fal
         for name, source in (("oberth", "./cmd/oberth"),):
             command(root / "engine", env, "go", "build", "-trimpath", "-ldflags", flags, "-o", str(stage / (name + suffix)), source)
         shutil.copyfile(root / "LICENSE", stage / "LICENSE")
-        shutil.copyfile(root / "scripts" / "install-path.sh", stage / "install-path.sh")
+        if system != "windows":
+            shutil.copyfile(root / "scripts" / "install-path.sh", stage / "install-path.sh")
         notices = stage / "licenses"
         notices.mkdir()
         shutil.copyfile(root / "engine/LICENSE", notices / "engine-LICENSE")
@@ -180,17 +181,25 @@ def package(root: Path, system: str, arch: str, output: Path, resume: bool = Fal
         if archive.exists():
             raise FileExistsError("refusing to overwrite an existing release archive")
         if system == "windows":
+            dt = datetime.datetime.fromtimestamp(max(stamp, 315532800), datetime.timezone.utc)
+            zip_date = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as target:
                 for path in sorted(p for p in stage.rglob("*") if p.is_file()):
-                    target.write(path, str(Path(stem) / path.relative_to(stage)))
+                    arcname = (Path(stem) / path.relative_to(stage)).as_posix()
+                    zi = zipfile.ZipInfo(arcname, date_time=zip_date)
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zi.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+                    target.writestr(zi, path.read_bytes())
         else:
-            with tarfile.open(archive, "w:gz") as target:
-                def normalize(info):
-                    info.uid = info.gid = 0
-                    info.uname = info.gname = ""
-                    info.mtime = stamp
-                    return info
-                target.add(stage, arcname=stem, filter=normalize)
+            with archive.open("wb") as raw:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=stamp) as gz:
+                    with tarfile.open(fileobj=gz, mode="w") as target:
+                        def normalize(info):
+                            info.uid = info.gid = 0
+                            info.uname = info.gname = ""
+                            info.mtime = stamp
+                            return info
+                        target.add(stage, arcname=stem, filter=normalize)
         checksum_sidecar(archive)
         created.append(archive)
     return created
