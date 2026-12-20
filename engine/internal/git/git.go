@@ -1,14 +1,10 @@
-// Package git reports a repository's current state for callers that need to
+// Package git reports a repository's read-only state for callers that need to
 // show it: which branch a checkout is on, which worktrees exist, what has
-// changed, where it stands against its upstream — and, past the overview, which
-// files those changes are (ReadTree) and what they say line by line (Diff).
+// changed, where it stands against its upstream, and which files changed
+// (ReadTree).
 //
-// The three reads are the three stages of docs/product.md's 「代码的实况」:
-// overview, tree, diff.
-//
-// It is **read-only by construction** — no subcommand that writes is ever built
-// here. See docs/product.md ("代码的实况"): writing code has better authors
-// (agents, editors), so this side only reports.
+// It is read-only by construction — no subcommand that writes is ever built
+// here.
 //
 // The work is done by the `git` binary rather than by parsing `.git/index`.
 // `--porcelain=v2` is the interface git promises to keep stable, while the
@@ -89,28 +85,8 @@ type Worktree struct {
 	// Detached and Bare are git's own distinctions, passed through.
 	Detached bool `json:"detached,omitempty"`
 	Bare     bool `json:"bare,omitempty"`
-	// Current marks the worktree that holds the directory Read was given.
+	// Current marks the worktree that holds the directory ReadTree was given.
 	Current bool `json:"current,omitempty"`
-}
-
-// Read reports the state of the repository containing dir.
-func Read(ctx context.Context, dir string) (Snapshot, error) {
-	root, _, ok := groups.Find(dir)
-	if !ok {
-		return Snapshot{}, ErrNotARepository
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	snap, _, err := readStatus(ctx, dir)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	snap.Root = root
-	if err := readRest(ctx, dir, &snap); err != nil {
-		return Snapshot{}, err
-	}
-	return snap, nil
 }
 
 // readStatus is the one call that answers most of what a snapshot is: the
@@ -206,30 +182,6 @@ func gitOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// gitOutDiff is gitOut for `git diff --no-index`, which exits 1 to say the two
-// sides differ — the plain answer when the left side is /dev/null and the right
-// side is an untracked file. The patch is on stdout either way.
-func gitOutDiff(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	out, stderr, err := gitRun(ctx, dir, args...)
-	if err == nil {
-		return out, nil
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return out, nil
-	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, ErrGitUnavailable
-	}
-	if msg := strings.TrimSpace(string(stderr)); msg != "" {
-		return nil, fmt.Errorf("%s", msg)
-	}
-	return nil, err
 }
 
 // gitRun keeps stdout/stderr separate and suppresses optional index refresh

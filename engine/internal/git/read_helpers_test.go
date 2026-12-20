@@ -39,42 +39,18 @@ func TestReadsDoNotInvokeFSMonitorOrRewriteRepository(t *testing.T) {
 	for _, root := range []string{dir, linked} {
 		write(t, root, "a.txt", "after\n")
 		write(t, root, "new.txt", "untracked\n")
-		checks := []struct {
-			name string
-			read func() error
-		}{
-			{"overview", func() error {
-				s, e := Read(context.Background(), root)
-				if e == nil && (s.Unstaged != 1 || s.Untracked != 1) {
-					t.Errorf("wrong counts: %+v", s)
-				}
-				return e
-			}},
-			{"files", func() error {
-				s, e := ReadTree(context.Background(), root)
-				if e == nil && len(s.Files) != 2 {
-					t.Errorf("wrong files: %+v", s.Files)
-				}
-				return e
-			}},
-			{"diff", func() error {
-				s, e := Diff(context.Background(), root, "a.txt")
-				if e == nil && len(s.Files) != 1 {
-					t.Errorf("wrong diff: %+v", s)
-				}
-				return e
-			}},
-		}
-		for _, check := range checks {
-			t.Run(filepath.Base(root)+"/"+check.name, func(t *testing.T) {
-				if err := check.read(); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := os.Stat(hook + ".called"); !os.IsNotExist(err) {
-					t.Fatal("read invoked configured fsmonitor helper")
-				}
-			})
-		}
+		t.Run(filepath.Base(root), func(t *testing.T) {
+			s, err := ReadTree(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Unstaged != 1 || s.Untracked != 1 || len(s.Files) != 2 {
+				t.Errorf("wrong tree snapshot: %+v", s)
+			}
+			if _, err := os.Stat(hook + ".called"); !os.IsNotExist(err) {
+				t.Fatal("read invoked configured fsmonitor helper")
+			}
+		})
 	}
 	after, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
 	if err != nil || !bytes.Equal(before, after) {

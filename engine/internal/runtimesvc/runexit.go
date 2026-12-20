@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// OnRunExit tells interested packages that a run ended.
+// RunExit tells interested packages that a run ended.
 //
 // It exists because a run's end is observed in one place — the run registry,
 // where the process exit, the exit code and the reason are already decided —
@@ -13,8 +13,7 @@ import (
 //
 // A callback must not block: it runs on the reaper's path, after the exit has
 // been recorded. It must not assume it is the only one, and it must cope with
-// being told about a run it never recorded — a run started by another build,
-// or one whose block was already deleted.
+// being told about a run it never recorded — a run started by another build.
 type RunExit struct {
 	// RunID is the run that ended, as `runs.register` and `oberth start`
 	// report it. It is empty for a run registered without an id.
@@ -37,13 +36,6 @@ var (
 	runExitMu    sync.Mutex
 	runExitHooks []*runExitHook
 )
-
-// OnRunExit registers a callback run for every run whose end this runtime
-// service records. It lives for the process lifetime; a component with a
-// shorter life registers with RegisterRunExit so it can detach.
-func OnRunExit(f func(RunExit)) {
-	RegisterRunExit(f)
-}
 
 // RegisterRunExit registers a callback and returns the function that removes
 // it. The cancellation makes the hook safe for a Server: a test that builds
@@ -70,7 +62,7 @@ func RegisterRunExit(f func(RunExit)) (cancel func()) {
 }
 
 // NotifyRunExit runs the registered callbacks. The run registry calls it; a
-// package that only wants to hear about exits registers with OnRunExit.
+// package that only wants to hear about exits registers with RegisterRunExit.
 func NotifyRunExit(e RunExit) {
 	runExitMu.Lock()
 	hooks := make([]func(RunExit), 0, len(runExitHooks))
