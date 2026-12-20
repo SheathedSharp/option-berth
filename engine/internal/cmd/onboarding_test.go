@@ -305,8 +305,10 @@ func TestUpgradeRefreshPreservesAgentModesAndWritesReceipt(t *testing.T) {
 				{Agent: agenthooks.AgentClaude, Slug: "claude", DetectedGlobal: true, HookConfiguredGlobal: true, MCPConfigured: true, SkillConfiguredGlobal: true},
 				// MCP-only: must stay MCPOnly.
 				{Agent: agenthooks.AgentCodex, Slug: "codex", DetectedGlobal: true, MCPConfigured: true},
-				// Hooks without MCP: must keep NoMCP=true.
+				// Hooks without MCP or skill: must keep NoMCP=true and NoSkill=true.
 				{Agent: agenthooks.AgentCursor, Slug: "cursor", DetectedGlobal: true, HookConfiguredGlobal: true},
+				// Skill-only: must refresh only the skill without adding hooks or MCP.
+				{Agent: agenthooks.AgentAgy, Slug: "agy", DetectedGlobal: true, SkillConfiguredGlobal: true},
 				// Detected but NOT wired: must NOT be touched on upgrade.
 				{Agent: agenthooks.AgentGrok, Slug: "grok", DetectedGlobal: true},
 			}
@@ -322,23 +324,26 @@ func TestUpgradeRefreshPreservesAgentModesAndWritesReceipt(t *testing.T) {
 	if err := runUpgradeRefreshWith(cmd, deps, "v3.7.0"); err != nil {
 		t.Fatalf("runUpgradeRefreshWith: %v", err)
 	}
-	if len(calls) != 3 {
-		t.Fatalf("applyAgent calls = %d, want 3 (must skip unwired grok): %+v", len(calls), calls)
+	if len(calls) != 4 {
+		t.Fatalf("applyAgent calls = %d, want 4 (must skip unwired grok): %+v", len(calls), calls)
 	}
-	if calls[0].Agent != agenthooks.AgentClaude || calls[0].MCPOnly || calls[0].NoMCP {
+	if calls[0].Agent != agenthooks.AgentClaude || calls[0].MCPOnly || calls[0].NoHooks || calls[0].NoMCP || calls[0].NoSkill {
 		t.Errorf("claude opts = %+v, want full refresh", calls[0])
 	}
 	if calls[1].Agent != agenthooks.AgentCodex || !calls[1].MCPOnly {
 		t.Errorf("codex opts = %+v, want MCPOnly=true", calls[1])
 	}
-	if calls[2].Agent != agenthooks.AgentCursor || !calls[2].NoMCP || calls[2].MCPOnly {
-		t.Errorf("cursor opts = %+v, want NoMCP=true, MCPOnly=false", calls[2])
+	if calls[2].Agent != agenthooks.AgentCursor || calls[2].NoHooks || !calls[2].NoMCP || !calls[2].NoSkill || calls[2].MCPOnly {
+		t.Errorf("cursor opts = %+v, want hooks-only refresh (NoMCP=true, NoSkill=true)", calls[2])
+	}
+	if calls[3].Agent != agenthooks.AgentAgy || !calls[3].NoHooks || !calls[3].NoMCP || calls[3].NoSkill || calls[3].MCPOnly {
+		t.Errorf("agy opts = %+v, want skill-only refresh (NoHooks=true, NoMCP=true, NoSkill=false)", calls[3])
 	}
 	if recordedStatus != onboardingStatusCompleted {
 		t.Fatalf("recordedStatus = %q, want completed", recordedStatus)
 	}
 	got := out.String()
-	for _, want := range []string{"upgraded", "v3.7.0 → v3.8.0", "runtime running (pid 7777)", "claude, codex, cursor"} {
+	for _, want := range []string{"upgraded", "v3.7.0 → v3.8.0", "runtime running (pid 7777)", "claude, codex, cursor, agy"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("upgrade output missing %q:\n%s", want, got)
 		}
