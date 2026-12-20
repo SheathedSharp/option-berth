@@ -13,7 +13,7 @@
 | 页面 | 内容 |
 |---|---|
 | [运行事实](cli/facts.zh.md) | `status`、`logs`、`events`、`worktrees` |
-| [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`start`、`kill` |
+| [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`state`、`start`、`kill` |
 | [声明与清单](cli/declaration.zh.md) | `init`、清单边界与引用 |
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
 | [助手与 Attention](cli/handoff.zh.md) | `attn`、`hooks`、`mcp` 指针、原生 Claude/Codex hooks |

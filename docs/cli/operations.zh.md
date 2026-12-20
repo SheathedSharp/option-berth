@@ -155,9 +155,11 @@ hint 里写出进程与端口。`--force` 只跳过优雅停止，不会接管 o
 `code_changed_files`、`executable_changed`）；没有可警告的事实就缺省。没有跑成的比较（运行早于
 该事实、快照已删、旧 runtime service 不支持 `groups.code`）不产生 warning，因为未知不等于未变化。
 
-## oberth down [project] [--worktree path | --identity wt_…] [--force] [--json]
+## oberth down [project] [--worktree path | --identity wt_…] [--force] [--destroy-state] [--json]
 
-停止该项目清单里的全部服务，动作后确认可释放时交还 `port: auto` 的预留。无参数时使用当前目录
+停止该项目清单里的全部服务，动作后确认可释放时交还 `port: auto` 的预留。若当前工作树持有
+独立子中间件状态分支，`down` 默认挂起它们以释放内存同时保留磁盘 CoW 数据与配置增量；传
+`--destroy-state` 可一并销毁当前工作树自有的状态分支克隆（绝不触碰主库）。无参数时使用当前目录
 清单。`--force` 直接使用强制信号，不跳过运行身份或预留释放门禁。成功时 `--json` 返回停止结果
 和实际释放数量；有服务或运行没能停下时，`--json` 仍返回信封（`ok` 为 false，失败行带原因）并以
 退出码 1 返回，避免只看退出码的调用方误判为已停止。
@@ -184,6 +186,14 @@ hint 里写出进程与端口。`--force` 只跳过优雅停止，不会接管 o
 撤销；`not_found` 不单独证明端口已可释放。无端口运行的真实停止需要准确的出生身份。
 底层 dry-run 和 scoped 停止不释放预留；`restart --only` 因此保留原分配。
 这不承诺 OS 观察与账本写入原子，也不承诺任意旧版本同时写入同一账本。
+
+## oberth state <status|fork|checkpoint|rewind|diff|suspend|wake|promote|destroy|prune> [--project dir] [--json]
+
+管理 `oberth.yaml` 中 `state:` 声明的协同工作树状态分支（内置 `fs`、`redis`、`postgres`、`command`
+驱动，以及 `PATH` 上任意 `oberth-state-<driver>` 外部插件）。`oberth up` 会在启动服务前自动
+创建或唤醒状态分支并展开 `${state.<name>.<field>}`；显式执行 `checkpoint`、`rewind`、`diff`、
+兄弟分支 `fork --from`、`suspend`/`wake`、只读 `promote`、`destroy` 与已删工作树 `prune`
+时使用本命令。完整契约与外部 Provider 协议见[Worktree 状态分支](../state.zh.md)。
 
 ## oberth start [flags] -- <command> [args...]
 

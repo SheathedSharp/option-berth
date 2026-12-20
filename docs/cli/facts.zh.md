@@ -394,7 +394,9 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 有 runtime service 应答时，每行在读取时连接实时组事实，附带 `running_services`、
 `declared_services`、`status`（`running`、`partial` 或 `stopped`）、`branch` 与当前监听 `ports`
 （无端口时缺省）。对存在或仍有运行中服务的工作树，若本地已有落盘的 Attention 提示，还会附带
-`health` 与 `open_alerts`。这些字段都不写回身份账本；没有 runtime service 应答（或尚未落盘
+`health` 与 `open_alerts`。当该工作树在 `$BERTH_HOME/branches/` 下持有状态分支时，行内还在
+读取时连接 `state_branches` 与 `state_delta_bytes`（已删工作树的孤儿分支可用 `oberth state prune`
+回收）。这些字段都不写回身份账本；没有 runtime service 应答（或尚未落盘
 提示）时对应字段缺省而非填 `0`，缺省始终表示**未观察**。在人读终端中，`oberth worktrees`
 以对齐总览表展示全部工作树，用 `(here)` 标出当前目录，并在已删 checkout 仍有运行进程或存在
 未关闭告警时给出可直接执行的 `oberth down --identity` / `oberth attn notes` 提示。

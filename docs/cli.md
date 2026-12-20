@@ -13,7 +13,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 | Page | Covers |
 |---|---|
 | [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees` |
-| [Operations](cli/operations.md) | `up`, `restart`, `down`, `start`, `kill` |
+| [Operations](cli/operations.md) | `up`, `restart`, `down`, `state`, `start`, `kill` |
 | [Declaration and manifest](cli/declaration.md) | `init`, the manifest boundaries and references |
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
 | [Agents and Attention](cli/handoff.md) | `attn`, `hooks`, `mcp` pointer, native Claude/Codex hooks |

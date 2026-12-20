@@ -463,7 +463,9 @@ databases, data directories or running processes; to stop a service that is stil
 When a runtime service answers, each row is joined at read time with live group facts and carries
 `running_services`, `declared_services`, `status` (`running`, `partial`, or `stopped`), `branch`,
 and active listening `ports` (omitted when empty). When persisted Attention notes exist for a live
-or still-running worktree, the row also carries `health` and `open_alerts`. None of these fields are
+or still-running worktree, the row also carries `health` and `open_alerts`. When the worktree owns
+state branches under `$BERTH_HOME/branches/`, the row also joins `state_branches` and
+`state_delta_bytes` at read time (reclaim gone worktrees' clones with `oberth state prune`). None of these fields are
 written back to the identity ledger; when no runtime service answers (or no notes have been persisted),
 the corresponding fields are absent rather than reporting `0`, so absent always means **not observed**.
 In human terminal output, `oberth worktrees` renders an aligned overview table with a `(here)` marker
