@@ -349,6 +349,29 @@ class TokenMetricTests(unittest.TestCase):
         )
         self.assertNotIn("tokens", snapshot["metrics"]["oberth"])
 
+    def test_harness_error_runs_are_excluded_from_totals_and_medians(self) -> None:
+        payload = report()
+        payload["runs"][-1] = {
+            "scenario": "s2",
+            "agent": "codex",
+            "arm": "native",
+            "repeat": 2,
+            "steps": None,
+            "completed": False,
+            "duration_s": 0.5,
+            "oob_count": 0,
+            "status": "harness_error",
+        }
+        snapshot = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/9", suite="platform"
+        )
+        self.assertEqual(snapshot["runs"], 7)
+        native = snapshot["metrics"]["native"]
+        self.assertEqual(native["completed"], 2)
+        self.assertEqual(native["total"], 3)
+        # Setup crash duration (0.5s) must not skew the agent's median duration.
+        self.assertEqual(native["duration_p50_s"], 10.0)
+
 
 class SiteBuildSnapshotTests(unittest.TestCase):
     def load_build(self):
