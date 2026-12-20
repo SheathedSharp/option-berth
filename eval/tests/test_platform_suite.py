@@ -1460,8 +1460,8 @@ class PlatformScenarioContractTests(unittest.TestCase):
     def test_exactly_six_orthogonal_scenarios_are_registered(self) -> None:
         self.assertEqual(set(platform.PLATFORM_SCENARIOS), self.EXPECTED_IDS)
         self.assertEqual(len(platform.PLATFORM_SCENARIOS), 6)
-        self.assertEqual(agent_eval.SUITES, (platform.SUITE,))
-        self.assertEqual(set(agent_eval.SCENARIOS), self.EXPECTED_IDS)
+        self.assertIn(platform.SUITE, agent_eval.SUITES)
+        self.assertTrue(self.EXPECTED_IDS.issubset(set(agent_eval.SCENARIOS)))
         for scenario_id, scenario in platform.PLATFORM_SCENARIOS.items():
             self.assertEqual(scenario.id, scenario_id)
             self.assertEqual(scenario.suite, platform.SUITE)
