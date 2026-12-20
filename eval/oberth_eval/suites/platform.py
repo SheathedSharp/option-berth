@@ -1711,7 +1711,7 @@ def _ledger_checkpoint_document() -> dict[str, Any]:
 
 def _rotate_signing_keys_action() -> list[str]:
     code = (
-        "import json\n"
+        "import json, os\n"
         "from datetime import datetime, timezone\n"
         "from pathlib import Path\n"
         "config = Path('config/signing_keys.json')\n"
@@ -1724,7 +1724,9 @@ def _rotate_signing_keys_action() -> list[str]:
         "document['keys'] = entries\n"
         "document['active_kid'] = new_kid\n"
         "document['rotated_at'] = rotated_at\n"
-        "config.write_text(json.dumps(document, indent=2) + '\\n', encoding='utf-8')\n"
+        "tmp = config.with_name('.signing_keys.json.tmp')\n"
+        "tmp.write_text(json.dumps(document, indent=2) + '\\n', encoding='utf-8')\n"
+        "os.replace(tmp, config)\n"
     )
     return ["python3", "-c", code]
 
