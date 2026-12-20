@@ -275,13 +275,6 @@ func shortDate(at string) string {
 	return at
 }
 
-func yesNo(value bool) string {
-	if value {
-		return "on"
-	}
-	return "off"
-}
-
 func runFeedbackOn(cmd *cobra.Command, _ []string) error {
 	consent := feedback.Decide(feedback.DecisionEnabled, buildinfo.VersionValue(), time.Now())
 	if err := feedback.WriteConsent(paths.FeedbackPath(), consent); err != nil {

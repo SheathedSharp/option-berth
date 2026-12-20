@@ -245,15 +245,10 @@ func statusProject(dir string) (name, root string, err error) {
 		"`oberth init` writes one; run status inside a directory that contains it")
 }
 
-// refreshConfigIndex asks the runtime service to read dir's oberth.yaml into its index —
-// the read-once that brings a manifest into the list (UPSTREAM). `status` does
-// this when the runtime service has lost a project's path, which is what a renamed or
-// moved directory leaves behind. It reports whether a manifest existed to read;
-// a registration that fails is not worth failing the whole read over.
-func refreshConfigIndex(ctx context.Context, dir string) bool {
-	return refreshConfigIndexWith(ctx, dir, noRuntimeServiceFlag)
-}
-
+// refreshConfigIndexWith asks the runtime service to read dir's manifest into
+// its index when the runtime service has lost a project's path, which is what a
+// renamed or moved directory leaves behind. It reports whether a manifest
+// existed to read; a registration that fails is not worth failing the whole read over.
 func refreshConfigIndexWith(ctx context.Context, dir string, noRuntimeService bool) bool {
 	c := runtimeServiceClientWith(ctx, noRuntimeService)
 	if c == nil {
@@ -646,14 +641,10 @@ func attnState(path string) *statusAttn {
 	return state
 }
 
-// localStatusGroup is the cold-start fallback for a manifest the runtime service has
+// localStatusGroupWith is the cold-start fallback for a manifest the runtime service has
 // not indexed yet. It uses the same resolver and state conversion as the
 // normal scan path, joined to authoritative durable history through the owner
 // online or the same read-only database offline.
-func localStatusGroup(ctx context.Context, root, name string, pp []ports.ListeningPort, narrow bool) (*state.Group, bool, error) {
-	return localStatusGroupWith(ctx, root, name, pp, narrow, noRuntimeServiceFlag)
-}
-
 func localStatusGroupWith(ctx context.Context, root, name string, pp []ports.ListeningPort, narrow, noRuntimeService bool) (*state.Group, bool, error) {
 	index := groups.NewIndex()
 	index.Observe(root)
@@ -728,13 +719,6 @@ func statusRunsWith(ctx context.Context, group string, noRuntimeService bool) []
 	return live
 }
 
-// statusExits reads durable ended-run evidence through the owning Store online,
-// or the same database read-only offline. Failure is never an empty success.
-func statusExits(ctx context.Context, group string) ([]rpc.RunRecord, error) {
-	rows, err := statusExitsAll(ctx, group)
-	return statusExitDisplay(rows), err
-}
-
 // Display caps never limit task truth: exact run selections use these existing durable rows.
 func statusExitDisplay(rows []rpc.RunRecord) []rpc.RunRecord {
 	if len(rows) > statusExitsShown {
@@ -742,10 +726,9 @@ func statusExitDisplay(rows []rpc.RunRecord) []rpc.RunRecord {
 	}
 	return rows
 }
-func statusExitsAll(ctx context.Context, group string) ([]rpc.RunRecord, error) {
-	return statusExitsAllWith(ctx, group, noRuntimeServiceFlag)
-}
 
+// statusExitsAllWith reads durable ended-run evidence through the owning Store
+// online, or the same database read-only offline. Failure is never an empty success.
 func statusExitsAllWith(ctx context.Context, group string, noRuntimeService bool) ([]rpc.RunRecord, error) {
 	rows, err := storedRunExitsWith(ctx, noRuntimeService)
 	if err != nil {

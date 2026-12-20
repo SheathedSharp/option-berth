@@ -50,11 +50,3 @@ func nonNilStrings(s []string) []string {
 	}
 	return s
 }
-
-// nonNilInts is nonNilStrings for port lists.
-func nonNilInts(v []int) []int {
-	if v == nil {
-		return []int{}
-	}
-	return v
-}

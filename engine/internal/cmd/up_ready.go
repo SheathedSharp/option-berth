@@ -395,9 +395,6 @@ func serviceIn(group state.Group, name string) *state.Service {
 func serviceReady(group state.Group, rows []state.Port, name string) (bool, string) {
 	return runtimecore.Ready(group, rows, name)
 }
-func healthVerdict(svc *state.Service, rows []state.Port) (bool, string) {
-	return runtimecore.HealthVerdict(svc, rows)
-}
 
 // markStartChunkReady records that this invocation waited and confirmed the
 // service. A skipped service keeps its state; only readiness is annotated.

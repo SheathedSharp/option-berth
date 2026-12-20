@@ -306,13 +306,9 @@ type upDocument struct {
 	rpc.GroupsStartEnd
 }
 
-// consumeStart prints one line per service as the runtime service reports it, then the
-// summary. It exits non-zero when any service failed to start (spec, "Error
-// handling": a partial failure is still a failure).
-func consumeStart(stream *client.Stream, asJSON bool) error {
-	return consumeStartWithWait(context.Background(), nil, stream, asJSON, false, 0, false, rpc.GroupsStartParams{}, nil)
-}
-
+// consumeStartWithWait prints one line per service as the runtime service
+// reports it, then the summary. It exits non-zero when any service failed to
+// start (a partial failure is still a failure).
 func consumeStartWithWait(ctx context.Context, c *client.Client, stream *client.Stream, asJSON, wait bool,
 	waitTimeout time.Duration, waitTimeoutSet bool, params rpc.GroupsStartParams, cfg *groups.Config) error {
 	results, summary, err := collectStartChunks(stream, os.Stderr, wait, asJSON, !asJSON && !wait)

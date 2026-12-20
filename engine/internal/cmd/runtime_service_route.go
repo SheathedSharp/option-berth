@@ -134,18 +134,6 @@ func runtimeServiceList(ctx context.Context, c *client.Client) ([]ports.Listenin
 	return state.ToListeningAll(snap.Ports), nil
 }
 
-// listInclude maps the CLI's --stats / --health onto the wire's include list.
-func listInclude(stats, health bool) rpc.Include {
-	include := rpc.Include{}
-	if stats {
-		include = append(include, "stats")
-	}
-	if health {
-		include = append(include, "health")
-	}
-	return include
-}
-
 // strPtrOrNil is the helper the params builders share: an empty string means
 // "no filter", which the wire spells as an absent field.
 func strPtrOrNil(value string) *string {
