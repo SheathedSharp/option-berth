@@ -1068,14 +1068,28 @@ func printStatusHead(doc statusDocument) {
 		// "unknown" above them would erase what the reader can see. Only a
 		// verdict that could not read a table takes the stronger word.
 		label := display.Yellow("unknown")
+		detail := obs.Detail
 		if obs.State == string(ports.ObservationObservable) {
 			label = display.Yellow("limited")
+			if src := narrowObservationSource(obs); src != "" {
+				detail = fmt.Sprintf("current-user listeners only (%s)", src)
+			}
 		}
-		statusLine("listeners", label+" · "+obs.Detail)
+		statusLine("listeners", label+" · "+detail)
 		if obs.Hint != "" {
 			statusLine("next", obs.Hint)
 		}
 	}
+}
+
+func narrowObservationSource(obs *rpc.ObservationStatus) string {
+	if obs == nil {
+		return ""
+	}
+	if len(obs.Sources) > 0 {
+		return strings.Join(obs.Sources, "+")
+	}
+	return strings.TrimSpace(obs.Source)
 }
 
 // The four worktree verdicts. They are states, not scores: a reader only has
@@ -1174,7 +1188,7 @@ func notesSummaryText(summary attn.NotesSummary) string {
 	case "high":
 		painted = display.Yellow(phrase)
 	}
-	return painted + " · `oberth attn notes --json`"
+	return painted + " · `oberth attn notes`"
 }
 
 // notesSeverityBreakdown names the non-zero severities in the order a reader

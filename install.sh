@@ -613,235 +613,8 @@ supports_init_hooks() {
 	"$DIR/oberth" init-hooks --help 2>/dev/null | grep -q -- 'detected'
 }
 
-detect_wired_agents() {
-	"$DIR/oberth" init-hooks --status --json 2>/dev/null | awk '
-		/"slug":/ { slug=$0; sub(/.*"slug":[[:space:]]*"/, "", slug); sub(/".*/, "", slug); wired=0 }
-		/"hook_configured_global":[[:space:]]*true/ { wired=1 }
-		/"mcp_configured":[[:space:]]*true/ { wired=1 }
-		/"skill_configured_global":[[:space:]]*true/ { wired=1 }
-		/^[[:space:]]*}/ { if (wired && slug != "") { out = (out == "" ? slug : out ", " slug); slug=""; wired=0 } }
-		END { print out }
-	'
-}
-
-tui_init_colors() {
-	TUI_RST=""
-	TUI_BOLD=""
-	TUI_DIM=""
-	TUI_ACCENT=""
-	TUI_GREEN=""
-	TUI_CYAN=""
-	if [ -n "${NO_COLOR+x}" ] || [ "${TERM:-}" = "dumb" ] || [ -z "${TERM:-}" ] || [ ! -t 2 ]; then
-		return 0
-	fi
-	TUI_RST=$(printf '\033[0m')
-	TUI_BOLD=$(printf '\033[1m')
-	TUI_DIM=$(printf '\033[2m')
-	TUI_GREEN=$(printf '\033[32m')
-	TUI_CYAN=$(printf '\033[36m')
-	case "${COLORTERM:-}:${TERM:-}" in
-	truecolor:* | 24bit:*) TUI_ACCENT=$(printf '\033[38;2;219;147;120m') ;;
-	*:*256color*) TUI_ACCENT=$(printf '\033[38;5;174m') ;;
-	*) TUI_ACCENT=$(printf '\033[33m') ;;
-	esac
-}
-
-tui_card_open() {
-	printf '%s╭─%s %s◈%s %s%s%s %s────────────────────────────────────────%s\n' \
-		"$TUI_DIM" "$TUI_RST" "$TUI_ACCENT" "$TUI_RST" "$TUI_BOLD" "$1" "$TUI_RST" "$TUI_DIM" "$TUI_RST"
-}
-
-tui_card_line() {
-	printf '%s│%s  %s\n' "$TUI_DIM" "$TUI_RST" "$1"
-}
-
-tui_card_close() {
-	printf '%s╰──────────────────────────────────────────────────────────────────%s\n' "$TUI_DIM" "$TUI_RST"
-}
-
-ask_yes_no() {
-	printf '%s│%s  %s▸%s %s%s%s %s[y/N]%s ' \
-		"$TUI_DIM" "$TUI_RST" "$TUI_ACCENT" "$TUI_RST" "$TUI_BOLD" "$1" "$TUI_RST" "$TUI_DIM" "$TUI_RST" >/dev/tty
-	if ! IFS= read -r answer </dev/tty; then
-		return 2
-	fi
-	case "$answer" in
-	y | Y | yes | YES | Yes) return 0 ;;
-	*) return 1 ;;
-	esac
-}
-
-run_post_install_setup() {
-	has_attn=0
-	has_feedback=0
-	"$DIR/oberth" attn --help >/dev/null 2>&1 && has_attn=1 || true
-	"$DIR/oberth" feedback --help >/dev/null 2>&1 && has_feedback=1 || true
-	if [ "$has_attn" = 0 ] && [ "$has_feedback" = 0 ]; then
-		return 0
-	fi
-
-	tui_init_colors
-	if [ "$NO_HOOKS" = 1 ]; then
-		agents_summary="${TUI_DIM}○${TUI_RST} skipped (--no-hooks)"
-	else
-		wired_agents=$(detect_wired_agents || true)
-		if [ -n "$wired_agents" ]; then
-			agents_summary="${TUI_GREEN}●${TUI_RST} $wired_agents  ${TUI_DIM}(hooks · mcp · skill)${TUI_RST}"
-		else
-			agents_summary="${TUI_DIM}○${TUI_RST} none detected  ${TUI_DIM}(run 'oberth init-hooks' anytime)${TUI_RST}"
-		fi
-	fi
-	attn_summary="${TUI_DIM}○${TUI_RST} off  ${TUI_DIM}(run 'oberth attn' anytime)${TUI_RST}"
-	fb_summary="${TUI_DIM}○${TUI_RST} off  ${TUI_DIM}(run 'oberth feedback' anytime)${TUI_RST}"
-
-	echo
-	printf '%s◈ option-berth %s%s  %s·  2 quick optional choices (Ctrl-C to stop anytime)%s\n' \
-		"$TUI_ACCENT" "$VERSION" "$TUI_RST" "$TUI_DIM" "$TUI_RST"
-	echo
-
-	if [ "$has_attn" = 1 ]; then
-		attn_json=$("$DIR/oberth" attn status --json 2>/dev/null || true)
-		tui_card_open "1/2 · Attention (optional, off by default)"
-		if printf '%s\n' "$attn_json" | grep -q '^  "enabled": true'; then
-			attn_model=$(printf '%s\n' "$attn_json" | sed -n 's/^  "model": "\([^"]*\)".*/\1/p' | head -n 1)
-			if [ -n "$attn_model" ]; then
-				tui_card_line "${TUI_GREEN}●${TUI_RST} Already on ($attn_model). Run 'oberth attn' anytime to change."
-				attn_summary="${TUI_GREEN}●${TUI_RST} on ($attn_model)"
-			else
-				tui_card_line "${TUI_GREEN}●${TUI_RST} Already on. Run 'oberth attn' anytime to change."
-				attn_summary="${TUI_GREEN}●${TUI_RST} on"
-			fi
-		else
-			tui_card_line "${TUI_DIM}Uses a small model to watch background services and alert your coding agent${TUI_RST}"
-			tui_card_line "${TUI_DIM}only when an issue affects its work. Never sends source code or secrets.${TUI_RST}"
-			rc=0
-			ask_yes_no "Enable Attention now?" || rc=$?
-			if [ "$rc" = 2 ]; then
-				tui_card_close
-				echo
-				echo "Skipped remaining prompts. Run 'oberth attn' or 'oberth feedback' anytime."
-				return 0
-			elif [ "$rc" = 0 ]; then
-				tui_card_close
-				echo
-				while :; do
-					attn_out=""
-					attn_rc=0
-					attn_out=$("$DIR/oberth" attn config </dev/tty) || attn_rc=$?
-					if [ "$attn_rc" = 0 ]; then
-						if printf '%s\n' "$attn_out" | grep -q 'cancelled; nothing was changed'; then
-							printf '  %s○%s Skipped Attention (run '\''oberth attn'\'' anytime).\n' "$TUI_DIM" "$TUI_RST"
-							break
-						fi
-						post_attn_json=$("$DIR/oberth" attn status --json 2>/dev/null || true)
-						post_attn_model=$(printf '%s\n' "$post_attn_json" | sed -n 's/^  "model": "\([^"]*\)".*/\1/p' | head -n 1)
-						if printf '%s\n' "$post_attn_json" | grep -q '^  "enabled": true'; then
-							if [ -n "$post_attn_model" ]; then
-								printf '  %s●%s Attention is on (%s).\n' "$TUI_GREEN" "$TUI_RST" "$post_attn_model"
-								attn_summary="${TUI_GREEN}●${TUI_RST} on ($post_attn_model)"
-							else
-								printf '  %s●%s Attention is on.\n' "$TUI_GREEN" "$TUI_RST"
-								attn_summary="${TUI_GREEN}●${TUI_RST} on"
-							fi
-						elif printf '%s\n' "$attn_out" | grep -q 'consent   off'; then
-							printf '  %s◆%s Attention saved (off — run '\''oberth attn on'\'' to enable).\n' "$TUI_CYAN" "$TUI_RST"
-							attn_summary="${TUI_CYAN}◆${TUI_RST} saved (off — run 'oberth attn on')"
-						elif "$DIR/oberth" attn on >/dev/null 2>&1; then
-							printf '  %s●%s Attention is on.\n' "$TUI_GREEN" "$TUI_RST"
-							attn_summary="${TUI_GREEN}●${TUI_RST} on"
-						else
-							printf '  %s◆%s Attention configured; run '\''oberth attn on'\'' to enable it.\n' "$TUI_CYAN" "$TUI_RST"
-							attn_summary="${TUI_CYAN}◆${TUI_RST} configured (run 'oberth attn on')"
-						fi
-						break
-					fi
-					retry_rc=0
-					ask_yes_no "Connection check failed. Try setting up Attention again?" || retry_rc=$?
-					if [ "$retry_rc" != 0 ]; then
-						printf '  %s○%s Skipped Attention (run '\''oberth attn'\'' anytime).\n' "$TUI_DIM" "$TUI_RST"
-						break
-					fi
-				done
-				echo
-			else
-				tui_card_line "${TUI_DIM}○${TUI_RST} Skipped Attention (run 'oberth attn' anytime)."
-				tui_card_close
-				echo
-			fi
-		fi
-		if printf '%s\n' "$attn_json" | grep -q '^  "enabled": true'; then
-			tui_card_close
-			echo
-		fi
-	fi
-
-	if [ "$has_feedback" = 1 ]; then
-		tui_card_open "2/2 · Help improve option-berth (optional, off by default)"
-		fb_json=$("$DIR/oberth" feedback status --json 2>/dev/null || true)
-		if printf '%s\n' "$fb_json" | grep -q '^  "disabled_by_env": true'; then
-			tui_card_line "${TUI_DIM}○${TUI_RST} Disabled by BERTH_NO_FEEDBACK."
-			fb_summary="${TUI_DIM}○${TUI_RST} disabled by BERTH_NO_FEEDBACK"
-		elif printf '%s\n' "$fb_json" | grep -q '^  "decision": "enabled"'; then
-			tui_card_line "${TUI_GREEN}●${TUI_RST} Already enabled. Run 'oberth feedback' anytime to change."
-			fb_summary="${TUI_GREEN}●${TUI_RST} enabled"
-		elif printf '%s\n' "$fb_json" | grep -q '^  "channel": "gh"'; then
-			gh_account=$(printf '%s\n' "$fb_json" | sed -n 's/^    "account": "\([^"]*\)".*/\1/p' | head -n 1)
-			if [ -n "$gh_account" ]; then
-				tui_card_line "${TUI_CYAN}◆${TUI_RST} Found GitHub CLI (@$gh_account)."
-			else
-				tui_card_line "${TUI_CYAN}◆${TUI_RST} Found GitHub CLI (gh)."
-			fi
-			tui_card_line "${TUI_DIM}When oberth itself hits a bug, it can file a short, redacted GitHub issue${TUI_RST}"
-			tui_card_line "${TUI_DIM}under your account — it always shows the exact text and asks first.${TUI_RST}"
-			rc=0
-			ask_yes_no "Allow bug reports via gh?" || rc=$?
-			if [ "$rc" = 2 ]; then
-				tui_card_close
-				echo
-				echo "Skipped remaining prompts. Run 'oberth feedback' anytime."
-				return 0
-			elif [ "$rc" = 0 ]; then
-				"$DIR/oberth" feedback on >/dev/null 2>&1 || true
-				tui_card_line "${TUI_GREEN}●${TUI_RST} Enabled improvement reports via gh."
-				fb_summary="${TUI_GREEN}●${TUI_RST} enabled (gh)"
-			else
-				"$DIR/oberth" feedback off >/dev/null 2>&1 || true
-				tui_card_line "${TUI_DIM}○${TUI_RST} Kept improvement reports off."
-			fi
-		else
-			tui_card_line "${TUI_CYAN}◆${TUI_RST} GitHub CLI (gh) isn't set up here — no need to install it."
-			tui_card_line "${TUI_DIM}You can still send a redacted report through your coding agent or a browser link.${TUI_RST}"
-			rc=0
-			ask_yes_no "Enable feedback and show how to report with your coding agent?" || rc=$?
-			if [ "$rc" = 2 ]; then
-				tui_card_close
-				echo
-				echo "Skipped remaining prompts. Run 'oberth feedback' anytime."
-				return 0
-			elif [ "$rc" = 0 ]; then
-				"$DIR/oberth" feedback on >/dev/null 2>&1 || true
-				tui_card_line "${TUI_GREEN}●${TUI_RST} Report a bug with your coding agent (Claude Code, Codex, Cursor, ...):"
-				tui_card_line '  Ask it: "Run '\''oberth feedback report --dry-run'\'' (redacted only) and give me the prefilled GitHub issue link for SheathedSharp/option-berth."'
-				tui_card_line "${TUI_DIM}Or open a prefilled issue in your browser anytime:${TUI_RST}"
-				tui_card_line "  ${TUI_BOLD}oberth feedback report --open${TUI_RST}"
-				fb_summary="${TUI_GREEN}●${TUI_RST} enabled (coding agent / browser)"
-			else
-				"$DIR/oberth" feedback off >/dev/null 2>&1 || true
-				tui_card_line "${TUI_DIM}○${TUI_RST} Kept improvement reports off."
-			fi
-		fi
-		tui_card_close
-		echo
-	fi
-
-	tui_card_open "Ready"
-	tui_card_line "${TUI_DIM}agents   ${TUI_RST}  $agents_summary"
-	tui_card_line "${TUI_DIM}attention${TUI_RST}  $attn_summary"
-	tui_card_line "${TUI_DIM}feedback ${TUI_RST}  $fb_summary"
-	tui_card_line "${TUI_ACCENT}▸${TUI_RST} ${TUI_DIM}New repo:${TUI_RST} ${TUI_BOLD}cd <project> && oberth init${TUI_RST}"
-	tui_card_line "${TUI_ACCENT}▸${TUI_RST} ${TUI_DIM}Existing:${TUI_RST} ${TUI_BOLD}cd <project> && oberth up --wait${TUI_RST}"
-	tui_card_line "${TUI_DIM}Change settings anytime: 'oberth init-hooks', 'oberth attn', 'oberth feedback'.${TUI_RST}"
-	tui_card_close
+supports_setup() {
+	"$DIR/oberth" setup --help >/dev/null 2>&1
 }
 
 build_sources
@@ -902,8 +675,16 @@ fi
 echo
 "$DIR/oberth" version || fail "installed $DIR/oberth, but it did not run"
 
+INTERACTIVE_SETUP=0
+if [ "$NO_SETUP" = 0 ] && [ -z "${CI:-}" ] && [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ] && supports_setup; then
+	INTERACTIVE_SETUP=1
+fi
+
 if [ "$NO_HOOKS" = 1 ]; then
 	echo "hooks      skipped (--no-hooks)"
+elif [ "$INTERACTIVE_SETUP" = 1 ]; then
+	# Handled cleanly inside the unified `oberth setup` TUI (Step 1: Agents).
+	:
 elif supports_init_hooks; then
 	if ! "$DIR/oberth" init-hooks --agent detected --global; then
 		echo "hooks      init-hooks failed (installation still succeeded); run \`$DIR/oberth init-hooks --agent detected --global\`" >&2
@@ -939,15 +720,22 @@ else
 	echo "service    so a unit started here would be blind; fix that check and rerun, or pass --no-service" >&2
 fi
 
-# Post-install onboarding runs right inside this installer when attached to a
-# real terminal, composing the existing `oberth attn` and `oberth feedback`
-# commands instead of adding another CLI subcommand.
+# Post-install onboarding delegates straight into `oberth setup`, so the person
+# walks through one cohesive four-step arrow-key TUI (Agents -> Attention ->
+# Feedback -> Ready) instead of shell [y/N] prompts stitched onto subcommands.
 if [ "$NO_SETUP" = 1 ]; then
 	echo "setup      skipped (--no-setup)"
 elif [ -n "${CI:-}" ]; then
-	echo "setup      skipped (CI); run 'oberth attn' or 'oberth feedback' anytime"
+	echo "setup      skipped (CI); run 'oberth setup' anytime"
+elif [ "$INTERACTIVE_SETUP" = 1 ]; then
+	echo
+	if [ "$NO_HOOKS" = 1 ]; then
+		"$DIR/oberth" setup --no-hooks </dev/tty || echo "setup      did not complete (installation still succeeded); run 'oberth setup' anytime" >&2
+	else
+		"$DIR/oberth" setup </dev/tty || echo "setup      did not complete (installation still succeeded); run 'oberth setup' anytime" >&2
+	fi
 elif [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
-	run_post_install_setup || echo "setup      did not complete (installation still succeeded); run 'oberth attn' or 'oberth feedback' anytime" >&2
+	echo "setup      not run: this release predates 'oberth setup'; run 'oberth attn' or 'oberth feedback' anytime"
 else
-	echo "setup      skipped (non-interactive); run 'oberth attn' or 'oberth feedback' anytime"
+	echo "setup      skipped (non-interactive); run 'oberth setup' anytime"
 fi

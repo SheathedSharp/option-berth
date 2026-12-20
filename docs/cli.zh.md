@@ -17,7 +17,7 @@
 | [代码与声明](cli/declaration.zh.md) | `git`、`init`、清单边界与引用 |
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
 | [交接](cli/handoff.zh.md) | `workplace`、`attn`、`agent`、`mcp` 指针、原生 Claude/Codex hooks、原生续接 |
-| [基础设施](cli/infrastructure.zh.md) | `doctor`、`init-hooks`、`uninit-hooks`、`runtime service`、`version`、协议 3、`feedback`、首屏 |
+| [基础设施](cli/infrastructure.zh.md) | `setup`、`doctor`、`init-hooks`、`uninit-hooks`、`runtime service`、`version`、协议 3、`feedback`、首屏 |
 | [agent 读取的 JSON 字段](cli/json.zh.md) | `status`、`up`、`restart` 输出里 agent 据此判断的字段 |
 
 ## 共通规则
@@ -105,7 +105,7 @@ CLI 按 **agent 想做的事**分层，不按内部模块分：事实是「现�
 | 操作 | `up` · `restart` · `down` · `start` · `kill` | 按清单起停，或明确点名一个低级进程入口 |
 | 代码与声明 | `git` · `init` | 只读代码上下文，以及这份 worktree 的清单 |
 | 交接 | `workplace` · `agent` · `attn` · `mcp` | 工作记录，把会话交给外部 coding agent，stdio MCP 服务器，以及可选的模型评估（默认关闭） |
-| 基础设施 | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | 后台采集器、安装与助手 hooks 配置、自检与可选的改进报告 |
+| 基础设施 | `setup` · `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | 交互式引导配置、后台采集器、安装与助手 hooks 配置、自检与可选的改进报告 |
 
 `oberth --help` 末尾另有一节 **For agents**，先指引支持 MCP 的编程助手接入
 `oberth mcp`（固定五工具、增量读取与共享去重告警），再列出未启用 MCP 时的三条 CLI `--json`

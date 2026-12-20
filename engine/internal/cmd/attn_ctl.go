@@ -195,19 +195,24 @@ func runAttnStatus(cmd *cobra.Command, _ []string) error {
 		if consent.Model != "" {
 			fmt.Fprintf(&b, "  model     %s\n", consent.Model)
 		}
-		fmt.Fprintf(&b, "  protocol  %s\n", model.NormalizeProtocol(consent.Protocol))
-		fmt.Fprintf(&b, "  mode      %s\n", model.NormalizeMode(consent.Mode))
+		showDetails := present || consent.Enabled || attnStatusShowsFullQuality(cmd) || report.AssessmentRecords > 0
+		if showDetails {
+			fmt.Fprintf(&b, "  protocol  %s\n", model.NormalizeProtocol(consent.Protocol))
+			fmt.Fprintf(&b, "  mode      %s\n", model.NormalizeMode(consent.Mode))
+		}
 		if present {
 			fmt.Fprintf(&b, "  key       %s\n", keySourceLine(consent.KeySource, state["key_fingerprint"]))
 		}
 		if notes != nil {
 			fmt.Fprintf(&b, "  notes     %s\n", attnNotesSummaryLine(notes))
 		}
-		fmt.Fprintf(&b, "  quality   %s\n", qualitySummary(report, attnStatusSinceFlag))
-		if consent.Enabled && consent.Reason != "" {
-			fmt.Fprintf(&b, "  assessment unavailable (%s)\n", consent.Reason)
+		if showDetails {
+			fmt.Fprintf(&b, "  quality   %s\n", qualitySummary(report, attnStatusSinceFlag))
+			if consent.Enabled && consent.Reason != "" {
+				fmt.Fprintf(&b, "  assessment unavailable (%s)\n", consent.Reason)
+			}
+			fmt.Fprintf(&b, "  activity  %s\n", model.ActivitySummary(report.Activity))
 		}
-		fmt.Fprintf(&b, "  activity  %s\n", model.ActivitySummary(report.Activity))
 		if attnStatusShowsFullQuality(cmd) {
 			writeQualityLedgerText(&b, report)
 		}

@@ -1,4 +1,4 @@
-<p class="chapter-intro">The installer resolves the latest release, verifies SHA256 checksums, places <code>oberth</code> on your PATH, wires detected coding agents via <code>oberth init-hooks</code>, registers the user-level Runtime Service, and opens two optional TUI cards for Attention and feedback. It never starts your project's services.</p>
+<p class="chapter-intro">The installer resolves the latest release, verifies SHA256 checksums, places <code>oberth</code> on your PATH, registers the user-level Runtime Service, and launches the unified four-step <code>oberth setup</code> TUI (coding agents, Attention, feedback, and Ready summary). It never starts your project's services.</p>
 
 <h2 id="one-line">One line, macOS and Linux</h2>
 <figure class="fragment" data-ui>
@@ -12,7 +12,7 @@
   <li>PATH: one line added to a shell startup file you already have. The script never creates a new one.</li>
   <li>Runtime state: <code>~/.option-berth</code> (on macOS created for the user-level unit log; otherwise untouched).</li>
 </ul>
-<p>Pass <code>--version v3.7.0</code> to pin a release, <code>--dir "$HOME/tools/bin"</code> to install somewhere else, <code>--no-modify-path</code> to leave your shell files alone, or <code>--no-hooks</code> / <code>--no-service</code> / <code>--no-setup</code> to skip optional steps. When attached to a terminal, onboarding finishes with a <code>Ready</code> card summarizing wired agents, Attention, and feedback. When the official host is slow or unreachable, the script probes mirrors, and a mirror must report the same SHA256 before continuing.</p>
+<p>Pass <code>--version v3.7.0</code> to pin a release, <code>--dir "$HOME/tools/bin"</code> to install somewhere else, <code>--no-modify-path</code> to leave your shell files alone, or <code>--no-hooks</code> / <code>--no-service</code> / <code>--no-setup</code> to skip optional steps. When attached to a terminal, <code>oberth setup</code> runs right after install and finishes with a <code>Ready</code> card (re-run <code>oberth setup</code> anytime). When the official host is slow or unreachable, the script probes mirrors, and a mirror must report the same SHA256 before continuing.</p>
 
 <h2 id="windows">Windows</h2>
 <figure class="fragment" data-ui>

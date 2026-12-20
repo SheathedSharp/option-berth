@@ -25,6 +25,11 @@ const (
 // has returned, so the answer has to be captured in PersistentPreRun.
 var jsonMode bool
 
+// activeCommandPath remembers the invoked cobra command path (for example
+// "oberth feedback report") so usage errors point to that subcommand's --help
+// rather than always sending the reader back to the root help.
+var activeCommandPath string
+
 // usageError marks "the caller used the command wrong", so Execute can exit 2
 // rather than 1. pflag's parse errors have no exported type, so cobra's
 // SetFlagErrorFunc wraps them in this; commands may return it directly for
@@ -86,7 +91,11 @@ func describe(err error) (code, msg, hint string) {
 	}
 	var ue usageError
 	if errors.As(err, &ue) {
-		return "invalid_params", ue.Error(), "run `oberth --help` for usage"
+		helpCmd := "oberth"
+		if activeCommandPath != "" {
+			helpCmd = activeCommandPath
+		}
+		return "invalid_params", ue.Error(), "run `" + helpCmd + " --help` for usage"
 	}
 	if errors.Is(err, context.Canceled) {
 		return "interrupted", "interrupted", ""

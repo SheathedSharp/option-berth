@@ -17,7 +17,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 | [Code and declaration](cli/declaration.md) | `git`, `init`, the manifest boundaries and references |
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
 | [Handoff](cli/handoff.md) | `workplace`, `attn`, `agent`, `mcp` pointer, native Claude/Codex hooks, native continuation |
-| [Infrastructure](cli/infrastructure.md) | `doctor`, `init-hooks`, `uninit-hooks`, `runtime service`, `version`, protocol 3, `feedback`, the first screen |
+| [Infrastructure](cli/infrastructure.md) | `setup`, `doctor`, `init-hooks`, `uninit-hooks`, `runtime service`, `version`, protocol 3, `feedback`, the first screen |
 | [Agent-facing JSON fields](cli/json.md) | The fields an agent branches on in `status`, `up` and `restart` output |
 
 ## Common rules
@@ -109,7 +109,7 @@ command's options.
 | Operations | `up` · `restart` · `down` · `start` · `kill` | Start and stop by manifest, or explicitly name a low-level process entry point |
 | Code and declaration | `git` · `init` | Read-only code context, and this worktree's manifest |
 | Handoff | `workplace` · `agent` · `attn` · `mcp` | Work records, handing the session to an external coding agent, the stdio MCP server, and the optional model assessment (off by default) |
-| Infrastructure | `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | Background collector, install and agent-hook configuration, self-check and optional improvement reports |
+| Infrastructure | `setup` · `runtime` · `config` · `version` · `completion` · `doctor` · `feedback` · `init-hooks` · `uninit-hooks` | Guided onboarding, background collector, install and agent-hook configuration, self-check and optional improvement reports |
 
 `oberth --help` ends with a **For agents** section that points MCP-capable assistants to
 `oberth mcp` first (five O(1) tools with delta reads and shared Attention alerts), followed by the

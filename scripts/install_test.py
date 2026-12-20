@@ -122,52 +122,24 @@ fi
 if [ "$1" = init-hooks ] && [ "$2" = --help ]; then
 	echo '  --agent string   Agent: claude|codex|cursor|grok|pi|omp|agy|all|detected'
 fi
-if [ "$1" = init-hooks ] && [ "$2" = --status ] && [ "$3" = --json ]; then
-	if [ -n "${BERTH_FIXTURE_WIRED_AGENTS:-}" ]; then
-		printf '[\n'
-		first=1
-		for slug in $BERTH_FIXTURE_WIRED_AGENTS; do
-			if [ "$first" = 0 ]; then printf ',\n'; fi
-			first=0
-			printf '  {\n    "slug": "%s",\n    "hook_configured_global": true,\n    "mcp_configured": true,\n    "skill_configured_global": true\n  }' "$slug"
-		done
-		printf '\n]\n'
-	else
-		printf '[]\n'
-	fi
-fi
-if [ "$1" = attn ] && [ "$2" = status ] && [ "$3" = --json ]; then
-	if [ "${BERTH_FIXTURE_ATTN_ENABLED:-0}" = 1 ] || [ -f "${BERTH_FIXTURE_ATTN_STATE_FILE:-/nonexistent}" ]; then
-		printf '{\\n  "enabled": true,\\n  "model": "gpt-4.1-mini"\\n}\\n'
-	else
-		printf '{\\n  "enabled": false,\\n  "model": ""\\n}\\n'
-	fi
-fi
-if [ "$1" = attn ] && [ "$2" = config ]; then
-	if [ "${BERTH_FIXTURE_ATTN_CONFIG_FAIL:-0}" = 1 ]; then
-		echo 'probe failed' >&2
+if [ "$1" = setup ] && [ "$2" = --help ]; then
+	if [ "${BERTH_FIXTURE_SUPPORTS_SETUP:-1}" != 1 ]; then
 		exit 1
 	fi
-	if [ "${BERTH_FIXTURE_ATTN_CONFIG_CANCEL:-0}" = 1 ]; then
-		echo 'cancelled; nothing was changed'
-		exit 0
-	fi
-	if [ "${BERTH_FIXTURE_ATTN_CONFIG_ENABLE_IN_TUI:-0}" = 1 ] && [ -n "${BERTH_FIXTURE_ATTN_STATE_FILE:-}" ]; then
-		: >"$BERTH_FIXTURE_ATTN_STATE_FILE"
-		printf 'Attention: configured (gpt-4.1-mini)\\n  consent   on\\n'
-	elif [ "${BERTH_FIXTURE_ATTN_CONFIG_SAVE_ONLY:-0}" = 1 ]; then
-		printf 'Attention: configured (gpt-4.1-mini)\\n  consent   off; `oberth attn on` turns the assessment on\\n'
-	else
-		echo 'Attention: configured (gpt-4.1-mini)'
-	fi
+	echo 'Guided setup for coding agents, Attention, and feedback'
+	exit 0
 fi
-if [ "$1" = feedback ] && [ "$2" = status ] && [ "$3" = --json ]; then
-	channel="${BERTH_FIXTURE_FB_CHANNEL:-prefilled}"
-	account="${BERTH_FIXTURE_FB_ACCOUNT:-}"
-	decision="${BERTH_FIXTURE_FB_DECISION:-unasked}"
-	disabled="${BERTH_FIXTURE_FB_DISABLED:-false}"
-	printf '{\\n  "decision": "%s",\\n  "disabled_by_env": %s,\\n  "channel": "%s",\\n  "github": {\\n    "account": "%s"\\n  }\\n}\\n' \
-		"$decision" "$disabled" "$channel" "$account"
+if [ "$1" = setup ]; then
+	if [ "${BERTH_FIXTURE_SETUP_FAIL:-0}" = 1 ]; then
+		echo 'setup failed' >&2
+		exit 1
+	fi
+	if [ -t 0 ]; then
+		echo 'SETUP_TTY_OK'
+	else
+		echo 'SETUP_NO_TTY'
+	fi
+	exit 0
 fi
 exit 0
 """
@@ -655,161 +627,84 @@ class InstallTests(unittest.TestCase):
             os.close(master)
         return proc.returncode, "".join(chunks)
 
-    def test_non_interactive_install_skips_prompts_and_points_to_existing_commands(self):
+    def test_non_interactive_install_skips_setup_and_wires_hooks(self):
         self.start()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "setup      skipped (non-interactive); run 'oberth attn' or 'oberth feedback' anytime",
+            "setup      skipped (non-interactive); run 'oberth setup' anytime",
             result.stdout,
         )
         calls = self.calls()
-        self.assertFalse(any("oberth setup" in c for c in calls), calls)
-        self.assertNotIn("oberth attn config", calls)
-        self.assertNotIn("oberth feedback on", calls)
+        self.assertIn("oberth init-hooks --agent detected --global", calls)
+        self.assertNotIn("oberth setup", calls)
 
     def test_no_setup_flag_and_environment_skip_the_step(self):
         self.start()
         result = self.install("--no-setup")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("setup      skipped (--no-setup)", result.stdout)
-        self.assertNotIn("oberth attn config", self.calls())
+        self.assertNotIn("oberth setup", self.calls())
 
         before = len(self.calls())
         result = self.install(extra_env={"BERTH_INSTALL_NO_SETUP": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("setup      skipped (--no-setup)", result.stdout)
-        self.assertNotIn("oberth attn config", self.calls(before))
+        self.assertNotIn("oberth setup", self.calls(before))
 
     def test_ci_skips_the_interactive_setup_step(self):
         self.start()
         result = self.install(extra_env={"CI": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("setup      skipped (CI); run 'oberth attn' or 'oberth feedback' anytime", result.stdout)
-        self.assertNotIn("oberth attn config", self.calls())
+        self.assertIn("setup      skipped (CI); run 'oberth setup' anytime", result.stdout)
+        self.assertNotIn("oberth setup", self.calls())
 
-    def test_interactive_install_enables_attn_and_feedback_via_gh(self):
+    def test_interactive_install_delegates_to_unified_oberth_setup_on_tty(self):
         self.start()
         rc, output = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "y"),
-                ("Allow bug reports via gh?", "y"),
-            ],
-            extra_env={
-                "BERTH_FIXTURE_FB_CHANNEL": "gh",
-                "BERTH_FIXTURE_FB_ACCOUNT": "octocat",
-            },
-        )
-        self.assertEqual(rc, 0, output)
-        calls = self.calls()
-        self.assertIn("oberth attn config", calls)
-        self.assertIn("oberth attn on", calls)
-        self.assertIn("oberth feedback on", calls)
-        self.assertIn("Found GitHub CLI (@octocat).", output)
-        self.assertIn("Attention is on.", output)
-
-    def test_interactive_install_without_gh_prints_coding_agent_guide(self):
-        self.start()
-        rc, output = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "n"),
-                ("Enable feedback and show how to report with your coding agent?", "y"),
-            ],
-            extra_env={"BERTH_FIXTURE_FB_CHANNEL": "prefilled"},
-        )
-        self.assertEqual(rc, 0, output)
-        calls = self.calls()
-        self.assertNotIn("oberth attn config", calls)
-        self.assertIn("oberth feedback on", calls)
-        self.assertIn("no need to install it", output)
-        self.assertIn("oberth feedback report --dry-run", output)
-        self.assertIn("oberth feedback report --open", output)
-
-    def test_interactive_install_cancelled_attn_config_does_not_enable_attn(self):
-        self.start()
-        rc, output = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "y"),
-                ("Enable feedback and show how to report with your coding agent?", "n"),
-            ],
-            extra_env={"BERTH_FIXTURE_ATTN_CONFIG_CANCEL": "1"},
-        )
-        self.assertEqual(rc, 0, output)
-        calls = self.calls()
-        self.assertIn("oberth attn config", calls)
-        self.assertNotIn("oberth attn on", calls)
-        self.assertIn("oberth feedback off", calls)
-
-    def test_interactive_install_renders_tui_cards_and_honors_no_color(self):
-        self.start()
-        rc, colored = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "n"),
-                ("Enable feedback and show how to report with your coding agent?", "n"),
-            ],
-            extra_env={"TERM": "xterm-256color", "BERTH_FIXTURE_FB_CHANNEL": "prefilled"},
-        )
-        self.assertEqual(rc, 0, colored)
-        self.assertIn("╭─", colored)
-        self.assertIn("╰─", colored)
-        self.assertIn("1/2 · Attention", colored)
-        self.assertIn("2/2 · Help improve option-berth", colored)
-        self.assertIn("Ready", colored)
-        self.assertIn("\x1b[", colored)
-
-        rc_plain, plain = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "n"),
-                ("Enable feedback and show how to report with your coding agent?", "n"),
-            ],
-            extra_env={"TERM": "xterm-256color", "NO_COLOR": "1", "BERTH_FIXTURE_FB_CHANNEL": "prefilled"},
-        )
-        self.assertEqual(rc_plain, 0, plain)
-        self.assertIn("╭─", plain)
-        self.assertNotIn("\x1b[", plain)
-
-    def test_interactive_install_ready_card_shows_wired_agents_and_honors_in_tui_consent(self):
-        self.start()
-        state_file = self.root / "attn-enabled.flag"
-        rc, output = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "y"),
-                ("Enable feedback and show how to report with your coding agent?", "n"),
-            ],
-            extra_env={
-                "BERTH_FIXTURE_WIRED_AGENTS": "claude codex",
-                "BERTH_FIXTURE_ATTN_CONFIG_ENABLE_IN_TUI": "1",
-                "BERTH_FIXTURE_ATTN_STATE_FILE": str(state_file),
-                "BERTH_FIXTURE_FB_CHANNEL": "prefilled",
-            },
+            replies=[],
             install_args=("--no-modify-path", "--no-service"),
         )
         self.assertEqual(rc, 0, output)
         calls = self.calls()
-        self.assertIn("oberth attn config", calls)
-        self.assertNotIn("oberth attn on", calls)
-        self.assertIn("claude, codex", output)
-        self.assertIn("Attention is on (gpt-4.1-mini).", output)
-        self.assertIn("oberth init", output)
-        self.assertIn("oberth up --wait", output)
+        self.assertIn("oberth setup", calls)
+        self.assertNotIn("oberth init-hooks --agent detected --global", calls)
+        self.assertIn("SETUP_TTY_OK", output)
 
-        # Explicitly choosing "Save only (keep off)" inside TUI must NOT be overridden by `oberth attn on`.
-        before = len(self.calls())
-        rc2, output2 = self.install_with_pty(
-            replies=[
-                ("Enable Attention now?", "y"),
-                ("Enable feedback and show how to report with your coding agent?", "n"),
-            ],
-            extra_env={
-                "BERTH_FIXTURE_ATTN_CONFIG_SAVE_ONLY": "1",
-                "BERTH_FIXTURE_FB_CHANNEL": "prefilled",
-            },
+    def test_interactive_install_forwards_no_hooks_to_oberth_setup(self):
+        self.start()
+        rc, output = self.install_with_pty(
+            replies=[],
+            install_args=("--no-modify-path", "--no-service", "--no-hooks"),
         )
-        self.assertEqual(rc2, 0, output2)
-        calls2 = self.calls(before)
-        self.assertIn("oberth attn config", calls2)
-        self.assertNotIn("oberth attn on", calls2)
-        self.assertIn("Attention saved (off", output2)
+        self.assertEqual(rc, 0, output)
+        calls = self.calls()
+        self.assertIn("oberth setup --no-hooks", calls)
+        self.assertIn("hooks      skipped (--no-hooks)", output)
+        self.assertIn("SETUP_TTY_OK", output)
+
+    def test_interactive_install_handles_older_release_without_setup(self):
+        self.start()
+        rc, output = self.install_with_pty(
+            replies=[],
+            extra_env={"BERTH_FIXTURE_SUPPORTS_SETUP": "0"},
+            install_args=("--no-modify-path", "--no-service"),
+        )
+        self.assertEqual(rc, 0, output)
+        calls = self.calls()
+        self.assertIn("oberth init-hooks --agent detected --global", calls)
+        self.assertNotIn("oberth setup", calls)
+        self.assertIn("predates 'oberth setup'", output)
+
+    def test_interactive_install_succeeds_even_if_setup_fails(self):
+        self.start()
+        rc, output = self.install_with_pty(
+            replies=[],
+            extra_env={"BERTH_FIXTURE_SETUP_FAIL": "1"},
+            install_args=("--no-modify-path", "--no-service"),
+        )
+        self.assertEqual(rc, 0, output)
+        self.assertIn("setup      did not complete (installation still succeeded)", output)
 
     def test_uninstall_without_a_supervisor_is_not_a_failure(self):
         self.start()

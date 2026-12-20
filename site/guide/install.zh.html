@@ -1,4 +1,4 @@
-<p class="chapter-intro">安装脚本解析最新发布、校验 SHA256、把 <code>oberth</code> 放进 PATH、通过 <code>oberth init-hooks</code> 接入已检测到的编程助手、注册用户级常驻 Runtime Service，并在交互终端中展示 Attention 与反馈两张可选 TUI 卡片。它绝不会替你启动项目服务。</p>
+<p class="chapter-intro">安装脚本解析最新发布、校验 SHA256、把 <code>oberth</code> 放进 PATH、注册用户级常驻 Runtime Service，并在交互终端中直接进入统一的四步 <code>oberth setup</code> 引导 TUI（编程助手接线、Attention、反馈与就绪总览）。它绝不会替你启动项目服务。</p>
 
 <h2 id="one-line">一行命令，macOS 与 Linux</h2>
 <figure class="fragment" data-ui>
@@ -12,7 +12,7 @@
   <li>PATH：在你已有的一份 shell 启动文件里加一行。脚本从不新建文件。</li>
   <li>运行状态：<code>~/.option-berth</code>（macOS 上会为常驻单元日志创建目录，其余情况不动）。</li>
 </ul>
-<p>用 <code>--version v3.7.0</code> 固定版本，用 <code>--dir "$HOME/tools/bin"</code> 装到别处，用 <code>--no-modify-path</code> 不动 shell 文件，或传 <code>--no-hooks</code>、<code>--no-service</code>、<code>--no-setup</code> 跳过可选步骤。交互终端中最后会打印 <code>Ready</code> 总结卡，列出已接入助手、Attention 与反馈状态。官方主机慢或不可达时，脚本会探测镜像；换源后仍须报告同一个 SHA256 才会继续。</p>
+<p>用 <code>--version v3.7.0</code> 固定版本，用 <code>--dir "$HOME/tools/bin"</code> 装到别处，用 <code>--no-modify-path</code> 不动 shell 文件，或传 <code>--no-hooks</code>、<code>--no-service</code>、<code>--no-setup</code> 跳过可选步骤。交互终端中安装后直接运行 <code>oberth setup</code> 并以 <code>Ready</code> 总结卡收尾（事后随时可重跑 <code>oberth setup</code>）。官方主机慢或不可达时，脚本会探测镜像；换源后仍须报告同一个 SHA256 才会继续。</p>
 
 <h2 id="windows">Windows</h2>
 <figure class="fragment" data-ui>

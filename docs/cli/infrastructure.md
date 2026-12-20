@@ -6,6 +6,7 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
 
 ## Infrastructure commands
 
+- `oberth setup [--no-hooks] [--json]`: opens the four-step guided onboarding TUI (`Agents -> Attention -> Feedback -> Ready`) to select and wire coding agents (hooks, MCP server, bundled skill), optionally configure and live-probe Attention model triage inside the same terminal session, and enable redacted feedback (via `gh` or a coding-agent prompt and prefilled browser link). Safe to re-run anytime; `--no-hooks` skips Step 1, `--json` prints current onboarding state (`oberth.setup.status/v1`), and non-interactive runs print a concise status summary without blocking.
 - oberth doctor: checks the manifest, runtime service, CLI path, log directory and whether the current process can see listeners, and gives actionable repair hints.
   `--only listener_observation` binds a real local port and then uses the same collector as `status` to confirm it can be seen:
   it reports observable / blind / bind_denied; in CLI mode it also carries the runtime service's self-proof result, and a blind runtime service also fails.
@@ -118,10 +119,7 @@ numbers; the build adds its own version, commit and platform.
 `--note` is the reporter's own words: it is redacted, capped at 800 bytes, refused outright when it
 looks like it carries a credential, and shown for confirmation unless `--yes` is passed.
 
-With no `--kind` or `--command` on a terminal, `report` asks for them with the arrow keys from the
-same fixed vocabulary, then asks for the optional note; the exact report is shown and confirmed
-before it is filed. `--json`, `--yes` and a pipe keep the flag-only path, so a script never waits
-for a prompt.
+With no `--kind` or `--command` on a terminal, `report` opens a four-step framed TUI (`Issue -> Command -> Details -> Review`) from the same fixed vocabulary, previews the exact redacted title and details in place, and lets you submit via `gh`, open the prefilled browser page, or print and copy a ready coding-agent prompt when `gh` is unavailable. If improvement reports are still off in an interactive terminal, `report` offers to enable them in place before composing. `--json`, `--yes` and a pipe keep the flag-only fail-closed path, so a script never waits for a prompt.
 
 The report goes out through `gh issue create` with the person's own GitHub credential whenever `gh`
 is installed and holds one, so that account is visible on the issue; only when there is no credential
@@ -169,7 +167,7 @@ the exact title and body and sends nothing.
 
 Running `oberth` with no arguments shows the first screen: the brand mark and wordmark, a one-line
 positioning statement, the local version, the three commands a work session starts with (`status`,
-`up`, `down`), the optional capabilities a person reaches for next (`init-hooks`, `attn`, and
+`up`, `down`), the optional capabilities a person reaches for next (`setup`, `attn`, and
 `feedback report`, in their own group so they do not read as required), and a pointer to the full
 help. It is a signpost, not a manual; the grouped command list appears only in `oberth --help`. The version line carries `(latest)` or `(latest version vX.Y.Z)` when the release
 version check succeeds; when the check is unknown it prints only the local version and does not write

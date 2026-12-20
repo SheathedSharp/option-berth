@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
 	"github.com/spf13/cobra"
 
 	// The runtime service serves groups.start from this package's init(); `oberth runtime service run`
@@ -118,18 +120,32 @@ func upRun(cmd *cobra.Command, args []string) error {
 		WaitTimeoutSet:   mode.timeoutSet,
 		RequestProgress:  !upJSON,
 	}
+	var live *upLiveProgress
 	if !upJSON {
-		upOpts.BeforeWait = func() {
-			fmt.Println(display.Dim("waiting for services to be ready…"))
-		}
-		upOpts.OnProgress = func(c rpc.GroupsStartChunk) {
-			printStartProgress(os.Stderr, c)
+		if terminal.Interactive() {
+			live = newUpLiveProgress(os.Stderr)
+			upOpts.BeforeWait = func() {
+				live.SetHeader("waiting for services to be ready…")
+			}
+			upOpts.OnProgress = func(c rpc.GroupsStartChunk) {
+				live.Update(c)
+			}
+		} else {
+			upOpts.BeforeWait = func() {
+				fmt.Println(display.Dim("waiting for services to be ready…"))
+			}
+			upOpts.OnProgress = func(c rpc.GroupsStartChunk) {
+				printStartProgress(os.Stderr, c)
+			}
 		}
 		if !mode.wait {
 			upOpts.OnOutcome = printStartChunk
 		}
 	}
 	result, err := execUp(cmd.Context(), upOpts)
+	if live != nil {
+		live.Clear()
+	}
 	if err != nil {
 		return err
 	}
@@ -266,15 +282,19 @@ func projectStartParamsIn(dir string, project string, only []string, allowOutsid
 // internal fault would say the engine is broken when the fix is to write a file.
 // The next step belongs in the hint field, not folded into the message.
 func missingConfigError(index *groups.Index, dir string) error {
+	cmdName := "oberth up"
+	if activeCommandPath != "" && activeCommandPath != "oberth" {
+		cmdName = activeCommandPath
+	}
 	if invalid := index.Invalid(); len(invalid) > 0 {
 		bad := invalid[0]
 		return failHint("not_found",
 			fmt.Sprintf("%s cannot be used: %v", groups.ConfigName, bad.Err),
-			fmt.Sprintf("fix %s, or name a project: `oberth up <project>`", shortPath(bad.Path)))
+			fmt.Sprintf("fix %s, or name a project: `%s <project>`", shortPath(bad.Path), cmdName))
 	}
 	return failHint("not_found",
 		fmt.Sprintf("no %s at or above %s", groups.ConfigName, shortPath(dir)),
-		"`oberth init` writes one, or name a project: `oberth up <project>`")
+		fmt.Sprintf("`oberth init` writes one, or name a project: `%s <project>`", cmdName))
 }
 
 // upDocument is the `up --json` answer: one entry per service plus the summary
@@ -551,6 +571,109 @@ func classifyStartFailure(message string) string {
 
 func logsHint(service string) string { return "oberth logs " + service + " --once" }
 
+// cliDisplayHint translates wire-level RPC hints into the exact flag a CLI
+// user can run while keeping the JSON/RPC hint string unchanged on the wire.
+func cliDisplayHint(hint string) string {
+	if strings.Contains(hint, "allow_outside_home: true") {
+		return "oberth up --allow-outside-home"
+	}
+	return hint
+}
+
+// upLiveProgress renders a compact, in-place stderr progress block on an
+// interactive terminal so starting a 20-service stack updates cleanly in place
+// instead of scrolling 60 static lines before the final summary.
+type upLiveProgress struct {
+	mu       sync.Mutex
+	w        io.Writer
+	pal      display.Palette
+	order    []string
+	latest   map[string]rpc.GroupsStartChunk
+	header   string
+	drawn    int
+	tick     int
+}
+
+var upSpinGlyphs = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func newUpLiveProgress(w io.Writer) *upLiveProgress {
+	return &upLiveProgress{
+		w:      w,
+		pal:    display.PaletteForWriter(w),
+		latest: make(map[string]rpc.GroupsStartChunk),
+	}
+}
+
+func (p *upLiveProgress) SetHeader(text string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.header = text
+	p.redrawLocked()
+}
+
+func (p *upLiveProgress) Update(c rpc.GroupsStartChunk) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, seen := p.latest[c.Service]; !seen {
+		p.order = append(p.order, c.Service)
+	}
+	p.latest[c.Service] = c
+	p.tick++
+	p.redrawLocked()
+}
+
+func (p *upLiveProgress) Clear() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.drawn == 0 {
+		return
+	}
+	fmt.Fprintf(p.w, "\033[%dA\r\033[J", p.drawn)
+	p.drawn = 0
+}
+
+func (p *upLiveProgress) redrawLocked() {
+	lines := make([]string, 0, len(p.order)+1)
+	if p.header != "" {
+		lines = append(lines, p.pal.Dim(p.header))
+	}
+	glyph := p.pal.Accent(upSpinGlyphs[p.tick%len(upSpinGlyphs)])
+	const maxRows = 12
+	shown := p.order
+	hidden := 0
+	if len(shown) > maxRows {
+		hidden = len(shown) - maxRows
+		shown = shown[hidden:]
+	}
+	for _, svc := range shown {
+		c := p.latest[svc]
+		parts := make([]string, 0, 3)
+		if c.Phase != "" {
+			parts = append(parts, c.Phase)
+		}
+		if len(c.WaitingOn) > 0 {
+			parts = append(parts, "waiting on "+strings.Join(c.WaitingOn, ", "))
+		}
+		if c.ElapsedMS > 0 {
+			parts = append(parts, fmt.Sprintf("%dms", c.ElapsedMS))
+		}
+		lines = append(lines, fmt.Sprintf("  %s %s  %s", glyph, p.pal.Bold(svc), p.pal.Dim(strings.Join(parts, " · "))))
+	}
+	if hidden > 0 {
+		lines = append(lines, "  "+p.pal.Dim(fmt.Sprintf("… and %d more service(s)", hidden)))
+	}
+	var out strings.Builder
+	if p.drawn > 0 {
+		fmt.Fprintf(&out, "\033[%dA\r\033[J", p.drawn)
+	}
+	for _, line := range lines {
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	_, _ = io.WriteString(p.w, out.String())
+	p.drawn = len(lines)
+}
+
 func printStartChunk(c rpc.GroupsStartChunk) {
 	switch {
 	case c.Error != "":
@@ -560,7 +683,7 @@ func printStartChunk(c rpc.GroupsStartChunk) {
 		}
 		fmt.Printf("  %s %s  %s%s\n", display.Red("x"), display.Bold(c.Service), display.Dim(c.Error), note)
 		if c.Hint != "" {
-			fmt.Printf("    %s\n", display.Dim("next: "+c.Hint))
+			fmt.Printf("    %s\n", display.Dim("next: "+cliDisplayHint(c.Hint)))
 		}
 	case c.Skipped:
 		reason := c.Reason
@@ -573,7 +696,7 @@ func printStartChunk(c rpc.GroupsStartChunk) {
 		}
 		fmt.Printf("  %s %s  %s%s\n", display.Dim("-"), display.Bold(c.Service), display.Dim(reason), note)
 		if c.Hint != "" {
-			fmt.Printf("    %s\n", display.Dim("next: "+c.Hint))
+			fmt.Printf("    %s\n", display.Dim("next: "+cliDisplayHint(c.Hint)))
 		}
 	default:
 		// The address, not the port number: a terminal makes a URL clickable,
@@ -632,7 +755,11 @@ func readinessNextCommand(results []rpc.GroupsStartChunk, wait bool, command str
 }
 
 func printStartSummary(end rpc.GroupsStartEnd) {
-	parts := []string{fmt.Sprintf("%d started", len(end.Started))}
+	started := fmt.Sprintf("%d started", len(end.Started))
+	if len(end.Errors) == 0 && len(end.Started) > 0 {
+		started = display.Green(started)
+	}
+	parts := []string{started}
 	switch {
 	case len(end.Skipped) > 0:
 		// The per-service line carries why it was skipped; "already running"

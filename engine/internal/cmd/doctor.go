@@ -202,25 +202,49 @@ func doctorRows(report rpc.RuntimeServiceDoctorResult) []doctorRow {
 
 func renderDoctor(w io.Writer, report rpc.RuntimeServiceDoctorResult) {
 	rows := doctorRows(report)
-	idWidth, summaryWidth := 0, 0
+	idWidth := 0
 	for _, row := range rows {
 		if n := len(row.check.ID); n > idWidth {
 			idWidth = n
 		}
-		if n := len(row.check.Summary); n > summaryWidth {
-			summaryWidth = n
+	}
+
+	maxWidth := watchTerminalWidth()
+	if maxWidth < 80 {
+		maxWidth = 80
+	}
+	if maxWidth > 108 {
+		maxWidth = 108
+	}
+
+	// Only align inline fix hints across rows that actually fit inline; long
+	// warnings/fixes drop onto a clean indented sub-line so narrow terminals
+	// never suffer 250-column jagged wrapping.
+	summaryWidth := 0
+	for _, row := range rows {
+		if row.fix == "" {
+			continue
+		}
+		if 8+idWidth+2+len(row.check.Summary)+2+len(row.fix) <= maxWidth {
+			if n := len(row.check.Summary); n > summaryWidth {
+				summaryWidth = n
+			}
 		}
 	}
 
 	counts := map[string]int{}
 	for _, row := range rows {
 		counts[row.check.Status]++
-		line := fmt.Sprintf("%s  %s  %s", doctorGlyph(row.check.Status),
-			padRight(row.check.ID, idWidth), padRight(row.check.Summary, summaryWidth))
-		if row.fix != "" {
-			line += "  " + display.Dim(row.fix)
+		glyph := doctorGlyph(row.check.Status)
+		idCol := padRight(row.check.ID, idWidth)
+		if row.fix == "" {
+			fmt.Fprintf(w, "%s  %s  %s\n", glyph, idCol, row.check.Summary)
+		} else if summaryWidth > 0 && 8+idWidth+2+summaryWidth+2+len(row.fix) <= maxWidth {
+			fmt.Fprintf(w, "%s  %s  %s  %s\n", glyph, idCol, padRight(row.check.Summary, summaryWidth), display.Dim(row.fix))
+		} else {
+			fmt.Fprintf(w, "%s  %s  %s\n", glyph, idCol, row.check.Summary)
+			fmt.Fprintf(w, "        %s\n", display.Dim(row.fix))
 		}
-		fmt.Fprintln(w, strings.TrimRight(line, " "))
 		for _, detail := range row.detail {
 			fmt.Fprintln(w, "   "+display.Dim(detail))
 		}

@@ -62,21 +62,21 @@ func TestInitHooksCLIInstallsAndReportsSkillAndSymlink(t *testing.T) {
 		t.Fatalf("runInitHooks: %v", err)
 	}
 	skillPath := agenthooks.SkillPath(agenthooks.AgentClaude, home, agenthooks.ScopeGlobal)
-	if !strings.Contains(out.String(), "skill "+skillPath) {
+	if !strings.Contains(out.String(), ".claude/skills/option-berth") {
 		t.Fatalf("expected skill path in stdout, got:\n%s", out.String())
 	}
 	if !skill.Installed(skillPath) {
 		t.Fatalf("expected skill installed at %s", skillPath)
 	}
 
-	// 2. Status output reports skill=true.
+	// 2. Status output shows the readable table with synced skill.
 	out.Reset()
 	initHooksStatus = true
 	if err := runInitHooks(cmd, nil); err != nil {
 		t.Fatalf("runInitHooks --status: %v", err)
 	}
-	if !strings.Contains(out.String(), "skill=true") {
-		t.Fatalf("expected skill=true in status output, got:\n%s", out.String())
+	if !strings.Contains(out.String(), "✔ synced") || !strings.Contains(out.String(), "AGENT") {
+		t.Fatalf("expected aligned status table with synced skill, got:\n%s", out.String())
 	}
 	initHooksStatus = false
 
@@ -90,7 +90,7 @@ func TestInitHooksCLIInstallsAndReportsSkillAndSymlink(t *testing.T) {
 	if err := runUninitHooks(cmd, nil); err != nil {
 		t.Fatalf("runUninitHooks: %v", err)
 	}
-	if !strings.Contains(out.String(), skillPath) {
+	if !strings.Contains(out.String(), ".claude/skills/option-berth") {
 		t.Fatalf("expected skill path in uninit output, got:\n%s", out.String())
 	}
 	if skill.Installed(skillPath) {
@@ -116,7 +116,7 @@ func TestInitHooksCLIInstallsAndReportsSkillAndSymlink(t *testing.T) {
 	if err := runInitHooks(cmd, nil); err != nil {
 		t.Fatalf("runInitHooks with symlink: %v", err)
 	}
-	if !strings.Contains(out.String(), "preserved symlinked skill "+skillPath) {
+	if !strings.Contains(out.String(), "(symlink kept)") || !strings.Contains(out.String(), ".claude/skills/option-berth") {
 		t.Fatalf("expected preserved symlink notice, got:\n%s", out.String())
 	}
 }

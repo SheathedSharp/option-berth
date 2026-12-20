@@ -48,7 +48,7 @@ selects another worktree. `oberth attn status` surfaces a `notes` summary
 whenever notes exist (human view adds `loop` `Notes ──▶ Triage ──▶ Hooks`
 directly under `Attention:` and reports `last_status: "observing"` for an
 active hook delivery lease), and human `oberth status` shows a `notes` line
-under its header ending in `oberth attn notes --json` while any note is open.
+under its header ending in `oberth attn notes` while any note is open.
 
 ## Provider presets and triage modes (`oberth attn config`)
 
