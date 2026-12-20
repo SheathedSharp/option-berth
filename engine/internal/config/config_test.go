@@ -248,3 +248,86 @@ func TestValidateDropsUnparseableScanInterval(t *testing.T) {
 		t.Errorf("scan_interval = %s, want the default %s", got, DefaultScanInterval)
 	}
 }
+
+func TestDisplayUpdateAndImpactConfigValidation(t *testing.T) {
+	writeUserConfig(t, `
+display:
+  theme: dark
+  logo_rail: native
+  logo_accent: "#DB9378"
+  welcome_compact: true
+update_check:
+  enabled: true
+  interval: 2h
+  notify: os
+impact:
+  enabled: true
+  usd_per_million_tokens: 3.5
+  weights:
+    logs_first_error:
+      tokens: 6000
+      steps: 2.5
+      seconds: 12
+attention:
+  focus_filter: true
+  suppress_stale_unfocused: false
+  mute_services: ["*-telemetry", "storybook"]
+  always_alert: ["auth*"]
+`)
+	cfg, warnings := Load()
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if cfg.Display.Theme != "dark" || cfg.Display.LogoRail != "native" || cfg.Display.LogoAccent != "#DB9378" || !cfg.Display.WelcomeCompact {
+		t.Fatalf("display = %+v", cfg.Display)
+	}
+	if !cfg.UpdateCheck.ResolvedEnabled() || cfg.UpdateCheck.ResolvedInterval() != 2*time.Hour || cfg.UpdateCheck.ResolvedNotify() != "os" {
+		t.Fatalf("update_check = %+v", cfg.UpdateCheck)
+	}
+	if !cfg.Impact.ResolvedEnabled() || cfg.Impact.USDPerMillionTokens != 3.5 {
+		t.Fatalf("impact = %+v", cfg.Impact)
+	}
+	if got := cfg.Impact.Weights["logs_first_error"]; got.Tokens != 6000 || got.Steps != 2.5 || got.Seconds != 12 {
+		t.Fatalf("weights = %+v", got)
+	}
+	if !cfg.Attention.ResolvedFocusFilter() || cfg.Attention.ResolvedSuppressStaleUnfocused() {
+		t.Fatalf("attention flags = %+v", cfg.Attention)
+	}
+	if len(cfg.Attention.MuteServices) != 2 || len(cfg.Attention.AlwaysAlert) != 1 {
+		t.Fatalf("attention globs = %+v", cfg.Attention)
+	}
+}
+
+func TestInvalidDisplayUpdateImpactConfigWarnsAndRepairs(t *testing.T) {
+	writeUserConfig(t, `
+display:
+  theme: neon
+  logo_rail: nothex
+update_check:
+  interval: 5m
+  notify: pigeon
+impact:
+  usd_per_million_tokens: -2
+  weights:
+    up:
+      tokens: -10
+attention:
+  mute_services: ["[bad-glob", "ok-svc"]
+`)
+	cfg, warnings := Load()
+	if len(warnings) < 6 {
+		t.Fatalf("warnings = %v, want at least 6", warnings)
+	}
+	if cfg.Display.Theme != "" || cfg.Display.LogoRail != "" {
+		t.Errorf("display not repaired: %+v", cfg.Display)
+	}
+	if cfg.UpdateCheck.ResolvedInterval() != MinUpdateCheckInterval || cfg.UpdateCheck.ResolvedNotify() != "auto" {
+		t.Errorf("update_check not repaired: %+v", cfg.UpdateCheck)
+	}
+	if cfg.Impact.USDPerMillionTokens != 0 || len(cfg.Impact.Weights) != 0 {
+		t.Errorf("impact not repaired: %+v", cfg.Impact)
+	}
+	if len(cfg.Attention.MuteServices) != 1 || cfg.Attention.MuteServices[0] != "ok-svc" {
+		t.Errorf("attention mute_services not repaired: %+v", cfg.Attention.MuteServices)
+	}
+}
