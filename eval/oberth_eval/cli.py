@@ -31,6 +31,7 @@ from oberth_eval.runner import (
     HOOK_CAPABLE_AGENTS,
     LOCAL_PRESET,
     PLATFORM_SUITE,
+    RANDOMIZED_SUITE,
     PreflightError,
     ROOT,
     SCENARIOS,
@@ -47,12 +48,14 @@ from oberth_eval.runner import (
     execute_run,
     find_skill_dir,
     merge_reports,
+    parse_base_repo_pool,
     parse_compare_arg,
     parse_list,
     plan_experiment,
     preflight,
     read_journal,
     require_docker,
+    resolve_seed,
     skill_identity,
     smoke,
     write_journal,
@@ -111,7 +114,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
-                        help="scenario suite: platform (the measured twenty-service benchmark) or all")
+                        help="scenario suite: platform (fixed twenty-service benchmark), "
+                             "randomized (seeded procedural multi-archetype repos), or all")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="random seed for the randomized suite (default: fresh random seed per run, "
+                             "shared across all arms within each repeat and recorded in report.json)")
+    parser.add_argument("--base-repo-pool", action="append", default=[], metavar="PATH",
+                        help="optional local repo directory (or parent of repos) sampled by seed in the "
+                             "randomized suite; repeatable or comma-separated (source repos are never mutated)")
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
                              f"suite={PLATFORM_SUITE}, agents=claude,codex, "
@@ -359,6 +369,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("preflight: ok", file=sys.stderr)
 
+    explicit_seed = args.seed
+    if any(ALL_KNOWN_SCENARIOS[scenario_id].suite == RANDOMIZED_SUITE for scenario_id in scenario_ids):
+        args.seed = resolve_seed(args.seed)
+        print(f"randomized seed: {args.seed}", file=sys.stderr)
+        pool_paths = parse_base_repo_pool(args.base_repo_pool)
+        if pool_paths:
+            print(f"base repo pool: {', '.join(str(p) for p in pool_paths)}", file=sys.stderr)
+
     if args.dry_run:
         return dry_run(scenario_ids, out_root=out_root, binary=binary, args=args)
 
@@ -400,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
             else {}
         ),
         "benchmark_scale": benchmark_scale_for(scenario_ids),
+        "seed": args.seed,
+        "base_repo_pool": [str(p) for p in parse_base_repo_pool(args.base_repo_pool)],
         "require_complete": args.require_complete,
         "skill_present": skill is not None,
         "extra_notes": list(skipped_pairs),
@@ -425,6 +445,9 @@ def main(argv: list[str] | None = None) -> int:
         if (resume_meta.get("build") or {}).get("sha256") != build["sha256"]:
             print("resume: the journal was produced by a different binary; refusing to mix builds", file=sys.stderr)
             return 1
+        if explicit_seed is None and resume_meta.get("seed") is not None:
+            args.seed = int(resume_meta["seed"])
+            meta["seed"] = args.seed
         skip_statuses = {"harness_error"}
         if args.retry_agent_errors:
             skip_statuses.add("agent_error")
