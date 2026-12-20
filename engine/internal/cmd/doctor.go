@@ -138,7 +138,13 @@ func doctorRuntimeServiceProbe(ctx context.Context) doctor.RuntimeServiceInfo {
 		// absent; calling it unreachable would hide the check that explains it.
 		var versionMismatch *client.ProtocolMismatchError
 		if errors.As(dialErr, &versionMismatch) {
-			return doctor.RuntimeServiceInfo{Reachable: true, ProtocolVersion: versionMismatch.RuntimeService, Socket: socket}
+			return doctor.RuntimeServiceInfo{
+				Reachable:       true,
+				PID:             versionMismatch.PID,
+				Version:         versionMismatch.RuntimeServiceVersion,
+				ProtocolVersion: versionMismatch.RuntimeService,
+				Socket:          socket,
+			}
 		}
 		return doctor.RuntimeServiceInfo{Err: dialErr, Socket: socket}
 	}
@@ -246,7 +252,7 @@ func renderDoctor(w io.Writer, report rpc.RuntimeServiceDoctorResult) {
 			fmt.Fprintf(w, "        %s\n", display.Dim(row.fix))
 		}
 		for _, detail := range row.detail {
-			fmt.Fprintln(w, "   "+display.Dim(detail))
+			fmt.Fprintln(w, "        "+display.Dim(detail))
 		}
 	}
 
@@ -328,6 +334,7 @@ func doctorFixes() []doctorFix {
 	fixes := []doctorFix{
 		{id: "config_parses", run: fixBrokenConfig},
 		{id: "project_config", run: fixLegacyConfigName},
+		{id: "runtime_service_protocol", run: restartRuntimeServiceFix},
 		{id: "runtime_service_reachable", run: restartRuntimeServiceFix},
 	}
 	// A fix repairs this machine's own setup only; none writes into another

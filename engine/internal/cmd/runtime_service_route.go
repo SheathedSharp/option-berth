@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -84,11 +85,20 @@ func runtimeServiceClient(ctx context.Context) *client.Client {
 
 // runtimeServiceClientWith is runtimeServiceClient with an explicit flag value.
 func runtimeServiceClientWith(ctx context.Context, noRuntimeService bool) *client.Client {
-	c := dialOrNilWith(ctx, noRuntimeService)
-	if c == nil && !noRuntimeService {
-		noteFallback()
+	if noRuntimeService {
+		return nil
 	}
-	return c
+	c, err := dialRuntimeService(ctx)
+	if err == nil {
+		return c
+	}
+	var mismatch *client.ProtocolMismatchError
+	if errors.As(err, &mismatch) {
+		noteFallbackBecause(err)
+		return nil
+	}
+	noteFallback()
+	return nil
 }
 
 // runtimeServiceUp reports whether a runtime service is listening, without the note

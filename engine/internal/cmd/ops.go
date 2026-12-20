@@ -70,7 +70,7 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 	if err != nil {
 		return worktreesDocument{}, storageReadError(err)
 	}
-	facts, reachable := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
+	facts, reachable, runtimeNote := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
 	rows := make([]worktreeIdentityRow, 0, len(identities))
 	for _, identity := range identities {
 		exists := checkoutExists(identity.Root)
@@ -109,7 +109,7 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 		}
 		return rows[i].Identity < rows[j].Identity
 	})
-	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable}, nil
+	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable, runtimeNote: runtimeNote}, nil
 }
 
 type logsExecOpts struct {
