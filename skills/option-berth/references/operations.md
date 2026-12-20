@@ -174,11 +174,13 @@ Use `up` for manifest services; `start` is the explicit single-command entry.
 expands to. Use it to name per-worktree data (`app_<identity>`,
 `.data/<identity>`).
 
-`oberth worktrees [--gone] --json` is a read-only identity ledger. Each row has
-`identity`, `root`, `group`, `exists`, and `last_seen`. It is not a runtime fact:
-rows remain after a checkout is deleted or moved, and `exists` is re-checked
-from the filesystem on every read. `--gone` keeps only checkouts that no longer
-exist.
+`oberth worktrees [--gone] --json` is a read-only overview joining the
+worktree identity ledger with live Runtime World facts when available. Each row
+carries `identity`, `root`, `group`, `exists`, and `last_seen`, plus live
+overview fields (`branch`, `status`, `running_services`, `declared_services`,
+`ports`, `health`, `open_alerts`) when observed. Ledger rows remain after a
+checkout is deleted or moved, and `exists` is re-checked from the filesystem on
+every read. `--gone` keeps only checkouts that no longer exist.
 
 - It never deletes ledger rows, databases, data directories, or running
   processes. Deleting a worktree's data is the person's action.
@@ -269,12 +271,12 @@ carry `exits[].hint`, the deterministic next step (the same hint as
 ports the ended run still held, so an exited run usually has an empty array.
 
 `up --json` and `restart --json` publish `services[].ready` as a CLI
-annotation, not a runtime service fact. With `--wait`, it is `true` only after the
-listener (and any declared `health:`) is confirmed; without waiting, a
-`started` service carries `false`, and `skipped` / `failed` omit the field.
-`restart` never waits, so its `started` services are always `ready: false`.
-`false` means "readiness not confirmed", not failure: branch on `state` and
-`reason`.
+annotation, not a runtime service fact. With `--wait` (or `--ready`), both `up`
+and manifest `restart` wait for listeners and any declared `health:` checks and
+set `ready: true` once confirmed; without `--wait`, a `started` service carries
+`ready: false`, and `skipped` / `failed` omit the field (`restart --run` is for
+ad-hoc runs and does not accept `--wait`). `false` means "readiness not
+confirmed", not failure: branch on `state` and `reason`.
 
 ## Resources and start budgets
 

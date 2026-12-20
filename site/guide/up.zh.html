@@ -32,10 +32,10 @@ worker   started   no port</code></pre>
 </table>
 
 <h2 id="restart">重启但不换地址</h2>
-<p><code>restart</code> 先停项目再启动。带 <code>--only</code> 时只重启点名的服务，其余继续运行，并保留 worktree 的 <code>port: auto</code> 预留，所以服务拿回原来的地址。<code>restart</code> 不等就绪；调用方需要证据时用 <code>up --wait</code>。</p>
+<p><code>restart</code> 先停再启声明的服务。多服务清单下传入 <code>--only &lt;name,...&gt;</code> 只重启指定服务（其余继续运行），或传 <code>--all</code> 重启整栈。它会保留 worktree 的 <code>port: auto</code> 预留，所以服务拿回原来的地址；调用方需要确认监听与健康检查都就绪时，加上 <code>--wait</code>（或 <code>--ready</code>）。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">保留地址</figcaption>
-  <pre><code>oberth restart --only api</code></pre>
+  <pre><code>oberth restart --only api --wait</code></pre>
 </figure>
 
 <h2 id="boundaries">边界</h2>

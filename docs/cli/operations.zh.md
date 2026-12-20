@@ -4,8 +4,7 @@
 
 让服务开始运行或停止。下面每条命令都是完整契约，包括它拒绝做什么，以及会留下什么继续运行。
 
-## oberth up [project] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration]
-[--allow-outside-home] [--replace] [--json]
+## oberth up [project] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration] [--allow-outside-home] [--replace] [--json]
 
 按 `oberth.yaml` 的 `depends_on` 顺序启动服务。`--only` 点名服务时，默认连同它们传递的
 `depends_on` 闭包一起启动（例如 `--only web`、`web → api → db` 会依次启动 db、api、web）；

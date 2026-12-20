@@ -9,7 +9,7 @@ The script and manual-package methods below are alternatives, not a sequence. Fi
 This page covers installing, upgrading and uninstalling the engine CLI. The bundled coding-agent skill ships
 inside the engine binary and is installed by `oberth hooks` (see below).
 
-Protocol 3 is a breaking host-interface switch. Before replacing an older installation, use that older host's matching CLI to stop it normally. New commands cannot stop old endpoints; do not delete locks, sockets or data to force a second instance. Persistent data stays in the same home/database. See [the switch contract](cli/infrastructure.md#runtime-service-protocol-3-switch).
+Protocol 4 (`4.0.0`) is the current host interface. Upgrading from a v3 host is handled directly: `oberth runtime service stop`, `oberth runtime service restart`, `oberth doctor --fix`, and the installer stop a protocol-3 host cleanly before starting v4. Upgrading from a retired v2 host still requires stopping it with the matching v2 CLI first; never delete locks, sockets or data to force a second instance. Persistent data stays in the same home/database. See [the switch contract](cli/infrastructure.md#runtime-service-protocol-switch).
 
 ## One-line script (macOS / Linux)
 
@@ -31,7 +31,7 @@ Pin a version, change the directory, or leave PATH alone:
 
 ```sh
 # Pin a version
-curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v3.7.0
+curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --version v4.0.0
 
 # Change the install directory
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh -s -- --dir "$HOME/tools/bin"
@@ -107,7 +107,7 @@ irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps
 | PATH | The current user's PATH (the system PATH is never modified) |
 | Runtime state | `%USERPROFILE%\.option-berth` |
 
-Pin a version, leave PATH alone, or skip hooks and setup: `.\install.ps1 -Version v3.7.0 -NoModifyPath -NoHooks -NoSetup`.
+Pin a version, leave PATH alone, or skip hooks and setup: `.\install.ps1 -Version v4.0.0 -NoModifyPath -NoHooks -NoSetup`.
 Before replacing files, the Windows installer checks whether `oberth` is running; if it is, it runs `oberth runtime service stop` first and then reinstalls. After installation, it runs `oberth hooks install --agent detected --global` best-effort unless `-NoHooks` or `BERTH_INSTALL_NO_HOOKS=1` is set. It then runs the optional post-install prompts when the console is interactive and neither input nor output is redirected; `-NoSetup` or `BERTH_INSTALL_NO_SETUP=1` skips them, and a redirected console or CI skips them quietly.
 
 ## First-run onboarding
@@ -131,12 +131,12 @@ When you would rather not run a script, download the archive for your platform f
 `oberth` in a directory on PATH:
 
 ```sh
-# darwin-arm64 and v3.7.0 as an example
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz
-curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v3.7.0/option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
-shasum -a 256 -c option-berth-v3.7.0-darwin-arm64.tar.gz.sha256
-tar -xzf option-berth-v3.7.0-darwin-arm64.tar.gz
-install -m 0755 option-berth-v3.7.0-darwin-arm64/oberth ~/.local/bin/oberth
+# darwin-arm64 and v4.0.0 as an example
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v4.0.0/option-berth-v4.0.0-darwin-arm64.tar.gz
+curl -fLO https://github.com/SheathedSharp/option-berth/releases/download/v4.0.0/option-berth-v4.0.0-darwin-arm64.tar.gz.sha256
+shasum -a 256 -c option-berth-v4.0.0-darwin-arm64.tar.gz.sha256
+tar -xzf option-berth-v4.0.0-darwin-arm64.tar.gz
+install -m 0755 option-berth-v4.0.0-darwin-arm64/oberth ~/.local/bin/oberth
 ```
 
 Keeping the archive's `LICENSE`, `licenses/` and `build-manifest.json` is recommended; a manual install
@@ -148,11 +148,11 @@ Each release from `v1.1.2` onward publishes `.deb` and `.rpm` packages for amd64
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./option-berth_3.7.0_amd64.deb
+sudo apt install ./option-berth_4.0.0_amd64.deb
 sudo apt remove option-berth
 
 # Fedora / RHEL
-sudo dnf install ./option-berth-3.7.0-1.x86_64.rpm
+sudo dnf install ./option-berth-4.0.0-1.x86_64.rpm
 sudo dnf remove option-berth
 ```
 
@@ -180,8 +180,8 @@ The uninstaller:
 
 - Unregisters the user-level runtime service and deletes its unit file first, so the supervisor cannot
   start a binary that is about to be removed;
+- Stops what is still running with `oberth runtime service stop` before touching hooks or binaries, so a stop failure never leaves hooks removed while an old process is still running;
 - Runs `oberth hooks remove --agent all --global` best-effort to remove oberth's hook, MCP and managed skill entries without touching unrelated agent settings (`--keep-hooks` / `-KeepHooks` / `BERTH_INSTALL_KEEP_HOOKS=1` skips this);
-- Stops what is still running with `oberth runtime service stop`, so no old process keeps running;
 - Removes `oberth`;
 - Removes the licenses and build manifest the installer placed in `~/.local/share/option-berth`;
 - Removes the exact line the installer wrote into a shell startup file (only that line; other PATH
@@ -219,10 +219,7 @@ Then delete the PATH line the installer added from your shell startup file.
 
 ## Upgrade
 
-Rerun the install command for your platform to replace the binaries. Unless `--no-service` was passed,
-the installer stops the previous runtime service and unloads the unit before replacing them, then writes
-and starts the unit again, so the new build is what runs. On Windows, stop the running `oberth` first,
-then reinstall. Pin a version with `--version` / `-Version`.
+Rerun the install command for your platform to replace the binaries. Before replacing them, the installer stops any running previous runtime service (including when `--no-service` is passed); unless `--no-service` was passed, it also unloads, rewrites and starts the user-level unit so the new build is what runs. On Windows, the installer stops the running `oberth` runtime service before replacing `oberth.exe`. Pin a version with `--version` / `-Version`.
 
 `oberth`'s first screen shows the local version; when an update exists, its footer gives the install
 command for this platform and `oberth runtime service stop`. Every other terminal command that writes human

@@ -94,8 +94,8 @@ env:
   DB_NAME: app_${worktree}             # Postgres 容器的库名（Compose 读取）
 ```
 
-`${worktree}` 是标识符，不是路径：把它嵌进相对路径或数据库名。它只在 `prepare`、`cmd`
-和 `env` 里展开；其它 `${...}`（例如 `${HOME}`）仍按原样交给命令。它由 checkout 的路径
+`${worktree}` 是标识符，不是路径：把它嵌进相对路径或数据库名。它只在 `prepare`、`cmd`、
+`env` 和命令式 `health:` 里展开；其它 `${...}`（例如 `${HOME}`）仍按原样交给命令。它由 checkout 的路径
 派生，所以移动 worktree 目录会得到新身份，旧数据不会被自动搬走。
 
 `api` 的 `prepare:` 在每次启动前执行 `migrate.py`，建表并写入一条种子记录；迁移是幂等的，
@@ -119,14 +119,13 @@ oberth up --only api --wait --json
 修改 `variant.txt` 或 `src/app.html` 后，再执行一次：
 
 ```sh
-oberth restart --only api,web --json
-oberth up --wait --json
+oberth restart --only api,web --wait --json
 ```
 
-`restart` 会重跑受影响服务的 `prepare:`；`web` 的 `prepare_inputs` 包含
-`src/app.html` 和 `variant.txt`，所以构建会重跑，`dist/version.txt` 变成新值。
-`status` 里 `manifest_runtime_mismatch` 只回答“进程是否符合当前清单”，
-不回答“进程是不是用刚改的源码启动的”——后者要靠重启和输出复核。
+`restart` 会重跑受影响服务的 `prepare:`，加 `--wait` 后会等到监听与健康检查都就绪再返回；
+`web` 的 `prepare_inputs` 包含 `src/app.html` 和 `variant.txt`，所以构建会重跑，
+`dist/version.txt` 变成新值。`status` 里 `manifest_runtime_mismatch` 回答“进程是否符合当前清单”，
+`code_changed_since_start`（配合 `sources:`）则回答“启动后源码是否已改动”。
 
 ## 看见两个 worktree 各自独立
 

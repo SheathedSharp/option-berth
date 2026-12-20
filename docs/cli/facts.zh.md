@@ -310,7 +310,7 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 
 `oberth status` 与 `status --brief` 以新增字段的形式带上同一份 `diagnosis`，一次读取既拿到逐服务事实，
 也拿到收敛后的原因。runtime service 通过 `runtime.world` 能力下的 `runtime.world.read` 用 RPC 返回同一份文档
-（协议 `3.1.0`）；版本规则见[基础设施参考](infrastructure.zh.md#runtime-service-协议-3-切换)。
+（自协议 `3.1.0` 引入，当前协议 `4.0.0`）；版本规则见[基础设施参考](infrastructure.zh.md#runtime-service-协议切换)。
 
 ## oberth logs <service|port> [--once] [--lines N] [--follow] [--ip address] [--json] [--run current|<id>] [--first-error]
 

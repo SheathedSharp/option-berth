@@ -13,7 +13,6 @@ English | [中文](product.zh.md)
 | Service | A command, dependencies, optional port and readiness checks | The manifest |
 | Run | One concrete invocation with identity, PID, start/end and logs | The runtime records it |
 | Runtime facts | Observed process, listener, health, exits and changes | Deterministic code, not model inference |
-| Work record | A temporary task and its observed outcome | Explicit commands and recorded exits |
 
 A live process, an open port and a healthy application are three different facts. A missing observation is unknown, not proof of absence. A run stays attached to its worktree and its generation; a delayed observation cannot be reassigned to the replacement run.
 

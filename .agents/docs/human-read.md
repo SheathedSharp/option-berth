@@ -15,7 +15,7 @@
 |---|---|---|
 | 任务入口与最短上手 | `docs/index.md`、`docs/quickstart.md` | 冗长全量参考表 |
 | 产品定义与明确不做 | `docs/product.md` | 内部实现细节 |
-| CLI、错误码、JSON 字段、manifest | `docs/cli.md` 及 `docs/cli/` 专题页 | `README.md`、skill 仓库 |
+| CLI、错误码、JSON 字段、manifest | `docs/cli.md` 及 `docs/cli/` 专题页 | `README.md`、内置 skill |
 | 运行时服务运维与生命周期 | `docs/runtime-service.md` | 内部架构实现 |
 | Attention 授权与用户控制 | `docs/attention.md` | 内部 adapter 实现细节 |
 | 安装、升级与卸载 | `docs/install.md` | `README.md`（仅留摘要） |

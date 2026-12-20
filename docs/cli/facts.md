@@ -359,9 +359,9 @@ Each row in `services[]` carries `state` (`ready`, `starting`, `degraded`, `cras
 
 `oberth status` and `status --brief` carry the same `diagnosis` as an additive field, so one read
 gives both the per-service facts and the reduced cause. The runtime service answers the same document
-over RPC as `runtime.world.read` under the `runtime.world` capability (protocol `3.1.0`); the
-[infrastructure reference](infrastructure.md#runtime-service-protocol-3-switch) owns the version
-rules.
+over RPC as `runtime.world.read` under the `runtime.world` capability (introduced in protocol `3.1.0`,
+current protocol `4.0.0`); the [infrastructure reference](infrastructure.md#runtime-service-protocol-switch)
+owns the version rules.
 
 ## oberth logs <service|port> [--once] [--lines N] [--follow] [--ip address] [--json] [--run current|<id>] [--first-error]
 
