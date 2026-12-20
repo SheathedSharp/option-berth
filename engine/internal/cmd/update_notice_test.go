@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +20,8 @@ func TestUpdateNoticeNamesTheReleaseAndTheUpgrade(t *testing.T) {
 		"A new release of oberth is available:",
 		"v1.4.0",
 		"v2.0.0",
-		upgradeCommand(runtime.GOOS),
-		"oberth runtime service stop",
+		currentUpgradeCommand(),
+		"oberth runtime service restart",
 	} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("notice = %q, want it to name %q", notice, want)

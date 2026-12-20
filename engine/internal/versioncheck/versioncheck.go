@@ -225,6 +225,9 @@ type State struct {
 	// build. The welcome screen and `version --check` ignore it; the automatic
 	// footer reads it so one release is announced once, not on every command.
 	Notified string `json:"notified,omitempty"`
+	// OSNotified is the latest release for which the Runtime Service already
+	// fired a native desktop notification for this build.
+	OSNotified string `json:"os_notified,omitempty"`
 }
 
 // Relation says how the build that made this observation relates to the
@@ -246,19 +249,50 @@ func (s State) fresh(now time.Time, ttl time.Duration) bool {
 }
 
 // Lookup returns what is known about the latest release for current.
-//
-// Unless force is set, a cached answer for the same build is reused while it is
-// younger than SuccessTTL, FailureTTL when the last check failed, and TimeoutTTL
-// when it failed because this budget ran out. timeout is the caller's own
-// patience, not a property of the check: the welcome screen passes
-// WelcomeTimeout, a command that has already done its work passes the same
-// budget but reads it for FooterGrace only, and `version --check` passes
-// CheckTimeout. A check records its result — failure included, with the kind of
-// failure — so the welcome screen can show an honest "unknown" instead of
-// retrying on every invocation. A check failure is returned to the caller; the
-// returned State is still written to the cache.
 func Lookup(ctx context.Context, current string, force bool, timeout time.Duration) (State, error) {
 	return defaultChecker().lookup(ctx, current, force, timeout)
+}
+
+// LookupWithTTL is Lookup with a caller-specified success freshness window,
+// used by the background Runtime Service so restarts reuse recent checks
+// instead of repeating network lookups.
+func LookupWithTTL(ctx context.Context, current string, timeout, successTTL time.Duration) (State, error) {
+	c := defaultChecker()
+	if successTTL > 0 {
+		c.successTTL = successTTL
+	}
+	return c.lookup(ctx, current, false, timeout)
+}
+
+// ReadCached returns the cached check for current without touching the network.
+// ok is true only when a matching observation exists and is still fresh within
+// successTTL (or FailureTTL / TimeoutTTL for cached errors).
+func ReadCached(current string, successTTL time.Duration) (State, bool) {
+	c := defaultChecker()
+	if successTTL > 0 {
+		c.successTTL = successTTL
+	}
+	return c.readFresh(strings.TrimSpace(current))
+}
+
+// EnabledByEnv reports whether automatic checks are allowed by environment
+// variables (without requiring a TTY, for headless Runtime Service checks).
+func EnabledByEnv() bool {
+	return enabledEnvOnly(os.Getenv)
+}
+
+func enabledEnvOnly(getenv func(string) string) bool {
+	switch strings.TrimSpace(strings.ToLower(getenv("CI"))) {
+	case "", "0", "false", "no", "off":
+	default:
+		return false
+	}
+	switch strings.TrimSpace(strings.ToLower(getenv("BERTH_NO_UPDATE_CHECK"))) {
+	case "", "0", "false", "no", "off":
+		return true
+	default:
+		return false
+	}
 }
 
 // Enabled reports whether the welcome screen may run an implicit check: a
@@ -364,12 +398,42 @@ func (c *checker) lookup(ctx context.Context, current string, force bool, timeou
 	// notice is once per (build, release), not once per cache refresh.
 	if cachedOK && cached.Current == current {
 		state.Notified = cached.Notified
+		state.OSNotified = cached.OSNotified
 	}
 	_ = c.write(state)
 	if err != nil {
 		return state, err
 	}
 	return state, nil
+}
+
+func (c *checker) readFresh(current string) (State, bool) {
+	cached, ok := c.read()
+	if !ok || cached.Current != current {
+		return State{}, false
+	}
+	if !c.fresh(cached, c.now()) {
+		return State{}, false
+	}
+	return cached, true
+}
+
+// MarkOSNotified records that the Runtime Service sent a native desktop
+// notification naming latest for current, so it does not repeat.
+func MarkOSNotified(current, latest string) {
+	if !IsRelease(current) || !IsRelease(latest) {
+		return
+	}
+	defaultChecker().markOSNotified(current, latest)
+}
+
+func (c *checker) markOSNotified(current, latest string) {
+	cached, ok := c.read()
+	if !ok || cached.Current != current {
+		return
+	}
+	cached.OSNotified = latest
+	_ = c.write(cached)
 }
 
 // MarkNotified records that a terminal footer has named latest for current.

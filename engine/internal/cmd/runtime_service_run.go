@@ -19,6 +19,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/userenv"
+	"github.com/sheathedsharp/option-berth/engine/internal/versioncheck"
 	"github.com/spf13/cobra"
 )
 
@@ -109,6 +110,9 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 		PrimaryFailures:         loadedConfig.RuntimeService.ResolvedObservePrimaryFailures(),
 		PrimaryCooldown:         loadedConfig.RuntimeService.ResolvedObservePrimaryCooldown(),
 		Logger:                  logger,
+		UpdateCheckEnabled:      loadedConfig.UpdateCheck.ResolvedEnabled() && versioncheck.EnabledByEnv(),
+		UpdateCheckInterval:     loadedConfig.UpdateCheck.ResolvedInterval(),
+		UpdateCheckNotify:       loadedConfig.UpdateCheck.ResolvedNotify(),
 	})
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
