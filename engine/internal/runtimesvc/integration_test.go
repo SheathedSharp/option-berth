@@ -142,7 +142,7 @@ func (e *env) lockPath() string {
 // by another process". The pid may be 0 when the caller does not know it, in
 // which case the socket and the lock are the only evidence available.
 func (e *env) stopRuntimeService(pid int) {
-	_ = e.command("runtime_service", "stop").Run()
+	_ = e.command("runtime", "service", "stop").Run()
 
 	// Give it twenty seconds to go, then look at the lock regardless.
 	limit := time.Now().Add(20 * time.Second)
@@ -184,7 +184,7 @@ func (e *env) command(args ...string) *exec.Cmd {
 // serve starts `oberth runtime service run` in the background and waits for its socket.
 func (e *env) serve() *exec.Cmd {
 	e.t.Helper()
-	run := e.command("serve")
+	run := e.command("runtime", "service", "run")
 	var output strings.Builder
 	run.Stdout, run.Stderr = &output, &output
 	ownProcessGroup(run)
@@ -358,7 +358,7 @@ func TestSecondServeRefusesAndStaleSocketIsCleaned(t *testing.T) {
 	first := sandbox.serve()
 
 	// A second `oberth runtime service run` must refuse rather than steal the socket.
-	second := sandbox.command("serve")
+	second := sandbox.command("runtime", "service", "run")
 	out, err := second.CombinedOutput()
 	if err == nil {
 		t.Fatalf("a second `oberth runtime service run` succeeded; output:\n%s", out)
@@ -404,7 +404,7 @@ func TestRuntimeServiceStatusAndStopThroughTheCLI(t *testing.T) {
 	sandbox := newEnv(t)
 	sandbox.serve()
 
-	out, err := sandbox.command("runtime_service", "status").CombinedOutput()
+	out, err := sandbox.command("runtime", "service", "status").CombinedOutput()
 	if err != nil {
 		t.Fatalf("oberth runtime service status: %v\n%s", err, out)
 	}
@@ -414,7 +414,7 @@ func TestRuntimeServiceStatusAndStopThroughTheCLI(t *testing.T) {
 		}
 	}
 
-	pathOut, err := sandbox.command("runtime_service", "path").CombinedOutput()
+	pathOut, err := sandbox.command("runtime", "service", "path").CombinedOutput()
 	if err != nil {
 		t.Fatalf("oberth runtime service path: %v\n%s", err, pathOut)
 	}
@@ -422,7 +422,7 @@ func TestRuntimeServiceStatusAndStopThroughTheCLI(t *testing.T) {
 		t.Errorf("`oberth runtime service path` = %q, want %q", got, want)
 	}
 
-	stopOut, err := sandbox.command("runtime_service", "stop").CombinedOutput()
+	stopOut, err := sandbox.command("runtime", "service", "stop").CombinedOutput()
 	if err != nil {
 		t.Fatalf("oberth runtime service stop: %v\n%s", err, stopOut)
 	}
@@ -431,7 +431,7 @@ func TestRuntimeServiceStatusAndStopThroughTheCLI(t *testing.T) {
 	}
 
 	// With no runtime service left, `status` exits non-zero and says so.
-	downOut, err := sandbox.command("runtime_service", "status").CombinedOutput()
+	downOut, err := sandbox.command("runtime", "service", "status").CombinedOutput()
 	if err == nil {
 		t.Errorf("`oberth runtime service status` with no runtime service exited 0:\n%s", downOut)
 	}
@@ -514,12 +514,12 @@ func TestRuntimeServiceRestartIsRepeatable(t *testing.T) {
 
 	previousPID := ""
 	for attempt := 1; attempt <= 5; attempt++ {
-		out, err := sandbox.command("runtime_service", "restart").CombinedOutput()
+		out, err := sandbox.command("runtime", "service", "restart").CombinedOutput()
 		if err != nil {
 			t.Fatalf("restart %d of 5 failed: %v\n%s", attempt, err, out)
 		}
 
-		statusOut, err := sandbox.command("runtime_service", "status").CombinedOutput()
+		statusOut, err := sandbox.command("runtime", "service", "status").CombinedOutput()
 		if err != nil {
 			t.Fatalf("no runtime service running after restart %d of 5: %v\nrestart said:\n%s\nstatus said:\n%s",
 				attempt, err, out, statusOut)
