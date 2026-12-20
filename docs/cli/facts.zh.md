@@ -391,13 +391,17 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 （`app_${worktree}`、`.data/${worktree}`）。删除动作仍由人执行：命令不删除账本行、数据库、
 数据目录或正在运行的进程；要停止仍在跑的服务用 `oberth down --identity <wt_…>`。
 
-有 runtime service 应答时，每行还带 `running_services`：该身份下正在运行的声明服务数。它是读取时
-对组事实的一次连接，不写回账本。没有 runtime service 时字段缺省（账本不存运行状态，缺省表示
-**未观察**，不是 0）。
+有 runtime service 应答时，每行在读取时连接实时组事实，附带 `running_services`、
+`declared_services`、`status`（`running`、`partial` 或 `stopped`）、`branch` 与当前监听 `ports`
+（无端口时缺省）。对存在或仍有运行中服务的工作树，若本地已有落盘的 Attention 提示，还会附带
+`health` 与 `open_alerts`。这些字段都不写回身份账本；没有 runtime service 应答（或尚未落盘
+提示）时对应字段缺省而非填 `0`，缺省始终表示**未观察**。在人读终端中，`oberth worktrees`
+以对齐总览表展示全部工作树，用 `(here)` 标出当前目录，并在已删 checkout 仍有运行进程或存在
+未关闭告警时给出可直接执行的 `oberth down --identity` / `oberth attn notes` 提示。
 
 ~~~json
 {"worktrees":[
-  {"identity":"wt_0123456789ab","root":"/work/demo","group":"demo","exists":true,"last_seen":"2026-10-30T09:00:00Z","running_services":2},
+  {"identity":"wt_0123456789ab","root":"/work/demo","group":"demo","branch":"main","exists":true,"last_seen":"2026-10-30T09:00:00Z","status":"running","running_services":2,"declared_services":2,"ports":[3000,5432],"health":"healthy","open_alerts":0},
   {"identity":"wt_abcdef012345","root":"/work/old","group":"demo@old","exists":false,"last_seen":"2026-10-28T18:00:00Z"}
 ]}
 ~~~

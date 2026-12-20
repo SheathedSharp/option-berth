@@ -460,14 +460,19 @@ databases and data directories left behind under an old identity (`app_${worktre
 databases, data directories or running processes; to stop a service that is still running use
 `oberth down --identity <wt_…>`.
 
-When a runtime service answers, each row also carries `running_services`: the number of declared services
-running under that identity. It is a single read-time connection to the group facts and is not written
-back to the ledger. Without a runtime service the field is absent (the ledger does not store run
-state, and absent means **not observed**, not 0).
+When a runtime service answers, each row is joined at read time with live group facts and carries
+`running_services`, `declared_services`, `status` (`running`, `partial`, or `stopped`), `branch`,
+and active listening `ports` (omitted when empty). When persisted Attention notes exist for a live
+or still-running worktree, the row also carries `health` and `open_alerts`. None of these fields are
+written back to the identity ledger; when no runtime service answers (or no notes have been persisted),
+the corresponding fields are absent rather than reporting `0`, so absent always means **not observed**.
+In human terminal output, `oberth worktrees` renders an aligned overview table with a `(here)` marker
+for the current checkout and exact `oberth down --identity` / `oberth attn notes` next steps when a
+gone checkout still holds live services or alerts are open.
 
 ~~~json
 {"worktrees":[
-  {"identity":"wt_0123456789ab","root":"/work/demo","group":"demo","exists":true,"last_seen":"2026-10-30T09:00:00Z","running_services":2},
+  {"identity":"wt_0123456789ab","root":"/work/demo","group":"demo","branch":"main","exists":true,"last_seen":"2026-10-30T09:00:00Z","status":"running","running_services":2,"declared_services":2,"ports":[3000,5432],"health":"healthy","open_alerts":0},
   {"identity":"wt_abcdef012345","root":"/work/old","group":"demo@old","exists":false,"last_seen":"2026-10-28T18:00:00Z"}
 ]}
 ~~~
