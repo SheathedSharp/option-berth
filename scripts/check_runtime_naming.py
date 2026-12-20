@@ -26,7 +26,7 @@ GUARDS = {"engine/internal/runtimesvc/storage_lease.go", "engine/internal/runtim
           "engine/internal/runtimesvc/storage_lease_legacy_test.go"}
 DOCKER = {"examples/stack-workshop/README.md", "engine/internal/docker/watch_test.go",
           "engine/internal/doctor/probes.go", "engine/internal/doctor/doctor.go", "engine/internal/doctor/checks_test.go", "engine/internal/doctor/probes_test.go"}
-THREADS = {"scripts/check_storage_ownership.py", "scripts/example_api_test.py", "scripts/verify-e2e.py", "scripts/install_test.py", "scripts/verify_stats_drain_test.py", "eval/oberth_eval/shims.py", "eval/oberth_eval/suites/platform.py"}
+THREADS = {"scripts/example_api_test.py", "scripts/verify-e2e.py", "scripts/install_test.py", "scripts/verify_stats_drain_test.py", "eval/oberth_eval/shims.py", "eval/oberth_eval/suites/platform.py"}
 SUFFIXES = {".go", ".py", ".md", ".sh", ".ps1", ".yml", ".yaml", ".json", ".sql", ".tmpl", ".html"}
 
 
@@ -53,7 +53,6 @@ def audit(root):
             if RETIRED.search(line):
                 if name == "scripts/check_runtime_naming.py": reason = "the audit's explicit retired-input rules"
                 elif name in REJECTION: reason = "explicit rejection/input-negative contract fixture"
-                elif name == "scripts/check_runtime_availability.py" and ('"daemon.lock"' in line or 'c.call("daemon.status"' in line): reason = "real released-Store interlock fixture or explicitly rejected old RPC"
                 elif name in GUARDS and '\"daemon.lock\"' in line: reason = "legacy exclusion interlock only; never a socket fallback"
                 elif is_cli_contract(name) and migration: reason = "bounded manual migration/rejection table"
                 elif name in MIGRATIONS and line.lstrip().startswith("--"): reason = "historical immutable SQL migration comment"

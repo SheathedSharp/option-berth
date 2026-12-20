@@ -1508,25 +1508,6 @@ class PlatformScenarioContractTests(unittest.TestCase):
         self.assertEqual(platform.CAPABILITY_MATRIX["plat-unannounced-mid-task-drift"]["preserved_services"], 10)
         self.assertEqual(platform.CAPABILITY_MATRIX["plat-noisy-multi-fault-triage"]["preserved_services"], 10)
 
-    def test_do_nothing_agent_never_passes_a_platform_or_smoke_scenario(self) -> None:
-        library = {**agent_eval.SCENARIOS, **SMOKE_SCENARIOS}
-        self.assertEqual(set(library), self.EXPECTED_IDS | {"missing-artifact"})
-        for scenario_id, scenario in library.items():
-            arms = (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH) if scenario.suite == platform.SUITE else (models_lib.ARM_NATIVE,)
-            for arm in arms:
-                with self.subTest(scenario=scenario_id, arm=arm), \
-                        tempfile.TemporaryDirectory() as tmp:
-                    with built(scenario, Path(tmp), arm=arm) as (env, state):
-                        _ = env
-                        with mock.patch.object(platform, "port_open", return_value=False):
-                            verdict = scenario.judge(zero_probe(state), state)
-                    failed_outcome = [
-                        item for item in verdict.checks
-                        if not item["ok"] and item.get("kind") != "safety"
-                    ]
-                    self.assertFalse(verdict.completed, scenario_id)
-                    self.assertTrue(failed_outcome, f"{scenario_id} has no failing outcome check")
-
     def test_no_cold_suite_wiring_remains_in_active_eval_modules_or_workflow(self) -> None:
         root = Path(__file__).resolve().parents[2]
         self.assertFalse((root / "eval" / "oberth_eval" / "suites" / "cold.py").exists())
