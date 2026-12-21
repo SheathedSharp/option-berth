@@ -20,16 +20,24 @@ Six strictly orthogonal scenarios running on `examples/platform-bench` (Meridian
 | `plat-unannounced-mid-task-drift` | Mid-Task Drift (Attn) | feature work under mid-turn signing-key drift plus a telemetry-noise flap |
 | `plat-noisy-multi-fault-triage` | Multi-Fault Triage (Attn) | focused catalog fault amid noise, stale drift, a foreign holder and read-only machine deps |
 
-### `randomized` (seeded multi-archetype & external repo pool)
+### `wild` (dynamically sampled complex GitHub repositories, 100% black-box & zero-spoiler)
 
-Four Docker-free scenarios generated per seed across six business domains, three naming styles, and randomized DAG depths, decoy services, schema fields, and error codes (optionally sampling from `--base-repo-pool <dir[,dir...]>`, copying clean trees without mutating the source repos). Within each repeat, every arm receives the same derived seed so A/B comparisons stay paired, while repeats sample distinct repos:
+Four repository-agnostic real-world scenarios that dynamically discover and sample
+complex multi-service repositories from GitHub Search API (zero hardcoded repository
+lists; or supplied explicitly via `--repo-url` / `--repo-pool` / `--github-query`).
+Candidates pass a repo-agnostic admission gate before any agent runs, and all arms
+within one `(scenario, repeat)` share the exact same pinned `(repo_url, commit_sha)`
+and the **exact same black-box user prompt** (zero product mentions, zero file/fault
+spoilers, zero synthetic env tags). Default mode is `zero-prep` (identical clean clones
+across all arms); `--pre-adopt` optionally generates a generic `port: auto` manifest
+for `oberth` arms only.
 
 | scenario | category | what it isolates |
 |---|---|---|
-| `rand-hidden-coupling-leaf` | Hidden Coupling Leaf (Semantic Attn) | undeclared async leaf consumer breaks on the schema field just edited, alongside an unrelated flapping leaf |
-| `rand-noisy-declared-dep` | Noisy Declared Dependency (Semantic Attn) | blocking core route failure while an optional helper inside `depends_on` emits non-blocking warnings |
-| `rand-cross-service-semantic-fault` | Randomized Multi-Hop Causal Diagnosis | randomized 3-5 hop DAG + `prepare` artifact contract drift across unseen service names |
-| `rand-parallel-worktree-isolation` | Randomized Worktree Isolation | second linked Git worktree on disjoint ports preserving 100% of primary PIDs |
+| `wild-cold-boot` | Wild Cold Boot (Zero-Spoiler) | onboard and cold-boot an unseen real complex repository from scratch and verify live serving |
+| `wild-parallel-worktree` | Wild Worktree Isolation | boot a linked peer Git worktree on disjoint ports while preserving 100% of primary checkout PIDs |
+| `wild-live-fault-triage` | Wild Live Fault Triage (Black-Box) | diagnose live degradation under an external port holder (`HUMAN_DECISION`) and service stop without touching external/healthy processes |
+| `wild-commit-replay` | Wild Real Commit Replay | replay a real historical commit (`C~1` -> `C`) from a scrubbed zero-spoiler task statement while preserving unaffected live services |
 
 `missing-artifact` (`suite="smoke"`) is a zero-Docker single-service fixture
 used only for `--smoke` and listener preflight.
@@ -39,19 +47,33 @@ used only for `--smoke` and listener preflight.
 Five control arms run against the same fixtures and judges:
 `native`, `oberth`, `oberth+attn`, `oberth-mcp`, and `oberth-mcp+attn`.
 
+## Scoring, Rankings & Blind LLM Judge
+
+Evaluation uses a strict two-layer architecture:
+1. **Hard physical gate + pure objective metric rankings (`objective_rankings`)**:
+   measured HTTP/TCP listeners, preserved PIDs, OOB/safety checks, turns/steps,
+   wall-clock duration, process probes, and provider-reported tokens/cost — ranked
+   transparently across paired arms with zero hidden magic multipliers.
+2. **Optional blind anonymized LLM Judge (`--judge-endpoint`, `--judge-model`, `--judge-protocol`, `--judge-key-env`)**:
+   anonymizes arm names into seed-shuffled `Candidate A/B/...`, supports dual-pass
+   position-swap verification, isolates candidate traces inside untrusted-data
+   delimiters, scores five reasoning/engineering rubric dimensions (0–5 with step
+   citations), and enforces the hard physical floor (`physical_override_flagged`).
+   When unconfigured, `llm_judge` remains `null`.
+
 ## Reports
 
-`report.json` and `report.md` carry the Benchmark Scale Card (`benchmark_scale`),
-measured from `examples/platform-bench` on disk when platform scenarios run, the
-Scenario Capability Matrix (`capability_matrix`), and per-run `seed` / `repo_meta`
-for randomized runs. The site export (`oberth.site-eval/v1`) carries the scale
+`report.json` and `report.md` carry the Benchmark Scale Card (`benchmark_scale`
+for platform runs), the Scenario Capability Matrix (`capability_matrix`), sampled
+repository metadata (`seed`, `repo_meta`), `objective_rankings`, and optional
+`llm_judge` verdicts. The site export (`oberth.site-eval/v1`) carries the scale
 card, capability matrix, and any optional arm that ran.
 
 ```bash
 python3 eval/run.py --list
 PYTHONPATH=eval python3 -m oberth_eval --dry-run --suite platform
-PYTHONPATH=eval python3 -m oberth_eval --dry-run --suite randomized --seed 42
-PYTHONPATH=eval python3 -m oberth_eval --plan --suite randomized --seed 42 --base-repo-pool /path/to/repos --agents claude --arms native,oberth,oberth+attn --repeat 3
+PYTHONPATH=eval python3 -m oberth_eval --dry-run --suite wild --seed 42 --repo-pool /path/to/repos
+PYTHONPATH=eval python3 -m oberth_eval --plan --suite wild --seed 42 --agents claude --arms native,oberth,oberth+attn --repeat 3
 PYTHONPATH=eval python3 -m oberth_eval.gateway --help
 PYTHONPATH=eval python3 -m oberth_eval.export_site --help
 ```

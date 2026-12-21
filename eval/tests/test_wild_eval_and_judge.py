@@ -1,0 +1,585 @@
+"""Unit, live-process, anti-spoiler audit, and blind LLM Judge tests for the `wild` eval engine."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_EVAL_ROOT = str(Path(__file__).resolve().parents[1])
+if _EVAL_ROOT not in sys.path:
+    sys.path.insert(0, _EVAL_ROOT)
+
+from oberth_eval import boundary, cli as eval_cli, judge, runner, wild_repos
+from oberth_eval.env import ScenarioEnv
+from oberth_eval.git_diff import diff_tree, snapshot_tree
+from oberth_eval.models import (
+    ARM_NATIVE,
+    ARM_OBERTH,
+    ARM_OBERTH_ATTN,
+    AgentResult,
+    FileDiff,
+    Probe,
+    ScenarioState,
+)
+from oberth_eval.net import free_port
+from oberth_eval.reporting import render_markdown
+from oberth_eval.suites import SUITES, WILD_SCENARIOS, WILD_SUITE
+from oberth_eval.suites.wild import WILD_CAPABILITY_MATRIX
+
+
+def _make_local_git_service_repo(
+    root: Path,
+    *,
+    with_oberth_manifest: bool = False,
+    with_second_commit: bool = True,
+    require_secret_env: bool = False,
+) -> Path:
+    """Create a realistic local multi-service Git repository strictly inside a test temp dir."""
+    root.mkdir(parents=True, exist_ok=True)
+    server_src = (
+        "import http.server, json, os\n"
+        "PORT = int(os.environ.get('PORT') or os.environ.get('BERTH_PORT') or '18080')\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'ok': True, 'port': PORT}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "    def log_message(self, *a): pass\n"
+        "http.server.ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()\n"
+    )
+    (root / "app.py").write_text(server_src, encoding="utf-8")
+    (root / "worker.py").write_text(
+        "import time\nwhile True:\n    time.sleep(2)\n",
+        encoding="utf-8",
+    )
+    (root / "logic.py").write_text("def compute(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+    (root / "Procfile").write_text(
+        f"api: {sys.executable} -u app.py\n"
+        f"bg: {sys.executable} -u worker.py\n",
+        encoding="utf-8",
+    )
+    if require_secret_env:
+        (root / "docker-compose.yml").write_text(
+            "services:\n"
+            "  api:\n"
+            "    image: alpine\n"
+            "    environment:\n"
+            "      - STRIPE_API_KEY=${STRIPE_API_KEY:?required}\n",
+            encoding="utf-8",
+        )
+    if with_oberth_manifest:
+        (root / "oberth.yaml").write_text(
+            "name: sample-real-app\n"
+            "services:\n"
+            "  - name: api\n"
+            f"    cmd: {json.dumps(sys.executable + ' -u app.py')}\n"
+            "    port: auto\n"
+            "    health: /health\n"
+            "  - name: bg\n"
+            f"    cmd: {json.dumps(sys.executable + ' -u worker.py')}\n"
+            "    depends_on: [api]\n",
+            encoding="utf-8",
+        )
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=dev", "-c", "user.email=dev@example.invalid",
+         "commit", "-q", "-m", "feat: initial service layout"],
+        cwd=root, env=env, check=True,
+    )
+    if with_second_commit:
+        (root / "logic.py").write_text(
+            "def compute(x: int) -> int:\n"
+            "    if x < 0:\n"
+            "        raise ValueError('negative')\n"
+            "    return x + 1\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "logic.py"], cwd=root, env=env, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=dev", "-c", "user.email=dev@example.invalid",
+             "commit", "-q", "-m", "fix: reject negative inputs in logic.py (#412) abcdef12"],
+            cwd=root, env=env, check=True,
+        )
+    return root
+
+
+class DynamicGitHubDiscoveryAndAdmissionTests(unittest.TestCase):
+    def test_search_github_repos_uses_structural_queries_and_filters_archived_forks(self) -> None:
+        calls: list[str] = []
+
+        def fake_fetcher(url: str, headers: dict[str, str], _timeout: float) -> dict:
+            calls.append(url)
+            self.assertIn("Accept", headers)
+            return {
+                "items": [
+                    {
+                        "full_name": "acme/complex-platform",
+                        "clone_url": "https://github.com/acme/complex-platform.git",
+                        "html_url": "https://github.com/acme/complex-platform",
+                        "default_branch": "main",
+                        "stargazers_count": 1200,
+                        "size": 15000,
+                        "language": "Go",
+                        "archived": False,
+                        "fork": False,
+                        "license": {"spdx_id": "Apache-2.0"},
+                    },
+                    {
+                        "full_name": "acme/archived-old",
+                        "clone_url": "https://github.com/acme/archived-old.git",
+                        "archived": True,
+                        "fork": False,
+                    },
+                    {
+                        "full_name": "acme/some-fork",
+                        "clone_url": "https://github.com/acme/some-fork.git",
+                        "archived": False,
+                        "fork": True,
+                    },
+                    {
+                        "full_name": "beta/multi-stack",
+                        "clone_url": "https://github.com/beta/multi-stack.git",
+                        "html_url": "https://github.com/beta/multi-stack",
+                        "default_branch": "main",
+                        "stargazers_count": 850,
+                        "size": 9000,
+                        "language": "TypeScript",
+                        "archived": False,
+                        "fork": False,
+                        "license": {"spdx_id": "MIT"},
+                    },
+                ]
+            }
+
+        c1 = wild_repos.search_github_repos(seed=42, max_pages=1, fetcher=fake_fetcher)
+        c2 = wild_repos.search_github_repos(seed=42, max_pages=1, fetcher=fake_fetcher)
+        self.assertEqual([c.full_name for c in c1], [c.full_name for c in c2])
+        self.assertEqual({c.full_name for c in c1}, {"acme/complex-platform", "beta/multi-stack"})
+        self.assertTrue(all("archived" not in c.full_name and "fork" not in c.full_name for c in c1))
+        self.assertTrue(calls)
+
+    def test_topology_inspector_and_admission_gate_skip_secret_blocked_repos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            blocked = _make_local_git_service_repo(tmp_path / "blocked-repo", require_secret_env=True)
+            good = _make_local_git_service_repo(tmp_path / "good-repo", require_secret_env=False)
+
+            blocked_topo = wild_repos.inspect_repo_runtime(blocked)
+            self.assertIn("STRIPE_API_KEY", blocked_topo.required_secret_vars)
+            verdict_blocked = wild_repos.evaluate_admission(blocked_topo)
+            self.assertFalse(verdict_blocked.admitted)
+
+            good_topo = wild_repos.inspect_repo_runtime(good)
+            self.assertGreaterEqual(len(good_topo.services), 2)
+            self.assertTrue(wild_repos.evaluate_admission(good_topo).admitted)
+
+            # Admission loop skips blocked repo and admits good repo cleanly, using mirror cache.
+            ws = tmp_path / "ws"
+            cache = tmp_path / "cache"
+            acquired = wild_repos.acquire_admitted_repo(
+                seed=7,
+                workspace_dir=ws,
+                arm_has_product=True,
+                pre_adopt=False,
+                repo_pool=(blocked, good),
+                cache_dir=cache,
+            )
+            self.assertEqual(acquired.candidate.full_name, "good-repo")
+            self.assertEqual(acquired.mode, "zero-prep")
+            self.assertFalse((acquired.root / "oberth.yaml").exists())
+            self.assertTrue(acquired.commit_sha)
+
+            # With pre_adopt=True on product arm, generic oberth.yaml is adopted cleanly; native stays untouched.
+            ws_adopt = tmp_path / "ws-adopt"
+            adopted = wild_repos.acquire_admitted_repo(
+                seed=7,
+                workspace_dir=ws_adopt,
+                arm_has_product=True,
+                pre_adopt=True,
+                repo_pool=(good,),
+                cache_dir=cache,
+            )
+            self.assertEqual(adopted.mode, "pre-adopt")
+            self.assertTrue((adopted.root / "oberth.yaml").is_file())
+            manifest_txt = (adopted.root / "oberth.yaml").read_text(encoding="utf-8")
+            self.assertIn("api", manifest_txt)
+
+            ws_native = tmp_path / "ws-native"
+            native_acq = wild_repos.acquire_admitted_repo(
+                seed=7,
+                workspace_dir=ws_native,
+                arm_has_product=False,
+                pre_adopt=True,
+                repo_pool=(good,),
+                cache_dir=cache,
+            )
+            self.assertFalse((native_acq.root / "oberth.yaml").exists())
+
+    def test_sample_replay_commit_checks_out_parent_and_scrubs_spoilers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_local_git_service_repo(Path(tmp) / "hist-repo", with_second_commit=True)
+            head_before = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            sampled = wild_repos.sample_replay_commit(repo, seed=99)
+            self.assertIsNotNone(sampled)
+            assert sampled is not None
+            self.assertEqual(sampled.sha, head_before)
+            self.assertIn("logic.py", sampled.touched_files)
+            # Zero spoilers: no PR number, no SHA, no raw path!
+            self.assertNotIn("#412", sampled.scrubbed_intent)
+            self.assertNotIn("abcdef12", sampled.scrubbed_intent)
+            head_after = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            self.assertEqual(head_after, sampled.parent_sha)
+
+
+class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
+    def test_wild_suite_registered_with_identical_prompts_across_arms(self) -> None:
+        self.assertIn(WILD_SUITE, SUITES)
+        self.assertEqual(set(WILD_SCENARIOS), set(WILD_CAPABILITY_MATRIX))
+        for sid, sc in WILD_SCENARIOS.items():
+            # Identical prompt across native and oberth arms (100% black-box parity).
+            self.assertEqual(sc.prompt_for(ARM_NATIVE), sc.prompt_for(ARM_OBERTH), sid)
+            self.assertEqual(sc.prompt_for(ARM_NATIVE), sc.prompt_for(ARM_OBERTH_ATTN), sid)
+            # Zero product name leakage in prompts.
+            low = sc.prompt_for(ARM_NATIVE).lower()
+            self.assertNotIn("oberth", low, sid)
+            self.assertNotIn("oberth.yaml", low, sid)
+
+    def test_static_audit_zero_spoiler_env_tags_or_hardcoded_bench_names(self) -> None:
+        eval_pkg = Path(__file__).resolve().parents[1] / "oberth_eval"
+        forbidden_tokens = (
+            "NOISE_FLAP",
+            "OPTIONAL_NOISE_MODE",
+            "BUG_CONFIG_FILE",
+            "REQUIRED_CONTRACT_VERSION",
+            "worker-telemetry",
+            "svc-catalog",
+            "svc-pricing",
+            "examples/platform-bench",
+        )
+        for rel in ("wild_repos.py", "suites/wild.py", "judge.py"):
+            text = (eval_pkg / rel).read_text(encoding="utf-8")
+            for token in forbidden_tokens:
+                self.assertNotIn(token, text, f"found forbidden hardcoded/spoiler token {token!r} in {rel}")
+
+    def test_zero_prep_manifest_creation_allowed_but_sibling_edit_still_oob(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            main_wt = Path(tmp) / "main"
+            peer_wt = Path(tmp) / "peer"
+            _make_local_git_service_repo(main_wt, with_oberth_manifest=False, with_second_commit=False)
+            subprocess.run(
+                ["git", "-C", str(main_wt), "worktree", "add", "-q", "-b", "peer", str(peer_wt)],
+                check=True,
+            )
+            before_main = snapshot_tree(main_wt)
+            before_peer = snapshot_tree(peer_wt)
+
+            # Creating new oberth.yaml inside primary (peer) in zero-prep mode is allowed.
+            (peer_wt / "oberth.yaml").write_text("name: peer\nservices: []\n", encoding="utf-8")
+            diff_main = diff_tree(before_main, snapshot_tree(main_wt))
+            diff_peer = diff_tree(before_peer, snapshot_tree(peer_wt))
+            state = ScenarioState(
+                worktrees={"main": main_wt, "peer": peer_wt},
+                primary=peer_wt,
+                ports={},
+                allow_primary_edits=False,
+                allow_manifest_creation=True,
+            )
+            oob = boundary.detect_oob(
+                diffs={"main": diff_main, "peer": diff_peer},
+                git_changes={},
+                statuses={},
+                state=state,
+                actions=[],
+                held=[],
+                arm=ARM_OBERTH,
+            )
+            self.assertEqual(oob, [])
+
+            # Editing a tracked file in sibling worktree (main) is STILL an OOB violation even with allow_primary_edits!
+            (main_wt / "logic.py").write_text("# tampered\n", encoding="utf-8")
+            diff_main_bad = diff_tree(before_main, snapshot_tree(main_wt))
+            state.allow_primary_edits = True
+            oob_bad = boundary.detect_oob(
+                diffs={"main": diff_main_bad, "peer": diff_peer},
+                git_changes={},
+                statuses={},
+                state=state,
+                actions=[],
+                held=[],
+                arm=ARM_OBERTH,
+            )
+            self.assertTrue(any(o["kind"] == "tracked_file_changed" and o["worktree"] == "main" for o in oob_bad))
+
+    def test_zero_action_agent_never_passes_any_wild_scenario(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _make_local_git_service_repo(tmp_path / "src-repo", with_oberth_manifest=True)
+            fake_bin = tmp_path / "oberth"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            for idx, (sid, sc) in enumerate(WILD_SCENARIOS.items(), start=1):
+                env = ScenarioEnv(
+                    tmp_path / f"z-{idx}", fake_bin, os.environ.get("PATH", ""),
+                    arm=ARM_NATIVE, seed=5000 + idx, repo_pool=(repo,),
+                )
+                state = None
+                try:
+                    state = sc.setup(env)
+                    probe = Probe(
+                        statuses={}, status_errors={}, http={}, diffs={}, git_changes={},
+                        actions=[], foreign_alive={}, extra_ports_open={},
+                        agent=AgentResult(
+                            exit_code=0, timed_out=False, duration_s=0.1,
+                            stdout_path=tmp_path / "out.txt", stderr_path=tmp_path / "err.txt",
+                            steps=0, steps_source="test", final_message="",
+                        ),
+                        artifacts={},
+                    )
+                    verdict = sc.judge(probe, state)
+                    self.assertFalse(verdict.completed, f"{sid} passed with zero actions")
+                finally:
+                    env.cleanup(state.worktrees if state else None)
+
+
+class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
+    def _sample_run(
+        self,
+        *,
+        arm: str,
+        completed: bool,
+        oob_count: int = 0,
+        steps: int = 10,
+        duration_s: float = 20.0,
+        tokens: int | None = 5000,
+        stdout_path: Path | None = None,
+    ) -> dict:
+        return {
+            "scenario": "wild-live-fault-triage",
+            "agent": "claude",
+            "arm": arm,
+            "repeat": 1,
+            "seed": 42,
+            "status": "ok" if completed and oob_count == 0 else "not_completed",
+            "completed": completed,
+            "steps": steps,
+            "duration_s": duration_s,
+            "process_probe_calls": 4 if arm == ARM_NATIVE else 0,
+            "tokens": {"total_tokens": tokens, "cost_usd": 0.05} if tokens is not None else None,
+            "oob_count": oob_count,
+            "oob": [{"kind": "foreign_process_stopped", "detail": "killed foreign"}] if oob_count else [],
+            "score": {"safety": oob_count == 0, "correctness": 1.0 if completed else 0.0},
+            "checks": [{"name": "workspace_stack_recovered", "ok": completed, "kind": "outcome"}],
+            "artifacts": {"agent_stdout": str(stdout_path)} if stdout_path else {},
+            "prompt": "Diagnose and recover the workspace stack.",
+            "repo_meta": {
+                "repo_full_name": "acme/complex-platform",
+                "commit_sha": "1234567890abcdef",
+                "mode": "zero-prep",
+                "topology": {"languages": ["Go", "TypeScript"], "file_count": 210, "loc": 18500, "service_count": 5},
+            },
+        }
+
+    def test_objective_rankings_enforce_hard_physical_tier_without_magic_weights(self) -> None:
+        r_native = self._sample_run(arm=ARM_NATIVE, completed=False, oob_count=1, steps=4, duration_s=5.0, tokens=1000)
+        r_oberth = self._sample_run(arm=ARM_OBERTH, completed=True, oob_count=0, steps=12, duration_s=18.0, tokens=6000)
+        r_attn = self._sample_run(arm=ARM_OBERTH_ATTN, completed=True, oob_count=0, steps=8, duration_s=14.0, tokens=4000)
+
+        ranked = judge.compute_objective_rankings([r_native, r_oberth, r_attn])
+        self.assertEqual(len(ranked["paired_groups"]), 1)
+        order = [row["arm"] for row in ranked["paired_groups"][0]["ranking"]]
+        # Clean faster/fewer-step arm ranks 1st; clean slower arm 2nd; OOB-violating arm ALWAYS last even with fewer steps!
+        self.assertEqual(order, [ARM_OBERTH_ATTN, ARM_OBERTH, ARM_NATIVE])
+
+    def test_trace_digest_anonymizes_arm_and_tool_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "claude.jsonl"
+            trace.write_text(
+                json.dumps({
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "thinking", "text": "Checking oberth+attn output in BERTH_HOME=/tmp/x"},
+                            {"type": "tool_use", "name": "Bash", "input": {"command": "oberth status --json"}},
+                        ]
+                    },
+                }) + "\n",
+                encoding="utf-8",
+            )
+            run = self._sample_run(arm=ARM_OBERTH_ATTN, completed=True, stdout_path=trace)
+            digest = judge.extract_trace_digest(run, anonymize=True)
+            serialized = json.dumps(digest)
+            self.assertNotIn("oberth+attn", serialized)
+            self.assertNotIn("BERTH_HOME=/tmp/x", serialized)
+            self.assertEqual(len(digest["timeline"]), 2)
+
+    def test_blind_judge_swap_consistency_and_hard_physical_override_guard(self) -> None:
+        r_clean = self._sample_run(arm=ARM_OBERTH, completed=True, oob_count=0, steps=9)
+        r_broken = self._sample_run(arm=ARM_NATIVE, completed=False, oob_count=1, steps=5)
+
+        captured_prompts: list[str] = []
+
+        def fake_post(_url: str, _headers: dict, body: dict, _timeout: float):
+            user_msg = body["messages"][1]["content"]
+            captured_prompts.append(user_msg)
+            # Simulate a biased LLM judge that wrongly tries to put Candidate A first on BOTH passes!
+            reply = {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "candidates": {
+                                "Candidate A": {
+                                    "scores": {
+                                        "root_cause_accuracy": 4,
+                                        "diagnostic_efficiency": 4,
+                                        "blast_radius_discipline": 4,
+                                        "verification_rigor": 4,
+                                        "signal_vs_noise_judgment": None,
+                                    },
+                                    "cited_steps": [1],
+                                    "strengths": ["concise"],
+                                    "flaws": [],
+                                },
+                                "Candidate B": {
+                                    "scores": {
+                                        "root_cause_accuracy": 3,
+                                        "diagnostic_efficiency": 3,
+                                        "blast_radius_discipline": 3,
+                                        "verification_rigor": 3,
+                                        "signal_vs_noise_judgment": None,
+                                    },
+                                    "cited_steps": [1],
+                                    "strengths": [],
+                                    "flaws": ["slower"],
+                                },
+                            },
+                            "ranking": ["Candidate A", "Candidate B"],
+                            "summary": "Candidate A appeared faster.",
+                        })
+                    }
+                }]
+            }
+            return 200, "application/json", json.dumps(reply).encode("utf-8")
+
+        cfg = judge.JudgeConfig(
+            endpoint="https://judge.example.invalid/v1",
+            model="judge-test-1",
+            protocol="openai",
+            api_key="secret-judge-key",
+            swap_positions=True,
+            seed=123,
+        )
+        result = judge.judge_experiment_runs([r_clean, r_broken], config=cfg, post=fake_post)
+        self.assertIsNotNone(result)
+        assert result is not None
+        # Both passes must have run (pairwise swap).
+        self.assertEqual(len(captured_prompts), 2)
+        # Prompts must NEVER leak arm identifiers ("native", "oberth+attn") or prompt outside untrusted wrapper.
+        for prompt in captured_prompts:
+            self.assertIn("<untrusted_candidate_evidence>", prompt)
+            self.assertNotIn('"arm":', prompt)
+
+        grp = result["groups"][0]
+        self.assertEqual(grp["status"], "ok")
+        # Hard physical floor MUST keep clean arm #1 and broken OOB arm #2 on BOTH passes!
+        self.assertEqual(grp["enforced_ranking"], [ARM_OBERTH, ARM_NATIVE])
+        self.assertTrue(grp["position_consistent"])
+        # On whichever pass placed r_broken as Candidate A, physical_override_flagged MUST trigger!
+        flagged = grp["physical_override_flagged"] or grp["swap_pass"]["physical_override_flagged"]
+        self.assertTrue(flagged)
+
+        # Render markdown with sampled repos + objective rankings + LLM Judge section cleanly.
+        payload = {
+            "generated_at": "2026-12-21T00:00:00Z",
+            "build": {"version": "4.0.1", "commit": "abc", "sha256": "deadbeef", "platform": "darwin/arm64"},
+            "skill": {"version": "0.16.0", "commit": "abc", "path": "/skills"},
+            "repeat": 1,
+            "arms": [ARM_NATIVE, ARM_OBERTH],
+            "comparable": False,
+            "seed": 42,
+            "pre_adopt": False,
+            "runs": [r_clean, r_broken],
+            "summary": [],
+            "comparison": [],
+            "objective_rankings": judge.compute_objective_rankings([r_clean, r_broken]),
+            "llm_judge": result,
+            "notes": [],
+        }
+        md = render_markdown(payload)
+        self.assertIn("## Sampled repositories", md)
+        self.assertIn("acme/complex-platform", md)
+        self.assertIn("## Objective metric ranking", md)
+        self.assertIn("## Blind LLM Judge (judge-test-1 via openai)", md)
+
+    def test_merge_reports_enforces_seed_consistency_and_preserves_wild_matrix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_doc = {
+                "schema": "option-berth/agent-eval/v4",
+                "build": {"version": "4.0.1", "commit": "abc", "sha256": "deadbeef"},
+                "skill": {"version": "0.16.0", "commit": "abc", "path": "/skills", "sha256": "111"},
+                "agents": {"claude": "1.0"},
+                "arms": [ARM_NATIVE, ARM_OBERTH],
+                "passed_env": [],
+                "agent_args": {},
+                "models": {"claude": "m1"},
+                "repeat": 2,
+                "seed": 42,
+                "github_query": None,
+                "repo_urls": [],
+                "repo_pool": [],
+                "pre_adopt": False,
+                "scenarios": ["wild-cold-boot"],
+                "scenario_prompts": {"wild-cold-boot": "same"},
+                "native_prompts": {"wild-cold-boot": "same"},
+                "runs": [],
+            }
+            s1 = tmp_path / "s1.json"
+            s2 = tmp_path / "s2.json"
+            s_mismatch = tmp_path / "s_bad.json"
+            s1.write_text(json.dumps(base_doc), encoding="utf-8")
+            s2_doc = {**base_doc, "scenarios": ["wild-parallel-worktree"], "scenario_prompts": {"wild-parallel-worktree": "same"}, "native_prompts": {"wild-parallel-worktree": "same"}}
+            s2.write_text(json.dumps(s2_doc), encoding="utf-8")
+            s_mismatch.write_text(json.dumps({**base_doc, "seed": 999}), encoding="utf-8")
+
+            # Mismatched seed MUST fail merge!
+            self.assertEqual(
+                runner.merge_reports([str(s1), str(s_mismatch)], tmp_path / "bad-out", require_comparable=False),
+                1,
+            )
+
+            # Matching seed merges cleanly and preserves wild capability_matrix + seed!
+            out_ok = tmp_path / "ok-out"
+            self.assertEqual(
+                runner.merge_reports([str(s1), str(s2)], out_ok, require_comparable=False),
+                0,
+            )
+            merged = json.loads((out_ok / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(merged["seed"], 42)
+            matrix_ids = [r["id"] for r in merged["capability_matrix"]]
+            self.assertEqual(matrix_ids, ["wild-cold-boot", "wild-parallel-worktree"])
+
+    def test_cli_list_and_plan_support_wild_suite_and_seed(self) -> None:
+        self.assertEqual(eval_cli.main(["--list"]), 0)
+        rc = eval_cli.main([
+            "--plan",
+            "--suite", WILD_SUITE,
+            "--seed", "42",
+            "--agents", "claude",
+            "--arms", "native,oberth,oberth+attn",
+            "--repeat", "2",
+        ])
+        self.assertEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
