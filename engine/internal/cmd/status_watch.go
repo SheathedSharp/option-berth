@@ -103,6 +103,14 @@ func statusWatch(cmd *cobra.Command, dir string) error {
 	})
 }
 
+func isTerminalStdout() bool {
+	info, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
 // watchTerminalWidth is the drawable column count, with the documented fallback
 // for a terminal that will not say (and for every Windows build).
 func watchTerminalWidth() int {

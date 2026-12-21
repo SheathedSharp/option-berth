@@ -201,6 +201,16 @@ type RuntimeServiceStatusResult struct {
 	// started inside a sandbox can run while blind; the CLI and the desktop app
 	// need to see that before trusting an empty port list.
 	Observation *ObservationStatus `json:"observation,omitempty"`
+	// Update carries the background release check maintained by the Runtime
+	// Service. Omitted when background checks are disabled or have not run yet.
+	Update *UpdateStatus `json:"update,omitempty"`
+}
+
+// UpdateStatus reports the background release check owned by Runtime Service.
+type UpdateStatus struct {
+	Latest          string `json:"latest,omitempty"`
+	CheckedAt       string `json:"checked_at,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
 }
 
 // RuntimeServiceSchemaResult is the JSON Schema bundle this package generates.

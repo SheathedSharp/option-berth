@@ -14,6 +14,7 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
@@ -149,6 +150,16 @@ func upRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	ch := impact.ChannelCLIHuman
+	if upJSON {
+		ch = impact.ChannelCLIJSON
+	}
+	recordImpact(impact.Event{
+		Action:       impact.ActionUp,
+		Channel:      ch,
+		WorktreeRoot: wd,
+		Evidence:     map[string]int64{impact.MetricServices: int64(len(result.Document.Services))},
+	})
 	if upJSON {
 		if err := printJSON(result.Document); err != nil {
 			return err
@@ -580,14 +591,14 @@ func cliDisplayHint(hint string) string {
 // interactive terminal so starting a 20-service stack updates cleanly in place
 // instead of scrolling 60 static lines before the final summary.
 type upLiveProgress struct {
-	mu       sync.Mutex
-	w        io.Writer
-	pal      display.Palette
-	order    []string
-	latest   map[string]rpc.GroupsStartChunk
-	header   string
-	drawn    int
-	tick     int
+	mu     sync.Mutex
+	w      io.Writer
+	pal    display.Palette
+	order  []string
+	latest map[string]rpc.GroupsStartChunk
+	header string
+	drawn  int
+	tick   int
 }
 
 var upSpinGlyphs = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

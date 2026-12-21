@@ -120,10 +120,22 @@ type Note struct {
 	Triage             *TriageResult `json:"triage,omitempty"`
 }
 
-// WorktreeFocus names services the agent recently touched in this worktree.
+// WorktreeFocus records what the agent is currently working on in this
+// worktree: recently touched services, repo-relative touched files, and an
+// optional redacted task hint. All fields stay local and bounded; only
+// sanitized summaries cross into the optional semantic `attn` decision model.
 type WorktreeFocus struct {
-	Services  []string `json:"services,omitempty"`
-	UpdatedAt string   `json:"updated_at,omitempty"`
+	Services     []string `json:"services,omitempty"`
+	TouchedFiles []string `json:"touched_files,omitempty"`
+	TaskHint     string   `json:"task_hint,omitempty"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+}
+
+// FocusSignal is one hook-observed activity signal merged into WorktreeFocus.
+type FocusSignal struct {
+	Services []string
+	Files    []string
+	TaskHint string
 }
 
 // WorktreeNotes is the whole document for one worktree.
@@ -426,11 +438,14 @@ func (s NoteStore) TakeMidTurnBrief(root string) (MidTurnBrief, bool) {
 }
 
 // TakeMidTurnBriefFor narrows the brief to services the caller's task scope
-// includes. An empty scope is every service: a caller that named none asked
-// about the worktree. Load, filter and delivery-cursor update run under one
-// per-worktree lock so parallel PostToolUse hooks cannot deliver the same
-// revision twice and out-of-scope notes keep their own delivery cursor.
+// includes under the default deterministic delivery policy.
 func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnBrief, bool) {
+	return s.TakeMidTurnBriefWithPolicy(root, services, attn.DefaultDeliveryPolicy())
+}
+
+// TakeMidTurnBriefWithPolicy narrows the brief to services the caller's task
+// scope includes and applies policy (focus filtering + DIY mute/always_alert).
+func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, policy attn.DeliveryPolicy) (MidTurnBrief, bool) {
 	if _, err := os.Stat(NotesPath(s.Home, root)); err != nil {
 		return MidTurnBrief{}, false
 	}
@@ -451,7 +466,7 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
-			if ShouldDeferMidTurnWithFocus(note, doc.Focus, nowTime) {
+			if ShouldDeferMidTurnWithFocusPolicy(note, doc.Focus, nowTime, policy) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {

@@ -32,16 +32,12 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
 - `oberth -v` / `oberth --version`：简洁地打印当前 CLI 版本；`oberth config init|path|edit`、`oberth runtime service run`、`oberth version`、`oberth completion`：配置与运行环境入口。
 - `oberth version --json` 输出当前构建的 `version`、`commit`、`built` 和 `platform`，供安装检查脚本确认实际运行的构建。
 - `oberth version --check` 读取最新发布标签，报告本机是否落后；`--check --json` 在原来的字段上增加
-  `latest`。它只读发布信息，不下载、不安装，也不替换正在运行的二进制。终端命令复用同一份检查结果：
-  首屏显示本机版本并给出完整升级块，其他输出给人看的命令在本机落后时以两行升级提示收尾。
-  同一构建对同一发布只提示一次。成功结果缓存 5 分钟。首屏最多等待 2 秒，因为版本正是在这里被问到的；
-  其他命令只读取已经就绪或接近就绪的答案，最多等 250 毫秒；显式 `--check` 最多等 6 秒。
-  失败会连同种类一起记下：被这份预算掐断的检查 2 分钟后重试，发布源不可达或应答不是发布标签的则记 30 分钟。
-  `BERTH_NO_UPDATE_CHECK=1` 可关闭自动提示。JSON 输出、`--help` 与显式 `--check` 都不加这段提示。
-  检查同时读取 GitHub 的发布元数据和 CDN 上的标签列表，GitHub 慢或被限制时不会因此看不到新版本。
-  所有来源都不作答时 `--check` 以非零退出并说明原因，且任何终端路径都不把未知当成“最新版”：首屏说明更新检查不可用
-  并给出 `oberth version --check`，页脚保持沉默。检查结果缓存在
-  `BERTH_HOME/update-check.json`（默认 `~/.option-berth/update-check.json`），只为这些提示复用，不是运行事实。
+  `latest`。它只读发布信息，不下载、不安装，也不替换正在运行的二进制。
+  在正式发布构建上，后台 **Runtime Service** 会按周期自动检查新版本（`update_check.interval`，默认 `6h`，下限 `30m`），写入 `BERTH_HOME/update-check.json`，在 `runtime service status --json` 中暴露 `update` 字段，并在首次发现新版本时触发一次原生系统通知（`update_check.notify`：`auto` | `os` | `terminal` | `off`），不再依赖用户手动输入 `oberth` 才探测更新。
+  终端命令零等待（0ms）复用后台缓存结果，仅当 Runtime Service 离线且缓存过期时回退到有界网络查询。
+  同一构建对同一发布只提示一次。首屏仅在离线回退时最多等待 2 秒；其他命令最多等 250 毫秒；显式 `--check` 最多等 6 秒。
+  失败会连同种类一起记下（本地超时记 2 分钟，不可达或协议错误记 30 分钟）。`BERTH_NO_UPDATE_CHECK=1` 或 `update_check.enabled: false` 可关闭自动检查与提醒。JSON 输出、`--help`、`mcp`、`hook` 与显式 `--check` 都不附加终端页脚。
+  检查同时竞速读取 GitHub 发布元数据与 CDN 标签列表；无源应答时 `--check` 以非零退出，且任何终端路径都不把未知当成“最新版”。`BERTH_HOME/update-check.json` 仅为提示缓存，不是运行事实。
 
 `oberth version --json` 的 stdout 是一个 JSON 值：
 
@@ -63,7 +59,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
 
 Runtime 运行领域仍是 worktree → manifest → service → run → runtime-facts 事实链，Runtime Service 是后台宿主。产品 3.0.0 / 协议 3.0.0 移除了旧 v2 公共宿主命名空间，不保留别名。能力协商仅适用于协议主版本一致的双方，不能让 v2 宿主变成可接受的目标。
 
-协议 `3.1.0` 新增了 `runtime.world` 与 `runtime.world.read`；协议 `4.0.0` 移除已废弃的 `workplace.*` RPC 方法，常规 RPC 客户端须匹配协议主版本 `4`。从协议 3 宿主升级时，`oberth runtime service stop`、`oberth runtime service restart` 与 `oberth doctor --fix` 可直接干净停止旧协议 3 宿主后再启动 v4。
+协议 `3.1.0` 新增了 `runtime.world` 与 `runtime.world.read`；协议 `4.0.0` 移除已废弃的 `workplace.*` RPC 方法；协议 `4.1.0` 在 `runtime.service.status` 中新增可选的 `update` 字段。常规 RPC 客户端须匹配协议主版本 `4`。从协议 3 宿主升级时，`oberth runtime service stop`、`oberth runtime service restart` 与 `oberth doctor --fix` 可直接干净停止旧协议 3 宿主后再启动 v4。
 
 <!-- retired-runtime-v2-begin: refused names and manual switching only -->
 | 退役的 v2 输入 | 协议 3 替代项 |
@@ -155,16 +151,9 @@ unreachable; a report is still attempted through gh`、`not signed in (...)` 或
 
 ## 显示与欢迎页细节
 
-在全新安装后的交互终端里首次无参数运行 `oberth`，会打开一次性四步引导 TUI
-（`Agents -> Attention -> Feedback -> Ready`）并在 `BERTH_HOME/onboarding.json` 记录状态
-（设置 `BERTH_NO_ONBOARDING=1` 或 `CI` 可跳过）。此后的无参数 `oberth` 均直接显示首屏：品牌标记与字标、一句定位、本机版本、一次工作会话起步的三条命令
-（`status`、`up`、`down`）、接着可能会用到的可选能力（`hooks`、`attn` 与 `feedback report`，
-单独成组以免读成必需）和到完整帮助的指引。它是指路牌不是手册，分组命令清单只在 `oberth --help`。版本行在发布版本检查
-成功时带 `(latest)` 或 `(latest version vX.Y.Z)`；检查未知时只打印本机版本，不把“没查到”写成
-“最新”。发现更新时，首屏底部给出对应平台的安装命令和 `oberth runtime service stop`。标记是 `engine/internal/cmd/mark_gen.go` 里的静态生成资产，不手写；字标是轮廓字，终端里用粗体文字表示。
+在全新安装后的交互终端里首次无参数运行 `oberth`，会打开一次性三步引导 TUI
+（`Agents -> Feedback -> Ready`）并在 `BERTH_HOME/onboarding.json` 记录状态
+（设置 `BERTH_NO_ONBOARDING=1` 或 `CI` 可跳过）；确定性本地 Attention 提示与焦点降噪无需密钥默认生效。此后的无参数 `oberth` 呈现快速的只读**人类控制面板**：
+自适应品牌标记与字标、本机版本与 0ms 缓存更新状态、实时 `Status` 脉冲（Runtime Service 运行态/PID/时长、已接入编程助手、当前项目或活跃工作树概览，以及来自 `oberth stats` 的实测助手协助次数与节省估算），随后清晰划分 **For you (human CLI)**（`hooks`、`init`、`worktrees`、`status -w`、`stats`、`doctor`）与 **Handled by your coding agent**（`oberth mcp` 与被动 hooks）。在 `config.yaml` 设置 `display.welcome_compact: true` 可将首屏精简为 logo 与状态区；完整分组手册仍在 `oberth --help`。发现更新时，升级块会对 Homebrew 安装给出 `brew upgrade option-berth`，否则给出对应平台安装脚本，并附 `oberth runtime service restart`。标记是 `engine/internal/cmd/mark_gen.go` 里的静态生成资产，字标在终端里以粗体文字表示。
 
-标记按品牌自己的分工上两色：两条轨用墨色（深色终端用纸色），胶囊用陶土色。涂成一色时
-胶囊会和两个轨帽并成三个一样的块，看起来像一张脸，所以这个分工是语义的一部分，不是配色
-偏好。truecolor 下用 `#23262B` / `#F8F6F2` 与 `#A8543E` / `#DB9378`，`COLORFGBG` 报告
-深色背景时取后一组；256 色终端取最接近的槽位（235 / 255 / 131 / 174）；8 色终端下轨保持
-终端自身前景色，胶囊退化为 yellow。`NO_COLOR` 下不着色。
+标记按品牌分工使用两色：两条轨用墨色（深色终端用纸色），胶囊用陶土色。主题探测只在人读首屏与帮助页（`oberth`、`oberth --help`）惰性执行，优先级依次为：显式覆盖（`BERTH_THEME` 或 `display.theme`：`auto` | `dark` | `light` | `ansi`）、`COLORFGBG` 在 ANSI 0–15 与 xterm-256 下的真实亮度判定、带 DA1 哨兵的实时 OSC 11 终端背景探测（在 SSH/tmux/screen 下自动跳过，避免回包泄漏到提示符），以及操作系统明暗外观回退。只要终端自身背景未能直接确认，双轨一律保持终端默认前景色，从根源杜绝深底深字或浅底浅字不可见，同时胶囊按系统明暗或中性陶土色（`#DB9378` / `#A8543E` / `#C86D55`）着墨。用户亦可在 `config.yaml` 中客制化 `display.logo_rail` 与 `display.logo_accent`（`#RRGGBB` 或 `native`）。`NO_COLOR` 或 `--no-color` 下不着色。

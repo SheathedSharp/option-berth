@@ -58,6 +58,13 @@ type TaskContext struct {
 	AuthorizedOptions []string `json:"authorized_options"`
 	Services          []string `json:"services,omitempty"`
 	RunIDs            []string `json:"run_ids,omitempty"`
+	// TouchedFiles carries repo-relative file paths recently modified or read
+	// by the agent in this worktree (never absolute host paths).
+	TouchedFiles []string `json:"touched_files,omitempty"`
+	// ChangedSymbols carries redacted, bounded identifier tokens extracted
+	// from the worktree's active git diff (e.g. schema fields, env keys, error
+	// codes) so the semantic model can detect implicit non-DAG coupling.
+	ChangedSymbols []string `json:"changed_symbols,omitempty"`
 }
 
 // FilterAuthorizedOptions validates the agent's explicit option vocabulary and

@@ -13,6 +13,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -104,6 +105,11 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if worktreesJSONFlag {
+		recordImpact(impact.Event{
+			Action:   impact.ActionWorktrees,
+			Channel:  impact.ChannelCLIJSON,
+			Evidence: map[string]int64{impact.MetricServices: int64(len(doc.Worktrees))},
+		})
 		return printJSON(doc)
 	}
 	printWorktrees(os.Stdout, doc.Worktrees, worktreesDisplayOpts{

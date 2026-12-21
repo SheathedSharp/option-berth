@@ -8,6 +8,7 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
@@ -98,6 +99,23 @@ func downRun(cmd *cobra.Command, args []string) error {
 			_, _ = mgr.SuspendUnit(cmd.Context(), stateTarget, nil)
 		}
 	}
+	ch := impact.ChannelCLIHuman
+	if downJSONFlag {
+		ch = impact.ChannelCLIJSON
+	}
+	downRoot := strings.TrimSpace(downWorktreeFlag)
+	if downRoot == "" {
+		downRoot = manifestDir
+	}
+	recordImpact(impact.Event{
+		Action:       impact.ActionDown,
+		Channel:      ch,
+		WorktreeRoot: downRoot,
+		Evidence: map[string]int64{
+			impact.MetricServices:      int64(len(res.Envelope.Affected)),
+			impact.MetricPortsReleased: int64(res.Envelope.Released),
+		},
+	})
 	envelope := res.Envelope
 	if downJSONFlag {
 		if err := printJSON(envelope); err != nil {

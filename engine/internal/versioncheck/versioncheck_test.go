@@ -342,6 +342,39 @@ func TestLookupClassifiesAnUnusableAnswer(t *testing.T) {
 	}
 }
 
+func TestReadCachedAndMarkOSNotified(t *testing.T) {
+	now := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	c := newTestChecker(t, "http://127.0.0.1:1")
+	c.now = func() time.Time { return now }
+	c.successTTL = 6 * time.Hour
+	c.fetch = func(context.Context) (string, error) { return "v4.1.0", nil }
+
+	state, err := c.lookup(context.Background(), "v4.0.1", false, time.Second)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	if state.Latest != "v4.1.0" || state.OSNotified != "" {
+		t.Fatalf("initial state = %+v", state)
+	}
+
+	c.markOSNotified("v4.0.1", "v4.1.0")
+	cached, ok := c.readFresh("v4.0.1")
+	if !ok || cached.OSNotified != "v4.1.0" {
+		t.Fatalf("readFresh after markOSNotified = (%+v, %v)", cached, ok)
+	}
+
+	// Refreshing after TTL preserves OSNotified so the same release does not
+	// fire a second OS notification.
+	now = now.Add(7 * time.Hour)
+	refreshed, err := c.lookup(context.Background(), "v4.0.1", false, time.Second)
+	if err != nil {
+		t.Fatalf("refreshed lookup: %v", err)
+	}
+	if refreshed.OSNotified != "v4.1.0" {
+		t.Fatalf("OSNotified lost across refresh: %+v", refreshed)
+	}
+}
+
 // The production path, not the fetch seam: every source is still silent when
 // the budget ends, which is the failure #348 saw on a slow link.
 func TestLookupTimesOutOnSlowSources(t *testing.T) {

@@ -53,42 +53,41 @@ type alertDeliveryMarker interface {
 }
 
 func deferMCPAlert(note attn.LiveNote, focus *attn.LiveWorktreeFocus) bool {
-	return deferMCPAlertWithFocusAt(note, focus, time.Now().UTC())
+	return deferMCPAlertWithFocusPolicyAt(note, focus, time.Now().UTC(), attn.DefaultDeliveryPolicy())
 }
 
 func deferMCPAlertAt(note attn.LiveNote, now time.Time) bool {
-	return deferMCPAlertWithFocusAt(note, nil, now)
+	return deferMCPAlertWithFocusPolicyAt(note, nil, now, attn.DefaultDeliveryPolicy())
 }
 
-// deferMCPAlertWithFocusAt applies the same bounded triage-first holdback and
-// low-relevance suppression as the mid-turn hook: human decisions, cascading
-// critical faults, and focused critical faults never defer, while an isolated
-// leaf service outside the active focus may defer once judged low relevance or
-// while triage is briefly in flight.
 func deferMCPAlertWithFocusAt(note attn.LiveNote, focus *attn.LiveWorktreeFocus, now time.Time) bool {
-	if note.Safety == "human_decision" {
-		return false
+	return deferMCPAlertWithFocusPolicyAt(note, focus, now, attn.DefaultDeliveryPolicy())
+}
+
+// deferMCPAlertWithFocusPolicyAt delegates to the same shared deterministic
+// delivery policy as agent hooks (zero-LLM focus filtering + DIY mute /
+// always_alert rules + bounded triage pending holdback).
+func deferMCPAlertWithFocusPolicyAt(note attn.LiveNote, focus *attn.LiveWorktreeFocus, now time.Time, policy attn.DeliveryPolicy) bool {
+	in := attn.DeterministicInput{
+		Service:       note.Service,
+		Kind:          note.Kind,
+		Severity:      note.Severity,
+		Safety:        note.Safety,
+		ImpactedCount: len(note.Impacted),
+		FocusRelation: attn.LiveNoteFocusRelation(note, focus),
 	}
-	if note.Triage != nil {
-		if note.Triage.NeedsHuman != nil && *note.Triage.NeedsHuman >= 0.5 {
-			return false
-		}
-		if note.Triage.AutoReconcileEligible {
-			return false
-		}
-		if note.Triage.UnavailableReason != "" {
-			return false
-		}
-		if note.Triage.TaskRelevant == nil || *note.Triage.TaskRelevant >= 0.35 {
-			return false
-		}
-		if note.Severity == "critical" {
-			if len(note.Impacted) > 0 {
-				return false
-			}
-			return attn.LiveNoteFocusRelation(note, focus) == "unrelated" || note.Triage.FocusDigest == "unrelated"
-		}
+	if note.Triage != nil && note.Triage.UnavailableReason == "" {
+		in.TriageAvailable = true
+		in.TriageTaskRelevant = note.Triage.TaskRelevant
+		in.TriageNeedsHuman = note.Triage.NeedsHuman
+		in.TriageAutoReconcile = note.Triage.AutoReconcileEligible
+		in.TriageFocusDigest = note.Triage.FocusDigest
+	}
+	if attn.ShouldDeferDeterministic(in, policy) {
 		return true
+	}
+	if note.Safety == "human_decision" || note.Triage != nil {
+		return false
 	}
 	if note.Severity == "critical" {
 		if len(note.Impacted) > 0 || attn.LiveNoteFocusRelation(note, focus) != "unrelated" {
@@ -134,6 +133,10 @@ func truncateUTF8(s string, maxBytes int) string {
 }
 
 func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) ([]Alert, []attn.DeliveredNoteMark) {
+	return s.collectWithPolicy(worktree, doc, attn.DefaultDeliveryPolicy())
+}
+
+func (s *alertSession) collectWithPolicy(worktree string, doc attn.LiveNotesDocument, policy attn.DeliveryPolicy) ([]Alert, []attn.DeliveredNoteMark) {
 	if worktree == "" || len(doc.Notes) == 0 {
 		return nil, nil
 	}
@@ -148,8 +151,9 @@ func (s *alertSession) collect(worktree string, doc attn.LiveNotesDocument) ([]A
 	var out []Alert
 	var marks []attn.DeliveredNoteMark
 	var summaryBytes int
+	now := time.Now().UTC()
 	for _, note := range doc.Notes {
-		if deferMCPAlert(note, doc.Focus) {
+		if deferMCPAlertWithFocusPolicyAt(note, doc.Focus, now, policy) {
 			continue
 		}
 		rev := strings.TrimSpace(note.WorldRevision)
