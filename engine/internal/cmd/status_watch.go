@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -511,6 +510,10 @@ func watchInteractive(ctx context.Context, out io.Writer, session *watchSession,
 	keys, closeKeys := watchKeyStream()
 	defer closeKeys()
 
+	resize := make(chan struct{}, 1)
+	stopResize := terminal.NotifyResize(resize)
+	defer stopResize()
+
 	draw := func() {
 		if dynamicWidth {
 			session.width = watchTerminalWidth()
@@ -528,6 +531,8 @@ func watchInteractive(ctx context.Context, out io.Writer, session *watchSession,
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-resize:
+			draw()
 		case <-refreshTick.C:
 			if err := refresh(); err != nil {
 				if watchStopped(ctx, err) {
@@ -550,55 +555,35 @@ func watchInteractive(ctx context.Context, out io.Writer, session *watchSession,
 				keys = nil // a dead key reader must not spin the loop
 				continue
 			}
-			switch key {
-			case 'q', 'Q', 0x1b, 0x03: // q, Esc, Ctrl-C
+			switch key.Kind {
+			case terminal.KeyEscape, terminal.KeyCtrlC:
 				return nil
-			case 'r', 'R':
-				if err := refresh(); err != nil {
-					if watchStopped(ctx, err) {
-						return nil
+			case terminal.KeyRune:
+				switch key.Rune {
+				case 'q', 'Q':
+					return nil
+				case 'r', 'R':
+					if err := refresh(); err != nil {
+						if watchStopped(ctx, err) {
+							return nil
+						}
+						return err
 					}
-					return err
+					session.advance()
+					draw()
 				}
-				session.advance()
-				draw()
 			}
 		}
 	}
 }
 
-// watchKeyStream reads single keypresses in raw mode. It returns a nil channel
+// watchKeyStream reads decoded keypresses in raw mode. It returns a nil channel
 // on a platform without raw mode, which the loop treats as "no keys" rather
 // than an error: the dashboard still refreshes and still exits on a signal.
-func watchKeyStream() (<-chan byte, func()) {
-	restore, err := terminal.Raw()
+func watchKeyStream() (<-chan terminal.KeyEvent, func()) {
+	keys, closeKeys, err := terminal.StartKeyStream()
 	if err != nil {
 		return nil, func() {}
 	}
-	keys := make(chan byte, 8)
-	stop := make(chan struct{})
-	var once sync.Once
-	go func() {
-		defer close(keys)
-		buffer := make([]byte, 1)
-		for {
-			n, err := os.Stdin.Read(buffer)
-			if n > 0 {
-				select {
-				case keys <- buffer[0]:
-				case <-stop:
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return keys, func() {
-		once.Do(func() {
-			close(stop)
-			restore()
-		})
-	}
+	return keys, closeKeys
 }
