@@ -46,4 +46,4 @@ Keep the error text and work through [troubleshooting](troubleshooting.md). Do n
 
 `oberth init` writes a starter configuration. Then review `oberth.yaml` against the project: working directories, commands, dependencies, ports and health checks. A model can draft a manifest; only a person adopts it. Field by field references are in the [manifest reference](cli/declaration.md#manifest-and-state-boundaries), and orchestrator setups are in [integrations](integrations.md).
 
-The repository's [Hello Worktree](../examples/hello-worktree/README.md) adds an API health check and a worker without a port. To run two branches side by side, continue with [multiple worktrees](worktrees.md).
+To run two branches of the same repository side by side without port collisions, continue with [multiple worktrees](worktrees.md).

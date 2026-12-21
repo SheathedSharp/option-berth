@@ -46,4 +46,4 @@ oberth down
 
 `oberth init` 会写出一份起始配置。然后对着项目逐项检查 `oberth.yaml`：运行目录、命令、依赖、端口和健康检查。模型可以起草清单，采用它的只能是人。字段说明见[配置参考](cli/declaration.zh.md#清单和状态的边界)，编排工具的接入方法见[工具接入](integrations.zh.md)。
 
-仓库里的 [Hello Worktree](../examples/hello-worktree/README.md)还演示了 API 健康检查和没有监听端口的后台任务。要同时运行两个分支，继续读[多工作树使用](worktrees.zh.md)。
+要在同一仓库的两个分支上并行启动而互不抢占端口，继续读[多工作树使用](worktrees.zh.md)。

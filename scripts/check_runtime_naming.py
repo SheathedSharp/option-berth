@@ -24,9 +24,9 @@ MIGRATIONS = {
 }
 GUARDS = {"engine/internal/runtimesvc/storage_lease.go", "engine/internal/runtimesvc/storage_lease_test.go",
           "engine/internal/runtimesvc/storage_lease_legacy_test.go"}
-DOCKER = {"examples/stack-workshop/README.md", "engine/internal/docker/watch_test.go",
+DOCKER = {"engine/internal/docker/watch_test.go",
           "engine/internal/doctor/probes.go", "engine/internal/doctor/doctor.go", "engine/internal/doctor/checks_test.go", "engine/internal/doctor/probes_test.go"}
-THREADS = {"scripts/example_api_test.py", "scripts/verify-e2e.py", "scripts/install_test.py", "scripts/verify_stats_drain_test.py", "eval/oberth_eval/shims.py", "eval/oberth_eval/suites/platform.py"}
+THREADS = {"scripts/verify-e2e.py", "scripts/install_test.py", "scripts/verify_stats_drain_test.py", "eval/oberth_eval/shims.py", "eval/oberth_eval/suites/platform.py"}
 SUFFIXES = {".go", ".py", ".md", ".sh", ".ps1", ".yml", ".yaml", ".json", ".sql", ".tmpl", ".html"}
 
 

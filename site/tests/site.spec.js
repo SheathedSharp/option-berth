@@ -356,7 +356,7 @@ test('guide: every code block offers a copy button', async ({page, context, brow
   await button.click();
   await expect(button).toHaveText(book.labels.en.copied);
   if (browserName === 'chromium') {
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('git clone');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('oberth init');
   }
 });
 

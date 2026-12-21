@@ -154,18 +154,18 @@
         "en": {
           "nav": "Quickstart",
           "title": "Your first worktree",
-          "lede": "One checkout, five commands, from an empty directory to a clean stop: declare, start, read, log, stop. The example needs Python 3 and nothing else.",
-          "summary": "The whole loop on Hello Worktree, from an empty checkout to a clean stop."
+          "lede": "One checkout, five commands, from a manifest to a clean stop: declare, start, read, log, stop.",
+          "summary": "The whole loop in one checkout, from declaring oberth.yaml to a clean stop."
         },
         "zh": {
           "nav": "快速开始",
           "title": "你的第一个 worktree",
-          "lede": "一个 checkout、五条命令，从一个空目录到一个干净的停止：声明、启动、读取、看日志、停止。示例只需要 Python 3。",
-          "summary": "在 Hello Worktree 上把整个循环跑一遍：从一个空 checkout 到一个干净的停止。"
+          "lede": "一个 checkout、五条命令，从声明清单到干净停止：声明、启动、读取、看日志、停止。",
+          "summary": "在一个 checkout 里把整个循环跑一遍：从声明 oberth.yaml 到干净停止。"
         }
       },
       "refs": [
-        {"href": "https://github.com/SheathedSharp/option-berth/tree/main/examples/hello-worktree", "label": {"en": "Hello Worktree example", "zh": "Hello Worktree 示例"}},
+        {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/quickstart.md", "label": {"en": "Quickstart reference", "zh": "快速开始文档"}},
         {"href": "https://github.com/SheathedSharp/option-berth/blob/main/docs/cli.md", "label": {"en": "CLI contract", "zh": "CLI 契约"}}
       ]
     },
