@@ -33,8 +33,8 @@ func projectAt(dir string) (name, root string) {
 	if cfg := index.NearestFor(dir); cfg != nil {
 		return index.GroupOf(cfg), filepath.Dir(cfg.Path)
 	}
-	if r, worktree, ok := groups.Find(dir); ok {
-		return groups.GroupName(r, worktree), r
+	if co, ok := groups.Locate(dir); ok {
+		return index.CheckoutName(co), co.Root
 	}
 	return "", ""
 }

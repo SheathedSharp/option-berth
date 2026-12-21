@@ -122,6 +122,9 @@ func TestShutdownIgnoringProtocolStopsV3HostAndRejectsV2(t *testing.T) {
 					res, _ := json.Marshal(rpc.OKResult{OK: true})
 					_ = enc.Encode(rpc.Message{JSONRPC: rpc.Version, ID: msg.ID, Result: res})
 					gotShutdown <- true
+					// Keep the peer open until the client finishes reading the
+					// reply and closes its side, avoiding a Linux socket EOF race.
+					_, _ = dec.Next()
 					return
 				}
 			}

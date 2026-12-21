@@ -183,6 +183,15 @@ func FinalizeResources(groups []state.Group) {
 	}
 }
 
+// DescribeGroup populates Repo, Worktree, Branch, and Identity from RootDir
+// using the same checkout rules as GroupsWith.
+func DescribeGroup(g *state.Group) {
+	if g == nil {
+		return
+	}
+	(&resolutionPass{index: NewIndex()}).describeCheckout(g)
+}
+
 // describeCheckout fills in which project a group is a checkout of, which
 // linked worktree it is, and the branch checked out there. A group named
 // `<repo>@<worktree>` for the linked worktree it lives in is that worktree of
