@@ -38,7 +38,7 @@ class AreasTests(unittest.TestCase):
         )
 
     def test_examples_change_only_runs_the_example_smoke(self):
-        self.assertEqual(needed(areas.areas_for(["examples/hello-worktree/README.md"])), {"examples"})
+        self.assertEqual(needed(areas.areas_for(["examples/custom-sample/README.md"])), {"examples"})
 
     def test_release_metadata_platform_bench_and_windows_lifecycle_route_to_required_areas(self):
         for path in ("VERSION", "LICENSE", "third_party/README.md"):
