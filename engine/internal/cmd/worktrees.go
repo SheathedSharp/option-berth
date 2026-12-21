@@ -135,6 +135,9 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 		})
 		return printJSON(doc)
 	}
+	if worktreesTUIApplies(worktreesJSONFlag, worktreesNoTUIFlag) {
+		return runWorktreesInteractive(cmd.Context(), noRuntimeServiceFlag, worktreesGoneFlag, worktreesAllFlag)
+	}
 	doc, err := execWorktrees(cmd.Context(), worktreesExecOpts{
 		Gone:             worktreesGoneFlag,
 		NoRuntimeService: noRuntimeServiceFlag,
@@ -433,9 +436,11 @@ type worktreeColumns struct {
 	portsW     int
 	alertsW    int
 	dataW      int
+	pathW      int
 	showPorts  bool
 	showAlerts bool
 	showData   bool
+	showPath   bool
 }
 
 func (c worktreeColumns) totalWidth() int {
@@ -449,13 +454,18 @@ func (c worktreeColumns) totalWidth() int {
 	if c.showData {
 		w += 2 + c.dataW
 	}
+	if c.showPath {
+		w += 2 + c.pathW
+	}
 	return w
 }
 
 // computeWorktreesColumns derives bounded, balanced column widths strictly
 // from the visible rows and available display width so no single long entry
-// creates dead voids or wraps onto the next terminal line.
-func computeWorktreesColumns(rows []worktreeIdentityRow, currentRoot string, availWidth int) worktreeColumns {
+// creates dead voids or wraps onto the next terminal line. When includePath is
+// true and spare horizontal room remains, a trailing PATH column absorbs the
+// leftover width so same-named worktrees stay distinguishable on one line.
+func computeWorktreesColumns(rows []worktreeIdentityRow, currentRoot string, availWidth int, includePath bool) worktreeColumns {
 	if availWidth <= 0 {
 		availWidth = 96
 	}
@@ -499,8 +509,8 @@ func computeWorktreesColumns(rows []worktreeIdentityRow, currentRoot string, ava
 	}
 
 	// Cap columns proportionally so one outlier never creates 25-column gaps.
-	maxName := clampInt(availWidth*34/100, 14, 30)
-	maxBranch := clampInt(availWidth*20/100, 10, 20)
+	maxName := clampInt(availWidth*32/100, 14, 28)
+	maxBranch := clampInt(availWidth*20/100, 10, 18)
 	if nameW > maxName {
 		nameW = maxName
 	}
@@ -516,14 +526,14 @@ func computeWorktreesColumns(rows []worktreeIdentityRow, currentRoot string, ava
 	if stateW > 18 {
 		stateW = 18
 	}
-	if stateW < 10 {
-		stateW = 10
+	if stateW < 9 {
+		stateW = 9
 	}
 	if portsW > 22 {
 		portsW = 22
 	}
-	if portsW < 6 {
-		portsW = 6
+	if portsW < 5 {
+		portsW = 5
 	}
 	if alertsW > 10 {
 		alertsW = 10
@@ -539,9 +549,9 @@ func computeWorktreesColumns(rows []worktreeIdentityRow, currentRoot string, ava
 		portsW:     portsW,
 		alertsW:    alertsW,
 		dataW:      dataW,
-		showPorts:  availWidth >= 56,
-		showAlerts: availWidth >= 66,
-		showData:   anyData && availWidth >= 84,
+		showPorts:  availWidth >= 54,
+		showAlerts: availWidth >= 64,
+		showData:   anyData && availWidth >= 82,
 	}
 
 	// Shrink gently until totalWidth fits within availWidth.
@@ -577,6 +587,15 @@ func computeWorktreesColumns(rows []worktreeIdentityRow, currentRoot string, ava
 			return cols
 		}
 	}
+
+	// In single-line TUI tables, allocate remaining horizontal space to PATH
+	// whenever at least 14 cells remain so the table fills the frame cleanly.
+	if includePath {
+		if spare := availWidth - cols.totalWidth() - 2; spare >= 14 {
+			cols.showPath = true
+			cols.pathW = spare
+		}
+	}
 	return cols
 }
 
@@ -609,6 +628,10 @@ func renderWorktreesHeaderRow(prefix string, cols worktreeColumns, pal display.P
 	if cols.showData {
 		b.WriteString("  ")
 		b.WriteString(pal.Dim(display.PadDisplay("DATA", cols.dataW)))
+	}
+	if cols.showPath {
+		b.WriteString("  ")
+		b.WriteString(pal.Dim("PATH"))
 	}
 	return strings.TrimRight(b.String(), " ")
 }
@@ -648,6 +671,14 @@ func renderWorktreeTableRow(
 	if cols.showData {
 		b.WriteString("  ")
 		b.WriteString(display.PadDisplay(dataCell, cols.dataW))
+	}
+	if cols.showPath {
+		b.WriteString("  ")
+		if row.Root != "" {
+			b.WriteString(pal.Dim(clipPathMiddle(shortPath(row.Root), cols.pathW)))
+		} else {
+			b.WriteString(pal.Dim("-"))
+		}
 	}
 	return strings.TrimRight(b.String(), " ")
 }
@@ -931,7 +962,7 @@ func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDis
 	if avail < 40 {
 		avail = 40
 	}
-	cols := computeWorktreesColumns(visible, opts.CurrentRoot, avail)
+	cols := computeWorktreesColumns(visible, opts.CurrentRoot, avail, false)
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, renderWorktreesHeaderRow("  ", cols, pal))
