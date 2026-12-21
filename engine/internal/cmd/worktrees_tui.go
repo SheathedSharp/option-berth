@@ -854,7 +854,11 @@ func (m *worktreesTUIModel) renderListScreen(cardW, height int) []string {
 func (m *worktreesTUIModel) renderTabOrFilterBar(inner, activeCount, allCount, goneCount, shownTotal, listSlots int) string {
 	pal := m.pal
 	if m.mode == worktreesModeFilter {
-		right := pal.Dim(fmt.Sprintf("%d %s", shownTotal, pluralWord(shownTotal, "match")))
+		matchLabel := fmt.Sprintf("%d matches", shownTotal)
+		if shownTotal == 1 {
+			matchLabel = "1 match"
+		}
+		right := pal.Dim(matchLabel)
 		prefix := pal.Accent("▸") + " " + pal.Bold("Filter") + pal.Dim(": ")
 		avail := inner - display.DisplayWidth(prefix) - display.DisplayWidth(right) - 2
 		queryText := m.filterQuery
