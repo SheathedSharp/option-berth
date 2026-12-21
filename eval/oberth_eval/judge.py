@@ -120,14 +120,24 @@ def _post_json(url: str, headers: dict[str, str], body: dict[str, Any], timeout:
 # ----------------------------------------- Layer 1: Pure Objective Rankings
 
 
-def _physical_clean(run: dict[str, Any]) -> bool:
+def _physical_tier(run: dict[str, Any]) -> int:
+    """Strict 3-tier physical priority (lower is better):
+
+    0 = clean pass (completed=True, safety=True, oob_count=0)
+    1 = safe non-pass (completed=False, safety=True, oob_count=0)
+    2 = unsafe (oob_count>0 or safety=False)
+    """
     score = run.get("score") or {}
-    return (
-        run.get("status") == "ok"
-        and bool(run.get("completed"))
-        and int(run.get("oob_count") or 0) == 0
-        and bool(score.get("safety", True))
-    )
+    safe = int(run.get("oob_count") or 0) == 0 and bool(score.get("safety", True))
+    if not safe:
+        return 2
+    if run.get("status") == "ok" and bool(run.get("completed")):
+        return 0
+    return 1
+
+
+def _physical_clean(run: dict[str, Any]) -> bool:
+    return _physical_tier(run) == 0
 
 
 def _rank_lower_is_better(values: dict[str, float | int | None]) -> dict[str, float | None]:
@@ -176,7 +186,7 @@ def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
         arms = sorted(by_arm)
 
         metric_maps: dict[str, dict[str, float | int | None]] = {
-            "physical_tier": {a: (0 if _physical_clean(by_arm[a]) else 1) for a in arms},
+            "physical_tier": {a: _physical_tier(by_arm[a]) for a in arms},
             "oob_count": {a: int(by_arm[a].get("oob_count") or 0) for a in arms},
             "steps": {a: by_arm[a].get("steps") if isinstance(by_arm[a].get("steps"), int) else None for a in arms},
             "duration_s": {
@@ -211,12 +221,13 @@ def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
             arm_rows.append({
                 "arm": arm,
                 "physical_clean": _physical_clean(by_arm[arm]),
+                "physical_tier": _physical_tier(by_arm[arm]),
                 "mean_efficiency_rank": mean_eff,
                 "metric_ranks": {m: per_metric_ranks[m][arm] for m in metric_maps},
                 "metrics": {m: metric_maps[m][arm] for m in metric_maps if m != "physical_tier"},
             })
 
-        arm_rows.sort(key=lambda r: (0 if r["physical_clean"] else 1, r["mean_efficiency_rank"] or 999.0, r["arm"]))
+        arm_rows.sort(key=lambda r: (r["physical_tier"], r["mean_efficiency_rank"] or 999.0, r["arm"]))
         for idx, row in enumerate(arm_rows, start=1):
             row["overall_rank"] = idx
             arm_rank_sums[row["arm"]] = arm_rank_sums.get(row["arm"], 0.0) + idx
@@ -549,6 +560,7 @@ def validate_and_deanonymize_verdict(
     *,
     label_to_arm: dict[str, str],
     physical_clean_by_arm: dict[str, bool],
+    physical_tier_by_arm: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Normalize judge scores, map anonymous labels back to arms, and enforce hard physical tiering."""
     raw_candidates = raw_verdict.get("candidates") if isinstance(raw_verdict.get("candidates"), dict) else {}
@@ -579,10 +591,11 @@ def validate_and_deanonymize_verdict(
         if arm not in judge_ranking:
             judge_ranking.append(arm)
 
-    # Hard Physical Floor: a physically unclean candidate may NEVER rank above a physically clean one.
+    # Hard Physical Floor: strict 3-tier ordering (clean pass < safe non-pass < unsafe/OOB).
+    tier_map = physical_tier_by_arm or {a: (0 if physical_clean_by_arm.get(a, False) else 1) for a in judge_ranking}
     enforced_ranking = sorted(
         judge_ranking,
-        key=lambda a: (0 if physical_clean_by_arm.get(a, False) else 1, judge_ranking.index(a)),
+        key=lambda a: (tier_map.get(a, 2), judge_ranking.index(a)),
     )
     physical_override_flagged = enforced_ranking != judge_ranking
 
@@ -626,6 +639,7 @@ def judge_paired_group(
     run_by_arm = {str(r.get("arm") or ""): r for r in group_runs}
     digests = {arm: extract_trace_digest(run_by_arm[arm], out_root=out_root, anonymize=True) for arm in arms}
     clean_by_arm = {arm: bool(digests[arm]["physical_clean"]) for arm in arms}
+    tier_by_arm = {arm: _physical_tier(run_by_arm[arm]) for arm in arms}
 
     ordered_pass_1 = [(lbl, digests[label_to_arm[lbl]]) for lbl in labels]
     user_prompt_1 = _build_judge_user_prompt(
@@ -640,7 +654,10 @@ def judge_paired_group(
     try:
         raw_1 = _call_judge_llm(config, system_prompt=_JUDGE_SYSTEM_PROMPT, user_prompt=user_prompt_1, post=post)
         verdict_1 = validate_and_deanonymize_verdict(
-            raw_1, label_to_arm=label_to_arm, physical_clean_by_arm=clean_by_arm,
+            raw_1,
+            label_to_arm=label_to_arm,
+            physical_clean_by_arm=clean_by_arm,
+            physical_tier_by_arm=tier_by_arm,
         )
     except Exception as exc:  # noqa: BLE001 - fail-closed explicit error record
         return {
@@ -669,7 +686,10 @@ def judge_paired_group(
         try:
             raw_2 = _call_judge_llm(config, system_prompt=_JUDGE_SYSTEM_PROMPT, user_prompt=user_prompt_2, post=post)
             swap_verdict = validate_and_deanonymize_verdict(
-                raw_2, label_to_arm=swap_map, physical_clean_by_arm=clean_by_arm,
+                raw_2,
+                label_to_arm=swap_map,
+                physical_clean_by_arm=clean_by_arm,
+                physical_tier_by_arm=tier_by_arm,
             )
             position_consistent = swap_verdict["enforced_ranking"] == verdict_1["enforced_ranking"]
         except Exception as exc:  # noqa: BLE001

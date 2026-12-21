@@ -936,8 +936,15 @@ class ScenarioEnv:
         Standalone `docker run` containers started by a native agent have no
         Compose label, so we also match by run_root mount or published run port.
         """
+        compose_files = (
+            "docker-compose.yml",
+            "docker-compose.yaml",
+            "compose.yml",
+            "compose.yaml",
+        )
         if not any(
-            (root / "docker-compose.yml").exists() or any(root.glob("infra/*.compose.yml"))
+            any((root / name).exists() for name in compose_files)
+            or any(root.glob("infra/*.compose.yml"))
             for root in self.projects
         ):
             return []

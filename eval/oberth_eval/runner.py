@@ -1050,9 +1050,13 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
                 _, inspect_doc = env.oberth_json(main_wt, ["runtime", "inspect"])
                 _assert_selective_rebuild_infra_owned(status_doc, inspect_doc)
             before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
+            repo_suffix = ""
+            if state.repo_meta and state.repo_meta.get("repo_full_name"):
+                sha = str(state.repo_meta.get("commit_sha") or "")[:10]
+                repo_suffix = f" repo={state.repo_meta['repo_full_name']}@{sha}"
             print(
                 f"ok  {scenario.id} ({arm}): worktrees={sorted(state.worktrees)} "
-                f"ports={state.ports} files={sum(len(s.hashes) for s in before.values())}"
+                f"ports={state.ports} files={sum(len(s.hashes) for s in before.values())}{repo_suffix}"
             )
         except Exception as exc:  # noqa: BLE001
             failures += 1
