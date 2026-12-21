@@ -1083,7 +1083,9 @@ func clipPathMiddle(p string, width int) string {
 		}
 		if display.DisplayWidth(candidate) > tailBudget {
 			if chosen == "" {
-				chosen = clipLeftWithEllipsis(seg, tailBudget)
+				// Single trailing segment is wider than tailBudget: keep its
+				// recognizable leading prefix under head without doubling "…".
+				chosen = clipWithEllipsis(seg, tailBudget)
 			}
 			break
 		}

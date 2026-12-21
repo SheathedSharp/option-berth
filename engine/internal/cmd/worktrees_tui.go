@@ -1063,15 +1063,15 @@ func (m *worktreesTUIModel) renderDetailScreen(cardW, height int) []string {
 	}
 
 	// Build summary rows
-	labelW := 10
+	labelW := 9
 	kv := func(label, val string) string {
-		budget := max(inner-2-labelW-2, 8)
-		return "  " + pal.Dim(display.PadDisplay(label, labelW)) + "  " + display.ClipStyled(val, budget)
+		budget := max(inner-labelW-2, 8)
+		return pal.Dim(display.PadDisplay(label, labelW)) + "  " + display.ClipStyled(val, budget)
 	}
 	var summary []string
 	pathVal := "-"
 	if row.Root != "" {
-		pathVal = clipPathMiddle(shortPath(row.Root), max(inner-2-labelW-2, 16))
+		pathVal = clipPathMiddle(shortPath(row.Root), max(inner-labelW-2, 16))
 	}
 	idVal := row.Identity
 	if row.Branch != "" {

@@ -426,4 +426,13 @@ func TestClipPathMiddleKeepsTrailingSegments(t *testing.T) {
 	if !strings.HasPrefix(got, "~/…/") || !strings.HasSuffix(got, "examples/platform-bench") {
 		t.Fatalf("clipPathMiddle = %q, want ~/…/examples/platform-bench", got)
 	}
+	// Narrow budget where the trailing segment itself must be truncated must
+	// never emit a doubled ellipsis like "/…/…".
+	narrow := clipPathMiddle("/private/tmp/work/ai-employee-server", 18)
+	if display.DisplayWidth(narrow) > 18 {
+		t.Fatalf("narrow clipPathMiddle width = %d > 18: %q", display.DisplayWidth(narrow), narrow)
+	}
+	if strings.Contains(narrow, "…/…") {
+		t.Fatalf("narrow clipPathMiddle doubled ellipsis: %q", narrow)
+	}
 }
