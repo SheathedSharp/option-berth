@@ -1,11 +1,11 @@
-<p class="chapter-intro">这一章把一个 checkout 从零带到跑起来的服务栈，再干净地停下来。示例是 Hello Worktree：两个 Python 3 进程，不装依赖、不要账号、不要 API key。</p>
+<p class="chapter-intro">这一章把一个 checkout 从声明清单带到跑起来的服务栈，再干净地停下来：不要账号、不要 API key。</p>
 
 <h2 id="before">开始之前</h2>
-<p>你需要已在 <code>PATH</code> 上的 <code>oberth</code>（<a href="{{guide}}install/">安装 oberth</a>）、Python 3，以及仓库自带的示例目录。</p>
+<p>你需要已在 <code>PATH</code> 上的 <code>oberth</code>（<a href="{{guide}}install/">安装 oberth</a>）以及位于 HOME 目录下的项目 checkout。在任意仓库执行 <code>oberth init</code> 即可生成起始清单。</p>
 <figure class="fragment" data-ui>
-  <figcaption class="fragment-label">获取示例</figcaption>
-  <pre><code>git clone https://github.com/SheathedSharp/option-berth.git
-cd option-berth/examples/hello-worktree</code></pre>
+  <figcaption class="fragment-label">在你的仓库初始化</figcaption>
+  <pre><code>cd ~/code/your-project
+oberth init</code></pre>
 </figure>
 <p>除非显式传 <code>--allow-outside-home</code>，这个 checkout 必须位于你的 HOME 之下。默认情况下，引擎拒绝管理 HOME 边界之外的服务栈。</p>
 
@@ -65,7 +65,7 @@ worker: API health=200</code></pre>
 <p><code>down</code> 停掉这个 worktree 启动的服务，并把端口预留交还。它不碰另一个 checkout，不碰普通用户的 daemon，也不碰清单从未声明过的进程。</p>
 
 <h2 id="isolation">亲手看一次隔离</h2>
-<p>给同一个仓库再建一个 Git worktree，在两边分别进入 <code>examples/hello-worktree</code> 并各自 <code>up</code>。两个 API 服务会拿到不同的端口。在其中一个里 <code>down</code>，另一个继续跑。</p>
+<p>给你的仓库再建一个 Git worktree（<code>git worktree add ../your-project-wt2</code>），在两边分别执行 <code>oberth up --wait</code>。两个 checkout 会拿到互不冲突的自动端口；在其中一个里执行 <code>oberth down</code>，另一个继续运行。</p>
 <aside class="note">
   <p>这不是容器，也不是操作系统沙箱。它隔离的是运行归属与生命周期：一次运行属于启动它的 checkout。<a href="{{guide}}worktrees/">同时跑多个 worktree</a>讲规则，<a href="{{guide}}down/">down</a>讲一次停止永远不该碰到什么。</p>
 </aside>
