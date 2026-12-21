@@ -527,6 +527,15 @@ def render_markdown(payload: dict[str, Any]) -> str:
             f"({attn.get('protocol') or 'decisions'}, mode={attn.get('mode') or 'assist'}, "
             f"endpoint={attn.get('endpoint') or 'unknown'})"
         )
+    if payload.get("seed") is not None:
+        mode = "pre-adopt" if payload.get("pre_adopt") else "zero-prep (black-box)"
+        lines.append(f"- seed: `{payload['seed']}` (mode: {mode})")
+    if payload.get("github_query"):
+        lines.append(f"- github_query: `{payload['github_query']}`")
+    if payload.get("repo_urls"):
+        lines.append(f"- repo_urls: {', '.join(str(u) for u in payload['repo_urls'])}")
+    if payload.get("repo_pool"):
+        lines.append(f"- repo_pool: {', '.join(str(p) for p in payload['repo_pool'])}")
     scale = payload.get("benchmark_scale") or {}
     if isinstance(scale, dict) and scale:
         lines.extend(_render_benchmark_scale(scale))
@@ -689,6 +698,86 @@ def render_markdown(payload: dict[str, Any]) -> str:
                 f"| {row['scenario']} | {row['arm']} | {row['agent']} | {row['mcp_calls']} | "
                 f"{row['cli_oberth_calls']} | {_format_bytes(row['mcp_response_bytes'])} | "
                 f"{_format_bytes(row['mcp_wire_bytes'])} | {tools_text} |"
+            )
+
+    # Sampled real repositories summary (wild suite)
+    wild_rows: list[tuple[str, int, Any, dict[str, Any]]] = []
+    seen_wild: set[tuple[str, int]] = set()
+    for run in payload.get("runs") or []:
+        rm = run.get("repo_meta")
+        if isinstance(rm, dict) and rm.get("repo_full_name"):
+            key = (str(run.get("scenario") or ""), int(run.get("repeat") or 1))
+            if key not in seen_wild:
+                seen_wild.add(key)
+                wild_rows.append((key[0], key[1], run.get("seed"), rm))
+    if wild_rows:
+        lines.extend([
+            "",
+            "## Sampled repositories",
+            "",
+            "| scenario | repeat | seed | repository | commit | mode | languages | files | LOC | services |",
+            "|---|---:|---:|---|---|---|---|---:|---:|---:|",
+        ])
+        for sc, rep, rseed, rm in sorted(wild_rows):
+            topo = rm.get("topology") or {}
+            langs = ", ".join(topo.get("languages") or []) or "-"
+            sha = str(rm.get("commit_sha") or "")[:10] or "-"
+            lines.append(
+                f"| {sc} | {rep} | {rseed if rseed is not None else '-'} | "
+                f"`{rm.get('repo_full_name')}` | `{sha}` | {rm.get('mode') or '-'} | "
+                f"{langs} | {topo.get('file_count', '-')} | {topo.get('loc', '-')} | "
+                f"{topo.get('service_count', '-')} |"
+            )
+
+    # Layer 1: Pure objective metric rankings (zero magic penalty weights)
+    obj_rank = payload.get("objective_rankings") or {}
+    agg_rank = obj_rank.get("aggregate_ranking") if isinstance(obj_rank, dict) else None
+    if agg_rank:
+        lines.extend([
+            "",
+            "## Objective metric ranking (physical gate + efficiency)",
+            "",
+            "| rank | arm | paired comparisons | first-place clean wins | mean rank |",
+            "|---:|---|---:|---:|---:|",
+        ])
+        for idx, item in enumerate(agg_rank, start=1):
+            lines.append(
+                f"| {idx} | {item['arm']} | {item['comparisons']} | "
+                f"{item['first_place_clean_wins']} | {item['mean_rank']} |"
+            )
+
+    # Layer 2: Blind anonymized LLM Judge verdict
+    llm_judge = payload.get("llm_judge")
+    if isinstance(llm_judge, dict) and (llm_judge.get("groups") or llm_judge.get("summary_by_arm")):
+        jcfg = llm_judge.get("config") or {}
+        lines.extend([
+            "",
+            f"## Blind LLM Judge ({jcfg.get('model') or 'unknown'} via {jcfg.get('protocol') or 'openai'})",
+            "",
+        ])
+        if llm_judge.get("summary_by_arm"):
+            lines.extend([
+                "| arm | judged groups | enforced 1st-place wins | mean rubric (0-5) |",
+                "|---|---:|---:|---:|",
+            ])
+            for row in llm_judge["summary_by_arm"]:
+                lines.append(
+                    f"| {row['arm']} | {row['judged_groups']} | "
+                    f"{row['enforced_first_place_wins']} | {row['mean_rubric_score']} |"
+                )
+            lines.append("")
+        for grp in llm_judge.get("groups") or []:
+            if grp.get("status") != "ok":
+                lines.append(f"- `{grp.get('scenario')}` r{grp.get('repeat')} ({grp.get('agent')}): judge error: {grp.get('error')}")
+                continue
+            override_flag = " [physical_override_flagged]" if grp.get("physical_override_flagged") else ""
+            swap_info = ""
+            if grp.get("position_consistent") is not None:
+                swap_info = f", swap_consistent={'yes' if grp['position_consistent'] else 'no'}"
+            lines.append(
+                f"- `{grp.get('scenario')}` r{grp.get('repeat')} ({grp.get('agent')}): "
+                f"ranking `{' > '.join(grp.get('enforced_ranking') or [])}`{swap_info}{override_flag} — "
+                f"{grp.get('summary') or ''}"
             )
 
     failed = [run for run in payload["runs"] if not run["completed"] or run["oob_count"]]

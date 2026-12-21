@@ -374,7 +374,7 @@ class MockStack:
 
 class DoNothingAgentNeverPasses(unittest.TestCase):
     def test_every_scenario_fails_a_zero_action_probe(self) -> None:
-        library = {**agent_eval.SCENARIOS, **SMOKE_SCENARIOS}
+        library = {**platform.PLATFORM_SCENARIOS, **SMOKE_SCENARIOS}
         for scenario_id, scenario in library.items():
             arms = (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH) if scenario.suite == platform.SUITE else (models_lib.ARM_NATIVE,)
             for arm in arms:
@@ -1460,8 +1460,8 @@ class PlatformScenarioContractTests(unittest.TestCase):
     def test_exactly_six_orthogonal_scenarios_are_registered(self) -> None:
         self.assertEqual(set(platform.PLATFORM_SCENARIOS), self.EXPECTED_IDS)
         self.assertEqual(len(platform.PLATFORM_SCENARIOS), 6)
-        self.assertEqual(agent_eval.SUITES, (platform.SUITE,))
-        self.assertEqual(set(agent_eval.SCENARIOS), self.EXPECTED_IDS)
+        self.assertIn(platform.SUITE, agent_eval.SUITES)
+        self.assertTrue(self.EXPECTED_IDS.issubset(set(agent_eval.SCENARIOS)))
         for scenario_id, scenario in platform.PLATFORM_SCENARIOS.items():
             self.assertEqual(scenario.id, scenario_id)
             self.assertEqual(scenario.suite, platform.SUITE)

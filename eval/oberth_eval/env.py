@@ -123,6 +123,12 @@ class ScenarioEnv:
         arm: str = ARM_OBERTH,
         agent_user: str | None = None,
         forbidden_roots: tuple[Path, ...] = (),
+        seed: int | None = None,
+        repo_urls: tuple[str, ...] = (),
+        repo_pool: tuple[Path, ...] = (),
+        github_query: str | None = None,
+        pre_adopt: bool = False,
+        repo_cache_dir: Path | None = None,
     ):
         self.run_root = Path(run_root).resolve()
         self.binary = Path(binary).resolve()
@@ -131,6 +137,12 @@ class ScenarioEnv:
         self.keep = keep
         self.arm = arm
         self.agent_user = (agent_user or "").strip() or None
+        self.seed = seed
+        self.repo_urls = tuple(str(u).strip() for u in (repo_urls or ()) if str(u).strip())
+        self.repo_pool = tuple(Path(p).expanduser().resolve() for p in (repo_pool or ()))
+        self.github_query = (github_query or "").strip() or None
+        self.pre_adopt = bool(pre_adopt)
+        self.repo_cache_dir = Path(repo_cache_dir).resolve() if repo_cache_dir is not None else None
         self.sandbox: LinuxNamespaceSandbox | None = None
         self.host_shim_dir: Path | None = None
         if self.agent_user:

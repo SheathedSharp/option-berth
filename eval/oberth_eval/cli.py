@@ -25,12 +25,14 @@ from oberth_eval.models import (
 )
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS
 from oberth_eval.reporting import default_compare_pairs, write_report
+from oberth_eval.judge import JUDGE_PROTOCOLS, JudgeConfig, judge_experiment_runs
 from oberth_eval.runner import (
     ALL_KNOWN_SCENARIOS,
     ARM_DESCRIPTIONS,
     HOOK_CAPABLE_AGENTS,
     LOCAL_PRESET,
     PLATFORM_SUITE,
+    WILD_SUITE,
     PreflightError,
     ROOT,
     SCENARIOS,
@@ -49,10 +51,13 @@ from oberth_eval.runner import (
     merge_reports,
     parse_compare_arg,
     parse_list,
+    parse_repo_pool,
+    parse_repo_urls,
     plan_experiment,
     preflight,
     read_journal,
     require_docker,
+    resolve_seed,
     skill_identity,
     smoke,
     write_journal,
@@ -111,7 +116,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
-                        help="scenario suite: platform (the measured twenty-service benchmark) or all")
+                        help="scenario suite: platform (fixed twenty-service benchmark), "
+                             "wild (dynamically sampled complex GitHub repos, black-box & zero-spoiler), or all")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="random seed for the wild suite (default: fresh random seed per run, "
+                             "shared across all arms within each repeat and recorded in report.json)")
+    parser.add_argument("--github-query", default="",
+                        help="custom GitHub repository search query for the wild suite (overrides default multi-language complexity profiles)")
+    parser.add_argument("--repo-url", action="append", default=[], metavar="URL",
+                        help="explicit Git/GitHub repository URL(s) to sample in the wild suite (repeatable or comma-separated)")
+    parser.add_argument("--repo-pool", action="append", default=[], metavar="PATH",
+                        help="local directory of repositories or newline-separated URL manifest file sampled by seed in the wild suite")
+    parser.add_argument("--pre-adopt", action="store_true",
+                        help="wild suite only: pre-generate a generic oberth.yaml on oberth arms from repo declarations "
+                             "(default is zero-prep black-box with identical checkouts across all arms)")
+    parser.add_argument("--judge-endpoint", default="",
+                        help="optional LLM Judge endpoint for blind anonymized reasoning-chain scoring and cross-arm ranking")
+    parser.add_argument("--judge-model", default="",
+                        help="model name for the blind LLM Judge (omit to disable LLM judging; physical rankings always run)")
+    parser.add_argument("--judge-protocol", default="openai", choices=list(JUDGE_PROTOCOLS),
+                        help="wire protocol for the LLM Judge endpoint: openai, openai-responses, or anthropic (default: openai)")
+    parser.add_argument("--judge-key-env", default="",
+                        help="environment variable holding the LLM Judge API key (never written to reports)")
+    parser.add_argument("--judge-timeout-s", type=float, default=90.0,
+                        help="per-request timeout in seconds for the LLM Judge (default: 90)")
+    parser.add_argument("--no-judge-swap", action="store_true",
+                        help="disable dual-pass position-swap bias verification for pairwise LLM judging")
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
                              f"suite={PLATFORM_SUITE}, agents=claude,codex, "
@@ -274,6 +304,29 @@ def main(argv: list[str] | None = None) -> int:
                     "refusing to run an Attention arm with missing_api_key"
                 )
 
+    judge_config: JudgeConfig | None = None
+    if args.execute and args.judge_model.strip():
+        if not args.judge_endpoint.strip():
+            parser.error("--judge-model requires --judge-endpoint")
+        parsed_judge = urllib.parse.urlparse(args.judge_endpoint.strip())
+        jhost = (parsed_judge.hostname or "").lower()
+        j_loopback = jhost in ("127.0.0.1", "localhost", "::1")
+        j_key = os.environ.get(args.judge_key_env.strip(), "").strip() if args.judge_key_env.strip() else ""
+        if not j_loopback:
+            if not args.judge_key_env.strip():
+                parser.error(f"--judge-endpoint {args.judge_endpoint!r} requires --judge-key-env NAME")
+            if not j_key:
+                parser.error(f"--judge-key-env {args.judge_key_env.strip()!r} is unset or empty")
+        judge_config = JudgeConfig(
+            endpoint=args.judge_endpoint.strip(),
+            model=args.judge_model.strip(),
+            protocol=args.judge_protocol,
+            api_key=j_key,
+            timeout_s=float(args.judge_timeout_s),
+            swap_positions=not bool(args.no_judge_swap),
+            seed=int(args.seed or 1),
+        )
+
     extras: dict[str, list[str]] = {}
     for item in args.agent_arg:
         if "=" not in item:
@@ -359,6 +412,29 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("preflight: ok", file=sys.stderr)
 
+    explicit_seed = args.seed
+    if any(ALL_KNOWN_SCENARIOS[scenario_id].suite == WILD_SUITE for scenario_id in scenario_ids):
+        args.seed = resolve_seed(args.seed)
+        if judge_config is not None:
+            judge_config = JudgeConfig(
+                endpoint=judge_config.endpoint,
+                model=judge_config.model,
+                protocol=judge_config.protocol,
+                api_key=judge_config.api_key,
+                timeout_s=judge_config.timeout_s,
+                swap_positions=judge_config.swap_positions,
+                seed=int(args.seed),
+            )
+        print(f"wild seed: {args.seed} (mode={'pre-adopt' if args.pre_adopt else 'zero-prep'})", file=sys.stderr)
+        repo_urls = parse_repo_urls(args.repo_url)
+        repo_pool = parse_repo_pool(args.repo_pool)
+        if repo_urls:
+            print(f"repo urls: {', '.join(repo_urls)}", file=sys.stderr)
+        if repo_pool:
+            print(f"repo pool: {', '.join(str(p) for p in repo_pool)}", file=sys.stderr)
+        if args.github_query.strip():
+            print(f"github query: {args.github_query.strip()}", file=sys.stderr)
+
     if args.dry_run:
         return dry_run(scenario_ids, out_root=out_root, binary=binary, args=args)
 
@@ -400,6 +476,12 @@ def main(argv: list[str] | None = None) -> int:
             else {}
         ),
         "benchmark_scale": benchmark_scale_for(scenario_ids),
+        "seed": args.seed,
+        "github_query": args.github_query.strip() or None,
+        "repo_urls": list(parse_repo_urls(args.repo_url)),
+        "repo_pool": [str(p) for p in parse_repo_pool(args.repo_pool)],
+        "pre_adopt": bool(args.pre_adopt),
+        "llm_judge": None,
         "require_complete": args.require_complete,
         "skill_present": skill is not None,
         "extra_notes": list(skipped_pairs),
@@ -425,6 +507,9 @@ def main(argv: list[str] | None = None) -> int:
         if (resume_meta.get("build") or {}).get("sha256") != build["sha256"]:
             print("resume: the journal was produced by a different binary; refusing to mix builds", file=sys.stderr)
             return 1
+        if explicit_seed is None and resume_meta.get("seed") is not None:
+            args.seed = int(resume_meta["seed"])
+            meta["seed"] = args.seed
         skip_statuses = {"harness_error"}
         if args.retry_agent_errors:
             skip_statuses.add("agent_error")
@@ -514,6 +599,11 @@ def main(argv: list[str] | None = None) -> int:
         meta["extra_notes"].append(
             f"aborted after consecutive agent/harness failures for: {listed}; this report is partial"
         )
+        write_journal(out_root, meta, runs, secrets=run_secrets)
+
+    if judge_config is not None:
+        print(f"running blind LLM judge ({judge_config.model} via {judge_config.protocol})...", file=sys.stderr)
+        meta["llm_judge"] = judge_experiment_runs(runs, config=judge_config, out_root=out_root)
         write_journal(out_root, meta, runs, secrets=run_secrets)
 
     payload = assemble_payload(meta, runs)

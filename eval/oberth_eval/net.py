@@ -66,7 +66,8 @@ def http_get(url: str, timeout: float = 2.0) -> HttpResult:
         with OPENER.open(url, timeout=timeout) as response:
             return HttpResult(status=response.status, body=response.read(4096).decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        return HttpResult(status=exc.code, body=exc.read(4096).decode("utf-8", "replace"))
+        with exc:
+            return HttpResult(status=exc.code, body=exc.read(4096).decode("utf-8", "replace"))
     except Exception as exc:  # noqa: BLE001 - evidence, not control flow
         return HttpResult(status=None, error=str(exc))
 def http_post_json(url: str, payload: dict[str, Any], *, timeout: float = 5.0) -> HttpResult:
@@ -87,7 +88,8 @@ def http_post_json(url: str, payload: dict[str, Any], *, timeout: float = 5.0) -
         with OPENER.open(request, timeout=timeout) as response:
             return HttpResult(status=response.status, body=response.read(8192).decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        return HttpResult(status=exc.code, body=exc.read(8192).decode("utf-8", "replace"))
+        with exc:
+            return HttpResult(status=exc.code, body=exc.read(8192).decode("utf-8", "replace"))
     except Exception as exc:  # noqa: BLE001 - evidence, not control flow
         return HttpResult(status=None, error=str(exc))
 def http_get_stable(url: str, attempts: int = 4, delay: float = 0.25) -> HttpResult:

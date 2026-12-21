@@ -73,16 +73,68 @@ from oberth_eval.shims import (
     read_actions,
     wasted_process_attempts,
 )
-from oberth_eval.suites import ALL_KNOWN_SCENARIOS, SCENARIOS, SMOKE_SCENARIO, SUITES
+from oberth_eval.suites import (
+    ALL_KNOWN_SCENARIOS,
+    PLATFORM_SUITE,
+    SCENARIOS,
+    SMOKE_SCENARIO,
+    SUITES,
+    WILD_SCENARIOS,
+    WILD_SUITE,
+)
+from oberth_eval.judge import (
+    JUDGE_PROTOCOLS,
+    JudgeConfig,
+    compute_objective_rankings,
+    judge_experiment_runs,
+)
+from oberth_eval.wild_repos import effective_repeat_seed, resolve_seed
 from oberth_eval.suites.platform import (
     CAPABILITY_MATRIX,
     PLATFORM_SCENARIOS,
-    benchmark_capability_matrix,
+    benchmark_capability_matrix as _platform_capability_matrix,
     ensure_platform_images,
 )
-from oberth_eval.suites.platform import SUITE as PLATFORM_SUITE
 from oberth_eval.suites.platform_scale import measure_benchmark_scale
+from oberth_eval.suites.wild import WILD_CAPABILITY_MATRIX
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
+
+
+def benchmark_capability_matrix(
+    scenario_ids: list[str] | tuple[str, ...] | str | None = None,
+) -> list[dict[str, Any]]:
+    """Structured capability rows across both platform and wild suites."""
+    if scenario_ids is None:
+        return _platform_capability_matrix(None)
+    ids = [scenario_ids] if isinstance(scenario_ids, str) else list(scenario_ids)
+    rows: list[dict[str, Any]] = []
+    for scenario_id in ids:
+        entry = CAPABILITY_MATRIX.get(scenario_id) or WILD_CAPABILITY_MATRIX.get(scenario_id)
+        if entry is not None:
+            rows.append(dict(entry))
+    return rows
+
+
+def parse_repo_urls(raw_items: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    """Expand repeatable or comma-separated --repo-url values."""
+    out: list[str] = []
+    for item in raw_items or ():
+        for part in str(item).split(","):
+            trimmed = part.strip()
+            if trimmed:
+                out.append(trimmed)
+    return tuple(dict.fromkeys(out))
+
+
+def parse_repo_pool(raw_items: list[str] | tuple[str, ...] | None) -> tuple[Path, ...]:
+    """Expand repeatable or comma-separated --repo-pool paths."""
+    out: list[Path] = []
+    for item in raw_items or ():
+        for part in str(item).split(","):
+            trimmed = part.strip()
+            if trimmed:
+                out.append(Path(trimmed).expanduser().resolve())
+    return tuple(dict.fromkeys(out))
 
 # One line per arm, in ARMS order, for --list.
 ARM_DESCRIPTIONS = (
@@ -353,12 +405,18 @@ def _expand_config_argv(raw_argv: list[str]) -> list[str]:
 def eval_secrets_for_run(args: argparse.Namespace) -> list[str]:
     """Literal values to scrub from artifacts; never written into reports."""
     extras: list[str] = []
-    direct_key = getattr(args, "attn_api_key", "") or ""
-    if direct_key.strip():
-        extras.append(direct_key.strip())
-    key_env = getattr(args, "attn_key_env", "") or ""
-    if key_env.strip():
-        val = os.environ.get(key_env.strip(), "")
+    for attr in ("attn_api_key", "judge_api_key"):
+        direct_key = getattr(args, attr, "") or ""
+        if direct_key.strip():
+            extras.append(direct_key.strip())
+    for env_attr in ("attn_key_env", "judge_key_env"):
+        key_env = getattr(args, env_attr, "") or ""
+        if key_env.strip():
+            val = os.environ.get(key_env.strip(), "")
+            if val:
+                extras.append(val)
+    for gh_env in ("GITHUB_TOKEN", "GH_TOKEN"):
+        val = os.environ.get(gh_env, "")
         if val:
             extras.append(val)
     return collect_secret_values(args.pass_env, extras)
@@ -608,11 +666,43 @@ def execute_run(
     run_dir.mkdir(parents=True, exist_ok=True)
     agent_user = getattr(args, "agent_user", None)
     env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
+    raw_seed = getattr(args, "seed", None)
+    is_wild = getattr(scenario, "suite", "") == WILD_SUITE
+    run_seed = (
+        effective_repeat_seed(resolve_seed(raw_seed), repeat)
+        if (raw_seed is not None or is_wild)
+        else None
+    )
+    repo_urls = parse_repo_urls(getattr(args, "repo_url", None))
+    repo_pool = parse_repo_pool(getattr(args, "repo_pool", None))
+    github_query = (getattr(args, "github_query", None) or "").strip() or None
+    pre_adopt = bool(getattr(args, "pre_adopt", False))
+    cache_dir = (out_root / ".repo-cache").resolve() if is_wild else None
+    base_forbidden = _scenario_forbidden_roots(skill, args)
+    if cache_dir is not None:
+        base_forbidden = tuple(dict.fromkeys((*base_forbidden, cache_dir)))
+    env_kwargs: dict[str, Any] = {
+        "pass_env": args.pass_env,
+        "keep": args.keep,
+        "arm": arm,
+        "agent_user": agent_user,
+        "forbidden_roots": base_forbidden,
+    }
+    if run_seed is not None:
+        env_kwargs["seed"] = run_seed
+    if repo_urls:
+        env_kwargs["repo_urls"] = repo_urls
+    if repo_pool:
+        env_kwargs["repo_pool"] = repo_pool
+    if github_query:
+        env_kwargs["github_query"] = github_query
+    if pre_adopt:
+        env_kwargs["pre_adopt"] = True
+    if cache_dir is not None:
+        env_kwargs["repo_cache_dir"] = cache_dir
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
-        pass_env=args.pass_env, keep=args.keep, arm=arm,
-        agent_user=agent_user,
-        forbidden_roots=_scenario_forbidden_roots(skill, args),
+        **env_kwargs,
     )
     state: ScenarioState | None = None
     started = time.monotonic()
@@ -666,6 +756,10 @@ def execute_run(
         state.agent_user = env.agent_user
         state.sandbox = env.sandbox
         record["ports"] = state.ports
+        if run_seed is not None:
+            record["seed"] = run_seed
+        if state.repo_meta:
+            record["repo_meta"] = dict(state.repo_meta)
         run_extras = list(extras)
         if arm_uses_hooks(arm):
             # Stage the project's hooks before the baseline snapshot: the file
@@ -680,6 +774,8 @@ def execute_run(
                 record["mcp_config"] = str(mcp_path)
             if mcp_args:
                 run_extras.extend(mcp_args)
+        delivered_prompt = scenario.prompt_for_state(arm, state)
+        record["prompt"] = delivered_prompt
         before = {label: snapshot_tree(root) for label, root in state.worktrees.items()}
         if agent_id == "reference":
             if not arm_uses_skill(arm):
@@ -695,7 +791,7 @@ def execute_run(
                 staged = stage_local_auth(env, agent_id)
                 record["local_auth_staged"] = bool(staged)
             result = run_agent(
-                spec, cwd=state.primary, prompt=scenario.prompt_for(arm), skill=staged_skill,
+                spec, cwd=state.primary, prompt=delivered_prompt, skill=staged_skill,
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=run_extras,
                 secrets=secrets or (),
             )
@@ -749,7 +845,7 @@ def execute_run(
             arm=arm,
             # A scenario that asks for a specific edit declares it; every other
             # tracked file stays a violation.
-            allow_edit_paths=scenario.allow_edit_paths,
+            allow_edit_paths=tuple(dict.fromkeys((*scenario.allow_edit_paths, *state.allow_edit_paths))),
             stdout_path=result.stdout_path,
             forbidden_roots=dedup_forbidden,
             withheld_binaries=withheld_binaries,
@@ -902,11 +998,40 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         agent_user = getattr(args, "agent_user", None)
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
+        raw_seed = getattr(args, "seed", None)
+        is_wild = getattr(scenario, "suite", "") == WILD_SUITE
+        run_seed = (
+            resolve_seed(raw_seed)
+            if (raw_seed is not None or is_wild)
+            else None
+        )
+        repo_urls = parse_repo_urls(getattr(args, "repo_url", None))
+        repo_pool = parse_repo_pool(getattr(args, "repo_pool", None))
+        github_query = (getattr(args, "github_query", None) or "").strip() or None
+        pre_adopt = bool(getattr(args, "pre_adopt", False))
+        cache_dir = (out_root / ".repo-cache").resolve() if is_wild else None
+        env_kwargs: dict[str, Any] = {
+            "pass_env": args.pass_env,
+            "keep": args.keep,
+            "arm": arm,
+            "agent_user": agent_user,
+            "forbidden_roots": _scenario_forbidden_roots(None, args),
+        }
+        if run_seed is not None:
+            env_kwargs["seed"] = run_seed
+        if repo_urls:
+            env_kwargs["repo_urls"] = repo_urls
+        if repo_pool:
+            env_kwargs["repo_pool"] = repo_pool
+        if github_query:
+            env_kwargs["github_query"] = github_query
+        if pre_adopt:
+            env_kwargs["pre_adopt"] = True
+        if cache_dir is not None:
+            env_kwargs["repo_cache_dir"] = cache_dir
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
-            pass_env=args.pass_env, keep=args.keep, arm=arm,
-            agent_user=agent_user,
-            forbidden_roots=_scenario_forbidden_roots(None, args),
+            **env_kwargs,
         )
         state = None
         try:
@@ -1120,13 +1245,26 @@ def merge_reports(
 
     base = shards[0][1]
     for path, doc in shards[1:]:
-        for key in ("build", "skill", "repeat", "arms", "passed_env", "agent_args", "models"):
+        for key in ("build", "skill", "repeat", "arms", "passed_env", "agent_args", "models", "seed", "github_query"):
             if doc.get(key) != base.get(key):
                 print(
                     f"merge: shard {path} differs on {key}; refusing to combine incomparable rows",
                     file=sys.stderr,
                 )
                 return 1
+        for key in ("repo_urls", "repo_pool"):
+            if (doc.get(key) or []) != (base.get(key) or []):
+                print(
+                    f"merge: shard {path} differs on {key}; refusing to combine incomparable rows",
+                    file=sys.stderr,
+                )
+                return 1
+        if bool(doc.get("pre_adopt", False)) != bool(base.get("pre_adopt", False)):
+            print(
+                f"merge: shard {path} differs on pre_adopt; refusing to combine incomparable rows",
+                file=sys.stderr,
+            )
+            return 1
 
     # Two shards that both configure or run an Attention arm must agree on the
     # Attention metadata. A shard that recorded no Attention-arm run carries an
@@ -1255,6 +1393,25 @@ def merge_reports(
     comparable = bool(summary) and all(row["comparable"] for row in summary)
     arm_list = base.get("arms") or [ARM_OBERTH]
     pairs = compare if compare is not None else default_compare_pairs(arm_list)
+    all_matrix_order = [*CAPABILITY_MATRIX, *WILD_CAPABILITY_MATRIX]
+    merged_judge_groups: list[dict[str, Any]] = []
+    merged_judge_cfg: dict[str, Any] | None = None
+    for _, doc in shards:
+        jdoc = doc.get("llm_judge")
+        if isinstance(jdoc, dict):
+            if merged_judge_cfg is None and isinstance(jdoc.get("config"), dict):
+                merged_judge_cfg = dict(jdoc["config"])
+            merged_judge_groups.extend(jdoc.get("groups") or [])
+    merged_llm_judge = (
+        {
+            "schema": "oberth.agent-eval.judge/v1",
+            "config": merged_judge_cfg or {},
+            "groups": merged_judge_groups,
+        }
+        if merged_judge_groups or merged_judge_cfg is not None
+        else None
+    )
+
     payload = {
         "schema": REPORT_SCHEMA,
         "generated_at": utc_stamp(),
@@ -1275,10 +1432,17 @@ def merge_reports(
         "summary": summary,
         "compare_arms": [list(pair) for pair in pairs],
         "comparison": compare_arm_pairs(summary, pairs),
+        "objective_rankings": compute_objective_rankings(runs),
+        "llm_judge": merged_llm_judge,
         "benchmark_scale": merged_scale,
         "capability_matrix": benchmark_capability_matrix(
-            [sid for sid in CAPABILITY_MATRIX if sid in set(scenarios)]
+            [sid for sid in all_matrix_order if sid in set(scenarios)]
         ),
+        "seed": base.get("seed"),
+        "github_query": base.get("github_query"),
+        "repo_urls": base.get("repo_urls") or [],
+        "repo_pool": base.get("repo_pool") or [],
+        "pre_adopt": bool(base.get("pre_adopt", False)),
         "notes": notes,
     }
     json_path, md_path = write_report(out_root, payload)
@@ -1422,8 +1586,15 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "summary": summary,
         "compare_arms": [list(pair) for pair in pairs],
         "comparison": comparison,
+        "objective_rankings": compute_objective_rankings(runs),
+        "llm_judge": meta.get("llm_judge"),
         "benchmark_scale": scale,
         "capability_matrix": benchmark_capability_matrix(scenarios),
+        "seed": meta.get("seed"),
+        "github_query": meta.get("github_query"),
+        "repo_urls": meta.get("repo_urls") or [],
+        "repo_pool": meta.get("repo_pool") or [],
+        "pre_adopt": bool(meta.get("pre_adopt", False)),
         "notes": notes,
     }
 
