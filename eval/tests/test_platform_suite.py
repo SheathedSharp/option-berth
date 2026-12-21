@@ -374,7 +374,7 @@ class MockStack:
 
 class DoNothingAgentNeverPasses(unittest.TestCase):
     def test_every_scenario_fails_a_zero_action_probe(self) -> None:
-        library = {**agent_eval.SCENARIOS, **SMOKE_SCENARIOS}
+        library = {**platform.PLATFORM_SCENARIOS, **SMOKE_SCENARIOS}
         for scenario_id, scenario in library.items():
             arms = (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH) if scenario.suite == platform.SUITE else (models_lib.ARM_NATIVE,)
             for arm in arms:

@@ -616,6 +616,31 @@ def _parse_go_cmd_services(root: Path) -> tuple[list[DiscoveredService], tuple[s
     return services, ("go", "test", "./...")
 
 
+def _parse_cargo_services(root: Path) -> list[DiscoveredService]:
+    if not (root / "Cargo.toml").is_file():
+        return []
+    services: list[DiscoveredService] = []
+    if (root / "src" / "main.rs").is_file():
+        services.append(DiscoveredService(
+            name=root.name or "app",
+            source="cargo",
+            cmd="cargo run",
+        ))
+    return services
+
+
+def _parse_makefile_services(root: Path) -> list[DiscoveredService]:
+    for mf_name in ("Makefile", "makefile", "GNUmakefile"):
+        mf = root / mf_name
+        if not mf.is_file():
+            continue
+        text = mf.read_text(encoding="utf-8", errors="replace")
+        for target in ("dev", "serve", "run", "start"):
+            if re.search(rf"(?m)^{target}\s*:", text):
+                return [DiscoveredService(name=target, source="makefile", cmd=f"make {target}")]
+    return []
+
+
 def inspect_repo_runtime(
     root: Path,
     *,
@@ -685,6 +710,10 @@ def inspect_repo_runtime(
     go_svcs, go_test = _parse_go_cmd_services(root)
     if not services:
         services.extend(go_svcs)
+    if not services:
+        services.extend(_parse_cargo_services(root))
+    if not services:
+        services.extend(_parse_makefile_services(root))
     if go_test and not detected_test_cmd:
         detected_test_cmd = go_test
 
