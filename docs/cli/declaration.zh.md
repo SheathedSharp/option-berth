@@ -64,6 +64,7 @@ stderr 也说明一次。这与 `status` 的规则一致：看不见不是没在
 | `${port}` / `${url}` | 本服务自己的端口 / `http://localhost:<port>` |
 | `${<name>.port}` / `${<name>.url}` | 本清单的服务、`machine:` 引用或 `workspace:` 引用的端口 / URL |
 | `${worktree}` | 当前 checkout 的稳定身份，形如 `wt_0123456789ab` |
+| `${state.<name>.<field>}` | 由 `state:` 资源导出的绑定值（如 `url`、`port`、`dir`、`config` 或外部 Provider 自定义键），在 `prepare:`、`cmd:` 与 `env:` 中展开；见[Worktree 状态分支](../state.zh.md) |
 
 `<name>` 先按本清单的 `services:` 查找；没有同名服务时再查 `machine:`（固定端口）和
 `workspace:`（另一 checkout 的地址）。服务、machine 和 workspace 的名称因此不能互相重复。

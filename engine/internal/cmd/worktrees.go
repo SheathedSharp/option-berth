@@ -78,6 +78,8 @@ type worktreeIdentityRow struct {
 	Ports            []int  `json:"ports,omitempty"`
 	Health           string `json:"health,omitempty"`
 	OpenAlerts       *int   `json:"open_alerts,omitempty"`
+	StateBranches    *int   `json:"state_branches,omitempty"`
+	StateDeltaBytes  *int64 `json:"state_delta_bytes,omitempty"`
 }
 
 type worktreesDocument struct {

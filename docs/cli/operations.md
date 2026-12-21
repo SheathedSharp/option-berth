@@ -197,10 +197,13 @@ absent when there is nothing to warn about. A comparison that did not run (a run
 a deleted snapshot, or an older runtime service without `groups.code`) produces no warning, because
 unknown is not "unchanged".
 
-## oberth down [project] [--worktree path | --identity wt_…] [--force] [--json]
+## oberth down [project] [--worktree path | --identity wt_…] [--force] [--destroy-state] [--json]
 
 Stops all services in the project's manifest and, once the action confirms they can be released,
-returns the `port: auto` reservations. With no arguments the current directory's manifest is used.
+returns the `port: auto` reservations. When the worktree holds dedicated state branch engines, `down`
+suspends them by default so CoW disk state and config deltas stay intact without burning RAM; pass
+`--destroy-state` to permanently tear down this worktree's owned state branch clones (never touching
+master). With no arguments the current directory's manifest is used.
 `--force` uses a forced signal directly and does not skip the run-identity or reservation-release
 gates. On success `--json` returns the stop result and the number actually released. A service or run
 that could not be stopped is not success: `--json` still returns the envelope (`ok: false`, with the
@@ -238,6 +241,16 @@ released. A real stop of a portless run needs an accurate birth identity. Low-le
 stops do not release reservations; `restart --only` therefore keeps the original allocation. This
 promises no atomicity between OS observation and ledger writes, nor that arbitrary old versions
 writing the same ledger at the same time will work.
+
+## oberth state <status|fork|checkpoint|rewind|diff|suspend|wake|promote|destroy|prune> [--project dir] [--json]
+
+Manages the worktree's coordinated `state:` branches declared in `oberth.yaml` (built-in drivers
+`fs`, `redis`, `postgres`, `command`, plus any `oberth-state-<driver>` executable on `PATH`).
+`oberth up` automatically forks/wakes declared state branches and expands `${state.<name>.<field>}`
+before starting services; use `oberth state` directly for versioned workflows (`checkpoint`,
+`rewind`, `diff`, sibling `fork --from`, `suspend`/`wake`, read-only `promote`, `destroy`, and
+gone-worktree `prune`). Full contract and external provider protocol live in
+[Worktree state branching](../state.md).
 
 ## oberth start [flags] -- <command> [args...]
 

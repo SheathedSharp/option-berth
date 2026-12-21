@@ -39,6 +39,73 @@ type Config struct {
 
 	// Agent configures `oberth init draft`; see agent.go.
 	Agent AgentConfig `yaml:"agent"`
+
+	// StateBranch configures automatic host-level governance for per-worktree
+	// state branches (reclaiming branches of deleted worktrees and suspending
+	// idle dedicated child engines).
+	StateBranch StateBranchConfig `yaml:"state_branch"`
+}
+
+// StateBranchConfig controls Runtime Service governance of worktree state
+// branches. Zero values keep optional limits unlimited / disabled.
+type StateBranchConfig struct {
+	// AutoPruneGone reclaims orphaned branches under BERTH_HOME/branches/ whose
+	// worktree directory no longer exists on disk (`exists: false`). Defaults
+	// to true when omitted; never touches master data or existing worktrees.
+	AutoPruneGone *bool `yaml:"auto_prune_gone,omitempty"`
+
+	// IdleSuspend is a Go duration (e.g. "30m") after which idle dedicated
+	// child middleware processes may be suspended while keeping CoW disk state.
+	// Empty or "0" disables host-wide idle auto-suspend (per-resource budgets
+	// in oberth.yaml still apply).
+	IdleSuspend string `yaml:"idle_suspend,omitempty"`
+
+	// GCInterval is how often Runtime Service checks for gone worktrees and
+	// idle child engines. Defaults to DefaultStateGCInterval (5m); floor 30s.
+	GCInterval string `yaml:"gc_interval,omitempty"`
+}
+
+const (
+	DefaultStateGCInterval = 5 * time.Minute
+	MinStateGCInterval     = 30 * time.Second
+)
+
+// ResolvedAutoPruneGone defaults to true so deleted worktrees' ephemeral state
+// clones are reclaimed automatically unless opted out.
+func (s StateBranchConfig) ResolvedAutoPruneGone() bool {
+	if s.AutoPruneGone == nil {
+		return true
+	}
+	return *s.AutoPruneGone
+}
+
+// ResolvedIdleSuspend returns the host-wide idle suspend fallback (0 = off).
+func (s StateBranchConfig) ResolvedIdleSuspend() time.Duration {
+	raw := strings.TrimSpace(s.IdleSuspend)
+	if raw == "" || raw == "0" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
+}
+
+// ResolvedGCInterval returns the validated GC cadence (floor MinStateGCInterval).
+func (s StateBranchConfig) ResolvedGCInterval() time.Duration {
+	raw := strings.TrimSpace(s.GCInterval)
+	if raw == "" {
+		return DefaultStateGCInterval
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return DefaultStateGCInterval
+	}
+	if d < MinStateGCInterval {
+		return MinStateGCInterval
+	}
+	return d
 }
 
 // DisplayConfig customizes terminal appearance and the bare `oberth` screen.
@@ -578,6 +645,12 @@ func validate(cfg *Config) []string {
 	}, &warnings)
 	repairDuration(&cfg.Agent.Timeout, durationRule{
 		key: "agent.timeout", fallback: DefaultAgentTimeout,
+	}, &warnings)
+	repairDuration(&cfg.StateBranch.IdleSuspend, durationRule{
+		key: "state_branch.idle_suspend", fallback: 0, allowZero: true,
+	}, &warnings)
+	repairDuration(&cfg.StateBranch.GCInterval, durationRule{
+		key: "state_branch.gc_interval", fallback: DefaultStateGCInterval, floor: MinStateGCInterval,
 	}, &warnings)
 
 	if level := strings.TrimSpace(cfg.RuntimeService.LogLevel); level != "" && !knownLogLevel(strings.ToLower(level)) {

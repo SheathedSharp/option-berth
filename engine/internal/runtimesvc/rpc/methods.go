@@ -92,6 +92,11 @@ const (
 	// wrong deadline.
 	CapabilityReadyTimeout = "groups.start.ready_timeout"
 
+	// CapabilityStateBranches covers the manifest's top-level `state:` stanza
+	// and `${state.<name>.<field>}` bindings. An older runtime service ignores
+	// `state:` and would start services unbranched, so the CLI refuses instead.
+	CapabilityStateBranches = "groups.state.branches"
+
 	// CapabilityStateScope covers scoped state snapshots and the redacted
 	// state.changed notification.
 	CapabilityStateScope = "state.scope"
