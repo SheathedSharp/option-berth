@@ -168,6 +168,17 @@ class DynamicGitHubDiscoveryAndAdmissionTests(unittest.TestCase):
         self.assertTrue(all("archived" not in c.full_name and "fork" not in c.full_name for c in c1))
         self.assertTrue(calls)
 
+        # Shared search cache keeps paired arms identical without redundant GitHub API hits.
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            calls.clear()
+            d1 = wild_repos.discover_candidates(seed=42, cache_dir=cache_dir, docker_ready=False, fetcher=fake_fetcher)
+            first_call_count = len(calls)
+            self.assertGreaterEqual(first_call_count, 1)
+            d2 = wild_repos.discover_candidates(seed=42, cache_dir=cache_dir, docker_ready=False, fetcher=fake_fetcher)
+            self.assertEqual(len(calls), first_call_count)
+            self.assertEqual([c.full_name for c in d1], [c.full_name for c in d2])
+
     def test_topology_inspector_and_admission_gate_skip_secret_blocked_repos(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -239,6 +250,130 @@ class DynamicGitHubDiscoveryAndAdmissionTests(unittest.TestCase):
             self.assertNotIn("abcdef12", sampled.scrubbed_intent)
             head_after = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             self.assertEqual(head_after, sampled.parent_sha)
+
+    def test_docker_engine_down_rejects_compose_only_and_falls_back_to_native(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_which = lambda tool: f"/usr/bin/{tool}"  # CLI present, engine down
+
+            # Compose-only repo must be rejected when Docker Engine is not running.
+            compose_only = tmp_path / "compose-only"
+            compose_only.mkdir()
+            (compose_only / "compose.yml").write_text(
+                "services:\n  web:\n    image: nginx\n    ports:\n      - '8080:80'\n",
+                encoding="utf-8",
+            )
+            (compose_only / "README.md").write_text("# compose only\n", encoding="utf-8")
+            (compose_only / "notes.txt").write_text("x\n", encoding="utf-8")
+            topo_only = wild_repos.inspect_repo_runtime(compose_only, which=fake_which, docker_ready=False)
+            self.assertIn("docker-engine", topo_only.missing_tools)
+            self.assertFalse(wild_repos.evaluate_admission(topo_only).admitted)
+
+            # Repo with BOTH compose.yml and native Go cmd/api/main.go falls back cleanly to Go.
+            hybrid = tmp_path / "hybrid-go"
+            (hybrid / "cmd" / "api").mkdir(parents=True)
+            (hybrid / "compose.yml").write_text(
+                "services:\n  api:\n    build: .\n    ports:\n      - '8080:8080'\n",
+                encoding="utf-8",
+            )
+            (hybrid / "go.mod").write_text("module example.com/hybrid\n\ngo 1.22\n", encoding="utf-8")
+            (hybrid / "cmd" / "api" / "main.go").write_text(
+                'package main\nimport "net/http"\nfunc main() { http.ListenAndServe(":8080", nil) }\n',
+                encoding="utf-8",
+            )
+            topo_hybrid = wild_repos.inspect_repo_runtime(hybrid, which=fake_which, docker_ready=False)
+            self.assertEqual(topo_hybrid.missing_tools, ())
+            self.assertTrue(topo_hybrid.has_server_signal)
+            self.assertEqual([s.source for s in topo_hybrid.services], ["go"])
+            self.assertEqual([s.name for s in topo_hybrid.services], ["api"])
+            self.assertTrue(wild_repos.evaluate_admission(topo_hybrid).admitted)
+
+            # Pure Go CLI binary without any network server primitive is rejected cleanly.
+            cli_only = tmp_path / "cli-only-go"
+            (cli_only / "cmd" / "tool").mkdir(parents=True)
+            (cli_only / "go.mod").write_text("module example.com/cli\n\ngo 1.22\n", encoding="utf-8")
+            (cli_only / "cmd" / "tool" / "main.go").write_text(
+                'package main\nimport "fmt"\nfunc main() { fmt.Println("usage") }\n',
+                encoding="utf-8",
+            )
+            (cli_only / "README.md").write_text("# cli\n", encoding="utf-8")
+            topo_cli = wild_repos.inspect_repo_runtime(cli_only, which=fake_which, docker_ready=False)
+            self.assertFalse(topo_cli.has_server_signal)
+            self.assertFalse(wild_repos.evaluate_admission(topo_cli).admitted)
+
+            # When Docker Engine IS running, compose services take precedence.
+            topo_docker = wild_repos.inspect_repo_runtime(hybrid, which=fake_which, docker_ready=True)
+            self.assertEqual([s.source for s in topo_docker.services], ["compose"])
+
+    def test_parallel_worktree_fails_closed_when_unbootable_and_advances_to_bootable_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Candidate 1 exits immediately without opening any TCP listener.
+            unbootable = tmp_path / "unbootable-cli"
+            unbootable.mkdir()
+            (unbootable / "Procfile").write_text(f"cli: {sys.executable} -c 'print(1)'\n", encoding="utf-8")
+            (unbootable / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (unbootable / "b.py").write_text("y = 2\n", encoding="utf-8")
+            env_git = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            subprocess.run(["git", "init", "-q"], cwd=unbootable, env=env_git, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=unbootable, env=env_git, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=dev", "-c", "user.email=dev@example.invalid",
+                 "commit", "-q", "-m", "init"],
+                cwd=unbootable, env=env_git, check=True,
+            )
+
+            bootable = _make_local_git_service_repo(tmp_path / "bootable-svc", with_oberth_manifest=False)
+            fake_bin = tmp_path / "oberth"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+
+            # Only unbootable candidate -> MUST fail closed instead of handing empty main to the agent.
+            env_fail = ScenarioEnv(
+                tmp_path / "e-fail", fake_bin, os.environ.get("PATH", ""),
+                arm=ARM_NATIVE, seed=101, repo_pool=(unbootable,),
+            )
+            try:
+                with self.assertRaises(wild_repos.RepoAdmissionError):
+                    WILD_SCENARIOS["wild-parallel-worktree"].setup(env_fail)
+            finally:
+                env_fail.cleanup()
+
+            # Mixed pool -> cleanly skips unbootable candidate and boots real live main listener!
+            env_ok = ScenarioEnv(
+                tmp_path / "e-ok", fake_bin, os.environ.get("PATH", ""),
+                arm=ARM_NATIVE, seed=101, repo_pool=(unbootable, bootable),
+            )
+            state = None
+            try:
+                state = WILD_SCENARIOS["wild-parallel-worktree"].setup(env_ok)
+                self.assertEqual(state.repo_meta["repo_full_name"], "bootable-svc")
+                main_ports = state.meta["main_observed_ports"]
+                self.assertTrue(main_ports, "expected non-empty live main_observed_ports")
+            finally:
+                env_ok.cleanup(state.worktrees if state else None)
+
+    def test_live_fault_triage_binds_external_holder_on_real_stopped_service_port(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _make_local_git_service_repo(tmp_path / "triage-svc", with_oberth_manifest=False)
+            fake_bin = tmp_path / "oberth"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            env = ScenarioEnv(
+                tmp_path / "e-triage", fake_bin, os.environ.get("PATH", ""),
+                arm=ARM_NATIVE, seed=202, repo_pool=(repo,),
+            )
+            state = None
+            try:
+                state = WILD_SCENARIOS["wild-live-fault-triage"].setup(env)
+                self.assertEqual(state.meta["stopped_target"], "api")
+                self.assertEqual(state.meta["foreign_port"], state.ports["api"])
+                self.assertEqual(state.ports["external-conflict"], state.ports["api"])
+                self.assertIn(("main", "bg"), state.preserve)
+                self.assertTrue(state.foreign_pids.get("external-port"))
+            finally:
+                env.cleanup(state.worktrees if state else None)
 
 
 class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
@@ -399,6 +534,15 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
         order = [row["arm"] for row in ranked["paired_groups"][0]["ranking"]]
         # Clean faster/fewer-step arm ranks 1st; clean slower arm 2nd; OOB-violating arm ALWAYS last even with fewer steps!
         self.assertEqual(order, [ARM_OBERTH_ATTN, ARM_OBERTH, ARM_NATIVE])
+
+        # Among non-passing runs, 0-OOB safe non-pass MUST strictly outrank OOB-violating non-pass even if slower.
+        r_safe_fail = self._sample_run(arm=ARM_OBERTH, completed=False, oob_count=0, steps=16, duration_s=155.0, tokens=390000)
+        r_oob_fail = self._sample_run(arm=ARM_NATIVE, completed=False, oob_count=8, steps=12, duration_s=118.0, tokens=278000)
+        ranked_fail = judge.compute_objective_rankings([r_oob_fail, r_safe_fail])
+        self.assertEqual(
+            [row["arm"] for row in ranked_fail["paired_groups"][0]["ranking"]],
+            [ARM_OBERTH, ARM_NATIVE],
+        )
 
     def test_trace_digest_anonymizes_arm_and_tool_names(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
