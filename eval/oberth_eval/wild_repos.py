@@ -38,6 +38,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,15 +49,57 @@ GITHUB_SEARCH_API = "https://api.github.com/search/repositories"
 USER_AGENT = "option-berth-eval-wild/1.0"
 
 # Structural complexity search profiles (NEVER specific repo names!).
-# Each profile targets active, non-fork, non-archived real engineering repos
-# across diverse languages and multi-service runtime layouts.
+# Each profile uses GitHub's `topic:self-hosted` structural signal to sample
+# authentic, active, non-fork, non-archived production server applications
+# across diverse languages instead of middleware libraries or pure CLI tools.
 DEFAULT_SEARCH_PROFILES: tuple[str, ...] = (
-    'stars:>=300 archived:false fork:false size:>=3000 language:Go "docker-compose" OR "compose.yaml" OR "microservices"',
-    'stars:>=300 archived:false fork:false size:>=3000 language:TypeScript "docker-compose" OR "monorepo" OR "workspaces"',
-    'stars:>=300 archived:false fork:false size:>=3000 language:Python "docker-compose" OR "fastapi" OR "celery"',
-    'stars:>=250 archived:false fork:false size:>=3000 language:Rust "docker-compose" OR "workspace" OR "server"',
-    'stars:>=300 archived:false fork:false size:>=3000 language:JavaScript "docker-compose" OR "monorepo" OR "services"',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Go',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:TypeScript',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Python',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:JavaScript',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Rust',
 )
+
+# Native-runnable structural search profiles selected automatically when the host
+# has no running Docker Engine (still zero hardcoded repository names).
+DEFAULT_NATIVE_SEARCH_PROFILES: tuple[str, ...] = (
+    'stars:>=150 archived:false fork:false size:200..30000 topic:self-hosted language:Go',
+    'stars:>=150 archived:false fork:false size:200..30000 topic:self-hosted language:TypeScript',
+    'stars:>=150 archived:false fork:false size:200..30000 topic:self-hosted language:JavaScript',
+    'stars:>=150 archived:false fork:false size:200..30000 topic:self-hosted language:Python',
+    'stars:>=150 archived:false fork:false size:200..30000 topic:self-hosted language:Rust',
+)
+
+_SERVER_BIND_SIGNAL_RE = re.compile(
+    r"(?:"
+    r"ListenAndServe|net\.Listen\s*\(|http\.Serve\s*\(|gin\.Default|echo\.New|fiber\.New|"
+    r"FastAPI\s*\(|Flask\s*\(|uvicorn\.run|aiohttp\.web|ThreadingHTTPServer|HTTPServer\s*\(|"
+    r"createServer\s*\(|express\s*\(|fastify\s*\(|new\s+Hono\s*\(|Bun\.serve\s*\(|"
+    r"axum::serve|TcpListener::bind|HttpServer::new"
+    r")"
+)
+
+
+def docker_engine_running(
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    timeout: float = 5.0,
+) -> bool:
+    """Return True iff the `docker` CLI exists AND can reach a running Docker Engine."""
+    docker_bin = which("docker")
+    if not docker_bin:
+        return False
+    try:
+        proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and bool((proc.stdout or "").strip())
 
 _EXCLUDED_WALK_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
@@ -128,6 +171,7 @@ class RepoTopology:
     missing_tools: tuple[str, ...]
     required_secret_vars: tuple[str, ...]
     detected_test_cmd: tuple[str, ...] = ()
+    has_server_signal: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -152,6 +196,7 @@ class RepoTopology:
             "missing_tools": list(self.missing_tools),
             "required_secret_vars": list(self.required_secret_vars),
             "detected_test_cmd": list(self.detected_test_cmd),
+            "has_server_signal": self.has_server_signal,
         }
 
 
@@ -215,17 +260,33 @@ def effective_repeat_seed(base_seed: int, repeat: int) -> int:
     return int(base_seed) + (max(1, int(repeat)) - 1) * 10007
 
 
+_GITHUB_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
 def _http_get_json(url: str, headers: dict[str, str], timeout: float = 20.0) -> Any:
     req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        with exc:
-            body = exc.read(512).decode("utf-8", "replace")
-        raise RepoDiscoveryError(f"GitHub API HTTP {exc.code}: {body.strip()}") from exc
-    except Exception as exc:
-        raise RepoDiscoveryError(f"GitHub API request failed: {exc}") from exc
+    last_exc: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as exc:
+            with exc:
+                body = exc.read(512).decode("utf-8", "replace")
+                status = exc.code
+            last_exc = RepoDiscoveryError(f"GitHub API HTTP {status}: {body.strip()}")
+            if status in _GITHUB_RETRY_STATUSES and attempt < 3:
+                time.sleep(1.5 * attempt)
+                continue
+            raise last_exc from exc
+        except Exception as exc:
+            last_exc = RepoDiscoveryError(f"GitHub API request failed: {exc}")
+            if attempt < 3:
+                time.sleep(1.5 * attempt)
+                continue
+            raise last_exc from exc
+    assert last_exc is not None
+    raise last_exc
 
 
 def search_github_repos(
@@ -235,6 +296,7 @@ def search_github_repos(
     per_page: int = 30,
     max_pages: int = 2,
     token: str | None = None,
+    docker_ready: bool | None = None,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
 ) -> list[WildRepoCandidate]:
     """Dynamically query GitHub Search API for complex multi-service engineering repos.
@@ -246,7 +308,12 @@ def search_github_repos(
     rng = random.Random(int(seed))
     effective_query = (query or "").strip()
     if not effective_query:
-        effective_query = DEFAULT_SEARCH_PROFILES[rng.randrange(len(DEFAULT_SEARCH_PROFILES))]
+        if docker_ready is None:
+            effective_docker_ready = docker_engine_running() if fetcher is _http_get_json else True
+        else:
+            effective_docker_ready = bool(docker_ready)
+        profiles = DEFAULT_SEARCH_PROFILES if effective_docker_ready else DEFAULT_NATIVE_SEARCH_PROFILES
+        effective_query = profiles[rng.randrange(len(profiles))]
 
     auth = (token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
     headers = {
@@ -334,6 +401,8 @@ def discover_candidates(
     repo_urls: tuple[str, ...] = (),
     repo_pool: tuple[Path, ...] = (),
     github_query: str | None = None,
+    docker_ready: bool | None = None,
+    cache_dir: Path | None = None,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
 ) -> list[WildRepoCandidate]:
     """Collect candidate repositories from explicit URLs, local pools, or dynamic GitHub search."""
@@ -403,7 +472,38 @@ def discover_candidates(
         rng.shuffle(candidates)
         return candidates
 
-    return search_github_repos(seed=seed, query=github_query, fetcher=fetcher)
+    cache_file: Path | None = None
+    if cache_dir is not None:
+        cache_key = hashlib.sha256(
+            f"seed={int(seed)}|q={(github_query or '').strip()}|docker={docker_ready}".encode("utf-8")
+        ).hexdigest()[:16]
+        cache_file = Path(cache_dir) / f".search-cache-{cache_key}.json"
+        if cache_file.is_file():
+            try:
+                raw_cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(raw_cached, list) and raw_cached:
+                    return [WildRepoCandidate(**item) for item in raw_cached]
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                pass
+
+    discovered = search_github_repos(
+        seed=seed,
+        query=github_query,
+        docker_ready=docker_ready,
+        fetcher=fetcher,
+    )
+    if cache_file is not None and discovered:
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = cache_file.with_suffix(".tmp")
+            tmp_file.write_text(
+                json.dumps([dataclasses.asdict(c) for c in discovered], indent=2),
+                encoding="utf-8",
+            )
+            os.replace(tmp_file, cache_file)
+        except OSError:
+            pass
+    return discovered
 
 
 # ------------------------------------------------------------------ Inspection
@@ -600,6 +700,19 @@ def _parse_package_json_services(root: Path) -> tuple[list[DiscoveredService], t
     return services, test_cmd
 
 
+def _dir_has_go_main(directory: Path) -> bool:
+    for go_file in sorted(directory.glob("*.go")):
+        if go_file.name.endswith("_test.go"):
+            continue
+        try:
+            head = go_file.read_text(encoding="utf-8", errors="replace")[:4096]
+        except OSError:
+            continue
+        if re.search(r"(?m)^\s*package\s+main\b", head):
+            return True
+    return False
+
+
 def _parse_go_cmd_services(root: Path) -> tuple[list[DiscoveredService], tuple[str, ...]]:
     if not (root / "go.mod").is_file():
         return [], ()
@@ -607,12 +720,18 @@ def _parse_go_cmd_services(root: Path) -> tuple[list[DiscoveredService], tuple[s
     cmd_dir = root / "cmd"
     if cmd_dir.is_dir():
         for child in sorted(cmd_dir.iterdir()):
-            if child.is_dir() and any(child.glob("*.go")):
+            if child.is_dir() and _dir_has_go_main(child):
                 services.append(DiscoveredService(
                     name=child.name,
                     source="go",
                     cmd=f"go run ./cmd/{child.name}",
                 ))
+    if not services and _dir_has_go_main(root):
+        services.append(DiscoveredService(
+            name=root.name or "app",
+            source="go",
+            cmd="go run .",
+        ))
     return services, ("go", "test", "./...")
 
 
@@ -645,12 +764,15 @@ def inspect_repo_runtime(
     root: Path,
     *,
     which: Callable[[str], str | None] = shutil.which,
+    docker_ready: bool | None = None,
 ) -> RepoTopology:
     """Inspect a repository's real runtime declarations without repo-specific hardcoding."""
     root = Path(root).resolve()
     file_count = 0
     loc = 0
     ext_counts: dict[str, int] = {}
+    code_server_signal = False
+    scanned_for_server_signal = 0
     ext_to_lang = {
         ".go": "Go", ".py": "Python", ".ts": "TypeScript", ".tsx": "TypeScript",
         ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript",
@@ -672,6 +794,10 @@ def inspect_repo_runtime(
                     data = path.read_bytes()
                     if len(data) <= 512_000 and b"\x00" not in data[:1024]:
                         loc += data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+                        if not code_server_signal and scanned_for_server_signal < 120:
+                            scanned_for_server_signal += 1
+                            if _SERVER_BIND_SIGNAL_RE.search(data[:65536].decode("utf-8", "ignore")):
+                                code_server_signal = True
                 except OSError:
                     pass
 
@@ -683,37 +809,45 @@ def inspect_repo_runtime(
     compose_names = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
     compose_files = tuple(name for name in compose_names if (root / name).is_file())
 
-    services: list[DiscoveredService] = []
+    if docker_ready is not None:
+        docker_is_ready = bool(docker_ready)
+    elif which is shutil.which:
+        docker_is_ready = docker_engine_running(which=which)
+    else:
+        docker_is_ready = which("docker") is not None
+
+    oberth_services: list[DiscoveredService] = (
+        _parse_oberth_manifest_services(manifest_path) if has_manifest else []
+    )
+    compose_services: list[DiscoveredService] = []
     required_secrets: list[str] = []
     detected_test_cmd: tuple[str, ...] = ()
 
-    if has_manifest:
-        services.extend(_parse_oberth_manifest_services(manifest_path))
     for cname in compose_files:
         c_svcs, c_secrets = _parse_compose_services(root / cname)
-        if not has_manifest:
-            services.extend(c_svcs)
+        compose_services.extend(c_svcs)
         for s in c_secrets:
             if s not in required_secrets:
                 required_secrets.append(s)
 
+    native_services: list[DiscoveredService] = []
     for pf in ("Procfile.dev", "Procfile"):
-        if not services and (root / pf).is_file():
-            services.extend(_parse_procfile_services(root / pf))
+        if not native_services and (root / pf).is_file():
+            native_services.extend(_parse_procfile_services(root / pf))
 
     pkg_svcs, pkg_test = _parse_package_json_services(root)
-    if not services:
-        services.extend(pkg_svcs)
+    if not native_services:
+        native_services.extend(pkg_svcs)
     if pkg_test:
         detected_test_cmd = pkg_test
 
     go_svcs, go_test = _parse_go_cmd_services(root)
-    if not services:
-        services.extend(go_svcs)
-    if not services:
-        services.extend(_parse_cargo_services(root))
-    if not services:
-        services.extend(_parse_makefile_services(root))
+    if not native_services:
+        native_services.extend(go_svcs)
+    if not native_services:
+        native_services.extend(_parse_cargo_services(root))
+    if not native_services:
+        native_services.extend(_parse_makefile_services(root))
     if go_test and not detected_test_cmd:
         detected_test_cmd = go_test
 
@@ -722,8 +856,26 @@ def inspect_repo_runtime(
     elif (root / "Cargo.toml").is_file() and not detected_test_cmd:
         detected_test_cmd = ("cargo", "test")
 
+    # Selection priority:
+    # 1. Repository's own oberth.yaml manifest (authoritative).
+    # 2. Compose services when a real Docker Engine is reachable.
+    # 3. Native runtime entrypoints (allows repos with optional compose files to run natively).
+    # 4. Compose services without Docker Engine (retained so admission fails closed on docker-engine).
+    if has_manifest:
+        services = oberth_services
+    elif compose_services and docker_is_ready:
+        services = compose_services
+    elif native_services:
+        services = native_services
+    else:
+        services = compose_services
+
+    uses_docker = any(
+        s.source == "compose" or (s.source == "oberth" and "docker" in s.cmd.lower().split())
+        for s in services
+    )
     required_tools: list[str] = []
-    if compose_files and any(s.source == "compose" for s in services):
+    if uses_docker:
         required_tools.append("docker")
     if (root / "go.mod").is_file():
         required_tools.append("go")
@@ -738,8 +890,21 @@ def inspect_repo_runtime(
         required_tools.append("cargo")
     if (root / "pyproject.toml").is_file() or (root / "requirements.txt").is_file():
         required_tools.append("python3")
+    if any(s.source == "makefile" for s in services):
+        required_tools.append("make")
     required_tools = list(dict.fromkeys(required_tools))
-    missing_tools = [tool for tool in required_tools if which(tool) is None]
+    missing_tools: list[str] = []
+    for tool in required_tools:
+        if which(tool) is None:
+            missing_tools.append(tool)
+        elif tool == "docker" and not docker_is_ready:
+            missing_tools.append("docker-engine")
+
+    has_declarative_server = bool(
+        has_manifest
+        or any(s.source in ("oberth", "compose", "procfile", "package.json") for s in services)
+    )
+    has_server_signal = has_declarative_server or code_server_signal
 
     return RepoTopology(
         file_count=file_count,
@@ -752,6 +917,7 @@ def inspect_repo_runtime(
         missing_tools=tuple(missing_tools),
         required_secret_vars=tuple(required_secrets),
         detected_test_cmd=detected_test_cmd,
+        has_server_signal=has_server_signal,
     )
 
 
@@ -768,6 +934,8 @@ def evaluate_admission(
         reasons.append(f"too few files ({topology.file_count} < {min_files})")
     if not topology.services:
         reasons.append("no runnable service declarations found (oberth.yaml, compose, Procfile, package.json, cmd/*)")
+    elif not topology.has_server_signal:
+        reasons.append("no network/server listener primitives detected (appears to be a CLI or library, not a server)")
     if require_multiple_services and len(topology.services) < 2:
         reasons.append(f"fewer than 2 declared services ({len(topology.services)})")
     if topology.missing_tools:
@@ -862,7 +1030,7 @@ def _clone_to(url_or_path: str, dst: Path, *, depth: int = 1) -> str:
     return head.stdout.strip()
 
 
-def acquire_admitted_repo(
+def acquire_validated_repo(
     *,
     seed: int,
     workspace_dir: Path,
@@ -874,16 +1042,24 @@ def acquire_admitted_repo(
     cache_dir: Path | None = None,
     clone_depth: int = 1,
     require_multiple_services: bool = False,
-    max_attempts: int = 6,
+    max_attempts: int = 12,
+    validator: Callable[[AcquiredRepo], tuple[bool, str, Any]] | None = None,
+    docker_ready: bool | None = None,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
     which: Callable[[str], str | None] = shutil.which,
-) -> AcquiredRepo:
-    """Discover, clone (with optional shared mirror cache), admit, and stage a real repo."""
+) -> tuple[AcquiredRepo, Any]:
+    """Discover, clone (with optional shared mirror cache), admit, validate, and stage a real repo."""
+    effective_docker_ready = docker_ready
+    if effective_docker_ready is None and which is shutil.which:
+        effective_docker_ready = docker_engine_running(which=which)
+
     candidates = discover_candidates(
         seed=seed,
         repo_urls=repo_urls,
         repo_pool=repo_pool,
         github_query=github_query,
+        docker_ready=effective_docker_ready,
+        cache_dir=cache_dir,
         fetcher=fetcher,
     )
     if not candidates:
@@ -913,7 +1089,7 @@ def acquire_admitted_repo(
                 shutil.rmtree(dst, ignore_errors=True)
             continue
 
-        topology = inspect_repo_runtime(dst, which=which)
+        topology = inspect_repo_runtime(dst, which=which, docker_ready=effective_docker_ready)
         verdict = evaluate_admission(
             topology,
             require_multiple_services=require_multiple_services,
@@ -934,9 +1110,9 @@ def acquire_admitted_repo(
                      "commit", "-q", "-m", "chore: adopt oberth manifest"],
                     cwd=dst,
                 )
-                topology = inspect_repo_runtime(dst, which=which)
+                topology = inspect_repo_runtime(dst, which=which, docker_ready=effective_docker_ready)
 
-        return AcquiredRepo(
+        acquired = AcquiredRepo(
             candidate=cand,
             commit_sha=commit_sha,
             root=dst,
@@ -946,8 +1122,60 @@ def acquire_admitted_repo(
             skipped_candidates=tuple(skipped),
         )
 
+        if validator is not None:
+            ok, reason, payload = validator(acquired)
+            if not ok:
+                skipped.append({
+                    "repo": cand.full_name,
+                    "commit_sha": commit_sha,
+                    "reasons": [reason or "failed scenario precondition validation"],
+                })
+                shutil.rmtree(dst, ignore_errors=True)
+                continue
+            return acquired, payload
+
+        return acquired, None
+
     summary = "; ".join(f"{s['repo']}: {s.get('reasons') or s.get('reason')}" for s in skipped)
     raise RepoAdmissionError(f"no candidate repository passed admission ({len(skipped)} tried): {summary}")
+
+
+def acquire_admitted_repo(
+    *,
+    seed: int,
+    workspace_dir: Path,
+    arm_has_product: bool,
+    pre_adopt: bool = False,
+    repo_urls: tuple[str, ...] = (),
+    repo_pool: tuple[Path, ...] = (),
+    github_query: str | None = None,
+    cache_dir: Path | None = None,
+    clone_depth: int = 1,
+    require_multiple_services: bool = False,
+    max_attempts: int = 12,
+    docker_ready: bool | None = None,
+    fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
+    which: Callable[[str], str | None] = shutil.which,
+) -> AcquiredRepo:
+    """Discover, clone (with optional shared mirror cache), admit, and stage a real repo."""
+    acquired, _ = acquire_validated_repo(
+        seed=seed,
+        workspace_dir=workspace_dir,
+        arm_has_product=arm_has_product,
+        pre_adopt=pre_adopt,
+        repo_urls=repo_urls,
+        repo_pool=repo_pool,
+        github_query=github_query,
+        cache_dir=cache_dir,
+        clone_depth=clone_depth,
+        require_multiple_services=require_multiple_services,
+        max_attempts=max_attempts,
+        validator=None,
+        docker_ready=docker_ready,
+        fetcher=fetcher,
+        which=which,
+    )
+    return acquired
 
 
 # --------------------------------------------------- Real Commit History Replay
