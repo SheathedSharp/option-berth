@@ -1,16 +1,22 @@
 package cmd
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
+	"github.com/sheathedsharp/option-berth/engine/internal/ports"
+	"github.com/sheathedsharp/option-berth/engine/internal/runs"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/sheathedsharp/option-berth/engine/internal/store"
 )
 
 // enableAttention writes the settings file that grants consent. Publishing the
@@ -440,5 +446,148 @@ func TestMissingManifestDistinguishesAbsentFromEmpty(t *testing.T) {
 	}
 	if !missingManifest(state.Group{ConfigPath: &path}) {
 		t.Fatal("a deleted manifest still reads as present")
+	}
+}
+
+func TestBuildStatusDocumentSurfacesManifestlessAdHocRunsAndExits(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BERTH_HOME", home)
+	repo := filepath.Join(t.TempDir(), "adhoc-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGit := exec.Command("git", "init", "-q")
+	initGit.Dir = repo
+	if out, err := initGit.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v (%s)", err, string(out))
+	}
+
+	origScanPorts := scanPorts
+	origScanProbe := scanProbe
+	scanPorts = func() ([]ports.ListeningPort, string, error) { return nil, "test", nil }
+	scanProbe = func(context.Context) ports.ProbeResult { return ports.ProbeResult{State: ports.ObservationObservable} }
+	t.Cleanup(func() {
+		scanPorts = origScanPorts
+		scanProbe = origScanProbe
+	})
+
+	// Empty git checkout without oberth.yaml, listeners, live runs, or exits still returns not_found.
+	if _, err := buildStatusDocumentWith(context.Background(), repo, false, nil, true); err == nil {
+		t.Fatal("expected not_found for idle manifest-less repo with no runs or exits")
+	} else if code, _, _ := describe(err); code != "not_found" {
+		t.Fatalf("error code = %q, want not_found (err=%v)", code, err)
+	}
+
+	// Register a live portless ad-hoc run (using our own live PID so offline liveness keeps it).
+	name, _, err := statusProject(repo)
+	if err != nil {
+		t.Fatalf("statusProject: %v", err)
+	}
+	liveEntry := runs.Entry{
+		ID:        "adhoc-live-1",
+		PID:       os.Getpid(),
+		Group:     name,
+		Name:      "who-dat-peer",
+		Cmd:       "env PORT=18080 go run ./cmd/server",
+		Cwd:       repo,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := runs.Add(liveEntry); err != nil {
+		t.Fatalf("runs.Add: %v", err)
+	}
+
+	doc, err := buildStatusDocumentWith(context.Background(), repo, false, nil, true)
+	if err != nil {
+		t.Fatalf("buildStatusDocumentWith(live ad-hoc): %v", err)
+	}
+	if !doc.manifestMissing {
+		t.Fatal("expected manifestMissing=true for ad-hoc manifest-less checkout")
+	}
+	if doc.Worktree.Repo != name || doc.Worktree.Source != state.SourceStart {
+		t.Fatalf("worktree = Repo:%q Source:%q, want Repo:%q Source:%q", doc.Worktree.Repo, doc.Worktree.Source, name, state.SourceStart)
+	}
+	brief := briefStatusFrom(doc)
+	if !brief.Worktree.ManifestMissing {
+		t.Fatal("expected brief.Worktree.ManifestMissing=true")
+	}
+	if len(brief.Worktree.AdHocRuns) != 1 || brief.Worktree.AdHocRuns[0].RunID != "adhoc-live-1" || brief.Worktree.AdHocRuns[0].Name != "who-dat-peer" {
+		t.Fatalf("ad_hoc_runs = %+v, want who-dat-peer (adhoc-live-1)", brief.Worktree.AdHocRuns)
+	}
+
+	// Clear live runs and record an exited ad-hoc run in the durable store; status must still surface the exit.
+	if err := runs.Remove(liveEntry.PID); err != nil {
+		t.Fatalf("runs.Remove: %v", err)
+	}
+	st, err := store.Open(paths.DB())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	if err := st.AppendRunExit(store.RunExitRow{
+		ID:       "adhoc-exit-1",
+		Group:    name,
+		Name:     "who-dat-peer",
+		Code:     1,
+		Reason:   "crashed",
+		ExitedAt: time.Now().UTC(),
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendRunExit: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	docExit, err := buildStatusDocumentWith(context.Background(), repo, false, nil, true)
+	if err != nil {
+		t.Fatalf("buildStatusDocumentWith(exited ad-hoc): %v", err)
+	}
+	if !docExit.manifestMissing || len(docExit.Exits) != 1 || docExit.Exits[0].ID != "adhoc-exit-1" {
+		t.Fatalf("docExit = manifestMissing:%v exits:%+v, want adhoc-exit-1", docExit.manifestMissing, docExit.Exits)
+	}
+
+	// Linked worktree without oberth.yaml must also populate Repo, Worktree, Branch, and Identity consistently.
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit(repo, "config", "user.name", "option-berth test")
+	runGit(repo, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "add", "README.md")
+	runGit(repo, "commit", "-qm", "init")
+	peer := filepath.Join(filepath.Dir(repo), "adhoc-peer")
+	t.Cleanup(func() { _ = os.RemoveAll(peer) })
+	runGit(repo, "worktree", "add", "-q", "-b", "feat-peer", peer)
+
+	peerName, _, err := statusProject(peer)
+	if err != nil {
+		t.Fatalf("statusProject(peer): %v", err)
+	}
+	peerEntry := runs.Entry{
+		ID:        "adhoc-peer-1",
+		PID:       os.Getpid(),
+		Group:     peerName,
+		Name:      "peer-svc",
+		Cmd:       "go run ./cmd/server",
+		Cwd:       peer,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := runs.Add(peerEntry); err != nil {
+		t.Fatalf("runs.Add(peer): %v", err)
+	}
+	t.Cleanup(func() { _ = runs.Remove(peerEntry.PID) })
+
+	peerDoc, err := buildStatusDocumentWith(context.Background(), peer, false, nil, true)
+	if err != nil {
+		t.Fatalf("buildStatusDocumentWith(peer): %v", err)
+	}
+	if peerDoc.Worktree.Repo != "adhoc-repo" || peerDoc.Worktree.Worktree != "adhoc-peer" || peerDoc.Worktree.Branch != "feat-peer" || peerDoc.Worktree.Identity == "" {
+		t.Fatalf("peer worktree = Repo:%q Worktree:%q Branch:%q Identity:%q", peerDoc.Worktree.Repo, peerDoc.Worktree.Worktree, peerDoc.Worktree.Branch, peerDoc.Worktree.Identity)
 	}
 }

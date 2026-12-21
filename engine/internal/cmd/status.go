@@ -316,6 +316,12 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	if err != nil {
 		return statusDocument{}, err
 	}
+	var (
+		liveRuns  []rpc.RunRecord
+		haveRuns  bool
+		exits     []rpc.RunRecord
+		haveExits bool
+	)
 	var group *state.Group
 	for i := range gg {
 		if gg[i].Name == name {
@@ -350,6 +356,37 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 			}
 			if ok {
 				group = local
+			}
+		}
+		if group == nil {
+			// A checkout without oberth.yaml can still own live or recently
+			// exited ad-hoc runs (for example, `oberth start -d` while a server
+			// is still compiling or a portless background worker). Surface
+			// those runtime facts instead of failing with `not_found`.
+			var exitErr error
+			exits, exitErr = statusExitsAllWith(ctx, name, noRuntimeService)
+			if exitErr != nil {
+				return statusDocument{}, storageReadError(exitErr)
+			}
+			haveExits = true
+			liveRuns = statusRunsWith(ctx, name, noRuntimeService)
+			haveRuns = true
+			if len(liveRuns) > 0 || len(exits) > 0 {
+				rootCopy := root
+				st := "stopped"
+				if len(liveRuns) > 0 {
+					st = "running"
+				}
+				group = &state.Group{
+					Name:     name,
+					Source:   state.SourceStart,
+					RootDir:  &rootCopy,
+					Status:   st,
+					Members:  []int{},
+					Services: []state.Service{},
+					Machine:  []state.MachineRef{},
+				}
+				groups.DescribeGroup(group)
 			}
 		}
 		if group == nil {
@@ -406,11 +443,20 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 		capped := t
 		capped.CapFiles(statusFilesShown)
 		tree = &capped
+		if group.Branch == "" && t.Branch != "" {
+			group.Branch = t.Branch
+		}
 	}
 
-	exits, exitErr := statusExitsAllWith(ctx, name, noRuntimeService)
-	if exitErr != nil {
-		return statusDocument{}, storageReadError(exitErr)
+	if !haveExits {
+		var exitErr error
+		exits, exitErr = statusExitsAllWith(ctx, name, noRuntimeService)
+		if exitErr != nil {
+			return statusDocument{}, storageReadError(exitErr)
+		}
+	}
+	if !haveRuns {
+		liveRuns = statusRunsWith(ctx, name, noRuntimeService)
 	}
 	// One resolver answers "which runs does this worktree have", and both
 	// documents project from the answer. A read that could not produce it
@@ -419,7 +465,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 		manifestMissing: missingManifest(*group),
 		Scope:           display.Scope{Kind: "worktree", Name: name, Root: root},
 		Worktree:        *group,
-		Runs:            statusRunsWith(ctx, name, noRuntimeService),
+		Runs:            liveRuns,
 		Ports:           ports,
 		allPorts:        allPorts,
 		Git:             tree,
