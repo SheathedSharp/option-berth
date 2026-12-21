@@ -445,7 +445,7 @@ snapshot on expired windows or workspace membership changes (`changed: ["workspa
 `oberth events` reconnects automatically with the last `seq`. Older runtime services need
 `oberth runtime service restart` to advertise `state.scope`.
 
-## oberth worktrees [--gone] [--json]
+## oberth worktrees [--all] [--gone] [--no-tui] [--json]
 
 Lists, read-only, the `${worktree}` identities this machine's runtime service has seen, the checkout root path
 each was derived from, the most recently published group name, and whether that path still exists now.
@@ -468,9 +468,16 @@ state branches under `$BERTH_HOME/branches/`, the row also joins `state_branches
 `state_delta_bytes` at read time (reclaim gone worktrees' clones with `oberth state prune`). None of these fields are
 written back to the identity ledger; when no runtime service answers (or no notes have been persisted),
 the corresponding fields are absent rather than reporting `0`, so absent always means **not observed**.
-In human terminal output, `oberth worktrees` renders an aligned overview table with a `(here)` marker
-for the current checkout and exact `oberth down --identity` / `oberth attn notes` next steps when a
-gone checkout still holds live services or alerts are open.
+In human terminal output, `oberth worktrees` opens a read-only interactive TUI on a TTY with
+`Active` / `All` / `Gone` tabs (defaulting to `Active` so idle deleted checkouts never bury live
+worktrees, while still surfacing any gone checkout that holds running services or state branches),
+incremental `/` filtering, a live detail inspector, and `Enter` drill-down into services, open
+alerts, and state branches (always with `Mark: false`). Pass `--no-tui` (or pipe stdout) for the
+aligned static table with width-bounded columns and middle-clipped paths, `--all` (`-a`) to include
+idle gone checkouts in static output or open the TUI on the `All` tab, and `--gone` to focus on
+deleted checkouts. Actionable next steps (`oberth down --identity`, `oberth state prune`,
+`oberth attn notes`) stay visible whenever live processes, orphaned state branches, or open alerts
+need attention.
 
 ~~~json
 {"worktrees":[
