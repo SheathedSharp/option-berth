@@ -3,6 +3,8 @@ package display
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Text helpers for the human renderings: a column width that ignores colour
@@ -10,10 +12,19 @@ import (
 
 var ansiRegex = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
-// runeCells is how many terminal cells r takes. The East Asian Wide and
-// Fullwidth ranges take two; everything else takes one, which is the right rule
-// for the labels and names this package pads.
+// runeCells is how many terminal cells r takes. Zero-width control and
+// combining marks take zero; East Asian Wide and Fullwidth ranges take two;
+// everything else takes one.
 func runeCells(r rune) int {
+	if r < 0x20 || r == 0x7f {
+		return 0
+	}
+	if (r >= 0xFE00 && r <= 0xFE0F) ||
+		unicode.Is(unicode.Mn, r) ||
+		unicode.Is(unicode.Me, r) ||
+		unicode.Is(unicode.Cf, r) {
+		return 0
+	}
 	switch {
 	case r >= 0x1100 && r <= 0x115F, // Hangul Jamo
 		r >= 0x2E80 && r <= 0x303E, // CJK Radicals .. CJK punctuation
@@ -83,6 +94,48 @@ func ClipDisplay(s string, width int) string {
 		}
 		out.WriteRune(r)
 		drawn += cells
+	}
+	return out.String()
+}
+
+// ClipStyled shortens s to at most width terminal cells while preserving SGR
+// colour sequences and always closing any open colour state with ESC[0m.
+func ClipStyled(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if DisplayWidth(s) <= width {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	drawn := 0
+	styled := false
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			end := i + 2
+			for end < len(s) && ((s[end] >= '0' && s[end] <= '9') || s[end] == ';') {
+				end++
+			}
+			if end < len(s) && s[end] == 'm' {
+				seq := s[i : end+1]
+				out.WriteString(seq)
+				styled = seq != "\x1b[0m" && seq != "\x1b[m"
+				i = end + 1
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		cells := runeCells(r)
+		if drawn+cells > width {
+			break
+		}
+		out.WriteString(s[i : i+size])
+		drawn += cells
+		i += size
+	}
+	if styled {
+		out.WriteString("\033[0m")
 	}
 	return out.String()
 }

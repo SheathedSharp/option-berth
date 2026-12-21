@@ -7,9 +7,11 @@ package terminal
 
 const platformSupportsRaw = false
 
-func stdinIsTerminal() bool  { return false }
-func stderrIsTerminal() bool { return false }
-func terminalWidth() int     { return 0 }
+func stdinIsTerminal() bool              { return false }
+func stderrIsTerminal() bool             { return false }
+func terminalWidth() int                 { return 0 }
+func terminalSize() (int, int)           { return 0, 0 }
+func notifyResize(chan<- struct{}) func() { return func() {} }
 
 func makeRaw(int) (func(), error)     { return nil, ErrNotInteractive }
 func echoOff(int) (func(), error)     { return nil, ErrNotInteractive }

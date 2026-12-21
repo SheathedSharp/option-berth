@@ -288,6 +288,8 @@ func printWelcomeStatus(w io.Writer, snap welcomeSnapshot) {
 	} else if m.HumanOps > 0 {
 		row("impact", fmt.Sprintf("0 agent assists yet · %d human CLI %s  %s",
 			m.HumanOps, pluralWord(m.HumanOps, "op"), display.Dim("(oberth stats)")))
+	} else if len(snap.WiredAgents) > 0 {
+		row("impact", display.Dim("0 agent assists yet — starts counting once an agent runs oberth"))
 	} else {
 		row("impact", display.Dim("0 agent assists yet — connect an agent with `oberth hooks`"))
 	}

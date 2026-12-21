@@ -5,13 +5,6 @@ package display
 import (
 	"os"
 	"strings"
-
-	"golang.org/x/sys/unix"
-)
-
-const (
-	ioctlReadTermios  = unix.TCGETS
-	ioctlWriteTermios = unix.TCSETS
 )
 
 // detectOSAppearance checks lightweight desktop theme environment hints without

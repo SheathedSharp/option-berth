@@ -173,13 +173,12 @@ by `oberth runtime service restart`. The mark is a static generated asset in
 `engine/internal/cmd/mark_gen.go`, never written by hand; the wordmark is rendered as bold text.
 
 The mark uses two colors per the brand's own division of labor: the two rails take ink (paper on
-dark terminals) and the capsule takes terracotta. Theme detection runs lazily only on human screens
-(`oberth`, `oberth --help`) in order: explicit override (`BERTH_THEME` or `display.theme`: `auto` |
-`dark` | `light` | `ansi`), `COLORFGBG` luminance across ANSI 0–15 and xterm-256 indices, live
-OSC 11 background query paired with a DA1 sentinel (skipped over SSH/tmux/screen so replies never
-leak into prompts), and OS appearance fallback. Whenever the terminal's own background is not
-directly confirmed, the rails stay on the terminal's native foreground color so dark-on-dark or
-light-on-light invisibility is impossible, while the capsule selects dark terracotta (`#DB9378`),
-light terracotta (`#A8543E`), or balanced mid-tone terracotta (`#C86D55`). Users can also customize
-`display.logo_rail` and `display.logo_accent` (`#RRGGBB` or `native`) in `config.yaml`. Nothing is
-colored under `NO_COLOR` or `--no-color`.
+dark terminals) and the capsule takes terracotta. Theme resolution runs lazily only on human screens
+(`oberth`, `oberth --help`) without ever writing terminal escape queries or mutating TTY mode, in
+order: explicit override (`BERTH_THEME` or `display.theme`: `auto` | `dark` | `light` | `ansi`),
+`COLORFGBG` luminance across ANSI 0–15 and xterm-256 indices, and OS appearance fallback. Whenever
+the terminal's own background is not directly declared, the rails stay on the terminal's native
+foreground color so dark-on-dark or light-on-light invisibility is impossible, while the capsule
+selects dark terracotta (`#DB9378`), light terracotta (`#A8543E`), or balanced mid-tone terracotta
+(`#C86D55`). Users can also customize `display.logo_rail` and `display.logo_accent` (`#RRGGBB` or
+`native`) in `config.yaml`. Nothing is colored under `NO_COLOR` or `--no-color`.

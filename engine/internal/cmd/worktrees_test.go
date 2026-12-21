@@ -22,9 +22,11 @@ import (
 
 func withWorktreeFlags(t *testing.T, jsonOut, gone bool) {
 	t.Helper()
-	prevJSON, prevGone := worktreesJSONFlag, worktreesGoneFlag
-	worktreesJSONFlag, worktreesGoneFlag = jsonOut, gone
-	t.Cleanup(func() { worktreesJSONFlag, worktreesGoneFlag = prevJSON, prevGone })
+	prevJSON, prevGone, prevAll, prevNoTUI := worktreesJSONFlag, worktreesGoneFlag, worktreesAllFlag, worktreesNoTUIFlag
+	worktreesJSONFlag, worktreesGoneFlag, worktreesAllFlag, worktreesNoTUIFlag = jsonOut, gone, false, true
+	t.Cleanup(func() {
+		worktreesJSONFlag, worktreesGoneFlag, worktreesAllFlag, worktreesNoTUIFlag = prevJSON, prevGone, prevAll, prevNoTUI
+	})
 }
 
 // worktreesTestCommand is the command worktreesRun expects under cobra. The
@@ -310,5 +312,127 @@ func TestPrintWorktreesBirdEyeTableAndHints(t *testing.T) {
 	}, worktreesDisplayOpts{RuntimeReachable: false})
 	if !strings.Contains(buf.String(), "runtime service not reached") {
 		t.Errorf("offline output missing notice:\n%s", buf.String())
+	}
+}
+
+func TestPrintWorktreesCollapsesIdleGoneAndAlignsWithinTerminalWidth(t *testing.T) {
+	prevColor := display.NoColor
+	display.NoColor = true
+	t.Cleanup(func() { display.NoColor = prevColor })
+
+	intPtr := func(v int) *int { return &v }
+	int64Ptr := func(v int64) *int64 { return &v }
+	rows := []worktreeIdentityRow{
+		// Unnamed idle gone checkout with a very long path (reproduces the 141-gone clutter bug).
+		{
+			Identity: "wt_958130a1918f",
+			Root:     "/private/var/folders/kx/7mf2593x7gv75jx01vqxbbv40000gn/T/snrun2874791855/TestRunningButUndeclared3216649941/001/run-undecl",
+			Exists:   false,
+			LastSeen: "2026-12-20T09:00:00Z",
+		},
+		// Present worktree.
+		{
+			Identity: "wt_0a12d03a15d3", Root: "/work/ai-employee-server", Group: "ai-employee-server",
+			Branch: "uat_1113", Exists: true, Status: "stopped",
+			RunningServices: intPtr(0), DeclaredServices: intPtr(4),
+		},
+		// Actionable gone worktree owning state branches must still surface.
+		{
+			Identity: "wt_deadbeef0001", Root: "/work/orphan-state", Group: "orphan-state",
+			Exists: false, StateBranches: intPtr(2), StateDeltaBytes: int64Ptr(4 * 1024 * 1024),
+		},
+	}
+
+	var buf bytes.Buffer
+	printWorktrees(&buf, rows, worktreesDisplayOpts{
+		RuntimeReachable: true,
+		Width:            88,
+	})
+	out := buf.String()
+
+	if !strings.Contains(out, "ai-employee-server") {
+		t.Fatalf("expected present worktree visible:\n%s", out)
+	}
+	if !strings.Contains(out, "orphan-state") || !strings.Contains(out, "oberth state prune") {
+		t.Fatalf("expected actionable gone worktree with state branches and prune hint:\n%s", out)
+	}
+	if strings.Contains(out, "wt_958130a1918f") {
+		t.Fatalf("idle gone checkout should be collapsed by default:\n%s", out)
+	}
+	if !strings.Contains(out, "+ 1 idle gone checkout hidden") {
+		t.Fatalf("expected collapsed idle gone summary:\n%s", out)
+	}
+	// Present worktree sorts before actionable gone worktree.
+	if strings.Index(out, "ai-employee-server") > strings.Index(out, "orphan-state") {
+		t.Fatalf("present worktree should sort before gone worktree:\n%s", out)
+	}
+
+	// With --all, the idle gone row renders with its directory basename (not duplicating wt_ id)
+	// and every rendered line stays strictly within the 88-column width budget.
+	buf.Reset()
+	printWorktrees(&buf, rows, worktreesDisplayOpts{
+		IncludeAll:       true,
+		RuntimeReachable: true,
+		Width:            88,
+	})
+	allOut := buf.String()
+	if !strings.Contains(allOut, "run-undecl") {
+		t.Fatalf("unnamed row should use basename instead of duplicating identity:\n%s", allOut)
+	}
+	for i, line := range strings.Split(strings.TrimRight(allOut, "\n"), "\n") {
+		if w := display.DisplayWidth(line); w > 88 {
+			t.Errorf("line %d exceeds width 88 (%d cells): %q", i, w, line)
+		}
+	}
+}
+
+func TestSortWorktreesForHumanPriorityOrder(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	rows := []worktreeIdentityRow{
+		{Identity: "wt_old_gone", Root: "/work/old", Exists: false, LastSeen: "2026-10-01T00:00:00Z"},
+		{Identity: "wt_new_gone", Root: "/work/new", Exists: false, LastSeen: "2026-12-20T00:00:00Z"},
+		{Identity: "wt_idle", Root: "/work/idle", Group: "idle", Exists: true, RunningServices: intPtr(0)},
+		{Identity: "wt_run", Root: "/work/run", Group: "run", Exists: true, RunningServices: intPtr(2), Health: "healthy"},
+		{Identity: "wt_broken", Root: "/work/broken", Group: "broken", Exists: true, RunningServices: intPtr(1), Health: "broken"},
+		{Identity: "wt_here", Root: "/work/here", Group: "here", Exists: true, RunningServices: intPtr(0)},
+		{Identity: "wt_gone_run", Root: "/work/gone-run", Group: "gone-run", Exists: false, RunningServices: intPtr(1)},
+	}
+	got := sortWorktreesForHuman(rows, groups.Canonical("/work/here"))
+	want := []string{"wt_here", "wt_broken", "wt_run", "wt_idle", "wt_gone_run", "wt_new_gone", "wt_old_gone"}
+	for i, id := range want {
+		if got[i].Identity != id {
+			t.Fatalf("sorted[%d] = %s, want %s (full: %+v)", i, got[i].Identity, id, got)
+		}
+	}
+}
+
+func TestWorktreesRejectsGoneWithAll(t *testing.T) {
+	prevGone, prevAll := worktreesGoneFlag, worktreesAllFlag
+	worktreesGoneFlag, worktreesAllFlag = true, true
+	t.Cleanup(func() { worktreesGoneFlag, worktreesAllFlag = prevGone, prevAll })
+
+	err := validateWorktreesFlags()
+	if err == nil || exitCodeFor(err) != exitUsage {
+		t.Fatalf("validateWorktreesFlags() = %v (code %d), want usage error", err, exitCodeFor(err))
+	}
+}
+
+func TestClipPathMiddleKeepsTrailingSegments(t *testing.T) {
+	p := "~/.t3/worktrees/option-berth/t3-34cd561d-7cff9d44c6423a71/examples/platform-bench"
+	got := clipPathMiddle(p, 36)
+	if display.DisplayWidth(got) > 36 {
+		t.Fatalf("clipPathMiddle width = %d > 36: %q", display.DisplayWidth(got), got)
+	}
+	if !strings.HasPrefix(got, "~/…/") || !strings.HasSuffix(got, "examples/platform-bench") {
+		t.Fatalf("clipPathMiddle = %q, want ~/…/examples/platform-bench", got)
+	}
+	// Narrow budget where the trailing segment itself must be truncated must
+	// never emit a doubled ellipsis like "/…/…".
+	narrow := clipPathMiddle("/private/tmp/work/ai-employee-server", 18)
+	if display.DisplayWidth(narrow) > 18 {
+		t.Fatalf("narrow clipPathMiddle width = %d > 18: %q", display.DisplayWidth(narrow), narrow)
+	}
+	if strings.Contains(narrow, "…/…") {
+		t.Fatalf("narrow clipPathMiddle doubled ellipsis: %q", narrow)
 	}
 }

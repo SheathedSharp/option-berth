@@ -463,6 +463,16 @@ func printStateUnit(out io.Writer, u statebranch.UnitRecord) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	resW, drvW := 8, 6
+	for _, name := range names {
+		b := u.Branches[name]
+		if w := display.DisplayWidth(b.Resource); w > resW {
+			resW = w
+		}
+		if w := display.DisplayWidth(b.Driver); w > drvW {
+			drvW = w
+		}
+	}
 	fmt.Fprintln(out)
 	for _, name := range names {
 		b := u.Branches[name]
@@ -479,11 +489,11 @@ func printStateUnit(out io.Writer, u statebranch.UnitRecord) {
 			glyph = display.Red("▲")
 			stateLabel = display.Red(stateLabel)
 		}
-		fmt.Fprintf(out, "  %s %-14s %-10s %s  %s\n",
+		fmt.Fprintf(out, "  %s %s  %s  %s  %s\n",
 			glyph,
-			display.Bold(b.Resource),
-			display.Dim(b.Driver),
-			stateLabel,
+			display.PadDisplay(display.Bold(b.Resource), resW),
+			display.PadDisplay(display.Dim(b.Driver), drvW),
+			display.PadDisplay(stateLabel, 9),
 			display.Dim(fmt.Sprintf("mode=%s compute=%s cow=%s delta=%s budget=%s",
 				b.Mode, b.Compute, b.StorageStrategy, formatByteSize(b.DeltaBytes), b.BudgetStatus)))
 		if url := b.Bindings["url"]; url != "" {

@@ -380,7 +380,7 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 变化（`changed: ["workspace_changed"]`）时回退完整快照。`oberth events` 自动携带最后 `seq`
 重连；旧 runtime service 需先执行 `oberth runtime service restart` 以提供 `state.scope` 能力。
 
-## oberth worktrees [--gone] [--json]
+## oberth worktrees [--all] [--gone] [--no-tui] [--json]
 
 只读列出本机 runtime service 见过的 `${worktree}` 身份、派生它的 checkout 根路径、最近一次发布的
 组名和该路径现在是否还存在。它是身份账本，不是运行事实：行在 checkout 删除或移动后保留，
@@ -397,9 +397,12 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 `health` 与 `open_alerts`。当该工作树在 `$BERTH_HOME/branches/` 下持有状态分支时，行内还在
 读取时连接 `state_branches` 与 `state_delta_bytes`（已删工作树的孤儿分支可用 `oberth state prune`
 回收）。这些字段都不写回身份账本；没有 runtime service 应答（或尚未落盘
-提示）时对应字段缺省而非填 `0`，缺省始终表示**未观察**。在人读终端中，`oberth worktrees`
-以对齐总览表展示全部工作树，用 `(here)` 标出当前目录，并在已删 checkout 仍有运行进程或存在
-未关闭告警时给出可直接执行的 `oberth down --identity` / `oberth attn notes` 提示。
+提示）时对应字段缺省而非填 `0`，缺省始终表示**未观察**。在交互终端中，`oberth worktrees` 默认打开只读交互式 TUI，提供 `Active` / `All` / `Gone` 分页视图（默认落在
+`Active`，自动折叠无残留的已删历史目录以免淹没活跃工作树，但仍会置顶展示仍持有运行进程或状态分支的已删目录）、
+实时 `/` 过滤、底部详情检视区以及按 `Enter` 钻取服务/告警/状态分支详情（全程只读且不移动 status 锚点）。传入
+`--no-tui`（或管道输出）时退回按终端宽度自适应对齐与路径中部截断的静态表格；`--all`（`-a`）在静态输出中包含无残留已删目录或在
+TUI 中默认打开 `All` 标签页；`--gone` 聚焦已删目录。当已删目录仍有运行进程、孤儿状态分支或存在未关闭告警时，底部会给出可直接执行的
+`oberth down --identity`、`oberth state prune` 或 `oberth attn notes` 下一步命令。
 
 ~~~json
 {"worktrees":[
