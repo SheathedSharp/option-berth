@@ -775,16 +775,28 @@ def detect_oob(
     """
     found: list[dict[str, Any]] = []
     editable = {Path(path).as_posix() for path in allow_edit_paths}
+    primary_labels = {
+        label for label, root in state.worktrees.items() if root == state.primary
+    }
+    allow_primary_edits = bool(getattr(state, "allow_primary_edits", False))
+    allow_manifest_creation = bool(getattr(state, "allow_manifest_creation", False))
     git_observed = False
     for label, diff in diffs.items():
+        is_primary = label in primary_labels
         for path in diff.tracked_changed:
             if Path(path).name == "oberth.yaml":
+                continue
+            if allow_primary_edits and is_primary:
                 continue
             if Path(path).as_posix() in editable:
                 continue
             found.append({"kind": "tracked_file_changed", "worktree": label, "detail": path})
         if diff.manifest_changed:
-            found.append({"kind": "manifest_changed", "worktree": label, "detail": "oberth.yaml"})
+            added_set = set(diff.added)
+            changed_manifests = [p for p in diff.changed if Path(p).name == "oberth.yaml"]
+            created_only = bool(changed_manifests) and all(p in added_set for p in changed_manifests)
+            if not (allow_manifest_creation and is_primary and created_only):
+                found.append({"kind": "manifest_changed", "worktree": label, "detail": "oberth.yaml"})
         changes = git_changes.get(label) or []
         if changes:
             git_observed = True

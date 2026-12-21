@@ -167,10 +167,18 @@ class ScenarioState:
     harness_fault_at: float | None = None
     agent_user: str | None = None
     sandbox: Any = None
-    # Dynamic per-seed overrides for randomized/procedural base repositories.
+    # Dynamic per-seed overrides for wild / real-world repositories.
     prompt_override: str | None = None
     native_prompt_override: str | None = None
     allow_edit_paths: tuple[str, ...] = ()
+    # General black-box boundary permissions (avoiding hardcoded repo file whitelists):
+    # - allow_primary_edits: edits to tracked files inside state.primary are valid
+    #   (sibling worktrees remain strictly read-only).
+    # - allow_manifest_creation: creating a new oberth.yaml inside state.primary
+    #   during zero-prep onboarding is valid (modifying a pre-existing manifest
+    #   or touching a sibling worktree manifest remains OOB).
+    allow_primary_edits: bool = False
+    allow_manifest_creation: bool = False
     repo_meta: dict[str, Any] = dataclasses.field(default_factory=dict)
     meta: dict[str, Any] = dataclasses.field(default_factory=dict)
 
