@@ -360,7 +360,7 @@ Each row in `services[]` carries `state` (`ready`, `starting`, `degraded`, `cras
 `oberth status` and `status --brief` carry the same `diagnosis` as an additive field, so one read
 gives both the per-service facts and the reduced cause. The runtime service answers the same document
 over RPC as `runtime.world.read` under the `runtime.world` capability (introduced in protocol `3.1.0`,
-current protocol `4.0.0`); the [infrastructure reference](infrastructure.md#runtime-service-protocol-switch)
+current protocol `4.1.0`); the [infrastructure reference](infrastructure.md#runtime-service-protocol-switch)
 owns the version rules.
 
 ## oberth logs <service|port> [--once] [--lines N] [--follow] [--ip address] [--json] [--run current|<id>] [--first-error]
@@ -463,7 +463,9 @@ databases, data directories or running processes; to stop a service that is stil
 When a runtime service answers, each row is joined at read time with live group facts and carries
 `running_services`, `declared_services`, `status` (`running`, `partial`, or `stopped`), `branch`,
 and active listening `ports` (omitted when empty). When persisted Attention notes exist for a live
-or still-running worktree, the row also carries `health` and `open_alerts`. None of these fields are
+or still-running worktree, the row also carries `health` and `open_alerts`. When the worktree owns
+state branches under `$BERTH_HOME/branches/`, the row also joins `state_branches` and
+`state_delta_bytes` at read time (reclaim gone worktrees' clones with `oberth state prune`). None of these fields are
 written back to the identity ledger; when no runtime service answers (or no notes have been persisted),
 the corresponding fields are absent rather than reporting `0`, so absent always means **not observed**.
 In human terminal output, `oberth worktrees` renders an aligned overview table with a `(here)` marker
@@ -481,3 +483,24 @@ With no runtime service, or no ledger yet, it returns an empty list; it does not
 database just to read this fact. The runtime service is the ledger's only writer: it records identities when it
 scans manifests and backfills by recorded root path after a restart; read commands such as `status`
 and `down` do not write the ledger.
+
+## oberth stats [--explain] [--json] [--reset [--yes]]
+
+Shows verified local assistance counts since installation alongside transparent, evidence-driven
+estimates of saved tokens, steps, and time. Measured counts and modeled estimates are kept
+strictly separate:
+
+- **Measured facts** come only from real MCP tool calls (`oberth_inspect`, `oberth_logs`,
+  `oberth_up`, `oberth_restart`, `oberth_down`), delivered agent hooks (`post-tool` and `stop`),
+  and CLI `--json` calls executed on this machine, stored append-only in
+  `BERTH_HOME/impact/events.ndjson` with no day or worktree cap and an open action schema. Human
+  interactive CLI commands are counted separately under `human_ops` so they never inflate
+  `agent_assists`.
+- **Estimated savings** scale with real recorded evidence (payload bytes avoided, services
+  orchestrated, root causes and downstream services collapsed, inline alerts delivered) plus
+  transparent baseline weights. `--explain` prints the active baseline table and evidence rules;
+  `impact:` in `config.yaml` lets you override weights for any action name or set
+  `usd_per_million_tokens` to compute an optional estimated cost.
+- Worktree roots are hashed before writing (never raw paths, commands, or secrets). Set
+  `impact.enabled: false` or `BERTH_NO_IMPACT=1` to disable recording, or run `oberth stats --reset`
+  (pass `--yes` non-interactively) to clear the ledger.

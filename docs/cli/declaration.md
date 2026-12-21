@@ -69,6 +69,7 @@ identity; the runtime service expands them before starting services:
 | `${port}` / `${url}` | This service's own port / `http://localhost:<port>` |
 | `${<name>.port}` / `${<name>.url}` | The port / URL of a service in this manifest, a `machine:` reference, or a `workspace:` reference |
 | `${worktree}` | The current checkout's stable identity, of the form `wt_0123456789ab` |
+| `${state.<name>.<field>}` | A binding exported by a `state:` resource (for example `url`, `port`, `dir`, `config`, or any custom provider binding); expanded in `prepare:`, `cmd:` and `env:` — see [Worktree state branching](../state.md) |
 
 `<name>` is looked up among this manifest's `services:` first; when there is no service of that name
 it then checks `machine:` (fixed port) and `workspace:` (another checkout's address). Service, machine

@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/spf13/cobra"
@@ -70,6 +72,18 @@ func hookEditMode() bool {
 	return false
 }
 
+func activeAttentionPolicy() attn.DeliveryPolicy {
+	if loadedConfig == nil {
+		return attn.DefaultDeliveryPolicy()
+	}
+	return attn.DeliveryPolicy{
+		FocusFilter:            loadedConfig.Attention.ResolvedFocusFilter(),
+		SuppressStaleUnfocused: loadedConfig.Attention.ResolvedSuppressStaleUnfocused(),
+		MuteServices:           loadedConfig.Attention.MuteServices,
+		AlwaysAlert:            loadedConfig.Attention.AlwaysAlert,
+	}
+}
+
 func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 	if hookEditMode() {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
@@ -94,12 +108,20 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	ensureHookWorktreeObserved(cmd.Context(), root)
-	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocus(root, touchedFocusServices(root, ev), time.Now())
+	taskHint := strings.TrimSpace(ev.TaskHint)
+	if taskHint == "" {
+		taskHint = strings.TrimSpace(os.Getenv("OBERTH_TASK_HINT"))
+	}
+	_ = attnengine.NoteStore{Home: paths.Dir()}.RecordFocusSignal(root, attnengine.FocusSignal{
+		Services: touchedFocusServices(root, ev),
+		Files:    ev.FilePaths,
+		TaskHint: taskHint,
+	}, time.Now())
 	if agenthooks.IsOberthToolOrCommand(ev) {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	store := attnengine.NoteStore{Home: paths.Dir()}
-	brief, ok := store.TakeMidTurnBriefFor(root, autoScopeServices(root))
+	brief, ok := store.TakeMidTurnBriefWithPolicy(root, autoScopeServices(root), activeAttentionPolicy())
 	if !ok || strings.TrimSpace(brief.Text) == "" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
@@ -107,6 +129,11 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 	if err != nil {
 		return err
 	}
+	recordImpact(impact.Event{
+		Action:       impact.ActionHookPostTool,
+		Channel:      impact.ChannelHook,
+		WorktreeRoot: root,
+	})
 	_, err = cmd.OutOrStdout().Write(append(out, '\n'))
 	return err
 }
@@ -148,12 +175,13 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	for _, svc := range scopeServices {
 		scopeSet[svc] = true
 	}
+	policy := activeAttentionPolicy()
 	var urgent []attnengine.Note
 	for _, note := range attnengine.ActiveNotes(doc) {
 		if !attnengine.NoteNeedsDelivery(note, doc.WorldRevision) {
 			continue
 		}
-		if !attnengine.NoteEligibleForStopDeliveryWithFocus(note, doc.Focus) {
+		if !attnengine.NoteEligibleForStopDeliveryWithFocusPolicy(note, doc.Focus, policy) {
 			continue
 		}
 		if len(scopeSet) > 0 && note.Service != "" && !scopeSet[note.Service] {
@@ -175,7 +203,7 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	if len(services) == 0 {
 		services = scopeServices
 	}
-	brief, ok := store.TakeMidTurnBriefFor(root, services)
+	brief, ok := store.TakeMidTurnBriefWithPolicy(root, services, policy)
 	if !ok || strings.TrimSpace(brief.Text) == "" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
@@ -183,6 +211,11 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	if err != nil {
 		return err
 	}
+	recordImpact(impact.Event{
+		Action:       impact.ActionHookStop,
+		Channel:      impact.ChannelHook,
+		WorktreeRoot: root,
+	})
 	_, err = cmd.OutOrStdout().Write(append(out, '\n'))
 	return err
 }

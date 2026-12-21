@@ -661,7 +661,7 @@ func (e *Engine) runTriage(ctx context.Context, job triageJob) {
 		return
 	}
 	now := e.now()
-	task := taskContextForTriage(job.world, doc.Focus)
+	task := taskContextForTriage(ctx, job.root, job.world, doc.Focus)
 	timeout := job.resolved.Timeout
 	if timeout <= 0 {
 		timeout = model.DefaultTimeout
@@ -1217,14 +1217,40 @@ func noteMustDeliverImmediately(note Note, focus *WorktreeFocus) bool {
 	return noteFocusDigest(note, focus) != "unrelated"
 }
 
-func taskContextForTriage(world runtimecore.World, focus *WorktreeFocus) model.TaskContext {
+func taskContextForTriage(ctx context.Context, root string, world runtimecore.World, focus *WorktreeFocus) model.TaskContext {
 	task := model.TaskContext{Task: triageTaskSummary}
-	if focus == nil || len(focus.Services) == 0 {
+	if focus == nil {
 		return task
 	}
-	task.Services = append([]string(nil), focus.Services...)
+	if len(focus.Services) > 0 {
+		task.Services = append([]string(nil), focus.Services...)
+	}
+	if len(focus.TouchedFiles) > 0 {
+		task.TouchedFiles = append([]string(nil), focus.TouchedFiles...)
+	}
+	if symbols := ExtractSemanticDiffTokens(ctx, root, focus.TouchedFiles); len(symbols) > 0 {
+		task.ChangedSymbols = symbols
+	}
 	branch := strings.TrimSpace(world.Worktree.Branch)
 	var b strings.Builder
+	if hint := strings.TrimSpace(focus.TaskHint); hint != "" {
+		b.WriteString(hint)
+		if len(task.Services) > 0 {
+			b.WriteString(" (touched services: ")
+			b.WriteString(strings.Join(task.Services, ", "))
+			b.WriteString(")")
+		}
+		if branch != "" {
+			b.WriteString(" [branch: ")
+			b.WriteString(branch)
+			b.WriteString("]")
+		}
+		task.Task = b.String()
+		return task
+	}
+	if len(task.Services) == 0 {
+		return task
+	}
 	b.WriteString("Focus on services ")
 	b.WriteString(strings.Join(task.Services, ", "))
 	if branch != "" {

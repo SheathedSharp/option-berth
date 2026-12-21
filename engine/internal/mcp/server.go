@@ -10,19 +10,38 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 )
 
 const defaultMaxMessageBytes = 4 << 20
 
+// ToolUsage describes one completed MCP tool call for optional local usage
+// accounting. Nothing here carries logs, commands, or raw secrets.
+type ToolUsage struct {
+	Tool            string
+	Scope           string
+	WorktreeRoot    string
+	Delta           bool
+	LogsMode        string
+	ServicesCount   int
+	RootCauses      int
+	ImpactedCount   int
+	AlertsDelivered int
+	BytesSaved      int64
+}
+
 // Options configures the MCP stdio server.
 type Options struct {
-	Backend          Backend
-	PinnedWorktree   string
-	DefaultWorktree  string
-	ReadOnly         bool
-	Version          string
-	ErrOut           io.Writer
-	MaxMessageBytes  int
+	Backend         Backend
+	PinnedWorktree  string
+	DefaultWorktree string
+	ReadOnly        bool
+	Version         string
+	ErrOut          io.Writer
+	MaxMessageBytes int
+	AlertPolicy     *attn.DeliveryPolicy
+	OnToolCall      func(ToolUsage)
 }
 
 // Server is a bidirectional MCP stdio server.

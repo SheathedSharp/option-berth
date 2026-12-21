@@ -30,6 +30,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/servicefacts"
 	"github.com/sheathedsharp/option-berth/engine/internal/spawn"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 )
 
 // DependencyTimeout bounds how long one service waits for something it
@@ -82,6 +83,7 @@ func init() {
 	runtimesvc.RegisterCapability(rpc.CapabilityStartDependencies)
 	runtimesvc.RegisterCapability(rpc.CapabilityStartPhases)
 	runtimesvc.RegisterCapability(rpc.CapabilityStartReplace)
+	runtimesvc.RegisterCapability(rpc.CapabilityStateBranches)
 }
 
 func handleGroupsStart(ctx context.Context, req *runtimesvc.Request) (any, error) {
@@ -706,7 +708,7 @@ func (c *startCall) command(text string, svc groups.Service) ([]string, map[stri
 	if err != nil {
 		return nil, nil, err
 	}
-	values := groups.Values{Self: svc.Name, Worktree: c.book.worktree, Ports: ports}
+	values := groups.Values{Self: svc.Name, Worktree: c.book.worktree, Ports: ports, State: c.book.stateBindings}
 	for i := range argv {
 		argv[i] = groups.Expand(argv[i], values)
 	}
@@ -908,13 +910,45 @@ func (c *startCall) serviceEnv(svc groups.Service, port int, ports map[string]in
 	if port > 0 {
 		env.set("PORT", strconv.Itoa(port))
 	}
-	values := groups.Values{Self: svc.Name, Worktree: c.book.worktree, Ports: ports}
+	if len(c.book.stateBindings) > 0 {
+		env.apply(stateEnvVars(c.book.stateBindings))
+	}
+	values := groups.Values{Self: svc.Name, Worktree: c.book.worktree, Ports: ports, State: c.book.stateBindings}
 	declared := make(map[string]string, len(svc.Env))
 	for key, value := range svc.Env {
 		declared[key] = groups.Expand(value, values)
 	}
 	env.apply(declared)
 	return env.render(), nil
+}
+
+func stateEnvVars(bindings map[string]map[string]string) map[string]string {
+	out := make(map[string]string)
+	sanitize := func(s string) string {
+		var b strings.Builder
+		for _, r := range strings.ToUpper(strings.TrimSpace(s)) {
+			if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		return b.String()
+	}
+	for res, fields := range bindings {
+		rKey := sanitize(res)
+		if rKey == "" {
+			continue
+		}
+		for k, v := range fields {
+			fKey := sanitize(k)
+			if fKey == "" || v == "" {
+				continue
+			}
+			out["BERTH_STATE_"+rKey+"_"+fKey] = v
+		}
+	}
+	return out
 }
 
 // envSet is one process's environment under construction: the inherited
@@ -967,14 +1001,15 @@ func (e *envSet) render() []string {
 // for. worktree is the stable identity ${worktree} expands to for the checkout
 // holding the manifest.
 type addressBook struct {
-	ctx      context.Context
-	rt       *runtimesvc.HostContext
-	cfg      *groups.Config
-	group    string
-	worktree string
-	live     map[string]int
-	ports    map[string]int
-	errs     map[string]error
+	ctx           context.Context
+	rt            *runtimesvc.HostContext
+	cfg           *groups.Config
+	group         string
+	worktree      string
+	live          map[string]int
+	ports         map[string]int
+	errs          map[string]error
+	stateBindings map[string]map[string]string
 	// groups is the one runtime snapshot this start resolves workspace
 	// references against. It is read-only: a reference never allocates a port
 	// or starts the other checkout's service.
@@ -994,6 +1029,13 @@ func newAddressBook(ctx context.Context, rt *runtimesvc.HostContext, cfg *groups
 		worktree: groups.WorktreeTokenFor(cfg.Dir),
 		live:     map[string]int{}, ports: map[string]int{}, errs: map[string]error{},
 		groups: snap.Groups,
+	}
+	if len(cfg.State) > 0 {
+		unit, err := statebranch.DefaultManager().ForkUnit(ctx, cfg.Dir, cfg, statebranch.ForkOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("preparing worktree state branches: %w", err)
+		}
+		b.stateBindings = statebranch.UnitBindings(unit)
 	}
 	// A service that is already up keeps the port it is on: the run registry
 	// knows the port option-berth started it on, and the group row knows where

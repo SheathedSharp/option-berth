@@ -76,6 +76,7 @@ runtime service expands them before starting the service:
 | `${port}` / `${url}` | This service's own port / `http://localhost:<port>` |
 | `${<name>.port}` / `${<name>.url}` | A service in this manifest, a `machine:` reference, or a `workspace:` reference |
 | `${worktree}` | This checkout's stable identity, shaped like `wt_0123456789ab` |
+| `${state.<name>.<field>}` | A binding exported by a worktree `state:` branch (such as `url`, `port`, `dir`, `config`, or any custom provider key); expanded in `prepare:`, `cmd:`, and `env:` |
 
 - `<name>` is looked up first in `services:`, then in `machine:`, then in
   `workspace:`. A service, machine entry, and workspace entry cannot share a

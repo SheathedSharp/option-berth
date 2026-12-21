@@ -8,16 +8,19 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 	"github.com/spf13/cobra"
 )
 
 var (
-	downForceFlag    bool
-	downJSONFlag     bool
-	downWorktreeFlag string
-	downIdentityFlag string
+	downForceFlag        bool
+	downJSONFlag         bool
+	downWorktreeFlag     string
+	downIdentityFlag     string
+	downDestroyStateFlag bool
 )
 
 // downCmd is the project lifecycle stop action: it stops a project and gives
@@ -47,6 +50,8 @@ func init() {
 		"Stop the checkout at this root path, even if its directory is gone")
 	flags.StringVar(&downIdentityFlag, "identity", "",
 		"Stop the checkout with this wt_ identity, even if its directory is gone")
+	flags.BoolVar(&downDestroyStateFlag, "destroy-state", false,
+		"Also destroy this worktree's owned state branch clones (default suspends dedicated child engines and preserves CoW data)")
 	rootCmd.AddCommand(downCmd)
 }
 
@@ -75,6 +80,42 @@ func downRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Coordinate worktree state branch lifecycle on down: destroy when
+	// --destroy-state is requested, otherwise suspend any dedicated child
+	// engines so CoW data stays intact without burning RAM.
+	stateTarget := strings.TrimSpace(downIdentityFlag)
+	if stateTarget == "" {
+		stateTarget = strings.TrimSpace(downWorktreeFlag)
+	}
+	if stateTarget == "" {
+		stateTarget = manifestDir
+	}
+	var stateDestroyedBytes int64
+	if stateTarget != "" {
+		mgr := statebranch.DefaultManager()
+		if downDestroyStateFlag {
+			stateDestroyedBytes, _ = mgr.DestroyUnit(cmd.Context(), stateTarget, nil)
+		} else {
+			_, _ = mgr.SuspendUnit(cmd.Context(), stateTarget, nil)
+		}
+	}
+	ch := impact.ChannelCLIHuman
+	if downJSONFlag {
+		ch = impact.ChannelCLIJSON
+	}
+	downRoot := strings.TrimSpace(downWorktreeFlag)
+	if downRoot == "" {
+		downRoot = manifestDir
+	}
+	recordImpact(impact.Event{
+		Action:       impact.ActionDown,
+		Channel:      ch,
+		WorktreeRoot: downRoot,
+		Evidence: map[string]int64{
+			impact.MetricServices:      int64(len(res.Envelope.Affected)),
+			impact.MetricPortsReleased: int64(res.Envelope.Released),
+		},
+	})
 	envelope := res.Envelope
 	if downJSONFlag {
 		if err := printJSON(envelope); err != nil {
@@ -85,7 +126,13 @@ func downRun(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	return reportDown(envelope, res.Snapshot)
+	if err := reportDown(envelope, res.Snapshot); err != nil {
+		return err
+	}
+	if downDestroyStateFlag && stateDestroyedBytes > 0 {
+		fmt.Println(display.Dim(fmt.Sprintf("destroyed worktree state branches (%s reclaimed; master untouched)", formatByteSize(stateDestroyedBytes))))
+	}
+	return nil
 }
 
 // reportDown renders what groups.kill did: the per-process lines for whatever

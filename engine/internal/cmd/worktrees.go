@@ -13,6 +13,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -77,6 +78,8 @@ type worktreeIdentityRow struct {
 	Ports            []int  `json:"ports,omitempty"`
 	Health           string `json:"health,omitempty"`
 	OpenAlerts       *int   `json:"open_alerts,omitempty"`
+	StateBranches    *int   `json:"state_branches,omitempty"`
+	StateDeltaBytes  *int64 `json:"state_delta_bytes,omitempty"`
 }
 
 type worktreesDocument struct {
@@ -102,6 +105,11 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if worktreesJSONFlag {
+		recordImpact(impact.Event{
+			Action:   impact.ActionWorktrees,
+			Channel:  impact.ChannelCLIJSON,
+			Evidence: map[string]int64{impact.MetricServices: int64(len(doc.Worktrees))},
+		})
 		return printJSON(doc)
 	}
 	printWorktrees(os.Stdout, doc.Worktrees, worktreesDisplayOpts{

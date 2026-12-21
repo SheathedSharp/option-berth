@@ -51,7 +51,14 @@ class ExtractionTests(unittest.TestCase):
     def test_reference_tokens_match_the_contract_table(self):
         self.assertEqual(
             set(contract.reference_tokens(CLI)),
-            {"${port}", "${url}", "${<name>.port}", "${<name>.url}", "${worktree}"},
+            {
+                "${port}",
+                "${url}",
+                "${<name>.port}",
+                "${<name>.url}",
+                "${worktree}",
+                "${state.<name>.<field>}",
+            },
         )
 
     def test_json_field_anchors_match_the_agent_field_table(self):

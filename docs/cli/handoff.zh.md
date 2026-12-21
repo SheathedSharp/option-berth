@@ -44,7 +44,7 @@ oberth attn assess --project "$PWD" \
 
 `oberth attn status` 报告解析状态、不可用时的固定原因以及本地质量账本摘要。人读视图中，`Attention:` 下方紧跟一行 `loop` 摘要（`Notes ──▶ Triage ──▶ Hooks`），展示 hook 接线与工作树 notes 存储的交付计数。
 
-加 `--json` 时，`status` 输出决策文档：同意与配置字段，以及紧凑的 `quality` 摘要（`activity`、`records_read`、`assessment_records`、`model_calls`、`cache_hits`、`feedback_records`、`unique_cases`、`labeled_cases`、`unlabeled_cases` 与 `sessions`）。`--quality` 替换为下文完整质量报告；`--since` 与 `--quality-project` 隐含 `--quality`。零计数显式保留在 JSON 中不省略。`oberth doctor` 增加一行离线状态；人读 `status` 在未启用且当前有异常时每两周提示一次（`BERTH_NO_TIPS=1` 可关闭）。
+加 `--json` 时，`status` 输出决策文档：同意与配置字段，以及紧凑的 `quality` 摘要（`activity`、`records_read`、`assessment_records`、`model_calls`、`cache_hits`、`feedback_records`、`unique_cases`、`labeled_cases`、`unlabeled_cases` 与 `sessions`）。`--quality` 替换为下文完整质量报告；`--since` 与 `--quality-project` 隐含 `--quality`。零计数显式保留在 JSON 中不省略。`oberth doctor` 增加一行离线状态。
 
 `oberth attn assess` 是一次性 runner。`--dry-run` 打印当前事件将要发送的脱敏请求体但不发送；`--follow` 让同一循环在任务生命周期内持续运行，以 NDJSON 输出 `subscribed`、仅变化的手递和取消时的 `stopped`。`oberth attn feedback` 记录人实际做出的决定，`oberth attn preflight` 从新鲜的状态快照派生一个有界的动作请求。只有一个 `oberth` 二进制，它们都不是独立可执行文件。
 

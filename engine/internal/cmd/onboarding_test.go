@@ -110,10 +110,8 @@ func TestOnboardingCommandIsHiddenAndSetupRemoved(t *testing.T) {
 	}
 }
 
-func TestOnboardingWizardFullFlowWithAttnAndAgentFeedback(t *testing.T) {
+func TestOnboardingWizardFullFlowWithDeterministicAttnAndAgentFeedback(t *testing.T) {
 	var wired []agenthooks.AgentKind
-	var savedAttn model.LocalConfig
-	attnSaved := false
 	var savedFeedback feedback.Consent
 	fbSaved := false
 	recordedStatus := ""
@@ -122,7 +120,7 @@ func TestOnboardingWizardFullFlowWithAttnAndAgentFeedback(t *testing.T) {
 		home:    "/tmp/fake-home",
 		repoDir: "/tmp/fake-repo",
 		binary:  "oberth",
-		version: "v3.8.0",
+		version: "v4.0.1",
 		writeOnboarding: func(status string) error {
 			recordedStatus = status
 			return nil
@@ -138,14 +136,6 @@ func TestOnboardingWizardFullFlowWithAttnAndAgentFeedback(t *testing.T) {
 			return agenthooks.InitResult{Agent: opts.Agent.Slug(), Changed: true, HookChanged: true, MCPChanged: true, SkillChanged: true}, nil
 		},
 		loadAttn: func() (model.LocalConfig, bool, error) { return model.LocalConfig{}, false, nil },
-		saveAttn: func(cfg model.LocalConfig) error {
-			savedAttn = cfg
-			attnSaved = true
-			return nil
-		},
-		probeAttn: func(_ context.Context, cfg model.LocalConfig) model.ProbeResult {
-			return model.ProbeResult{OK: true, Model: cfg.Model, Latency: 42 * time.Millisecond}
-		},
 		probeGH: func(_ context.Context) feedback.GHAccount {
 			return feedback.GHAccount{State: feedback.GHNotInstalled, Reason: "gh not found"}
 		},
@@ -161,8 +151,7 @@ func TestOnboardingWizardFullFlowWithAttnAndAgentFeedback(t *testing.T) {
 
 	ui := &fakeOnboardingUI{
 		multiAnswers:  [][]bool{{true, false}},
-		selectAnswers: []int{0, 0, 0, 0, 0},
-		secretAnswers: []string{"sk-onboard-test"},
+		selectAnswers: []int{0}, // Feedback -> Enable
 	}
 	cmd, _ := newTestOnboardCmd()
 	if err := runOnboardingWizardWith(cmd, deps, ui); err != nil {
@@ -175,9 +164,6 @@ func TestOnboardingWizardFullFlowWithAttnAndAgentFeedback(t *testing.T) {
 	if len(wired) != 1 || wired[0] != agenthooks.AgentClaude {
 		t.Fatalf("wired = %v, want [claude]", wired)
 	}
-	if !attnSaved || !savedAttn.Enabled || savedAttn.APIKey != "sk-onboard-test" {
-		t.Fatalf("savedAttn = %+v (saved=%v), want enabled with key", savedAttn, attnSaved)
-	}
 	if !fbSaved || savedFeedback.Decision != feedback.DecisionEnabled {
 		t.Fatalf("savedFeedback = %+v (saved=%v), want enabled", savedFeedback, fbSaved)
 	}
@@ -188,7 +174,7 @@ func TestOnboardingWizardFullFlowWithAttnAndAgentFeedback(t *testing.T) {
 		t.Errorf("Ready notice must not mention removed oberth setup: %q", ui.finishedPage.Notice.Detail)
 	}
 	joined := strings.Join(ui.finishedBody, "\n")
-	for _, want := range []string{"claude", "running (pid 4321)", "on (", "coding agent / browser", "oberth feedback report --dry-run", "oberth feedback report --open"} {
+	for _, want := range []string{"claude", "running (pid 4321)", "local notes & focus filter on", "coding agent / browser", "oberth feedback report --dry-run", "oberth feedback report --open"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("Ready card body missing %q:\n%s", want, joined)
 		}
@@ -207,6 +193,9 @@ func TestOnboardingWizardCancelRecordsDismissed(t *testing.T) {
 		},
 		probeAgents: func(_, _, _ string) []agenthooks.AgentProbeInfo { return nil },
 		loadAttn:    func() (model.LocalConfig, bool, error) { return model.LocalConfig{}, false, nil },
+		probeGH: func(_ context.Context) feedback.GHAccount {
+			return feedback.GHAccount{State: feedback.GHNotInstalled}
+		},
 		loadFeedback: func() (feedback.Consent, bool, error) {
 			return feedback.Consent{}, false, nil
 		},

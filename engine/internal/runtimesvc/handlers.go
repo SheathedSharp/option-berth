@@ -106,6 +106,7 @@ func handleStatus(ctx context.Context, req *Request) (any, error) {
 		Built:              buildinfo.Date,
 		DBPath:             rt.DBPath(),
 		Observation:        rt.RefreshObservation(ctx),
+		Update:             rt.Server().UpdateStatus(),
 	}, nil
 }
 

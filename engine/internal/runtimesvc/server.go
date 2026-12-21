@@ -19,6 +19,8 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/scanner"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
+	"github.com/sheathedsharp/option-berth/engine/internal/versioncheck"
 )
 
 // DefaultIdleTimeout is the config default for runtime_service.idle_timeout; zero means
@@ -80,6 +82,24 @@ type Options struct {
 	Logger  *slog.Logger
 	Lock    *Lock         // an already-acquired lock; nil means Serve takes one and releases it
 	Scanner *scanner.Loop // an injected loop; nil means the OS scanner
+
+	// Host-level worktree state-branch governance. Disabled by default in raw
+	// Options so offline tests stay deterministic; wired in runtime_service_run.
+	StateBranchGCEnabled   bool
+	StateBranchAutoPrune   bool
+	StateBranchIdleSuspend time.Duration
+	StateBranchGCInterval  time.Duration
+	StateBranchManager     *statebranch.Manager
+
+	// Background release watcher owned by the Runtime Service. Off by default
+	// in Options so unit/integration tests stay offline unless explicitly opted in.
+	UpdateCheckEnabled      bool
+	UpdateCheckInterval     time.Duration
+	UpdateCheckInitialDelay time.Duration // negative runs immediately (for tests)
+	UpdateCheckNotify       string        // auto | os | terminal | off
+	UpdateCheckLookup       func(context.Context, string, time.Duration, time.Duration) (versioncheck.State, error)
+	UpdateCheckNotifier     func(context.Context, string, string) error
+	UpdateCheckMarkNotified func(string, string)
 }
 
 // Server is the runtime_service: the listener it owns, the connections it tracks, the
@@ -144,6 +164,10 @@ type Server struct {
 	stopOnce sync.Once
 	stopping chan struct{}
 	done     chan struct{}
+
+	updateMu       sync.RWMutex
+	updateState    versioncheck.State
+	notifiedLatest string
 	// producers counts stream goroutines across every connection. They run
 	// after their handler returns and outlive the connection entry, which
 	// removeConn deletes, so they are counted on the server rather than the
@@ -355,6 +379,8 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	s.runBackground(func() { s.loop.Run(ctx) })
 	s.runBackground(func() { s.watchIdle(ctx) })
+	s.runBackground(func() { s.watchStateBranches(ctx) })
+	s.runBackground(func() { s.watchUpdates(ctx) })
 
 	s.logger.Info("runtime service listening",
 		"socket", s.socket, "pid", s.host.PID, "version", s.opts.Version,

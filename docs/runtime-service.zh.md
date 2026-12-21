@@ -33,7 +33,7 @@ oberth runtime service stop
 
 ## Runtime World 投影
 
-宿主发布的，就是你从 `oberth runtime inspect` 拿到的那份收敛文档：工作树、它的服务、`machine:` 依赖、这一轮观察的覆盖范围和因果诊断，共享一个带修订号的结构（`oberth.runtime.world/v1`）。它响应 `runtime.world` 能力下的 `runtime.world.read` 方法（自协议 `3.1.0` 引入，当前宿主协议 `4.0.0`）。
+宿主发布的，就是你从 `oberth runtime inspect` 拿到的那份收敛文档：工作树、它的服务、`machine:` 依赖、这一轮观察的覆盖范围和因果诊断，共享一个带修订号的结构（`oberth.runtime.world/v1`）。它响应 `runtime.world` 能力下的 `runtime.world.read` 方法（自协议 `3.1.0` 引入，当前宿主协议 `4.1.0`）。
 
 进程内组件只通过一个接缝接入——`Server.RegisterWorldObserver(func(runtimecore.World))`，宿主每收敛出一份世界就交给它。确定性提示引擎就是这样一个插件，在 `cmd/runtime_service_run.go` 里接上；可选的模型客户端不是插件，并且有测试断言宿主、扫描器、各归约器和控制路径命令都不依赖它。观察者因此只是扩展宿主已知的东西，不会变成第二份运行真相。
 
@@ -41,4 +41,4 @@ oberth runtime service stop
 
 一个数据库同时只能由一个宿主拥有；换 socket，或让两个 `BERTH_HOME` 指向同一个文件，都不能绕过。在线历史和 doctor 的数据库查询通过拥有它的宿主读取。`--no-runtime-service` 不会暗中连接：数据库被占用时明确返回 `runtime_service_busy`，离线读取仍然只读。
 
-当前宿主接口为协议 4（`4.0.0`）。从协议 3 宿主升级时，可直接用新 CLI 的 `oberth runtime service stop`、`oberth runtime service restart` 或 `oberth doctor --fix` 接管停止与重启。协议 3 有意移除了旧 v2 的宿主命令和端点名，因此替换 v2 旧安装前仍须先用配套 v2 CLI 正常停止。不要清锁、删 socket、重置数据库或终止身份不明的进程。精确的名称与配置对应关系见[切换合同](cli/infrastructure.zh.md#runtime-service-协议切换)。
+当前宿主接口为协议 4（`4.1.0`）。从协议 3 宿主升级时，可直接用新 CLI 的 `oberth runtime service stop`、`oberth runtime service restart` 或 `oberth doctor --fix` 接管停止与重启。协议 3 有意移除了旧 v2 的宿主命令和端点名，因此替换 v2 旧安装前仍须先用配套 v2 CLI 正常停止。不要清锁、删 socket、重置数据库或终止身份不明的进程。精确的名称与配置对应关系见[切换合同](cli/infrastructure.zh.md#runtime-service-协议切换)。

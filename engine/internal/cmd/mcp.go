@@ -82,6 +82,7 @@ func mcpRun(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	policy := activeAttentionPolicy()
 	srv := mcp.NewServer(mcp.Options{
 		Backend:         newCmdMCPBackend(noRuntimeServiceFlag),
 		PinnedWorktree:  pinned,
@@ -89,6 +90,8 @@ func mcpRun(cmd *cobra.Command, args []string) error {
 		ReadOnly:        mcpReadOnlyFlag,
 		Version:         buildinfo.VersionValue(),
 		ErrOut:          os.Stderr,
+		AlertPolicy:     &policy,
+		OnToolCall:      recordMCPToolUsage,
 	})
 	err = srv.Serve(ctx, os.Stdin, os.Stdout)
 	if errors.Is(err, context.Canceled) {

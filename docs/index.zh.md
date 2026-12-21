@@ -11,6 +11,7 @@
 | 安装或升级 | [安装说明](install.zh.md) |
 | 让第一个服务跑起来 | [快速开始](quickstart.zh.md) |
 | 同时开发两个分支 | [多工作树使用](worktrees.zh.md) |
+| 按 worktree 隔离有状态中间件与配置 | [Worktree 状态分支](state.zh.md) |
 | 了解后台宿主 | [Runtime Service 后台服务](runtime-service.zh.md) |
 | 看整体运行画面、弄明白某个服务为什么坏 | [运行事实](cli/facts.zh.md#oberth-runtime-inspect-path---json) |
 | 一步步排查启动或运行故障 | [常见问题](troubleshooting.zh.md) |

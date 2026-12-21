@@ -16,6 +16,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/draft"
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runs"
@@ -183,36 +184,52 @@ func statusRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	doc := inspected.Status
+	statusEvidence := func() map[string]int64 {
+		ev := map[string]int64{}
+		if n := len(doc.Worktree.Services); n > 0 {
+			ev[impact.MetricServices] = int64(n)
+		}
+		if doc.Diagnosis != nil {
+			if rc := len(doc.Diagnosis.RootCauses); rc > 0 {
+				ev[impact.MetricRootCauses] = int64(rc)
+			}
+			imp := 0
+			for _, cause := range doc.Diagnosis.RootCauses {
+				imp += len(cause.Impacted)
+			}
+			if imp > 0 {
+				ev[impact.MetricImpacted] = int64(imp)
+			}
+		}
+		return ev
+	}
 	if statusBriefFlag {
 		if statusJSONFlag {
+			recordImpact(impact.Event{
+				Action:       impact.ActionInspect,
+				Channel:      impact.ChannelCLIJSON,
+				WorktreeRoot: doc.Scope.Root,
+				Evidence:     statusEvidence(),
+			})
 			return printJSON(inspected.Brief)
 		}
 		printStatusBrief(doc)
 		return nil
 	}
 	if statusJSONFlag {
+		recordImpact(impact.Event{
+			Action:       impact.ActionInspect,
+			Channel:      impact.ChannelCLIJSON,
+			WorktreeRoot: doc.Scope.Root,
+			Evidence:     statusEvidence(),
+		})
 		return printJSON(doc)
 	}
 	// The bridge is collected only for the full human view: --json, --brief and
 	// `runtime inspect` never print it and pay nothing for a dial or telemetry read.
 	doc.bridge = collectStatusBridge(cmd.Context(), doc)
 	printStatus(doc)
-	maybePrintAttnTip(&doc)
 	return nil
-}
-
-// maybePrintAttnTip is the one-line, rate-limited offer of the optional
-// assessment. It runs only in the human view, after the facts, and only when
-// the assessment is off and there is an anomaly it could assess — status_tip.go has the
-// rest of the rules.
-func maybePrintAttnTip(doc *statusDocument) {
-	now := time.Now().UTC()
-	if attnEnabled() || !attnTipWanted(doc, now) {
-		return
-	}
-	fmt.Fprintln(os.Stdout)
-	fmt.Fprintln(os.Stdout, attnTipLine())
-	recordAttnTip(paths.AttnTipPath(), now)
 }
 
 // statusDir is the directory a status read is about: the argument, or the

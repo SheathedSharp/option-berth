@@ -143,6 +143,130 @@
         "name"
       ]
     },
+    "StateBudget": {
+      "properties": {
+        "max_delta_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional soft/alert delta budget in bytes for this branch (0 means unlimited)."
+        },
+        "idle_suspend": {
+          "type": "string",
+          "description": "Optional Go duration (for example 30m) after which an idle dedicated child engine may be suspended while keeping CoW disk state."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "StateProvider": {
+      "properties": {
+        "exec": {
+          "type": "string",
+          "description": "Executable path or command implementing the option-berth state provider JSON protocol."
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Optional static arguments passed before the primitive subcommand."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "exec"
+      ]
+    },
+    "StateResource": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Short name unique across services, machine, workspace and state; referenced by services as ${state.\u003cname\u003e.\u003cfield\u003e}."
+        },
+        "driver": {
+          "type": "string",
+          "description": "State driver name (built-in: fs, redis, postgres, command; or any oberth-state-\u003cdriver\u003e provider on PATH)."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "branch",
+            "ephemeral",
+            "shared",
+            "readonly"
+          ],
+          "description": "Isolation mode: branch (default CoW clone from master), ephemeral (empty isolated), shared (direct master), or readonly."
+        },
+        "compute": {
+          "type": "string",
+          "enum": [
+            "dedicated",
+            "shared",
+            "none"
+          ],
+          "description": "Compute isolation axis: dedicated (child engine + auto port + config overlay), shared (logical namespace/DB on master), or none (filesystem/data only)."
+        },
+        "source": {
+          "$ref": "#/$defs/StateSource",
+          "description": "Master source location and base config used to construct or reference the baseline."
+        },
+        "config_delta": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Minimal per-worktree configuration overrides layered atop source.config_file without mutating master."
+        },
+        "provider": {
+          "$ref": "#/$defs/StateProvider",
+          "description": "External provider executable when driver is command (or to override a driver executable)."
+        },
+        "options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Open driver-specific key/value options."
+        },
+        "budget": {
+          "$ref": "#/$defs/StateBudget",
+          "description": "Optional delta quota and idle suspend governance for this resource."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "driver"
+      ]
+    },
+    "StateSource": {
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Master connection URL or DSN (for example postgres://... or redis://...)."
+        },
+        "data_dir": {
+          "type": "string",
+          "description": "Master data directory to snapshot or clone from (safety-checked before CoW clone)."
+        },
+        "snapshot_dir": {
+          "type": "string",
+          "description": "Clean immutable golden snapshot directory to CoW-clone directly."
+        },
+        "config_file": {
+          "type": "string",
+          "description": "Master base configuration file included by the minimal per-worktree config delta overlay."
+        },
+        "snapshot_cmd": {
+          "type": "string",
+          "description": "Optional custom command that populates a safe golden base snapshot directory (receives BERTH_SNAPSHOT_DIR)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "WorkspaceRef": {
       "properties": {
         "name": {
@@ -192,6 +316,13 @@
       },
       "type": "array",
       "description": "Services in other checkouts, addressable by ${name.port} and ${name.url}. Read-only references: option-berth never starts or stops them."
+    },
+    "state": {
+      "items": {
+        "$ref": "#/$defs/StateResource"
+      },
+      "type": "array",
+      "description": "Stateful middleware or data resources branched per worktree as a coordinated state unit, addressable by services as ${state.\u003cname\u003e.\u003cfield\u003e}."
     },
     "ports": {
       "items": {

@@ -2,12 +2,10 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/buildinfo"
@@ -35,8 +33,8 @@ const wordmark = "option-berth"
 // taglineLines is the one-line positioning statement, wrapped so it sits beside
 // the mark instead of running past it.
 var taglineLines = []string{
-	"Read a worktree's manifest and runtime,",
-	"then start or stop its services.",
+	"Local service runtime for coding agents",
+	"across Git worktrees.",
 }
 
 // logoLines is the logo: the mark with the wordmark, tagline and any extra
@@ -151,27 +149,9 @@ func logoBlock(extra ...string) string {
 // signpostRow is one command on the first screen: what to type and why.
 type signpostRow struct{ cmd, what string }
 
-// quickStart is the first screen's whole point: the commands a work session
-// actually runs, so the screen answers "what do I type" before "what exists".
-// Everything else stays one --help away.
-var quickStart = []signpostRow{
-	{"oberth status", "What this worktree declares, what is running, what changed"},
-	{"oberth up", "Start this worktree's services"},
-	{"oberth down", "Stop them and give the ports back"},
-}
-
-// optionalStart is the second group on the first screen: capabilities that are
-// real, commonly reached for, and not part of starting a worktree. They stay
-// out of quickStart so a reader does not mistake "optional" for "required".
-var optionalStart = []signpostRow{
-	{"oberth hooks", "Connect coding agents (hooks, MCP, bundled skill)"},
-	{"oberth attn", "Read local attention notes or manage optional model triage"},
-	{"oberth feedback report", "File a problem with oberth itself"},
-}
-
 // signpost renders one titled group with its descriptions in a single column.
-// The width is shared by every group on the screen, so the two groups and the
-// help rows line up as one block rather than three independent lists.
+// The width is shared by every group on the screen, so every command column
+// lines up as one block.
 func signpost(w io.Writer, title string, width int, rows []signpostRow) {
 	fmt.Fprintln(w, "  "+title)
 	for _, row := range rows {
@@ -235,6 +215,25 @@ func agentHelp() string {
 // reading pattern, not a second command list: the grouped layers above it stay
 // the only place commands are enumerated, and a subcommand's own --help is
 // still the manual for that command.
+func applyDisplayPreferences(cmd *cobra.Command, cfg *config.Config) {
+	if cfg != nil {
+		off := cfg.Color != nil && !*cfg.Color
+		if nc, _ := cmd.Flags().GetBool("no-color"); nc {
+			off = true
+		}
+		if off {
+			display.NoColor = true
+		}
+		display.ConfigureBrand(display.BrandOptions{
+			Theme:      cfg.Display.Theme,
+			LogoRail:   cfg.Display.LogoRail,
+			LogoAccent: cfg.Display.LogoAccent,
+		})
+	} else if nc, _ := cmd.Flags().GetBool("no-color"); nc {
+		display.NoColor = true
+	}
+}
+
 func installAgentHelp() {
 	base := rootCmd.HelpFunc()
 	rootCmd.SetHelpFunc(func(c *cobra.Command, args []string) {
@@ -242,6 +241,12 @@ func installAgentHelp() {
 			base(c, args)
 			return
 		}
+		// Cobra runs HelpFunc before PersistentPreRunE, so apply config.yaml
+		// display preferences and --no-color here too.
+		cfg, _ := config.Load()
+		applyDisplayPreferences(c, cfg)
+		display.ResolveBrandTheme()
+		c.Long = logoBlock()
 		out := c.OutOrStdout()
 		var rendered bytes.Buffer
 		c.SetOut(&rendered)
@@ -266,7 +271,6 @@ func withAgentHelp(text string) string {
 var rootCmd = &cobra.Command{
 	Use:   "oberth",
 	Short: "Manage services for the current worktree",
-	Long:  logoBlock(),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if versionFlag {
 			// Keep the shell-facing version probe deliberately small. Detailed
@@ -277,57 +281,17 @@ var rootCmd = &cobra.Command{
 		if ran, err := maybeRunFirstRunOnboarding(cmd); ran || err != nil {
 			return err
 		}
-		printWelcome(cmd.OutOrStdout(), welcomeVersion())
+		display.ResolveBrandTheme()
+		printWelcome(cmd.OutOrStdout(), collectWelcomeSnapshot(cmd.Context()))
 		return nil
 	},
-}
-
-// welcomeVersion is the version line the signpost can show. It only reaches the
-// release feed when a terminal is attached, the user has not opted out, and
-// this build is a release; an unknown answer stays unknown.
-//
-// This is the one call site that may wait for a real answer: the reader asked
-// for the version by running the bare command, and the budget is sized from the
-// sources it races. Every other command reads the same check for a few hundred
-// milliseconds at most.
-func welcomeVersion() versioncheck.State {
-	current := buildinfo.VersionValue()
-	state := versioncheck.State{Current: current}
-	if !versioncheck.IsRelease(current) || !versioncheck.Enabled() {
-		return state
-	}
-	checked, _ := versioncheck.Lookup(context.Background(), current, false, versioncheck.WelcomeTimeout)
-	return checked
-}
-
-// printWelcome renders the bare-`oberth` screen: the logo with its one line of
-// what this is, the commands a session starts with, and the way out to
-// everything else. It is a signpost, not the manual — the grouped command list
-// stays on `oberth --help` (gh's split between first screen and help).
-func printWelcome(w io.Writer, version versioncheck.State) {
-	learnMore := []signpostRow{
-		{"oberth --help", "Every command, grouped by what it is for"},
-		{"oberth doctor", "Check this installation"},
-	}
-	width := signpostWidth(quickStart, optionalStart, learnMore)
-	fmt.Fprintln(w, logoBlock(versionLine(version)))
-	fmt.Fprintln(w)
-	signpost(w, "Start here:", width, quickStart)
-	fmt.Fprintln(w)
-	signpost(w, "Optional:", width, optionalStart)
-	fmt.Fprintln(w)
-	signpost(w, "Learn more:", width, learnMore)
-	if version.UpdateAvailable() {
-		printUpgrade(w, version.Latest)
-	}
 }
 
 // versionLine is the build identity under the tagline: what this binary is,
 // and — when a check has run — whether it is the latest release. An unknown
 // answer never reads as "latest"; when a check actually failed it says so and
-// names the command that answers it, because this is the screen where the
-// reader asked for the version. A build that never checked (no terminal, opted
-// out, development build) has nothing to report and stays quiet.
+// names the command that answers it. A build that never checked (no terminal,
+// opted out, development build) has nothing to report and stays quiet.
 func versionLine(state versioncheck.State) string {
 	current := state.Current
 	if current == "" {
@@ -348,13 +312,13 @@ func versionLine(state versioncheck.State) string {
 }
 
 // printUpgrade is the one action the signpost offers when this build is behind:
-// the install command for this platform, and the runtime service restart that makes the
-// new binary the one that runs next.
+// the install/upgrade command for this platform (detecting Homebrew when
+// applicable), and the runtime service restart that picks up the new build.
 func printUpgrade(w io.Writer, latest string) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "  "+display.Yellow("Upgrade to "+latest+":"))
-	fmt.Fprintf(w, "    %s\n", display.Bold(upgradeCommand(runtime.GOOS)))
-	fmt.Fprintf(w, "    %s  %s\n", display.Bold("oberth runtime service stop"), display.Dim("# pick up the new build"))
+	fmt.Fprintf(w, "    %s\n", display.Bold(currentUpgradeCommand()))
+	fmt.Fprintf(w, "    %s  %s\n", display.Bold("oberth runtime service restart"), display.Dim("# pick up the new build"))
 }
 
 // upgradeCommand is the published install entry point for goos. It is the same
@@ -436,13 +400,7 @@ func init() {
 
 		// color: false in the config turns ANSI off, and so does an explicit
 		// --no-color. Color is never forced ON: that would corrupt piped output.
-		off := cfg.Color != nil && !*cfg.Color
-		if nc, _ := cmd.Flags().GetBool("no-color"); nc {
-			off = true
-		}
-		if off {
-			display.NoColor = true
-		}
+		applyDisplayPreferences(cmd, cfg)
 
 		ports.RegisterServices(cfg.Services)
 

@@ -54,11 +54,6 @@ const (
 	// file is a general, human-readable settings map and must never become a
 	// place where an API key can be printed by config commands.
 	AttnConfigFile = "attn.json"
-	// AttnTipFile records when `status` last showed the one-line optional
-	// assessment hint. It is advisory: deleting it only makes the hint
-	// eligible again, so it is never read as a fact about the user's
-	// configuration.
-	AttnTipFile = "attn-tip.json"
 
 	LogsDir     = "logs"
 	DraftsDir   = "drafts"
@@ -93,6 +88,18 @@ const (
 	// dismissed, or was explicitly skipped so neither bare `oberth` nor
 	// upgrades re-open the first-time wizard.
 	OnboardingFile = "onboarding.json"
+	// StateBranchesDir holds per-worktree state branch workspaces (CoW data,
+	// minimal config delta overlays, checkpoints, and branch metadata). Only
+	// directories inside this root carrying an ownership marker are ever
+	// destroyed by `oberth state destroy` / `prune`.
+	StateBranchesDir = "branches"
+	// StateBasesDir holds shared immutable golden base snapshots that multiple
+	// worktrees CoW-clone from, deduplicating baseline storage across worktrees.
+	StateBasesDir = "state-bases"
+	// ImpactDir holds the append-only local usage ledger of verified agent
+	// assists and evidence metrics, read by bare `oberth` and `oberth stats`.
+	ImpactDir        = "impact"
+	ImpactEventsFile = "events.ndjson"
 )
 
 // Environment variables that override what this package resolves. All three are
@@ -231,15 +238,15 @@ func FeedbackPath() string { return filepath.Join(Dir(), FeedbackFile) }
 // on this machine.
 func OnboardingPath() string { return filepath.Join(Dir(), OnboardingFile) }
 
+// ImpactEventsPath is the append-only local usage ledger showing verified
+// agent assists and evidence metrics.
+func ImpactEventsPath() string { return filepath.Join(Dir(), ImpactDir, ImpactEventsFile) }
+
 // FeedbackLedgerPath is the append-only record of improvement reports this
 // installation produced, so a repeated pattern is not filed twice.
 func FeedbackLedgerPath() string {
 	return filepath.Join(Dir(), FeedbackDir, FeedbackLedgerFile)
 }
-
-// AttnTipPath is where `status` remembers when it last mentioned the optional
-// assessment, so a tip shown in one session does not repeat every read.
-func AttnTipPath() string { return filepath.Join(Dir(), AttnTipFile) }
 
 // LogPath is the runtime service's rotated log file.
 func LogPath() string { return filepath.Join(Dir(), LogFile) }
@@ -288,6 +295,12 @@ func SeenCLI() string { return filepath.Join(Dir(), SeenCLIFile) }
 // Runs is the run registry that lets a restarted CLI find what a previous run
 // started.
 func Runs() string { return filepath.Join(Dir(), RunsFile) }
+
+// StateBranches is the root holding per-worktree state branch workspaces.
+func StateBranches() string { return filepath.Join(Dir(), StateBranchesDir) }
+
+// StateBases is the shared immutable golden base snapshot pool.
+func StateBases() string { return filepath.Join(Dir(), StateBasesDir) }
 
 // without returns getenv with one key hidden, so a default can be resolved even
 // when the caller overrode it.

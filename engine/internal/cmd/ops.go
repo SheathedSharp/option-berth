@@ -17,6 +17,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 )
 
 type inspectExecOpts struct {
@@ -72,6 +73,12 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 		return worktreesDocument{}, storageReadError(err)
 	}
 	facts, reachable, runtimeNote := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
+	stateUnitsByID := map[string]statebranch.UnitRecord{}
+	if units, uErr := statebranch.DefaultManager().ListAllUnits(); uErr == nil {
+		for _, u := range units {
+			stateUnitsByID[u.WorktreeID] = u
+		}
+	}
 	rows := make([]worktreeIdentityRow, 0, len(identities))
 	for _, identity := range identities {
 		exists := checkoutExists(identity.Root)
@@ -83,6 +90,12 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 			Root:     identity.Root,
 			Group:    identity.Group,
 			Exists:   exists,
+		}
+		if u, ok := stateUnitsByID[identity.Identity]; ok && len(u.Branches) > 0 {
+			cnt := len(u.Branches)
+			delta := u.TotalDelta
+			row.StateBranches = &cnt
+			row.StateDeltaBytes = &delta
 		}
 		if fact, ok := facts[identity.Identity]; ok {
 			running := fact.RunningServices

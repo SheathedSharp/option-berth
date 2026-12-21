@@ -11,6 +11,7 @@ Pick the task you have; the protocol can wait. `oberth` runs the services a loca
 | Install or upgrade | [Installation](install.md) |
 | Run a first service | [Quick start](quickstart.md) |
 | Work on two branches at once | [Multiple worktrees](worktrees.md) |
+| Isolate stateful middleware per worktree | [Worktree state branching](state.md) |
 | Understand the background host | [Runtime Service](runtime-service.md) |
 | See the whole runtime picture and why a service failed | [Runtime facts](cli/facts.md#oberth-runtime-inspect-path---json) |
 | Diagnose a failure step by step | [Troubleshooting](troubleshooting.md) |
