@@ -12,7 +12,7 @@
 
 | 页面 | 内容 |
 |---|---|
-| [运行事实](cli/facts.zh.md) | `status`、`logs`、`events`、`worktrees` |
+| [运行事实](cli/facts.zh.md) | `status`、`logs`、`events`、`worktrees`、`stats` |
 | [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`start`、`kill` |
 | [声明与清单](cli/declaration.zh.md) | `init`、清单边界与引用 |
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
@@ -100,7 +100,7 @@ Attention，以及维护本机安装环境。根帮助按这四层分组，新�
 
 | 层 | 公开命令 | 边界 |
 |---|---|---|
-| 观察（Observe） | `status` · `logs` · `events` · `worktrees` | 当前项目的声明、实况与变化；本机见过的 checkout 身份 |
+| 观察（Observe） | `status` · `logs` · `events` · `worktrees` · `stats` | 当前项目的声明、实况与变化；本机见过的 checkout 身份与本地助手效用账本 |
 | 操作（Operate） | `init` · `up` · `restart` · `down` · `start` · `kill` | 起草/采纳清单、按清单起停，或明确点名低层进程入口 |
 | 助手（Agents） | `mcp` · `attn` · `hooks` | 内置 stdio MCP 服务器、确定性提示与可选模型分诊、编程助手 hooks/MCP/skill 接入 |
 | 系统（System） | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | 自检、后台采集器、引擎配置文件、可选改进报告、构建版本与补全 |

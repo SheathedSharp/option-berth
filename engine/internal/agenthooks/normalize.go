@@ -28,6 +28,7 @@ type NormalizedEvent struct {
 	ToolName       string
 	Command        string
 	FilePaths      []string
+	TaskHint       string
 	StopHookActive bool
 	LoopCount      int
 	Host           Host
@@ -74,6 +75,7 @@ func NormalizeHookEvent(raw []byte, fallbackCwd string) (NormalizedEvent, error)
 	ev.StopHookActive = firstBool(root, "stop_hook_active", "stopHookActive")
 	ev.LoopCount = int(firstNumber(root, "loop_count", "loopCount"))
 	ev.FilePaths = filePathsFromEvent(root)
+	ev.TaskHint = firstString(root, "task_hint", "taskHint", "user_prompt", "userPrompt", "prompt", "task")
 	ev.Host = DetectHost(root, ev)
 	return ev, nil
 }

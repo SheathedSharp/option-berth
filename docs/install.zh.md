@@ -9,7 +9,7 @@
 本页讲引擎 CLI 的安装、升级与卸载。内置 coding agent skill 随引擎二进制分发，
 由 `oberth hooks` 安装（见下文）。
 
-当前后台宿主接口为协议 4（`4.0.0`）。从 v3 升级可直接接管：`oberth runtime service stop`、`oberth runtime service restart`、`oberth doctor --fix` 与安装脚本都会先干净停止旧协议 3 宿主，再启动 v4。从退役的 v2 宿主升级仍须先用配套 v2 CLI 正常停止；不要删除锁、socket 或数据来强起第二个实例。持久数据仍保存在同一根目录和数据库。见[切换合同](cli/infrastructure.zh.md#runtime-service-协议切换)。
+当前后台宿主接口为协议 4（`4.1.0`）。从 v3 升级可直接接管：`oberth runtime service stop`、`oberth runtime service restart`、`oberth doctor --fix` 与安装脚本都会先干净停止旧协议 3 宿主，再启动 v4。从退役的 v2 宿主升级仍须先用配套 v2 CLI 正常停止；不要删除锁、socket 或数据来强起第二个实例。持久数据仍保存在同一根目录和数据库。见[切换合同](cli/infrastructure.zh.md#runtime-service-协议切换)。
 
 ## 一行脚本（macOS / Linux）
 

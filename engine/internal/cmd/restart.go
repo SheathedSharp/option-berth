@@ -11,6 +11,7 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -136,7 +137,19 @@ func restartRun(cmd *cobra.Command, args []string) error {
 			printStartProgress(os.Stderr, c)
 		}
 	}
-	_, err = execRestart(cmd.Context(), opts)
+	res, err := execRestart(cmd.Context(), opts)
+	if err == nil {
+		ch := impact.ChannelCLIHuman
+		if restartJSON {
+			ch = impact.ChannelCLIJSON
+		}
+		recordImpact(impact.Event{
+			Action:       impact.ActionRestart,
+			Channel:      ch,
+			WorktreeRoot: wd,
+			Evidence:     map[string]int64{impact.MetricServices: int64(max(len(res.Document.Services), 1))},
+		})
+	}
 	return err
 }
 

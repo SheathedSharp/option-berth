@@ -188,6 +188,9 @@ func (s runtimeServiceStatus) jsonDoc() map[string]any {
 	if s.status.Observation != nil {
 		body["observation"] = s.status.Observation
 	}
+	if s.status.Update != nil {
+		body["update"] = s.status.Update
+	}
 	return body
 }
 
@@ -205,6 +208,9 @@ func (s runtimeServiceStatus) writeText(w io.Writer) {
 	row(display.GlyphOK(), "running", "yes")
 	row(" ", "pid", fmt.Sprint(s.status.PID))
 	row(" ", "version", fmt.Sprintf("%s (protocol %s)", s.hello.RuntimeServiceVersion, s.hello.ProtocolVersion))
+	if upd := s.status.Update; upd != nil && upd.UpdateAvailable && upd.Latest != "" {
+		row(display.GlyphWarn(), "update", display.Yellow(fmt.Sprintf("%s available", upd.Latest))+" (run `oberth version --check` or reinstall)")
+	}
 	row(" ", "build", fmt.Sprintf("%s, built %s", orUnknown(s.status.Commit), orUnknown(s.status.Built)))
 	row(" ", "uptime", s.status.Uptime)
 	row(" ", "subscribers", fmt.Sprint(s.status.Subscribers))

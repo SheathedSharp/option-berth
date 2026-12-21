@@ -9,7 +9,7 @@ The script and manual-package methods below are alternatives, not a sequence. Fi
 This page covers installing, upgrading and uninstalling the engine CLI. The bundled coding-agent skill ships
 inside the engine binary and is installed by `oberth hooks` (see below).
 
-Protocol 4 (`4.0.0`) is the current host interface. Upgrading from a v3 host is handled directly: `oberth runtime service stop`, `oberth runtime service restart`, `oberth doctor --fix`, and the installer stop a protocol-3 host cleanly before starting v4. Upgrading from a retired v2 host still requires stopping it with the matching v2 CLI first; never delete locks, sockets or data to force a second instance. Persistent data stays in the same home/database. See [the switch contract](cli/infrastructure.md#runtime-service-protocol-switch).
+Protocol 4 (`4.1.0`) is the current host interface. Upgrading from a v3 host is handled directly: `oberth runtime service stop`, `oberth runtime service restart`, `oberth doctor --fix`, and the installer stop a protocol-3 host cleanly before starting v4. Upgrading from a retired v2 host still requires stopping it with the matching v2 CLI first; never delete locks, sockets or data to force a second instance. Persistent data stays in the same home/database. See [the switch contract](cli/infrastructure.md#runtime-service-protocol-switch).
 
 ## One-line script (macOS / Linux)
 

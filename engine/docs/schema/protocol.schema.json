@@ -3,7 +3,7 @@
   "$id": "https://github.com/sheathedsharp/option-berth/engine/docs/schema/protocol.schema.json",
   "title": "option-berth runtime service protocol",
   "description": "Generated from the Go types in internal/state and internal/runtimesvc/rpc. Do not edit by hand; run `go generate ./...`.",
-  "protocol_version": "4.0.0",
+  "protocol_version": "4.1.0",
   "definitions": {
     "CausalDiagnosis": {
       "properties": {
@@ -2142,6 +2142,9 @@
         },
         "observation": {
           "$ref": "#/definitions/Observation"
+        },
+        "update": {
+          "$ref": "#/definitions/UpdateStatus"
         }
       },
       "type": "object",
@@ -3662,6 +3665,23 @@
         "ports",
         "machine",
         "running_services"
+      ]
+    },
+    "UpdateStatus": {
+      "properties": {
+        "latest": {
+          "type": "string"
+        },
+        "checked_at": {
+          "type": "string"
+        },
+        "update_available": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "update_available"
       ]
     },
     "World": {

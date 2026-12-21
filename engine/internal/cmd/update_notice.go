@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/buildinfo"
@@ -33,17 +35,35 @@ func startUpdateProbe(cmd *cobra.Command) {
 	if updateProbe != nil || !noticeEligible(cmd) {
 		return
 	}
+	if loadedConfig != nil {
+		if !loadedConfig.UpdateCheck.ResolvedEnabled() {
+			return
+		}
+		notify := loadedConfig.UpdateCheck.ResolvedNotify()
+		if notify == "off" || notify == "os" {
+			return
+		}
+	}
 	current := buildinfo.VersionValue()
 	if !versioncheck.IsRelease(current) || !versioncheck.EnabledFile(os.Stderr) {
 		return
 	}
+	cacheTTL := versioncheck.SuccessTTL
+	if loadedConfig != nil {
+		if interval := loadedConfig.UpdateCheck.ResolvedInterval(); interval > cacheTTL {
+			cacheTTL = interval
+		}
+	}
 	probe := &noticeProbe{result: make(chan versioncheck.State, 1), start: time.Now()}
 	updateProbe = probe
+	// Fast path (0ms): reuse the answer Runtime Service already refreshed in
+	// the background without spawning a goroutine or touching the network.
+	if cached, ok := versioncheck.ReadCached(current, cacheTTL); ok {
+		probe.result <- cached
+		return
+	}
 	go func() {
-		// The probe runs the same automatic check the welcome screen would, with
-		// the same deadline — the budget belongs to the check, not to this
-		// command. What the footer does not get is the welcome screen's
-		// patience: printUpdateNotice reads this for FooterGrace only.
+		// Fallback when Runtime Service has not populated a fresh cache yet.
 		state, _ := versioncheck.Lookup(context.Background(), current, false, versioncheck.WelcomeTimeout)
 		probe.result <- state
 	}()
@@ -128,6 +148,38 @@ func updateNotice(state versioncheck.State) string {
 	return fmt.Sprintf("%s %s → %s\n%s %s, then %s",
 		display.Yellow("A new release of oberth is available:"),
 		display.Dim(state.Current), display.Bold(state.Latest),
-		display.Dim("To upgrade, run:"), display.Bold(upgradeCommand(runtime.GOOS)),
-		display.Bold("oberth runtime service stop"))
+		display.Dim("To upgrade, run:"), display.Bold(currentUpgradeCommand()),
+		display.Bold("oberth runtime service restart"))
+}
+
+// isHomebrewBinary reports whether exePath looks like a Homebrew installation,
+// so upgrade instructions recommend `brew upgrade` instead of overwriting a
+// Homebrew-managed binary with install.sh.
+func isHomebrewBinary(exePath string) bool {
+	if strings.TrimSpace(exePath) == "" {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(exePath))
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		resolvedSlash := filepath.ToSlash(filepath.Clean(resolved))
+		if strings.Contains(resolvedSlash, "/Cellar/option-berth/") ||
+			strings.Contains(resolvedSlash, "/homebrew/") {
+			return true
+		}
+	}
+	return strings.Contains(clean, "/Cellar/option-berth/") ||
+		strings.Contains(clean, "/opt/homebrew/") ||
+		strings.Contains(clean, "/home/linuxbrew/")
+}
+
+func upgradeCommandForBinary(goos, exePath string) string {
+	if goos != "windows" && isHomebrewBinary(exePath) {
+		return "brew upgrade option-berth"
+	}
+	return upgradeCommand(goos)
+}
+
+func currentUpgradeCommand() string {
+	exe, _ := os.Executable()
+	return upgradeCommandForBinary(runtime.GOOS, exe)
 }

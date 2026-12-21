@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/versioncheck"
 )
 
@@ -79,7 +80,7 @@ func TestWelcomeShowsTheBrandMarkBesideTheWordmark(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	printWelcome(&buf, versioncheck.State{Current: "v1.1.2"})
+	printWelcome(&buf, welcomeSnapshot{Version: versioncheck.State{Current: "v1.1.2"}})
 	lines := strings.Split(buf.String(), "\n")
 	if len(lines) < len(mark) {
 		t.Fatalf("welcome has %d rows, want at least the %d mark rows", len(lines), len(mark))
@@ -145,59 +146,107 @@ func TestMarkLayersPaintEveryCellExactlyOnce(t *testing.T) {
 	}
 }
 
-// The bare `oberth` screen is a signpost, not the manual: the logo, one line
-// of what this is, the commands a session starts with, and the way out to the
-// full grouped help.
-func TestPrintWelcomeShowsQuickStartNotTheManual(t *testing.T) {
+// The bare `oberth` screen is a human cockpit, not a manual or a list of
+// agent-owned service commands: it shows live local status, verified agent
+// assists & estimated savings, the human CLI commands, and what the coding
+// agent drives automatically via MCP and hooks.
+func TestPrintWelcomeShowsHumanCockpitAndAgentSplit(t *testing.T) {
 	restore := display.NoColor
 	display.NoColor = true
 	t.Cleanup(func() { display.NoColor = restore })
 
 	var buf bytes.Buffer
-	printWelcome(&buf, versioncheck.State{Current: "v1.1.2"})
+	printWelcome(&buf, welcomeSnapshot{
+		Version:         versioncheck.State{Current: "v4.0.1", Latest: "v4.0.1"},
+		RuntimeOnline:   true,
+		RuntimePID:      4242,
+		RuntimeUptime:   "2h15m",
+		WiredAgents:     []string{"claude", "codex"},
+		ActiveWorktrees: 2,
+		ActiveServices:  5,
+		Impact: impact.Summary{
+			Enabled: true,
+			Measured: impact.MeasuredStats{
+				InstalledSince: "2026-12-10",
+				AgentAssists:   24,
+				ByChannel:      map[string]int{"mcp": 18, "hook": 6},
+			},
+			Estimated: impact.EstimatedStats{
+				Model:        "evidence-driven",
+				TokensSaved:  98000,
+				StepsSaved:   42,
+				SecondsSaved: 360,
+			},
+		},
+	})
 	out := buf.String()
 
 	for _, want := range []string{
-		"oberth status", "oberth up", "oberth down",
-		// the optional capabilities the first screen also signposts, in their
-		// own group so they do not read as required.
-		"oberth attn", "oberth feedback report", "Optional:",
-		"Start here:", "Learn more:", "oberth --help",
-		// the one-line identity
-		"manifest and runtime",
+		"Status:",
+		"running (pid 4242 · up 2h15m)",
+		"claude, codex",
+		"2 active · 5 services running",
+		"24 agent assists since 2026-12-10",
+		"~98.0K tokens",
+		"~42 steps",
+		"~6m saved",
+		"For you (human CLI):",
+		"oberth hooks", "oberth init", "oberth worktrees", "oberth status -w", "oberth stats", "oberth doctor",
+		"Handled by your coding agent:",
+		"oberth mcp", "oberth --help",
+		"Local service runtime for coding agents",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("welcome is missing %q:\n%s", want, out)
 		}
 	}
-	// The command column lines up: every description starts at the same cell.
+	// The human signpost column lines up: every description starts at the same cell.
 	lines := strings.Split(out, "\n")
 	desc := -1
 	for _, l := range lines {
 		if !strings.HasPrefix(l, "    oberth ") {
 			continue
 		}
-		// The description starts after the padded command and its spaces.
-		cmdLen := 4
-		for cmdLen < len(l) && l[cmdLen] != ' ' {
-			cmdLen++
+		// Find where two consecutive spaces separate command from description.
+		idx := strings.Index(l[4:], "  ")
+		if idx < 0 {
+			continue
 		}
-		for cmdLen < len(l) && l[cmdLen] == ' ' {
-			cmdLen++
+		pos := 4 + idx
+		for pos < len(l) && l[pos] == ' ' {
+			pos++
 		}
 		if desc == -1 {
-			desc = cmdLen
-		} else if desc != cmdLen {
+			desc = pos
+		} else if desc != pos {
 			t.Fatalf("description column drifted between rows:\n%s", out)
 		}
 	}
-	// The manual is elsewhere: no grouped headers, no full flag block. The
-	// headers named here are the layers docs/cli.md documents, so this test
-	// fails if the welcome screen starts carrying the manual's grouping.
-	for _, gone := range []string{"Facts:", "Operations:", "Code and declaration:", "Handoff:", "Usage:", "Flags:"} {
+	// Bare `oberth` is not the grouped manual and does not clutter the front
+	// screen with agent-driven verbs or optional model triage.
+	for _, gone := range []string{"Observe:", "Operate:", "Usage:", "Flags:", "oberth attn", "oberth feedback report"} {
 		if strings.Contains(out, gone) {
-			t.Errorf("welcome should not carry the manual's %q:\n%s", gone, out)
+			t.Errorf("welcome should not carry %q:\n%s", gone, out)
 		}
+	}
+}
+
+func TestPrintWelcomeCompactModeOmitsCommandSignpost(t *testing.T) {
+	restore := display.NoColor
+	display.NoColor = true
+	t.Cleanup(func() { display.NoColor = restore })
+
+	var buf bytes.Buffer
+	printWelcome(&buf, welcomeSnapshot{
+		Version: versioncheck.State{Current: "v4.0.1", Latest: "v4.0.1"},
+		Compact: true,
+	})
+	out := buf.String()
+	if !strings.Contains(out, "Status:") {
+		t.Fatalf("compact welcome missing Status:\n%s", out)
+	}
+	if strings.Contains(out, "For you (human CLI):") {
+		t.Fatalf("compact welcome should omit command signpost:\n%s", out)
 	}
 }
 
@@ -228,8 +277,7 @@ func TestWelcomeVersionLineAndUpgradeHint(t *testing.T) {
 			want: []string{
 				"v1.1.2 (latest version v1.2.0)",
 				"Upgrade to v1.2.0:",
-				"install.sh",
-				"oberth runtime service stop",
+				"oberth runtime service restart",
 			},
 			absent: []string{"(latest)"},
 		},
@@ -261,7 +309,7 @@ func TestWelcomeVersionLineAndUpgradeHint(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			printWelcome(&buf, test.state)
+			printWelcome(&buf, welcomeSnapshot{Version: test.state})
 			out := buf.String()
 			for _, want := range test.want {
 				if !strings.Contains(out, want) {
@@ -365,5 +413,11 @@ func TestUpgradeCommandMatchesPlatform(t *testing.T) {
 		if got := upgradeCommand(test.goos); !strings.Contains(got, test.want) {
 			t.Errorf("upgradeCommand(%q) = %q, want %q", test.goos, got, test.want)
 		}
+	}
+	if got := upgradeCommandForBinary("darwin", "/opt/homebrew/Cellar/option-berth/4.0.1/bin/oberth"); got != "brew upgrade option-berth" {
+		t.Errorf("homebrew darwin upgrade = %q, want brew upgrade option-berth", got)
+	}
+	if got := upgradeCommandForBinary("darwin", "/Users/alice/.local/bin/oberth"); !strings.Contains(got, "install.sh") {
+		t.Errorf("local darwin upgrade = %q, want install.sh", got)
 	}
 }

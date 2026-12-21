@@ -19,8 +19,8 @@ oberth attn notes --all --json
 
 获得同意后，引擎向已配置服务商发送一份脱敏因果数据包：
 
-- 哈希化工作树身份、有界分支名与可选的有界任务文本。
-- 当前聚焦服务名与 `oberth.yaml` 中声明的 `depends_on` 边（原始文件路径绝不离开本机）。
+- 哈希化工作树身份、有界分支名与脱敏任务意图（来自 hook 会话提示或 `OBERTH_TASK_HINT`）。
+- 当前聚焦服务名、仓库内相对触达文件路径、活跃 git diff 提取的脱敏变更符号词元，以及 `oberth.yaml` 中声明的 `depends_on` 边（本机绝对路径与原始源码绝不离开本机）。
 - 因果诊断中的根因、漂移与循环记录。
 - 端口冲突占用者的进程类别（绝不含 PID 或命令行），以及一行已脱敏路径与密钥的有界错误行。
 
@@ -83,8 +83,8 @@ oberth attn on
 - **去重的中途投递（`oberth hook post-tool`）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名与真实分诊升级（`needs_human >= 0.5`、`auto_reconcile_eligible` 或动作升级）各交付一次；重复确认和纯文案改写不会重复推送。
 - **与 MCP 共享游标：** `oberth mcp` 随路 `alerts` 在文件锁下读写同一份落盘投递游标，因此同时启用 hooks 与 MCP 绝不会把同一条提示推送两次。
 - **焦点感知分诊与降噪：** 文件写入、定向测试/构建命令以及带服务范围的 MCP 调用会更新短时工作树焦点（仅记录声明服务名；`Read`、`Grep`、`cat`、`ps` 等只读探索不会扰动焦点）。焦点摘要按单条提示相关性计算（`direct`、`impacted` 或 `unrelated`），无关焦点变化不会导致未受影响的提示反复重分诊。
-- **立即投递与暂缓降噪：** 级联严重故障（存在受影响下游）、聚焦服务故障与安全类 `human_decision` 立即交付；与焦点无关的孤立叶子故障和低相关性已分诊提示（`task_relevant < 0.35`）允许短暂等待分诊（超时自动放行）并在无关时被抑制。
-- **退出守卫（`oberth hook stop`）：** 仅当严重/高危、`human_decision`、可 `reconcile` 或 `needs_human >= 0.5` 的提示尚未交付时阻止退出（已分诊为低相关的非焦点孤立叶子故障除外）。
+- **Runtime 内生卫生治理与语义决策模型边界：** 级联严重故障（存在受影响下游）、聚焦服务故障、安全类 `human_decision` 与用户声明的 `attention.always_alert` 服务始终立即交付。无外部模型时，Runtime 内生卫生规则默认在零密钥下抑制非聚焦服务的机械过时（`code_stale`、`binary_stale`、`manifest_stale`）与显式 `attention.mute_services` 规则，但默认**不**吞掉崩溃中的孤立叶子服务（`attention.focus_filter` 默认 `false`），避免漏报通过队列/数据库/Webhook 隐式耦合的消费者。封闭静态 DAG 项目可显式开启 `attention.focus_filter: true`；启用可选语义 `attn` 决策模型后，模型可结合脱敏任务意图、相对触达文件、diff 变更符号与 `first_error`，既把隐式耦合的叶子崩溃浮出，也把 `depends_on` 内部与当前任务无关的非阻断告警压制。所有被抑制提示仍完整保留在 `oberth attn notes` 与 `oberth status` 中。
+- **退出守卫（`oberth hook stop`）：** 仅当严重/高危、`human_decision`、可 `reconcile` 或 `needs_human >= 0.5` 的提示尚未交付且通过同一确定性焦点/DIY 过滤策略时阻止退出。
 - **静默边界：** 在 `OBERTH_HOOK_MODE=edit`、被调用工具本身是 Oberth、或工作树既无清单也无 notes 文件时，两条 hook 命令都保持静默。
 
 工作树有清单但 notes 文件尚无 `world_revision` 时，首次 hook 事件可能向已在运行的 Runtime Service 登记清单（绝不 autostart）。`oberth attn status` 从项目与用户级 hook 配置读取接线状态，并直接从 notes 存储统计已交付条数。完整合同见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。

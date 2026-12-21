@@ -147,3 +147,55 @@ func TestEvaluateNoteOmitsTargetFirstErrorWhenDisabled(t *testing.T) {
 		t.Fatalf("first_error leaked when IncludeErrorLine=false: %s", wire)
 	}
 }
+
+func TestEvaluateNoteCarriesRedactedSemanticContextAndAntiDAGPrompt(t *testing.T) {
+	world := triageWorld()
+	var captured map[string]any
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &captured)
+		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"task_relevant":{"type":"noul","noul":0.92},"needs_human":{"type":"noul","noul":0.1},"urgency":{"type":"score","score":0.8},"next_option":{"type":"choice","choice":"inspect_logs","confidence":0.9,"probabilities":{"inspect_logs":0.9,"continue_without_action":0.1}}}}`))
+	}))
+	defer server.Close()
+
+	client := Client{
+		Endpoint: server.URL, APIKey: "k", Model: "jev-test",
+		Protocol: ProtocolDecisions, IncludeErrorLine: true, HTTPClient: server.Client(),
+	}
+	target := TargetFinding{
+		Service:    "worker-notifier",
+		Kind:       runtimecore.DriftServiceCrashed,
+		Severity:   runtimecore.SeverityCritical,
+		Safety:     runtimecore.SafetyReadOnly,
+		FirstError: "KeyError: 'receipt_template'",
+	}
+	_, err := client.EvaluateNote(context.Background(), world, target, TaskContext{
+		Task:           "Add currency_code to checkout receipt events",
+		Services:       []string{"api"},
+		TouchedFiles:   []string{"services/orders/receipt.py", "/Users/alice/.ssh/id_rsa", "../escape"},
+		ChangedSymbols: []string{"receipt_template", "currency_code", "token=supersecret999"},
+	})
+	if err != nil {
+		t.Fatalf("EvaluateNote: %v", err)
+	}
+
+	rawWire, _ := json.Marshal(captured)
+	wire := string(rawWire)
+	if strings.Contains(wire, "/Users/alice") || strings.Contains(wire, "supersecret999") || strings.Contains(wire, "../escape") {
+		t.Fatalf("unsafe host path or secret leaked: %s", wire)
+	}
+	stateObj, _ := captured["state"].(map[string]any)
+	files, _ := stateObj["touched_files"].([]any)
+	if len(files) != 1 || files[0] != "services/orders/receipt.py" {
+		t.Fatalf("touched_files = %+v, want [services/orders/receipt.py]", files)
+	}
+	syms, _ := stateObj["changed_symbols"].([]any)
+	if len(syms) != 2 {
+		t.Fatalf("changed_symbols = %+v, want [currency_code receipt_template]", syms)
+	}
+	qObj, _ := captured["questions"].(map[string]any)
+	trQ, _ := json.Marshal(qObj["task_relevant"])
+	if !strings.Contains(string(trQ), "touched_files") || !strings.Contains(string(trQ), "changed_symbols") {
+		t.Fatalf("task_relevant question missing semantic context rubric: %s", string(trQ))
+	}
+}

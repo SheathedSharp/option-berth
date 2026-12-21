@@ -54,11 +54,6 @@ const (
 	// file is a general, human-readable settings map and must never become a
 	// place where an API key can be printed by config commands.
 	AttnConfigFile = "attn.json"
-	// AttnTipFile records when `status` last showed the one-line optional
-	// assessment hint. It is advisory: deleting it only makes the hint
-	// eligible again, so it is never read as a fact about the user's
-	// configuration.
-	AttnTipFile = "attn-tip.json"
 
 	LogsDir     = "logs"
 	DraftsDir   = "drafts"
@@ -93,6 +88,10 @@ const (
 	// dismissed, or was explicitly skipped so neither bare `oberth` nor
 	// upgrades re-open the first-time wizard.
 	OnboardingFile = "onboarding.json"
+	// ImpactDir holds the append-only local usage ledger of verified agent
+	// assists and evidence metrics, read by bare `oberth` and `oberth stats`.
+	ImpactDir        = "impact"
+	ImpactEventsFile = "events.ndjson"
 )
 
 // Environment variables that override what this package resolves. All three are
@@ -231,15 +230,15 @@ func FeedbackPath() string { return filepath.Join(Dir(), FeedbackFile) }
 // on this machine.
 func OnboardingPath() string { return filepath.Join(Dir(), OnboardingFile) }
 
+// ImpactEventsPath is the append-only local usage ledger showing verified
+// agent assists and evidence metrics.
+func ImpactEventsPath() string { return filepath.Join(Dir(), ImpactDir, ImpactEventsFile) }
+
 // FeedbackLedgerPath is the append-only record of improvement reports this
 // installation produced, so a repeated pattern is not filed twice.
 func FeedbackLedgerPath() string {
 	return filepath.Join(Dir(), FeedbackDir, FeedbackLedgerFile)
 }
-
-// AttnTipPath is where `status` remembers when it last mentioned the optional
-// assessment, so a tip shown in one session does not repeat every read.
-func AttnTipPath() string { return filepath.Join(Dir(), AttnTipFile) }
 
 // LogPath is the runtime service's rotated log file.
 func LogPath() string { return filepath.Join(Dir(), LogFile) }

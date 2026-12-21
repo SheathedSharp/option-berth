@@ -97,6 +97,12 @@ func evaluateNotePayload(world runtimecore.World, includeErrorLine bool, task Ta
 		}
 		sort.Strings(payload.FocusedServices)
 	}
+	if len(task.TouchedFiles) > 0 {
+		payload.TouchedFiles = sanitizeRelativePaths(task.TouchedFiles, 12)
+	}
+	if len(task.ChangedSymbols) > 0 {
+		payload.ChangedSymbols = sanitizeSymbolTokens(task.ChangedSymbols, 24)
+	}
 	if payload.ServiceDeps == nil {
 		payload.ServiceDeps = map[string][]string{}
 	}
@@ -120,10 +126,10 @@ func worldQuestionsForTarget(options []string, target *worldTarget) map[string]a
 	}
 	questions["task_relevant"] = apiQuestion{
 		Type:         "noul",
-		Instructions: "Does state.target materially affect the task relative to state.focused_services and state.service_deps?",
+		Instructions: "Does state.target materially affect the current task, considering BOTH explicit service_deps AND implicit semantic coupling (state.task, state.touched_files, state.changed_symbols, state.target.first_error)?",
 		Criteria: map[string]string{
-			"true":  "state.target.service or its impacted downstream services overlap state.focused_services (or focused_services is empty and state.target blocks core application flows).",
-			"false": "state.target is an isolated leaf/optional service or unrelated branch outside state.focused_services and its dependency chain, so the current task can proceed without it.",
+			"true":  "state.target blocks the task: either it overlaps state.focused_services / its dependency chain with a blocking failure, OR it is a leaf/worker outside service_deps whose service name or first_error semantically matches state.task, state.touched_files, or state.changed_symbols (for example an async event/queue/DB consumer broken by a schema or config edit).",
+			"false": "state.target does not affect the current task: either it is an unrelated background/optional leaf with no semantic link to state.task, state.touched_files, or state.changed_symbols, OR it is a non-blocking optional warning inside service_deps that does not interfere with the current task.",
 		},
 	}
 	questions["needs_human"] = apiQuestion{
@@ -208,4 +214,52 @@ func noteAuthorizedOptions(target TargetFinding, world runtimecore.World, task T
 		options = append(options, attn.Option{ID: id})
 	}
 	return FilterAuthorizedOptions(options, task.AuthorizedOptions)
+}
+
+func sanitizeRelativePaths(paths []string, limit int) []string {
+	seen := make(map[string]bool, len(paths))
+	var out []string
+	for _, raw := range paths {
+		p := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		if p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.Contains(p, ":") || strings.HasPrefix(p, "..") {
+			continue
+		}
+		if len(p) > 120 {
+			p = p[:120]
+		}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sanitizeSymbolTokens(tokens []string, limit int) []string {
+	seen := make(map[string]bool, len(tokens))
+	var out []string
+	for _, raw := range tokens {
+		tok := strings.TrimSpace(RedactLine(raw))
+		if tok == "" || strings.ContainsAny(tok, " \t\r\n") || strings.Contains(tok, "<redacted>") || strings.Contains(tok, "<path>") {
+			continue
+		}
+		if len(tok) > 64 {
+			tok = tok[:64]
+		}
+		if seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
 }

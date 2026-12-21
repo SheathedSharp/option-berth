@@ -134,6 +134,11 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 			trees = []WorktreeEntry{}
 		}
 		body := map[string]any{"scope": "worktrees", "worktrees": trees}
+		s.reportToolUsage(ToolUsage{
+			Tool:          "oberth_inspect",
+			Scope:         "worktrees",
+			ServicesCount: len(trees),
+		})
 		return toolOK(body), nil
 	}
 	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
@@ -166,6 +171,17 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		if len(alerts) > 0 {
 			body["alerts"] = alerts
 		}
+		// Unchanged delta avoids re-emitting the full service projection.
+		estAvoided := int64(len(world.Services)) * 320
+		s.reportToolUsage(ToolUsage{
+			Tool:            "oberth_inspect",
+			Scope:           "worktree",
+			WorktreeRoot:    root,
+			Delta:           true,
+			ServicesCount:   len(world.Services),
+			AlertsDelivered: len(alerts),
+			BytesSaved:      estAvoided,
+		})
 		return toolOK(body), nil
 	}
 	full := make([]projectedService, 0, len(world.Services))
@@ -209,6 +225,26 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		body["alerts"] = alerts
 	}
 	s.inspect.remember(scopeKey, world.Revision, world)
+	impacted := 0
+	for _, rc := range world.Diagnosis.RootCauses {
+		impacted += len(rc.Impacted)
+	}
+	var bytesSaved int64
+	if detail != "full" && len(healthy) > 0 {
+		// Healthy services are compressed to compact rows instead of full projections.
+		bytesSaved = int64(len(healthy)) * 220
+	}
+	s.reportToolUsage(ToolUsage{
+		Tool:            "oberth_inspect",
+		Scope:           "worktree",
+		WorktreeRoot:    root,
+		Delta:           detail == "delta" && baselineRev != "",
+		ServicesCount:   len(world.Services),
+		RootCauses:      len(world.Diagnosis.RootCauses),
+		ImpactedCount:   impacted,
+		AlertsDelivered: len(alerts),
+		BytesSaved:      bytesSaved,
+	})
 	return toolOK(body), nil
 }
 
@@ -353,9 +389,16 @@ func (s *Server) toolLogs(ctx context.Context, params CallToolParams) (CallToolR
 	if snap.NoFirstError {
 		body["no_first_error"] = true
 	}
-	if alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
+	alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root))
+	if len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
+	s.reportToolUsage(ToolUsage{
+		Tool:            "oberth_logs",
+		WorktreeRoot:    root,
+		LogsMode:        firstNonEmpty(snap.Mode, mode),
+		AlertsDelivered: len(alerts),
+	})
 	return toolOK(body), nil
 }
 
@@ -412,9 +455,16 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 	if snap.Next != "" {
 		body["next"] = snap.Next
 	}
-	if alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
+	alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root))
+	if len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
+	s.reportToolUsage(ToolUsage{
+		Tool:            "oberth_up",
+		WorktreeRoot:    firstNonEmpty(snap.Worktree, root),
+		ServicesCount:   len(services),
+		AlertsDelivered: len(alerts),
+	})
 	return toolOK(body), nil
 }
 
@@ -521,9 +571,16 @@ func (s *Server) toolRestart(ctx context.Context, params CallToolParams) (CallTo
 	if snap.Error != "" {
 		body["error"] = snap.Error
 	}
-	if alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root)); len(alerts) > 0 {
+	alerts := s.collectAlerts(root, s.opts.Backend.LiveNotes(root))
+	if len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
+	s.reportToolUsage(ToolUsage{
+		Tool:            "oberth_restart",
+		WorktreeRoot:    firstNonEmpty(snap.Worktree, root),
+		ServicesCount:   max(len(snap.Services), 1),
+		AlertsDelivered: len(alerts),
+	})
 	return toolOK(body), nil
 }
 
@@ -579,14 +636,31 @@ func (s *Server) toolDown(ctx context.Context, params CallToolParams) (CallToolR
 	if alertRoot == "" {
 		alertRoot = root
 	}
-	if alerts := s.collectAlerts(alertRoot, s.opts.Backend.LiveNotes(alertRoot)); len(alerts) > 0 {
+	alerts := s.collectAlerts(alertRoot, s.opts.Backend.LiveNotes(alertRoot))
+	if len(alerts) > 0 {
 		body["alerts"] = alerts
 	}
+	s.reportToolUsage(ToolUsage{
+		Tool:            "oberth_down",
+		WorktreeRoot:    alertRoot,
+		ServicesCount:   len(snap.Affected),
+		AlertsDelivered: len(alerts),
+	})
 	return toolOK(body), nil
 }
 
+func (s *Server) reportToolUsage(u ToolUsage) {
+	if s.opts.OnToolCall != nil {
+		s.opts.OnToolCall(u)
+	}
+}
+
 func (s *Server) collectAlerts(root string, doc attn.LiveNotesDocument) []Alert {
-	alerts, marks := s.alerts.collect(root, doc)
+	policy := attn.DefaultDeliveryPolicy()
+	if s.opts.AlertPolicy != nil {
+		policy = *s.opts.AlertPolicy
+	}
+	alerts, marks := s.alerts.collectWithPolicy(root, doc, policy)
 	if len(marks) > 0 {
 		if marker, ok := s.opts.Backend.(alertDeliveryMarker); ok {
 			marker.MarkAlertsDelivered(root, marks)

@@ -18,12 +18,90 @@ type Config struct {
 	// Color is a pointer so "unset" and an explicit false stay distinct.
 	Color *bool `yaml:"color"`
 
+	// Display configures terminal theme adaptation, custom brand colors, and
+	// home screen density.
+	Display DisplayConfig `yaml:"display"`
+
+	// UpdateCheck controls background release checking and notifications owned
+	// by the core Runtime Service.
+	UpdateCheck UpdateCheckConfig `yaml:"update_check"`
+
+	// Impact configures local agent-assistance tracking and DIY savings weights.
+	Impact ImpactConfig `yaml:"impact"`
+
+	// Attention configures deterministic local focus filtering and DIY mute /
+	// priority rules for hooks and MCP alerts (zero keys, zero network).
+	Attention AttentionConfig `yaml:"attention"`
+
 	// Services labels custom or unknown ports, merged over the built-in
 	// table: port number to display name.
 	Services map[int]string `yaml:"services"`
 
 	// Agent configures `oberth init draft`; see agent.go.
 	Agent AgentConfig `yaml:"agent"`
+}
+
+// DisplayConfig customizes terminal appearance and the bare `oberth` screen.
+type DisplayConfig struct {
+	// Theme controls logo/brand contrast: auto (default), dark, light, or ansi.
+	// BERTH_THEME in the environment overrides this setting.
+	Theme string `yaml:"theme"`
+	// LogoRail overrides the brand mark rail color (#RRGGBB or "native").
+	LogoRail string `yaml:"logo_rail"`
+	// LogoAccent overrides the brand mark capsule color (#RRGGBB or "native").
+	LogoAccent string `yaml:"logo_accent"`
+	// WelcomeCompact trims the bare `oberth` home screen to status + impact.
+	WelcomeCompact bool `yaml:"welcome_compact"`
+}
+
+// UpdateCheckConfig controls background release detection in Runtime Service.
+type UpdateCheckConfig struct {
+	// Enabled turns automatic release checks on or off (default true).
+	Enabled *bool `yaml:"enabled"`
+	// Interval is how often Runtime Service checks for a new release (default
+	// 6h, floor 30m).
+	Interval string `yaml:"interval"`
+	// Notify controls proactive delivery when a newer release is found:
+	// auto (default: once-per-release OS notification + instant CLI banner),
+	// os, terminal, or off.
+	Notify string `yaml:"notify"`
+}
+
+// ImpactWeight overrides the per-event estimated savings for one action kind.
+type ImpactWeight struct {
+	Tokens  int     `yaml:"tokens"`
+	Steps   float64 `yaml:"steps"`
+	Seconds float64 `yaml:"seconds"`
+}
+
+// ImpactConfig configures local agent-assistance tracking and estimation.
+type ImpactConfig struct {
+	// Enabled toggles local recording in BERTH_HOME/impact/events.ndjson (default true).
+	Enabled *bool `yaml:"enabled"`
+	// USDPerMillionTokens optionally converts estimated saved tokens into
+	// estimated USD using the user's own blended model rate. Zero omits cost.
+	USDPerMillionTokens float64 `yaml:"usd_per_million_tokens"`
+	// Weights overrides per-action baseline estimates (open map; any action name).
+	Weights map[string]ImpactWeight `yaml:"weights"`
+}
+
+// AttentionConfig configures deterministic local alert delivery rules for
+// hooks and MCP piggybacked alerts without requiring any external LLM.
+type AttentionConfig struct {
+	// FocusFilter suppresses unrelated isolated leaf alerts once worktree focus
+	// is active (default true). Safety human_decision and cascading faults
+	// always deliver regardless of focus.
+	FocusFilter *bool `yaml:"focus_filter"`
+	// SuppressStaleUnfocused suppresses code/binary/manifest staleness notes
+	// for services outside the active worktree focus (default true).
+	SuppressStaleUnfocused *bool `yaml:"suppress_stale_unfocused"`
+	// MuteServices lists service names or filepath.Match globs (e.g.
+	// "*-telemetry", "storybook") to silence from mid-turn hooks and MCP
+	// piggybacks. Notes remain visible in `oberth attn notes` and `oberth status`.
+	MuteServices []string `yaml:"mute_services"`
+	// AlwaysAlert lists service names or globs (e.g. "auth*", "payments") that
+	// bypass focus deferral and always deliver immediately.
+	AlwaysAlert []string `yaml:"always_alert"`
 }
 
 // DefaultIdleTimeout is how long `oberth runtime service run` stays up with no clients, no
@@ -55,6 +133,10 @@ const (
 	// same reason the cadences above do.
 	DefaultObservePrimaryFailures = 3
 	DefaultObservePrimaryCooldown = 60 * time.Second
+
+	// Background release check cadence owned by the Runtime Service.
+	DefaultUpdateCheckInterval = 6 * time.Hour
+	MinUpdateCheckInterval     = 30 * time.Minute
 )
 
 // RuntimeServiceConfig holds `oberth runtime service run` settings.
@@ -206,6 +288,68 @@ func (d RuntimeServiceConfig) ResolvedLogLevel() string {
 	return level
 }
 
+// ResolvedEnabled reports whether background and terminal update checks are
+// enabled by config (default true).
+func (u UpdateCheckConfig) ResolvedEnabled() bool {
+	if u.Enabled == nil {
+		return true
+	}
+	return *u.Enabled
+}
+
+// ResolvedInterval returns the background update-check cadence, defaulting to
+// DefaultUpdateCheckInterval and clamped to MinUpdateCheckInterval.
+func (u UpdateCheckConfig) ResolvedInterval() time.Duration {
+	value, ok := positiveDuration(u.Interval)
+	if !ok {
+		return DefaultUpdateCheckInterval
+	}
+	if value < MinUpdateCheckInterval {
+		return MinUpdateCheckInterval
+	}
+	return value
+}
+
+// ResolvedNotify returns the update notification mode, defaulting to "auto".
+func (u UpdateCheckConfig) ResolvedNotify() string {
+	switch strings.ToLower(strings.TrimSpace(u.Notify)) {
+	case "", "auto":
+		return "auto"
+	case "os", "terminal", "off":
+		return strings.ToLower(strings.TrimSpace(u.Notify))
+	default:
+		return "auto"
+	}
+}
+
+// ResolvedEnabled reports whether local impact tracking is enabled (default true).
+func (ic ImpactConfig) ResolvedEnabled() bool {
+	if ic.Enabled == nil {
+		return true
+	}
+	return *ic.Enabled
+}
+
+// ResolvedFocusFilter reports whether opt-in closed-DAG leaf suppression is
+// enabled (default false: crashing leaf services may have implicit queue/DB
+// coupling and should be judged by the semantic `attn` decision model or
+// explicit user rules rather than blindly suppressed by `depends_on` alone).
+func (ac AttentionConfig) ResolvedFocusFilter() bool {
+	if ac.FocusFilter == nil {
+		return false
+	}
+	return *ac.FocusFilter
+}
+
+// ResolvedSuppressStaleUnfocused reports whether unfocused mechanical staleness
+// notes are suppressed from mid-turn alerts (default true).
+func (ac AttentionConfig) ResolvedSuppressStaleUnfocused() bool {
+	if ac.SuppressStaleUnfocused == nil {
+		return true
+	}
+	return *ac.SuppressStaleUnfocused
+}
+
 func positiveDuration(raw string) (time.Duration, bool) {
 	value, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil || value <= 0 {
@@ -292,6 +436,29 @@ const template = `# option-berth configuration
 
 # color: true       # false turns off colored output
 
+# display:          # terminal theme adaptation & DIY brand colors
+#   theme: auto     # auto | dark | light | ansi (BERTH_THEME overrides)
+#   # logo_rail: "#F8F6F2"    # #RRGGBB or "native" (terminal foreground)
+#   # logo_accent: "#DB9378"  # #RRGGBB or "native"
+#   welcome_compact: false    # true trims bare oberth to status + impact
+
+# update_check:     # proactive release reminders owned by Runtime Service
+#   enabled: true   # false disables automatic checks (BERTH_NO_UPDATE_CHECK=1)
+#   interval: 6h    # background check cadence (minimum 30m)
+#   notify: auto    # auto (OS notification + CLI) | os | terminal | off
+
+# impact:           # local agent-assistance ledger & evidence-based savings (oberth stats)
+#   enabled: true   # false disables local recording (BERTH_NO_IMPACT=1)
+#   # usd_per_million_tokens: 3.0  # optional blended $/1M tokens for est. cost
+#   # weights:                     # optional DIY baseline overrides (any action name)
+#   #   logs_first_error: { tokens: 4000, steps: 2.0, seconds: 10 }
+
+# attention:        # Runtime-intrinsic hygiene & optional semantic triage rules
+#   suppress_stale_unfocused: true  # default true: suppress mechanical staleness outside focus
+#   focus_filter: false             # opt-in true only for strict closed-DAG repos (off by default to protect hidden queue/DB consumers)
+#   mute_services: []               # service names or globs, e.g. ["*-telemetry", "storybook"]
+#   always_alert: []                # service names or globs that never defer, e.g. ["auth*"]
+
 # services:         # labels for custom or unknown ports
 #   9000: php-fpm
 #   5050: my-dashboard
@@ -324,6 +491,11 @@ const template = `# option-berth configuration
 #   BERTH_STRICT_MANIFEST
 #                  1 makes an unknown oberth.yaml key a load error with its
 #                  line and column instead of a warning
+#   BERTH_THEME    auto | dark | light | ansi (overrides display.theme)
+#   BERTH_NO_UPDATE_CHECK
+#                  1 disables automatic update checks and notifications
+#   BERTH_NO_IMPACT
+#                  1 disables local usage impact recording
 `
 
 // WriteTemplate writes the commented starter config to Path(), creating the
@@ -431,7 +603,100 @@ func validate(cfg *Config) []string {
 			delete(cfg.Services, port)
 		}
 	}
+
+	validateDisplay(&cfg.Display, &warnings)
+	validateUpdateCheck(&cfg.UpdateCheck, &warnings)
+	validateImpact(&cfg.Impact, &warnings)
+	validateAttention(&cfg.Attention, &warnings)
 	return warnings
+}
+
+func validateDisplay(d *DisplayConfig, warnings *[]string) {
+	if theme := strings.ToLower(strings.TrimSpace(d.Theme)); theme != "" {
+		switch theme {
+		case "auto", "dark", "light", "ansi", "native":
+		default:
+			*warnings = append(*warnings, fmt.Sprintf("config: invalid display.theme %q — using auto", d.Theme))
+			d.Theme = ""
+		}
+	}
+	checkColor := func(key string, val *string) {
+		raw := strings.TrimSpace(*val)
+		if raw == "" {
+			return
+		}
+		lower := strings.ToLower(raw)
+		if lower == "default" || lower == "native" || lower == "ansi" || isValidHexColor(raw) {
+			return
+		}
+		*warnings = append(*warnings, fmt.Sprintf("config: invalid %s %q — using auto", key, raw))
+		*val = ""
+	}
+	checkColor("display.logo_rail", &d.LogoRail)
+	checkColor("display.logo_accent", &d.LogoAccent)
+}
+
+func isValidHexColor(raw string) bool {
+	if len(raw) != 7 || raw[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := raw[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateUpdateCheck(u *UpdateCheckConfig, warnings *[]string) {
+	repairDuration(&u.Interval, durationRule{
+		key: "update_check.interval", fallback: DefaultUpdateCheckInterval, floor: MinUpdateCheckInterval,
+	}, warnings)
+	if notify := strings.ToLower(strings.TrimSpace(u.Notify)); notify != "" {
+		switch notify {
+		case "auto", "os", "terminal", "off":
+		default:
+			*warnings = append(*warnings, fmt.Sprintf("config: invalid update_check.notify %q — using auto", u.Notify))
+			u.Notify = ""
+		}
+	}
+}
+
+func validateImpact(ic *ImpactConfig, warnings *[]string) {
+	if ic.USDPerMillionTokens < 0 {
+		*warnings = append(*warnings, fmt.Sprintf("config: invalid impact.usd_per_million_tokens %g — ignoring", ic.USDPerMillionTokens))
+		ic.USDPerMillionTokens = 0
+	}
+	for k, w := range ic.Weights {
+		if w.Tokens < 0 || w.Steps < 0 || w.Seconds < 0 {
+			*warnings = append(*warnings, fmt.Sprintf("config: invalid negative impact.weights.%s — ignoring", k))
+			delete(ic.Weights, k)
+		}
+	}
+}
+
+func validateAttention(ac *AttentionConfig, warnings *[]string) {
+	checkGlobs := func(key string, items *[]string) {
+		if len(*items) == 0 {
+			return
+		}
+		valid := make([]string, 0, len(*items))
+		for _, pat := range *items {
+			pat = strings.TrimSpace(pat)
+			if pat == "" {
+				continue
+			}
+			if _, err := filepath.Match(pat, "test"); err != nil {
+				*warnings = append(*warnings, fmt.Sprintf("config: invalid glob in %s %q — ignoring", key, pat))
+				continue
+			}
+			valid = append(valid, pat)
+		}
+		*items = valid
+	}
+	checkGlobs("attention.mute_services", &ac.MuteServices)
+	checkGlobs("attention.always_alert", &ac.AlwaysAlert)
 }
 
 func validPort(port int) bool {
