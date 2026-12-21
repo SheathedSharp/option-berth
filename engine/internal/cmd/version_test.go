@@ -250,6 +250,32 @@ func TestPrintWelcomeCompactModeOmitsCommandSignpost(t *testing.T) {
 	}
 }
 
+func TestPrintWelcomeZeroImpactMatchesAgentWiring(t *testing.T) {
+	restore := display.NoColor
+	display.NoColor = true
+	t.Cleanup(func() { display.NoColor = restore })
+
+	var wired bytes.Buffer
+	printWelcome(&wired, welcomeSnapshot{
+		Version:     versioncheck.State{Current: "v4.1.0"},
+		WiredAgents: []string{"claude", "codex"},
+	})
+	if strings.Contains(wired.String(), "connect an agent with `oberth hooks`") {
+		t.Fatalf("wired welcome should not tell user to connect an agent:\n%s", wired.String())
+	}
+	if !strings.Contains(wired.String(), "starts counting once an agent runs oberth") {
+		t.Fatalf("wired welcome missing zero-assist copy:\n%s", wired.String())
+	}
+
+	var unwired bytes.Buffer
+	printWelcome(&unwired, welcomeSnapshot{
+		Version: versioncheck.State{Current: "v4.1.0"},
+	})
+	if !strings.Contains(unwired.String(), "connect an agent with `oberth hooks`") {
+		t.Fatalf("unwired welcome missing hooks hint:\n%s", unwired.String())
+	}
+}
+
 // The signpost says which build is running, and — only when a check actually
 // succeeded — whether that build is behind the published release. An unknown
 // answer must not read as "latest", and an older release must put the upgrade
