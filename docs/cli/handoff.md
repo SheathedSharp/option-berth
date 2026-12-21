@@ -146,7 +146,38 @@ Task-context JSON accepts `services` and `run_ids` evaluation filters. A service
 
 ## Agent attention hooks
 
-Supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`) wire Oberth through `oberth hooks`, which idempotently writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration, registers the stdio MCP server, and syncs the bundled `option-berth` skill ([Claude example](../../examples/claude-hooks/settings.example.json), [Codex example](../../examples/codex-hooks/hooks.example.json)). Running bare `oberth hooks` on an interactive terminal opens a multi-select TUI checklist; scripts use explicit subcommands (`install`, `status`, `remove`, with `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`). Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` removes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact. Use `timeout: 5` on each hook entry; do not pass `--lease`.
+Supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`) wire Oberth through `oberth hooks`, which idempotently writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration, registers the stdio MCP server, and syncs the bundled `option-berth` skill. Running bare `oberth hooks` on an interactive terminal opens a multi-select TUI checklist; scripts use explicit subcommands (`install`, `status`, `remove`, with `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`). Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` removes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact. Use `timeout: 5` on each hook entry; do not pass `--lease`.
+
+The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settings.json`) and `.codex/hooks.json` (or `~/.codex/hooks.json`) follow the same structure:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "oberth hook post-tool",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "oberth hook stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
 ```sh
 oberth hooks install --agent detected --global
