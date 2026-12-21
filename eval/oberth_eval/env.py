@@ -948,8 +948,6 @@ class ScenarioEnv:
             for root in self.projects
         ):
             return []
-        if not shutil.which("docker"):
-            return []
         try:
             listed = subprocess.run(
                 ["docker", "ps", "-a", "--format",
