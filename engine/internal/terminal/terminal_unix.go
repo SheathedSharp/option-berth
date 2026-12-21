@@ -11,6 +11,8 @@ package terminal
 import (
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,15 +33,49 @@ func isTerminal(file *os.File) bool {
 	return err == nil
 }
 
+// terminalSize returns the drawable (columns, rows) from stdout or stderr, or
+// (0, 0) when neither is backed by a sized tty.
+func terminalSize() (int, int) {
+	for _, fd := range []int{int(os.Stdout.Fd()), int(os.Stderr.Fd())} {
+		if size, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); err == nil && size.Col > 0 {
+			return int(size.Col), int(size.Row)
+		}
+	}
+	return 0, 0
+}
+
 // terminalWidth is the drawable column count, or zero when the terminal will
 // not say. A zero width means the picker keeps its rows whole rather than
 // guessing and cutting a word.
 func terminalWidth() int {
-	size, err := unix.IoctlGetWinsize(int(os.Stderr.Fd()), unix.TIOCGWINSZ)
-	if err != nil || size.Col == 0 {
-		return 0
+	w, _ := terminalSize()
+	return w
+}
+
+func notifyResize(ch chan<- struct{}) func() {
+	if ch == nil {
+		return func() {}
 	}
-	return int(size.Col)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGWINCH)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-sig:
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(sig)
+		close(done)
+	}
 }
 
 // makeRaw turns the terminal into a one-key-at-a-time reader. Canonical mode

@@ -28,3 +28,21 @@ func TestStripANSIRemovesOnlyColorSequences(t *testing.T) {
 		})
 	}
 }
+
+func TestClipStyledPreservesColorAndClosesReset(t *testing.T) {
+	in := "\x1b[1mhello\x1b[0m \x1b[32mworld\x1b[0m"
+	got := ClipStyled(in, 8)
+	if DisplayWidth(got) != 8 {
+		t.Fatalf("DisplayWidth(%q) = %d, want 8", got, DisplayWidth(got))
+	}
+	if StripANSI(got) != "hello wo" {
+		t.Fatalf("StripANSI(%q) = %q, want %q", got, StripANSI(got), "hello wo")
+	}
+	if got != "\x1b[1mhello\x1b[0m \x1b[32mwo\x1b[0m" {
+		t.Fatalf("ClipStyled = %q", got)
+	}
+	// Combining accent should add 0 cells.
+	if w := DisplayWidth("e\u0301"); w != 1 {
+		t.Fatalf("DisplayWidth(combining) = %d, want 1", w)
+	}
+}

@@ -44,6 +44,20 @@ const hintLine = "↑/↓ move · enter select · q cancel"
 // room": a caller chooses its own fallback.
 func Width() int { return terminalWidth() }
 
+// Height is the drawable row count of the terminal, or zero when unknown.
+func Height() int {
+	_, h := terminalSize()
+	return h
+}
+
+// Size returns the terminal's (columns, rows), or (0, 0) when unavailable.
+func Size() (width, height int) { return terminalSize() }
+
+// NotifyResize signals ch when the terminal window changes size (SIGWINCH on
+// Unix) and returns a cleanup function. On platforms without resize signals it
+// returns a no-op cleanup.
+func NotifyResize(ch chan<- struct{}) func() { return notifyResize(ch) }
+
 // Raw switches standard input to one-key-at-a-time reads and returns the
 // function that restores the terminal. It refuses when there is no terminal to
 // drive, so a piped process never waits for a key that cannot arrive.
