@@ -7,18 +7,11 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
-)
-
-const (
-	ioctlReadTermios  = unix.TIOCGETA
-	ioctlWriteTermios = unix.TIOCSETA
 )
 
 // detectOSAppearance reads macOS's system dark/light preference as a fallback
 // hint for the brand accent when the terminal itself did not report a
-// background color via COLORFGBG or OSC 11.
+// background color via COLORFGBG or an explicit override.
 func detectOSAppearance() Theme {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()

@@ -40,7 +40,7 @@ func TestMarkColoursFollowTerminalCapabilities(t *testing.T) {
 	}
 }
 
-// A terminal that never reports its background (no COLORFGBG, no OSC 11, no
+// A terminal that never reports its background (no COLORFGBG, no explicit
 // override) keeps the rail on the terminal's own default foreground ("") so it
 // can never disappear on either dark or light backgrounds, and uses a balanced
 // mid-tone terracotta for the capsule.
@@ -80,51 +80,26 @@ func TestThemeFromColorFGBG(t *testing.T) {
 	}
 }
 
-func TestParseOSC11Response(t *testing.T) {
-	cases := []struct {
-		name  string
-		reply string
-		want  Theme
-	}{
-		{"dark 16-bit BEL", "\x1b]11;rgb:1e1e/2020/2828\x07", ThemeDark},
-		{"light 16-bit ST", "\x1b]11;rgb:f8f8/f6f6/f2f2\x1b\\", ThemeLight},
-		{"dark 8-bit", "\x1b]11;rgb:00/00/00\x07", ThemeDark},
-		{"light 8-bit", "\x1b]11;rgb:ff/ff/ff\x07", ThemeLight},
-		{"solarized dark", "\x1b]11;rgb:0000/2b2b/3636\x07", ThemeDark},
-		{"solarized light", "\x1b]11;rgb:fdfd/f6f6/e3e3\x07", ThemeLight},
-		{"empty", "", ThemeUnknown},
-		{"garbage", "\x1b]11;nope\x07", ThemeUnknown},
-		{"missing channel", "\x1b]11;rgb:ffff/ffff\x07", ThemeUnknown},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := parseOSC11Response(tc.reply); got != tc.want {
-				t.Errorf("parseOSC11Response(%q) = %v, want %v", tc.reply, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestResolveMarkSequencesOverridesAndOSFallback(t *testing.T) {
-	// OSC 11 confirmed dark -> paper rail + dark terracotta.
-	r, a := resolveMarkSequences("truecolor", "xterm-256color", "", "", ThemeDark, ThemeLight, BrandOptions{})
+	// COLORFGBG confirmed dark -> paper rail + dark terracotta.
+	r, a := resolveMarkSequences("truecolor", "xterm-256color", "15;0", "", ThemeLight, BrandOptions{})
 	if r != "\033[38;2;248;246;242m" || a != "\033[38;2;219;147;120m" {
-		t.Fatalf("OSC dark = (%q, %q), want paper + dark terracotta", r, a)
+		t.Fatalf("COLORFGBG dark = (%q, %q), want paper + dark terracotta", r, a)
 	}
-	// Unknown terminal + OS dark (e.g., Terminal.app without OSC 11 in macOS Dark Mode):
-	// rail stays native foreground ("") so even a light profile on dark macOS stays legible,
-	// while the capsule picks the dark-mode terracotta.
-	r, a = resolveMarkSequences("truecolor", "xterm-256color", "", "", ThemeUnknown, ThemeDark, BrandOptions{})
+	// Unknown terminal + OS dark: rail stays native foreground ("") so even a
+	// light profile on dark macOS stays legible, while the capsule picks the
+	// dark-mode terracotta.
+	r, a = resolveMarkSequences("truecolor", "xterm-256color", "", "", ThemeDark, BrandOptions{})
 	if r != "" || a != "\033[38;2;219;147;120m" {
 		t.Fatalf("OS dark fallback = (%q, %q), want native rail + dark terracotta", r, a)
 	}
 	// Explicit BERTH_THEME beats config and COLORFGBG.
-	r, a = resolveMarkSequences("truecolor", "xterm-256color", "0;15", "dark", ThemeLight, ThemeLight, BrandOptions{Theme: "light"})
+	r, a = resolveMarkSequences("truecolor", "xterm-256color", "0;15", "dark", ThemeLight, BrandOptions{Theme: "light"})
 	if r != "\033[38;2;248;246;242m" || a != "\033[38;2;219;147;120m" {
 		t.Fatalf("BERTH_THEME=dark = (%q, %q)", r, a)
 	}
 	// Explicit DIY custom hex colors and native rail.
-	r, a = resolveMarkSequences("truecolor", "xterm-256color", "", "", ThemeDark, ThemeDark, BrandOptions{
+	r, a = resolveMarkSequences("truecolor", "xterm-256color", "", "", ThemeDark, BrandOptions{
 		LogoRail:   "native",
 		LogoAccent: "#00FFAA",
 	})
@@ -133,16 +108,15 @@ func TestResolveMarkSequencesOverridesAndOSFallback(t *testing.T) {
 	}
 }
 
-func TestResolveBrandThemeProbesLazilyOnce(t *testing.T) {
+func TestResolveBrandThemeProbesOSLazilyOnce(t *testing.T) {
 	restoreNoColor := NoColor
 	NoColor = false
 	brandMu.Lock()
 	origOpts := brandOptions
-	origProbed, origTerm, origOS := terminalProbed, probedTermTheme, probedOSTheme
-	origProbeTerm, origProbeOS := probeTerminalFn, probeOSThemeFn
-	origGetenv, origOutTTY, origInTTY := getenvFn, stdoutIsTTYFn, stdinIsTTYFn
-	terminalProbed = false
-	probedTermTheme = ThemeUnknown
+	origProbed, origOS := osThemeProbed, probedOSTheme
+	origProbeOS := probeOSThemeFn
+	origGetenv := getenvFn
+	osThemeProbed = false
 	probedOSTheme = ThemeUnknown
 	brandOptions = BrandOptions{}
 	brandMu.Unlock()
@@ -150,19 +124,15 @@ func TestResolveBrandThemeProbesLazilyOnce(t *testing.T) {
 		NoColor = restoreNoColor
 		brandMu.Lock()
 		brandOptions = origOpts
-		terminalProbed, probedTermTheme, probedOSTheme = origProbed, origTerm, origOS
-		probeTerminalFn, probeOSThemeFn = origProbeTerm, origProbeOS
-		getenvFn, stdoutIsTTYFn, stdinIsTTYFn = origGetenv, origOutTTY, origInTTY
+		osThemeProbed, probedOSTheme = origProbed, origOS
+		probeOSThemeFn = origProbeOS
+		getenvFn = origGetenv
 		recomputeBrandLocked()
 		brandMu.Unlock()
 	})
 
-	oscCalls := 0
 	osCalls := 0
-	probeTerminalFn = func() Theme { oscCalls++; return ThemeUnknown }
 	probeOSThemeFn = func() Theme { osCalls++; return ThemeDark }
-	stdoutIsTTYFn = func() bool { return true }
-	stdinIsTTYFn = func() bool { return true }
 	getenvFn = func(k string) string {
 		if k == "COLORTERM" {
 			return "truecolor"
@@ -175,8 +145,8 @@ func TestResolveBrandThemeProbesLazilyOnce(t *testing.T) {
 
 	ResolveBrandTheme()
 	ResolveBrandTheme()
-	if oscCalls != 1 || osCalls != 1 {
-		t.Fatalf("probes ran (%d, %d) times, want (1, 1)", oscCalls, osCalls)
+	if osCalls != 1 {
+		t.Fatalf("OS appearance probe ran %d times, want 1", osCalls)
 	}
 	rail, cap := brandSequencesSnapshot()
 	if rail != "" || cap != "\033[38;2;219;147;120m" {

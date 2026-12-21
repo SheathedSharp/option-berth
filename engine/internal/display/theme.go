@@ -38,16 +38,12 @@ const (
 )
 
 var (
-	brandMu         sync.RWMutex
-	brandOptions    BrandOptions
-	terminalProbed  bool
-	probedTermTheme Theme
-	probedOSTheme   Theme
-	probeTerminalFn = probeTerminalBackground
-	probeOSThemeFn  = detectOSAppearance
-	getenvFn        = os.Getenv
-	stdoutIsTTYFn   = stdoutIsTerminal
-	stdinIsTTYFn    = stdinIsTerminal
+	brandMu        sync.RWMutex
+	brandOptions   BrandOptions
+	osThemeProbed  bool
+	probedOSTheme  Theme
+	probeOSThemeFn = detectOSAppearance
+	getenvFn       = os.Getenv
 )
 
 // ParseTheme parses a user-configured theme name.
@@ -91,21 +87,28 @@ func ConfigureBrand(opts BrandOptions) {
 	brandMu.Unlock()
 }
 
-// ResolveBrandTheme performs the lazy interactive terminal/OS theme probe at
-// most once per process. Callers that render the brand logo on a human screen
-// call this; JSON, MCP, and hook paths never pay for a terminal probe.
+// ResolveBrandTheme performs the lazy OS appearance lookup at most once per
+// process. Callers that render the brand logo on a human screen call this;
+// JSON, MCP, and hook paths never pay for it.
+//
+// It deliberately never writes live OSC 11 / DA1 escape queries to the TTY:
+// mutating termios and round-tripping terminal queries during a short-lived
+// CLI command risks echoing escape replies onto stdout or leaking them into
+// the user's next shell prompt (and macOS poll(2) on /dev/tty returns POLLNVAL).
+// Instead, unconfirmed terminals keep the logo rail on the terminal's own
+// native foreground color, guaranteeing legibility on every dark or light theme.
 func ResolveBrandTheme() {
 	if NoColor {
 		return
 	}
 	brandMu.Lock()
 	defer brandMu.Unlock()
-	if terminalProbed {
+	if osThemeProbed {
 		return
 	}
-	terminalProbed = true
+	osThemeProbed = true
 
-	// Skip live probes when an explicit override or COLORFGBG already answers.
+	// Skip OS lookup when an explicit override or COLORFGBG already answers.
 	if explicitTheme(getenvFn("BERTH_THEME"), brandOptions.Theme) != ThemeUnknown {
 		recomputeBrandLocked()
 		return
@@ -114,22 +117,8 @@ func ResolveBrandTheme() {
 		recomputeBrandLocked()
 		return
 	}
-	if stdoutIsTTYFn() && stdinIsTTYFn() && !envTruthyTheme(getenvFn("CI")) {
-		probedTermTheme = probeTerminalFn()
-	}
-	if probedTermTheme == ThemeUnknown {
-		probedOSTheme = probeOSThemeFn()
-	}
+	probedOSTheme = probeOSThemeFn()
 	recomputeBrandLocked()
-}
-
-func envTruthyTheme(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "0", "false", "no", "off":
-		return false
-	default:
-		return true
-	}
 }
 
 func explicitTheme(envTheme, cfgTheme string) Theme {
@@ -148,7 +137,6 @@ func recomputeBrandLocked() {
 		getenvFn("TERM"),
 		getenvFn("COLORFGBG"),
 		getenvFn("BERTH_THEME"),
-		probedTermTheme,
 		probedOSTheme,
 		brandOptions,
 	)
@@ -165,26 +153,22 @@ func brandSequencesSnapshot() (string, string) {
 // tested deterministically without a live TTY.
 //
 // Contrast invariant:
-//   - Only a directly confirmed terminal background (explicit override,
-//     COLORFGBG, or OSC 11 reply) paints the rail with an explicit ink/paper
-//     color.
-//   - Whenever the terminal background is unconfirmed (for example Terminal.app
-//     or SSH without OSC 11/COLORFGBG), the rail stays on the terminal's own
-//     foreground color ("") so dark-on-dark or light-on-light invisibility is
-//     impossible, while the terracotta capsule uses the OS theme hint (or a
-//     balanced mid-tone terracotta when OS appearance is also unknown).
+//   - Only a directly confirmed terminal background (explicit override or
+//     COLORFGBG) paints the rail with an explicit ink/paper color.
+//   - Whenever the terminal background is unconfirmed, the rail stays on the
+//     terminal's own foreground color ("") so dark-on-dark or light-on-light
+//     invisibility is impossible, while the terracotta capsule uses the OS
+//     theme hint (or a balanced mid-tone terracotta when OS appearance is also
+//     unknown).
 func resolveMarkSequences(
 	colorterm, term, colorfgbg, envTheme string,
-	oscTheme, osTheme Theme,
+	osTheme Theme,
 	opts BrandOptions,
 ) (string, string) {
 	// 1. Determine confirmed terminal background theme.
 	termTheme := explicitTheme(envTheme, opts.Theme)
 	if termTheme == ThemeUnknown {
 		termTheme = themeFromColorFGBG(colorfgbg)
-	}
-	if termTheme == ThemeUnknown {
-		termTheme = oscTheme
 	}
 
 	// 2. Determine accent theme (may fall back to OS appearance).
@@ -277,50 +261,6 @@ func themeFromColorFGBG(colorfgbg string) Theme {
 		return ThemeDark
 	}
 	return ThemeLight
-}
-
-// parseOSC11Response extracts the background theme from a terminal OSC 11 reply
-// such as "\x1b]11;rgb:1e1e/2020/2828\x07" or "\x1b]11;rgb:ffff/ffff/ffff\x1b\\".
-func parseOSC11Response(reply string) Theme {
-	idx := strings.Index(reply, "rgb:")
-	if idx < 0 {
-		return ThemeUnknown
-	}
-	rest := reply[idx+4:]
-	end := strings.IndexAny(rest, "\x07\x1b\r\n")
-	if end >= 0 {
-		rest = rest[:end]
-	}
-	parts := strings.Split(rest, "/")
-	if len(parts) != 3 {
-		return ThemeUnknown
-	}
-	r, okR := parseOSCChannel(parts[0])
-	g, okG := parseOSCChannel(parts[1])
-	b, okB := parseOSCChannel(parts[2])
-	if !okR || !okG || !okB {
-		return ThemeUnknown
-	}
-	if relativeLuminance(r, g, b) < 0.5 {
-		return ThemeDark
-	}
-	return ThemeLight
-}
-
-// parseOSCChannel normalizes an XParseColor hex component (1 to 4 hex digits)
-// into [0, 255].
-func parseOSCChannel(hexPart string) (uint8, bool) {
-	hexPart = strings.TrimSpace(hexPart)
-	n := len(hexPart)
-	if n < 1 || n > 4 {
-		return 0, false
-	}
-	val, err := strconv.ParseUint(hexPart, 16, 16)
-	if err != nil {
-		return 0, false
-	}
-	maxVal := uint64((1 << (4 * n)) - 1)
-	return uint8((val*255 + maxVal/2) / maxVal), true
 }
 
 func relativeLuminance(r, g, b uint8) float64 {

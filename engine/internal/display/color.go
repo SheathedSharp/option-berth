@@ -171,7 +171,7 @@ func brandPaintIf(s, sequence string, enabled bool) string {
 // markSequences resolves both of the mark's colours from environment hints
 // alone (no terminal or OS probes).
 func markSequences(colorterm, term, colorfgbg string) (string, string) {
-	return resolveMarkSequences(colorterm, term, colorfgbg, os.Getenv("BERTH_THEME"), ThemeUnknown, ThemeUnknown, BrandOptions{})
+	return resolveMarkSequences(colorterm, term, colorfgbg, os.Getenv("BERTH_THEME"), ThemeUnknown, BrandOptions{})
 }
 
 func isTruecolor(colorterm string) bool {
