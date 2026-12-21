@@ -1,6 +1,6 @@
 ---
 name: option-berth
-description: Use oberth to inspect and operate services for the current worktree, read the engine's failure reason and next step, tell a trustworthy listener observation from a sandbox limitation, and observe explicitly related local worktrees during parallel development.
+description: Start, stop, restart, inspect, or debug local development services, background servers, port conflicts, or parallel Git worktrees with oberth — including repositories without an existing oberth.yaml (use oberth start -d for detached servers that survive tool/agent exit, or oberth up/status/logs/runtime inspect when a manifest exists).
 metadata:
   version: "0.16.0"
   source: "github.com/SheathedSharp/option-berth"
@@ -116,6 +116,12 @@ first costs the context the brief read saves.
 
 For a service task, the default loop is:
 
+0. If the repository has no `oberth.yaml` yet and you need to start a local
+   development server that must remain running after your turn ends (plain shell
+   `&` or `nohup` background processes are often reaped when an agent shell
+   exits), start it detached through `oberth start -d --name <name> [--port
+   <port>] -- <command> [args...]` (passing `env PORT=<port>` if the server
+   needs an alternate port), then inspect it with `oberth status --json --brief`.
 1. Read `status --json --brief`, the declared services, and `observation`.
 2. Run the operation: `oberth up --wait --json`,
    `oberth restart --only <service> --json`, or `oberth down --json`. A
