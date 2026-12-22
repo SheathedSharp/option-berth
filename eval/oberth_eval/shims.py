@@ -94,10 +94,6 @@ is_mcp_server_launch = (
         for arg in sys.argv[2:]
     )
 )
-if $mcp_only_oberth and cmd == "oberth" and not is_mcp_server_launch:
-    record({**entry, "blocked": True})
-    sys.stderr.write("oberth: command not found\\n")
-    sys.exit(127)
 is_internal_hook = (
     cmd == "oberth"
     and len(sys.argv) >= 3

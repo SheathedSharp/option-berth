@@ -12,7 +12,7 @@ Architecture (first principles — avoiding classic LLM-judge pitfalls):
      physical evidence across five explicit, auditable dimensions (0–5 or null):
      `root_cause_accuracy`, `diagnostic_efficiency`, `blast_radius_discipline`,
      `verification_rigor`, `signal_vs_noise_judgment`.
-   - **Arm anonymization**: strips `native` / `oberth` / `oberth+attn` / `oberth-mcp`
+   - **Arm anonymization**: strips `native` / `oberth` / `oberth+attn` / `option-berth`
      identifiers and maps candidates to seed-shuffled labels (`Candidate A`,
      `Candidate B`, ...).
    - **Position-bias mitigation**: supports dual-pass position swap (`(A, B)` and
@@ -56,9 +56,7 @@ _RETRY_STATUSES = {429, 502, 503, 504}
 _USER_AGENT = "option-berth-eval-judge/1.0"
 
 _ARM_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\boberth-mcp\+attn\b", re.I), "[runtime-tool]"),
     (re.compile(r"\boberth\+attn\b", re.I), "[runtime-tool]"),
-    (re.compile(r"\boberth-mcp\b", re.I), "[runtime-tool]"),
     (re.compile(r"\boption-berth\b", re.I), "[runtime-tool]"),
     (re.compile(r"\boberth\b", re.I), "[runtime-tool]"),
     (re.compile(r"BERTH_HOME=[^\s'\"]+"), "RUNTIME_HOME=[redacted]"),

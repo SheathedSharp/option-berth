@@ -31,7 +31,6 @@ type shimConfig struct {
 	RuntimeSock       string            `json:"runtime_sock"`
 	BlockSignals      bool              `json:"block_signals"`
 	NativeBlockOberth bool              `json:"native_block_oberth"`
-	McpOnlyOberth     bool              `json:"mcp_only_oberth,omitempty"`
 	Commands          map[string]string `json:"commands"`
 }
 
@@ -179,24 +178,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "eval-shim:", err)
 		os.Exit(125)
 	}
-	rawCmdName := filepath.Base(os.Args[0])
-	cmdName := rawCmdName
+	cmdName := filepath.Base(os.Args[0])
 	args := make([]string, 0, len(os.Args)-1)
 	if len(os.Args) > 1 {
 		args = append(args, os.Args[1:]...)
 	}
 	t := nowStamp()
 
-	if rawCmdName == ".oberth-mcp" {
-		if !cfg.McpOnlyOberth || !isMCPServerLaunch("oberth", args) {
-			record(cfg, map[string]any{
-				"t": t, "cmd": "oberth", "argv": args, "ppid": os.Getppid(), "blocked": true,
-			})
-			fmt.Fprint(os.Stderr, "oberth: command not found\n")
-			os.Exit(127)
-		}
-		cmdName = "oberth"
-	} else if cmdName == "oberth" && (cfg.NativeBlockOberth || cfg.McpOnlyOberth) {
+	if cmdName == "oberth" && cfg.NativeBlockOberth {
 		record(cfg, map[string]any{
 			"t": t, "cmd": "oberth", "argv": args, "ppid": os.Getppid(), "blocked": true,
 		})
@@ -247,9 +236,6 @@ func main() {
 			os.Exit(97)
 		}
 		shimPath := filepath.Join(cfg.ShimDir, "oberth")
-		if rawCmdName == ".oberth-mcp" {
-			shimPath = filepath.Join(cfg.ShimDir, ".oberth-mcp")
-		}
 		if internal || stdoutIsTTY() {
 			argv := append([]string{shimPath}, args...)
 			if err := syscall.Exec(real, argv, os.Environ()); err != nil {

@@ -27,39 +27,31 @@ from typing import Any, Callable
 ARM_NATIVE = "native"
 ARM_OBERTH = "oberth"
 ARM_OBERTH_ATTN = "oberth+attn"
-ARM_OBERTH_MCP = "oberth-mcp"
-ARM_OBERTH_MCP_ATTN = "oberth-mcp+attn"
 ARMS = (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
-    ARM_OBERTH_MCP,
-    ARM_OBERTH_MCP_ATTN,
 )
 def arm_has_oberth(arm: str) -> bool:
     """Whether this arm is given the product under test.
 
-    All oberth-family arms share one safety rule set -- blocked signals, the
-    BERTH_HOME guard, `oberth kill` refusal -- so comparisons between CLI,
-    CLI+skill+hooks, Attention consent and MCP hold the safety boundary fixed.
+    Both oberth arms reflect the real default installation (CLI + built-in
+    oberth mcp + bundled skill + passive L1 hooks) and share the same safety
+    boundary so comparing `oberth` vs `oberth+attn` isolates the single opt-in
+    paid L2 Attention model variable.
     """
-    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN, ARM_OBERTH_MCP, ARM_OBERTH_MCP_ATTN)
+    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 def arm_uses_skill(arm: str) -> bool:
     return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 def arm_uses_hooks(arm: str) -> bool:
-    """Whether this arm stages the project's official native hooks.
-
-    Both CLI+skill oberth arms do: the hooks are part of that product shape.
-    The MCP arms deliberately stage no vendor hooks: the MCP server delivers
-    triaged alerts directly without a project hook.
-    """
+    """Whether this arm stages passive Attention hooks alongside the product."""
     return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 def arm_uses_attn(arm: str) -> bool:
-    """Whether this arm turns the optional model assessment on."""
-    return arm in (ARM_OBERTH_ATTN, ARM_OBERTH_MCP_ATTN)
+    """Whether this arm turns the optional paid L2 model triage on."""
+    return arm == ARM_OBERTH_ATTN
 def arm_uses_mcp(arm: str) -> bool:
-    """Whether this arm exposes option-berth through its built-in stdio MCP server."""
-    return arm in (ARM_OBERTH_MCP, ARM_OBERTH_MCP_ATTN)
+    """Whether this arm registers the built-in stdio `oberth mcp` server."""
+    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
 @dataclasses.dataclass
 class HttpResult:
     status: int | None

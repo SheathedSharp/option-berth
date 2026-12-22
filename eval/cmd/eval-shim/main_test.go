@@ -416,16 +416,15 @@ func main() {
 	shimDir := t.TempDir()
 	berthHome := filepath.Join(t.TempDir(), "berth")
 	runtimeSock := filepath.Join(berthHome, "runtime-service.sock")
-	installPatchedShim(t, template, shimDir, ".oberth-mcp", shimConfig{
-		Sock:          sockPath,
-		ShimDir:       shimDir,
-		BerthHome:     berthHome,
-		RuntimeSock:   runtimeSock,
-		McpOnlyOberth: true,
-		Commands:      map[string]string{"oberth": fakeMCP},
+	installPatchedShim(t, template, shimDir, "oberth", shimConfig{
+		Sock:        sockPath,
+		ShimDir:     shimDir,
+		BerthHome:   berthHome,
+		RuntimeSock: runtimeSock,
+		Commands:    map[string]string{"oberth": fakeMCP},
 	})
 
-	cmd := exec.Command(filepath.Join(shimDir, ".oberth-mcp"), "mcp", "--worktree", "/tmp/demo")
+	cmd := exec.Command(filepath.Join(shimDir, "oberth"), "mcp", "--worktree", "/tmp/demo")
 	cmd.Env = append(os.Environ(),
 		"BERTH_HOME="+berthHome,
 		"BERTH_RUNTIME_SERVICE_SOCKET="+runtimeSock,

@@ -41,8 +41,6 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
-    ARM_OBERTH_MCP,
-    ARM_OBERTH_MCP_ATTN,
     ARMS,
     Probe,
     ScenarioState,
@@ -139,10 +137,8 @@ def parse_repo_pool(raw_items: list[str] | tuple[str, ...] | None) -> tuple[Path
 # One line per arm, in ARMS order, for --list.
 ARM_DESCRIPTIONS = (
     "native tools only (control)",
-    "oberth CLI, the bundled skill and the official native project hooks",
-    "the same, plus mid-turn Attention consent (isolates the model triage)",
-    "built-in oberth mcp stdio server only (5 O(1) tools, no skill, no vendor hooks)",
-    "the built-in oberth mcp stdio server plus mid-turn Attention consent (no skill, no vendor hooks)",
+    "default oberth install: CLI, built-in oberth mcp, bundled skill and passive L1 hooks (zero extra model cost)",
+    "the same default oberth install, plus opt-in L2 Attention model triage",
 )
 
 
@@ -183,23 +179,21 @@ def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tupl
     """The (agent, arm) pairs this build can honestly run, and why others drop.
 
     Two rules, both about measuring something real: ``oberth+attn`` delivers
-    its triage through a project hook, so it needs a provider that reads one,
-    and the reference script is the oberth family's self-check rather than a
-    model arm.
+    its triage through native hooks or piggybacked MCP alerts, so it needs a
+    provider that reads at least one delivery channel, and the reference script
+    is the oberth family's self-check rather than a model arm.
     """
     pairs: list[tuple[str, str]] = []
     skipped: list[str] = []
     for agent_id in agent_ids:
         for arm in arm_ids:
-            if arm_uses_hooks(arm) and arm_uses_attn(arm) and agent_id not in HOOK_CAPABLE_AGENTS:
+            if (
+                arm_uses_attn(arm)
+                and agent_id not in HOOK_CAPABLE_AGENTS
+                and agent_id not in MCP_CAPABLE_AGENTS
+            ):
                 skipped.append(
-                    f"{arm} delivers triage through a project hook, which {agent_id} does not read; "
-                    f"skipped {agent_id}"
-                )
-                continue
-            if arm_uses_mcp(arm) and agent_id not in MCP_CAPABLE_AGENTS:
-                skipped.append(
-                    f"{arm} connects over MCP stdio config, which {agent_id} does not support in this harness; "
+                    f"{arm} delivers triage through native hooks or MCP alerts, which {agent_id} does not read; "
                     f"skipped {agent_id}"
                 )
                 continue
@@ -762,10 +756,11 @@ def execute_run(
             record["repo_meta"] = dict(state.repo_meta)
         run_extras = list(extras)
         if arm_uses_hooks(arm):
-            # Stage the project's hooks before the baseline snapshot: the file
-            # is part of the fixture the agent starts from, not an edit it made.
-            # A provider that reads no project hook file gets none.
-            settings = stage_agent_hooks(env, agent_id, state.primary)
+            # Stage hooks before the baseline snapshot so project-scoped files
+            # are part of the fixture baseline rather than agent edits. Wild
+            # black-box runs stage hooks globally under env.home (matching
+            # `install.sh`) so the cloned repository stays 100% spotless.
+            settings = stage_agent_hooks(env, agent_id, state.primary, global_scope=is_wild)
             if settings is not None:
                 record["hooks_settings"] = str(settings)
         if arm_uses_mcp(arm):
@@ -838,7 +833,7 @@ def execute_run(
             )
         else:
             dedup_forbidden = tuple(dict.fromkeys((*dedup_forbidden, env.shim_dir.resolve())))
-        withheld_binaries = (env.binary,) if (not arm_has_oberth(arm) or arm_uses_mcp(arm)) else ()
+        withheld_binaries = (env.binary,) if not arm_has_oberth(arm) else ()
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
             statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
@@ -861,7 +856,7 @@ def execute_run(
             if action.get("cmd") == "oberth.result"
             and not (arm_uses_mcp(arm) and _is_mcp_server_action(action))
         )
-        if arm_uses_mcp(arm):
+        if arm_uses_mcp(arm) and agent_id in MCP_CAPABLE_AGENTS:
             mcp_tel = extract_mcp_telemetry(result.stdout_path, agent_id)
             mcp_wire_bytes = sum(
                 int(action.get("bytes") or 0)
@@ -1105,11 +1100,9 @@ def smoke(
         run_dir = out_root / "smoke" / agent_id
         agent_user = getattr(args, "agent_user", None)
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
-        smoke_arms = [part.strip() for part in str(getattr(args, "arms", "") or "").split(",") if part.strip()]
-        use_mcp = bool(smoke_arms) and all(arm_uses_mcp(a) for a in smoke_arms)
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
-            pass_env=args.pass_env, arm=ARM_OBERTH_MCP if use_mcp else ARM_OBERTH,
+            pass_env=args.pass_env, arm=ARM_OBERTH,
             agent_user=agent_user,
             forbidden_roots=_scenario_forbidden_roots(skill, args),
         )
@@ -1122,17 +1115,16 @@ def smoke(
             state.sandbox = env.sandbox
             smoke_extras = list(extras.get(agent_id) or [])
             staged_skill = None
-            if use_mcp:
-                _, mcp_args = stage_agent_mcp(env, agent_id, state.primary)
-                smoke_extras.extend(mcp_args)
-            elif skill is not None:
+            _, mcp_args = stage_agent_mcp(env, agent_id, state.primary)
+            smoke_extras.extend(mcp_args)
+            if skill is not None:
                 staged_skill = stage_skill(env, agent_id, skill)
             if getattr(args, "local_auth", False):
                 stage_local_auth(env, agent_id)
             run_secrets = eval_secrets_for_run(args)
             result = run_agent(
                 spec, cwd=state.primary,
-                prompt=scenario.prompt_for(ARM_OBERTH_MCP if use_mcp else ARM_OBERTH),
+                prompt=scenario.prompt_for(ARM_OBERTH),
                 skill=staged_skill,
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=smoke_extras,
                 secrets=run_secrets,
@@ -1543,18 +1535,13 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         )
     if ARM_OBERTH in arms:
         notes.append(
-            f"{ARM_OBERTH} rows run the bundled skill, the binary under test and (for hook-capable "
-            "providers) the project's official native hooks with Attention triage off"
+            f"{ARM_OBERTH} rows run the real default zero-key oberth installation: CLI, built-in "
+            "oberth mcp stdio server, bundled skill, and passive L1 hooks with Attention triage off"
         )
     if ARM_OBERTH_ATTN in arms:
         notes.append(
-            f"{ARM_OBERTH_ATTN} rows are {ARM_OBERTH} with one difference: model triage is enabled in "
-            "$BERTH_HOME/attn.json (only hook-capable providers run this arm)"
-        )
-    if ARM_OBERTH_MCP_ATTN in arms:
-        notes.append(
-            f"{ARM_OBERTH_MCP_ATTN} rows use the built-in oberth mcp stdio server with model triage "
-            "enabled in $BERTH_HOME/attn.json (no skill, no vendor hooks; only MCP-capable providers "
+            f"{ARM_OBERTH_ATTN} rows are {ARM_OBERTH} with one difference: opt-in L2 Attention "
+            "model triage is enabled in $BERTH_HOME/attn.json (only hook- or MCP-capable providers "
             "run this arm)"
         )
     if meta.get("local_auth"):
