@@ -232,7 +232,7 @@ func ReduceWorld(in WorldInput) World {
 	if world.Diagnosis.Summary == "" {
 		world.Diagnosis.Summary = diagnosisSummary(world.Health, world.Diagnosis, services, world.Coverage)
 	}
-	world.Revision = revisionOf(in)
+	world.Revision = revisionOf(in, world.Diagnosis.Loops)
 	return world
 }
 
@@ -610,7 +610,7 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 	diagnosis := CausalDiagnosis{
 		RootCauses: roots,
 		Drifts:     aggregateDrifts(services),
-		Loops:      cloneLoops(in.Loops),
+		Loops:      activeLoops(in.Loops, services),
 	}
 	diagnosis.NextActions = nextActions(diagnosis, services)
 	return diagnosis
@@ -1176,6 +1176,31 @@ func restartServiceOf(command string, services []ServiceRuntime) string {
 	return name
 }
 
+// activeLoops filters loop signals against the reduced service states. A
+// restart_thrash window reflects repeated recent starts, not an active fault
+// once the latest generation is already running and ready; keeping it on a
+// ready service would publish a spurious critical alert right after a fix
+// succeeds. Crash loops stay surfaced until the window expires.
+func activeLoops(loops []LoopSignal, services []ServiceRuntime) []LoopSignal {
+	if len(loops) == 0 {
+		return nil
+	}
+	readyServices := make(map[string]bool, len(services))
+	for _, sr := range services {
+		if sr.State == ServiceReady {
+			readyServices[sr.Name] = true
+		}
+	}
+	var filtered []LoopSignal
+	for _, loop := range loops {
+		if loop.Kind == LoopRestartThrash && readyServices[loop.Service] {
+			continue
+		}
+		filtered = append(filtered, loop)
+	}
+	return cloneLoops(filtered)
+}
+
 func cloneLoops(loops []LoopSignal) []LoopSignal {
 	if len(loops) == 0 {
 		return nil
@@ -1451,7 +1476,7 @@ type revisionLoop struct {
 	WindowSec int      `json:"window_sec"`
 }
 
-func revisionOf(in WorldInput) string {
+func revisionOf(in WorldInput, loops []LoopSignal) string {
 	canonical := revisionInput{
 		Worktree: identityOf(in.Group),
 		Coverage: coverageOf(in.Observation),
@@ -1573,7 +1598,7 @@ func revisionOf(in WorldInput) string {
 		}
 		return a.Code < b.Code
 	})
-	for _, loop := range in.Loops {
+	for _, loop := range loops {
 		canonical.Loops = append(canonical.Loops, revisionLoop{
 			Kind: loop.Kind, Service: loop.Service, Count: loop.Count, WindowSec: loop.WindowSec,
 		})

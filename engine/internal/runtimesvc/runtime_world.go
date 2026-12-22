@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/codeid"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -24,6 +25,7 @@ type runWorldFact struct {
 	service  string
 	specHash string
 	codeHead string
+	codeID   string
 }
 
 // RegisterWorldObserver installs a callback invoked with every newly reduced
@@ -84,6 +86,9 @@ func handleRuntimeWorldRead(_ context.Context, req *Request) (any, error) {
 func (s *Server) publishWorlds(next state.Snapshot) {
 	at := snapshotTime(next.At)
 	nextExitErrors := s.resolveFailedExitErrors(next.Groups)
+	s.worldMu.RLock()
+	prevFacts := s.runFacts
+	s.worldMu.RUnlock()
 	var worlds []runtimecore.World
 	facts := make(map[string]runWorldFact)
 	for _, group := range next.Groups {
@@ -91,7 +96,7 @@ func (s *Server) publishWorlds(next state.Snapshot) {
 			continue
 		}
 		key := worktreeKey(group)
-		s.recordGroupLoops(group, key, at, facts)
+		s.recordGroupLoops(group, key, at, prevFacts, facts)
 		exits, firstErrors := groupExitEvidence(group, nextExitErrors)
 		world := runtimecore.ReduceWorld(runtimecore.WorldInput{
 			Seq:         next.Seq,
@@ -239,10 +244,14 @@ func groupExitEvidence(group state.Group, exitErrors map[string]string) ([]runti
 
 // recordGroupLoops feeds the bounded window from the facts already on the
 // snapshot. Recording is idempotent per run id, so re-publishing the same row
-// is not a second crash.
-func (s *Server) recordGroupLoops(group state.Group, key string, at time.Time, facts map[string]runWorldFact) {
+// is not a second crash. Start-time code identity prefers the recorded working-
+// tree content digest (or rebuilt binary timestamp when sources tracking is
+// disabled) over git HEAD alone, so uncommitted local edits between restarts
+// count as a new generation instead of restart_thrash.
+func (s *Server) recordGroupLoops(group state.Group, key string, at time.Time, prevFacts, facts map[string]runWorldFact) {
 	for _, svc := range group.Services {
 		if svc.RunID != nil && *svc.RunID != "" && svc.Running {
+			runID := *svc.RunID
 			fact := runWorldFact{worktree: key, service: svc.Name}
 			if svc.RuntimeSpecHash != nil {
 				fact.specHash = *svc.RuntimeSpecHash
@@ -250,12 +259,17 @@ func (s *Server) recordGroupLoops(group state.Group, key string, at time.Time, f
 			if svc.CodeHead != nil {
 				fact.codeHead = *svc.CodeHead
 			}
-			facts[*svc.RunID] = fact
+			if prev, ok := prevFacts[runID]; ok && prev.codeID != "" {
+				fact.codeID = prev.codeID
+			} else {
+				fact.codeID = startCodeIdentity(runID, fact.codeHead, svc.ExecutableModifiedAt)
+			}
+			facts[runID] = fact
 			started := at
 			if svc.StartedAt != nil {
 				started = parseSnapshotTime(*svc.StartedAt, at)
 			}
-			s.loops.RecordStart(key, svc.Name, *svc.RunID, fact.specHash, fact.codeHead, started)
+			s.loops.RecordStart(key, svc.Name, runID, fact.specHash, fact.codeID, started)
 		}
 		if svc.Running || svc.LastExit == nil {
 			continue
@@ -266,6 +280,16 @@ func (s *Server) recordGroupLoops(group state.Group, key string, at time.Time, f
 		}
 		s.loops.RecordExit(key, svc.Name, svc.LastExit.RunID, svc.LastExit.Reason, exited)
 	}
+}
+
+func startCodeIdentity(runID, codeHead string, exeModAt *string) string {
+	if snap, err := codeid.Load(runID); err == nil && snap.Digest != "" {
+		return codeHead + ":" + snap.Digest
+	}
+	if exeModAt != nil && *exeModAt != "" {
+		return codeHead + ":exe:" + *exeModAt
+	}
+	return codeHead
 }
 
 // recordRunExit is the OnRunExit half of the same feed. A run that ends between

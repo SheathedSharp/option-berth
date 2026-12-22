@@ -295,6 +295,65 @@ func TestLoopTrackerDetectsCrashLoopAndRestartThrash(t *testing.T) {
 	}
 }
 
+func TestReduceWorldSuppressesRestartThrashOnceServiceIsReady(t *testing.T) {
+	port, pid := 3000, 4242
+	readyGroup := testGroup(state.Service{
+		Name: "api", Running: true, RunID: strPointer("run-3"), PID: &pid,
+		Port: &port, PortActual: &port,
+		Health:       strPointer("/health"),
+		HealthStatus: &state.Health{Status: state.HealthOK, Code: 200},
+	})
+	ports := []state.Port{{
+		Host: "localhost", Port: port, PID: pid,
+		Run: &state.Run{ID: "run-3", Group: "shop", Name: "api"},
+	}}
+	thrash := []LoopSignal{{
+		Kind: LoopRestartThrash, Service: "api", Count: 3, WindowSec: 300,
+		Summary: "3 starts of the same spec and code in 5m", Recommendation: "oberth logs api --once",
+	}}
+
+	readyWorld := ReduceWorld(WorldInput{
+		Group:       readyGroup,
+		Ports:       ports,
+		Observation: &state.Observation{State: state.ObservationObservable},
+		Loops:       thrash,
+	})
+	if len(readyWorld.Diagnosis.Loops) != 0 {
+		t.Fatalf("ready service kept restart_thrash loop: %+v", readyWorld.Diagnosis.Loops)
+	}
+	if !readyWorld.Diagnosis.Healthy || readyWorld.Health != WorldHealthy {
+		t.Fatalf("ready service health=(%q, healthy=%v), want healthy/true", readyWorld.Health, readyWorld.Diagnosis.Healthy)
+	}
+	// Revision must match a world with no stale restart_thrash so expiring the
+	// 5-minute window later does not cause spurious revision churn.
+	cleanWorld := ReduceWorld(WorldInput{
+		Group:       readyGroup,
+		Ports:       ports,
+		Observation: &state.Observation{State: state.ObservationObservable},
+	})
+	if readyWorld.Revision != cleanWorld.Revision {
+		t.Fatalf("ready revision %q != clean revision %q", readyWorld.Revision, cleanWorld.Revision)
+	}
+
+	// When the service is still not ready (e.g. starting or failing health),
+	// restart_thrash remains an active signal.
+	failingGroup := testGroup(state.Service{
+		Name: "api", Running: true, RunID: strPointer("run-3"), PID: &pid,
+		Port: &port, PortActual: &port,
+		Health:       strPointer("/health"),
+		HealthStatus: &state.Health{Status: state.HealthFail, Code: 503, Reason: "unhealthy"},
+	})
+	failingWorld := ReduceWorld(WorldInput{
+		Group:       failingGroup,
+		Ports:       ports,
+		Observation: &state.Observation{State: state.ObservationObservable},
+		Loops:       thrash,
+	})
+	if len(failingWorld.Diagnosis.Loops) != 1 || failingWorld.Diagnosis.Loops[0].Kind != LoopRestartThrash {
+		t.Fatalf("degraded service loops = %+v, want active restart_thrash", failingWorld.Diagnosis.Loops)
+	}
+}
+
 func TestReduceWorldRevisionIgnoresReadTimeButNotCode(t *testing.T) {
 	head := "head-a"
 	group := testGroup(state.Service{
@@ -566,7 +625,7 @@ func runningHealthFailing(name string, port int, deps []string) state.Service {
 		Name: name, DependsOn: deps,
 		Running: true, RunID: strPointer(name + "-1"), PID: intPointer(port + 1000),
 		Port: intPointer(port), PortActual: intPointer(port),
-		Health: &health,
+		Health:       &health,
 		HealthStatus: &state.Health{Status: state.HealthFail, Reason: "upstream"},
 	}
 }
@@ -574,10 +633,10 @@ func runningHealthFailing(name string, port int, deps []string) state.Service {
 func runningHealthy(name string, port int) state.Service {
 	health := healthHTTPEndpoint(port)
 	return state.Service{
-		Name: name,
+		Name:    name,
 		Running: true, RunID: strPointer(name + "-1"), PID: intPointer(port + 1000),
 		Port: intPointer(port), PortActual: intPointer(port),
-		Health: &health,
+		Health:       &health,
 		HealthStatus: &state.Health{Status: state.HealthOK, Code: 200},
 	}
 }
@@ -651,7 +710,7 @@ func TestReduceWorldKeepsIndependentFaultsWhenUpstreamAlsoFailed(t *testing.T) {
 			Name: "bff-admin", DependsOn: []string{"svc-identity"},
 			Running: true, RunID: strPointer("bff-1"), PID: intPointer(200),
 			Port: intPointer(bffPort), PortActual: intPointer(bffPort),
-			Health: strPointer(healthHTTPEndpoint(bffPort)),
+			Health:       strPointer(healthHTTPEndpoint(bffPort)),
 			HealthStatus: &state.Health{Status: state.HealthOK, Code: 200},
 		},
 	)
