@@ -3314,13 +3314,95 @@ class HardeningAndIsolationTests(unittest.TestCase):
             'chmod 700 "$GITHUB_WORKSPACE/source"',
             "test_linux_isolation.py",
             "--dry-run --suite platform \\\n            --agent-user evalagent",
-            "native,oberth,oberth+attn,oberth-mcp,oberth-mcp+attn",
-            'any(a in ("oberth+attn", "oberth-mcp+attn") for a in arms)',
+            "Scenario suite (platform, wild, all)",
+            "native,oberth,oberth+attn",
+            'any(a == "oberth+attn" for a in arms)',
+            "pre_adopt",
+            "github_query",
+            "repo_urls",
+            "judge_model",
+            "judge_protocol",
+            "no_judge_swap",
         ):
             self.assertIn(required, workflow)
+        self.assertNotIn("oberth-mcp", workflow)
         self.assertNotIn("--suite cold", workflow)
         self.assertNotIn("preflight-cold", workflow)
         self.assertNotIn("cold-start fixtures", workflow)
+
+        # Execute the embedded options-validator block directly to prove wild
+        # seed resolution, repo_urls parsing, and blind LLM judge validation.
+        options_block = parsed_blocks[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "github_output.txt"
+            env_wild = {
+                **os.environ,
+                "SUITE": "wild",
+                "SCENARIOS": "all",
+            }
+            proc_wild = subprocess.run(
+                [sys.executable, "-", "{}", str(out_file), "native,oberth,oberth+attn"],
+                input=options_block,
+                env=env_wild,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc_wild.returncode, 0, proc_wild.stderr)
+            out_map = dict(
+                line.split("=", 1)
+                for line in out_file.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+            merged_wild = json.loads(out_map["options"])
+            self.assertTrue(merged_wild["use_wild"])
+            self.assertIsInstance(merged_wild["seed"], int)
+            self.assertGreater(merged_wild["seed"], 0)
+            self.assertFalse(merged_wild["pre_adopt"])
+            self.assertTrue(merged_wild["use_attn"])
+            self.assertFalse(merged_wild["use_judge"])
+
+            out_explicit = Path(tmp) / "github_output_explicit.txt"
+            explicit_json = json.dumps({
+                "seed": 42,
+                "pre_adopt": True,
+                "github_query": "language:Go",
+                "repo_urls": ["https://github.com/acme/demo"],
+                "judge_model": "judge-1",
+                "judge_protocol": "anthropic",
+                "no_judge_swap": True,
+            })
+            proc_explicit = subprocess.run(
+                [sys.executable, "-", explicit_json, str(out_explicit), "native,oberth"],
+                input=options_block,
+                env=env_wild,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc_explicit.returncode, 0, proc_explicit.stderr)
+            explicit_map = dict(
+                line.split("=", 1)
+                for line in out_explicit.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+            merged_explicit = json.loads(explicit_map["options"])
+            self.assertEqual(merged_explicit["seed"], 42)
+            self.assertTrue(merged_explicit["pre_adopt"])
+            self.assertEqual(merged_explicit["repo_urls"], ["https://github.com/acme/demo"])
+            self.assertTrue(merged_explicit["use_judge"])
+            self.assertFalse(merged_explicit["use_attn"])
+
+            # Invalid seed=0 must fail closed.
+            proc_bad = subprocess.run(
+                [sys.executable, "-", '{"seed": 0}', str(out_explicit), "native,oberth"],
+                input=options_block,
+                env=env_wild,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(proc_bad.returncode, 0)
 
         self.assertIn('TMPDIR="$RUNNER_TEMP" python3 -c', workflow)
         self.assertIsNone(
