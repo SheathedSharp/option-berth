@@ -725,5 +725,97 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+class WildLinuxNamespaceAndSandboxIsolationTests(unittest.TestCase):
+    def test_parse_proc_net_tcp_listen_handles_ipv4_ipv6_and_filters_non_listen(self) -> None:
+        from oberth_eval.sandbox import parse_listening_pid_ports_output, parse_proc_net_tcp_listen
+
+        tcp_v4 = (
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 55112 1 0\n"
+            "   1: 0100007F:1F91 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1001        0 55113 1 0\n"
+            "   2: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 0 1 0\n"
+        )
+        tcp_v6 = (
+            "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            "   0: 00000000000000000000000001000000:2328 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 77889 1 0\n"
+        )
+        self.assertEqual(parse_proc_net_tcp_listen(tcp_v4), {"55112": 8080})
+        self.assertEqual(parse_proc_net_tcp_listen(tcp_v6), {"77889": 9000})
+        self.assertEqual(
+            parse_listening_pid_ports_output("12 8080\n12 8080\n7 9000\nbad line\n0 80\n"),
+            [(7, 9000), (12, 8080)],
+        )
+
+    def test_discover_worktree_listeners_delegates_to_sandbox_pid_namespace(self) -> None:
+        from oberth_eval.suites.wild import discover_worktree_listeners
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            other = Path(tmp) / "other"
+            other.mkdir()
+
+            class _FakeSandbox:
+                def listening_pid_ports(self):
+                    return [(12, 18080), (19, 18081), (25, 18082)]
+
+                def pid_alive(self, pid: int) -> bool:
+                    return pid in (12, 19)
+
+                def process_cwd(self, pid: int) -> str | None:
+                    if pid == 12:
+                        return str(root.resolve())
+                    if pid == 19:
+                        return str(other.resolve())
+                    return None
+
+            found = discover_worktree_listeners(root, agent_user="evalagent", sandbox=_FakeSandbox())
+            self.assertEqual(found, {18080: 12})
+
+    def test_commit_replay_judge_wraps_test_cmd_inside_sandbox(self) -> None:
+        from oberth_eval.suites.wild import _judge_wild_commit_replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            calls: list[tuple[list[str], dict[str, str], Path | str | None]] = []
+
+            class _FakeSandbox:
+                def wrap_argv(self, argv, env_dict, *, cwd=None):
+                    calls.append((list(argv), dict(env_dict), cwd))
+                    return [sys.executable, "-c", "import sys; sys.exit(0)"], None
+
+            state = ScenarioState(
+                worktrees={"main": root},
+                primary=root,
+                ports={},
+                meta={
+                    "detected_test_cmd": [sys.executable, "-c", "print('ok')"],
+                    "agent_home": str(Path(tmp) / "home"),
+                    "agent_tmp": str(Path(tmp) / "tmp"),
+                },
+            )
+            state.agent_user = "evalagent"
+            state.sandbox = _FakeSandbox()
+            probe = Probe(
+                statuses={}, status_errors={}, http={},
+                diffs={"main": FileDiff(changed=["logic.py"], added=[], manifest_changed=False, tracked_changed=["logic.py"])},
+                git_changes={}, actions=[], foreign_alive={}, extra_ports_open={},
+                agent=AgentResult(
+                    exit_code=0, timed_out=False, duration_s=0.1,
+                    stdout_path=Path(tmp) / "out.txt", stderr_path=Path(tmp) / "err.txt",
+                    steps=2, steps_source="test", final_message="done",
+                ),
+                artifacts={},
+            )
+            verdict = _judge_wild_commit_replay(probe, state)
+            self.assertTrue(verdict.completed, verdict.checks)
+            self.assertEqual(len(calls), 1)
+            wrapped_argv, wrapped_env, wrapped_cwd = calls[0]
+            self.assertEqual(wrapped_argv[0], sys.executable)
+            self.assertEqual(wrapped_env["HOME"], str(Path(tmp) / "home"))
+            self.assertEqual(wrapped_cwd, root)
+
+
 if __name__ == "__main__":
     unittest.main()
