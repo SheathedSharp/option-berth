@@ -14,7 +14,9 @@ type mockBackend struct {
 	mu sync.Mutex
 
 	inspectSnap mcp.InspectSnapshot
+	inspectErr  error
 	logsSnap    mcp.LogsSnapshot
+	logsErr     error
 	lastLogs    mcp.LogsRequest
 	lastDown    mcp.DownRequest
 	worktrees   mcp.WorktreesSnapshot
@@ -37,6 +39,9 @@ type mockBackend struct {
 func (m *mockBackend) Inspect(ctx context.Context, req mcp.InspectRequest) (mcp.InspectSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.inspectErr != nil {
+		return mcp.InspectSnapshot{}, m.inspectErr
+	}
 	s := m.inspectSnap
 	if req.WorktreeRoot != "" {
 		s.WorktreeRoot = req.WorktreeRoot
@@ -54,6 +59,9 @@ func (m *mockBackend) Logs(ctx context.Context, req mcp.LogsRequest) (mcp.LogsSn
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastLogs = req
+	if m.logsErr != nil {
+		return mcp.LogsSnapshot{}, m.logsErr
+	}
 	s := m.logsSnap
 	s.Service = req.Service
 	s.Mode = req.Mode
@@ -139,7 +147,7 @@ func sampleWorld(root, revision string) runtimecore.World {
 	p := 3000
 	return runtimecore.World{
 		Schema: runtimecore.WorldSchema, Revision: revision, Coverage: runtimecore.CoverageObservable,
-		Health: runtimecore.WorldHealthy,
+		Health:   runtimecore.WorldHealthy,
 		Worktree: runtimecore.WorldIdentity{Root: root, Identity: "wt_sample"},
 		Services: []runtimecore.ServiceRuntime{
 			{Name: "api", State: runtimecore.ServiceReady, Ready: true, Running: true, PortActual: &p},

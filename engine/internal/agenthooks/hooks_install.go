@@ -19,7 +19,10 @@ func isOberthHookCommand(cmd string) bool {
 	if strings.Contains(cmd, "oberth-hook.ts") {
 		return true
 	}
-	return isOberthHookSubcommand(cmd, "post-tool") || isOberthHookSubcommand(cmd, "stop")
+	return isOberthHookSubcommand(cmd, "session-start") ||
+		isOberthHookSubcommand(cmd, "pre-tool") ||
+		isOberthHookSubcommand(cmd, "post-tool") ||
+		isOberthHookSubcommand(cmd, "stop")
 }
 
 func isOberthHookSubcommand(cmd, sub string) bool {
@@ -60,22 +63,30 @@ func splitFirstShellToken(s string) (string, string) {
 	return s, ""
 }
 
-// HookWiringState describes whether a Claude/Codex-style hook file wires
-// Oberth's unified `oberth hook post-tool` and `oberth hook stop` events.
+// HookWiringState describes which unified Oberth hook events a Claude/Codex
+// hook file wires.
 type HookWiringState struct {
-	HasPostTool bool
-	HasStop     bool
+	HasSessionStart bool
+	HasPreTool      bool
+	HasPostTool     bool
+	HasStop         bool
 }
 
-// Complete reports whether both unified hook events are wired.
+// Complete reports whether the core attention delivery hooks (post-tool + stop)
+// are wired.
 func (s HookWiringState) Complete() bool { return s.HasPostTool && s.HasStop }
 
-// Partial reports whether exactly one of the two unified hook events is wired.
+// Full reports whether all unified hook events (session-start, pre-tool,
+// post-tool, stop) are wired.
+func (s HookWiringState) Full() bool {
+	return s.HasSessionStart && s.HasPreTool && s.HasPostTool && s.HasStop
+}
+
+// Partial reports whether exactly one of the core attention hook events is wired.
 func (s HookWiringState) Partial() bool { return (s.HasPostTool || s.HasStop) && !s.Complete() }
 
 // InspectClaudeStyleHooks parses a Claude/Codex JSON hooks file and reports
-// whether hooks.PostToolUse runs `oberth hook post-tool` and hooks.Stop runs
-// `oberth hook stop` under any oberth binary path (quoted, unquoted, or .exe).
+// which unified `oberth hook` events are wired under any oberth binary path.
 func InspectClaudeStyleHooks(raw string) HookWiringState {
 	root, ok := parseJSONMap(raw)
 	if !ok {
@@ -86,8 +97,10 @@ func InspectClaudeStyleHooks(raw string) HookWiringState {
 		return HookWiringState{}
 	}
 	return HookWiringState{
-		HasPostTool: claudeArrayHasOberthSubcommand(asSlice(hooks["PostToolUse"]), "post-tool"),
-		HasStop:     claudeArrayHasOberthSubcommand(asSlice(hooks["Stop"]), "stop"),
+		HasSessionStart: claudeArrayHasOberthSubcommand(asSlice(hooks["SessionStart"]), "session-start"),
+		HasPreTool:      claudeArrayHasOberthSubcommand(asSlice(hooks["PreToolUse"]), "pre-tool"),
+		HasPostTool:     claudeArrayHasOberthSubcommand(asSlice(hooks["PostToolUse"]), "post-tool"),
+		HasStop:         claudeArrayHasOberthSubcommand(asSlice(hooks["Stop"]), "stop"),
 	}
 }
 
@@ -178,6 +191,8 @@ func installClaudeStyleHooks(path, binary string) (bool, error) {
 		root["hooks"] = hooks
 	}
 	changed := false
+	sessionCmd := hookCommand(binary, "session-start", "")
+	preCmd := hookCommand(binary, "pre-tool", "")
 	postCmd := hookCommand(binary, "post-tool", "")
 	stopCmd := hookCommand(binary, "stop", "")
 	for _, spec := range []struct {
@@ -185,6 +200,8 @@ func installClaudeStyleHooks(path, binary string) (bool, error) {
 		cmd     string
 		timeout float64
 	}{
+		{"SessionStart", sessionCmd, 5},
+		{"PreToolUse", preCmd, 5},
 		{"PostToolUse", postCmd, 5},
 		{"Stop", stopCmd, 5},
 	} {
@@ -234,6 +251,7 @@ func installCursorGrokHooks(path, binary, host string) (bool, error) {
 		event string
 		cmd   string
 	}{
+		{"preToolUse", hookCommand(binary, "pre-tool", host)},
 		{"postToolUse", hookCommand(binary, "post-tool", host)},
 		{"stop", hookCommand(binary, "stop", host)},
 	}
@@ -270,22 +288,31 @@ func installAgyHooks(path, binary string) (bool, error) {
 		root["oberth"] = oberthHook
 	}
 	changed := false
+	preCmd := hookCommand(binary, "pre-tool", "agy")
 	postCmd := hookCommand(binary, "post-tool", "agy")
 	stopCmd := hookCommand(binary, "stop", "agy")
 
-	postArr := asSlice(oberthHook["PostToolUse"])
-	if postArr == nil {
-		postArr = []any{}
-	}
-	if !claudeArrayHasCommand(postArr, postCmd) {
-		postArr = append(postArr, map[string]any{
-			"matcher": ".*",
-			"hooks": []any{
-				map[string]any{"type": "command", "command": postCmd},
-			},
-		})
-		oberthHook["PostToolUse"] = postArr
-		changed = true
+	for _, spec := range []struct {
+		event string
+		cmd   string
+	}{
+		{"PreToolUse", preCmd},
+		{"PostToolUse", postCmd},
+	} {
+		arr := asSlice(oberthHook[spec.event])
+		if arr == nil {
+			arr = []any{}
+		}
+		if !claudeArrayHasCommand(arr, spec.cmd) {
+			arr = append(arr, map[string]any{
+				"matcher": ".*",
+				"hooks": []any{
+					map[string]any{"type": "command", "command": spec.cmd},
+				},
+			})
+			oberthHook[spec.event] = arr
+			changed = true
+		}
 	}
 
 	stopArr := asSlice(oberthHook["Stop"])
@@ -358,21 +385,21 @@ func hooksPresentForUninit(agent AgentKind, path string) bool {
 			return false
 		}
 		spec := asMap(root["oberth"])
-		return spec != nil && (arrayHasAnyOberthHook(asSlice(spec["PostToolUse"])) || arrayHasAnyOberthHook(asSlice(spec["Stop"])))
+		return spec != nil && (arrayHasAnyOberthHook(asSlice(spec["PreToolUse"])) || arrayHasAnyOberthHook(asSlice(spec["PostToolUse"])) || arrayHasAnyOberthHook(asSlice(spec["Stop"])))
 	case AgentCursor, AgentGrok:
 		root, ok := parseJSONMap(raw)
 		if !ok {
 			return false
 		}
 		hooks := asMap(root["hooks"])
-		return hooks != nil && (arrayHasAnyOberthHook(asSlice(hooks["postToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["stop"])))
+		return hooks != nil && (arrayHasAnyOberthHook(asSlice(hooks["preToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["postToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["stop"])))
 	case AgentClaude, AgentCodex:
 		root, ok := parseJSONMap(raw)
 		if !ok {
 			return false
 		}
 		hooks := asMap(root["hooks"])
-		return hooks != nil && (arrayHasAnyOberthHook(asSlice(hooks["PostToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["Stop"])))
+		return hooks != nil && (arrayHasAnyOberthHook(asSlice(hooks["SessionStart"])) || arrayHasAnyOberthHook(asSlice(hooks["PreToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["PostToolUse"])) || arrayHasAnyOberthHook(asSlice(hooks["Stop"])))
 	default:
 		return false
 	}
@@ -399,7 +426,9 @@ func claudeStyleHooksConfigured(raw, binary string) bool {
 	if hooks == nil {
 		return false
 	}
-	return claudeArrayHasCommand(asSlice(hooks["PostToolUse"]), hookCommand(binary, "post-tool", "")) &&
+	return claudeArrayHasCommand(asSlice(hooks["SessionStart"]), hookCommand(binary, "session-start", "")) &&
+		claudeArrayHasCommand(asSlice(hooks["PreToolUse"]), hookCommand(binary, "pre-tool", "")) &&
+		claudeArrayHasCommand(asSlice(hooks["PostToolUse"]), hookCommand(binary, "post-tool", "")) &&
 		claudeArrayHasCommand(asSlice(hooks["Stop"]), hookCommand(binary, "stop", ""))
 }
 
@@ -412,7 +441,8 @@ func cursorGrokHooksConfigured(raw, binary, host string) bool {
 	if hooks == nil {
 		return false
 	}
-	return arrayHasCommand(asSlice(hooks["postToolUse"]), hookCommand(binary, "post-tool", host)) &&
+	return arrayHasCommand(asSlice(hooks["preToolUse"]), hookCommand(binary, "pre-tool", host)) &&
+		arrayHasCommand(asSlice(hooks["postToolUse"]), hookCommand(binary, "post-tool", host)) &&
 		arrayHasCommand(asSlice(hooks["stop"]), hookCommand(binary, "stop", host))
 }
 
@@ -425,7 +455,8 @@ func agyHooksConfigured(raw, binary string) bool {
 	if spec == nil {
 		return false
 	}
-	return claudeArrayHasCommand(asSlice(spec["PostToolUse"]), hookCommand(binary, "post-tool", "agy")) &&
+	return claudeArrayHasCommand(asSlice(spec["PreToolUse"]), hookCommand(binary, "pre-tool", "agy")) &&
+		claudeArrayHasCommand(asSlice(spec["PostToolUse"]), hookCommand(binary, "post-tool", "agy")) &&
 		arrayHasCommand(asSlice(spec["Stop"]), hookCommand(binary, "stop", "agy"))
 }
 
@@ -498,7 +529,7 @@ func uninitClaudeStyleHooks(path string) (bool, error) {
 		return false, nil
 	}
 	changed := false
-	for _, event := range []string{"PostToolUse", "Stop"} {
+	for _, event := range []string{"SessionStart", "PreToolUse", "PostToolUse", "Stop"} {
 		arr := asSlice(hooks[event])
 		if arr == nil {
 			continue
@@ -535,7 +566,7 @@ func uninitCursorGrokHooks(path string) (bool, error) {
 		return false, nil
 	}
 	changed := false
-	for _, event := range []string{"postToolUse", "stop"} {
+	for _, event := range []string{"preToolUse", "postToolUse", "stop"} {
 		arr := asSlice(hooks[event])
 		if arr == nil {
 			continue
@@ -572,7 +603,7 @@ func uninitAgyHooks(path string) (bool, error) {
 		return false, nil
 	}
 	changed := false
-	for _, event := range []string{"PostToolUse", "Stop"} {
+	for _, event := range []string{"PreToolUse", "PostToolUse", "Stop"} {
 		arr := asSlice(spec[event])
 		if arr == nil {
 			continue

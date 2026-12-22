@@ -1,10 +1,53 @@
-// Pi / OMP Oberth hook extension (post-tool + stop).
+// Pi / OMP Oberth hook extension (pre-tool + post-tool + stop).
 import { spawnSync } from "node:child_process";
 import { basename } from "node:path";
 
 export interface OberthHookMeta {
   sessionId?: string;
   cwd?: string;
+}
+
+export interface OberthPreToolResult {
+  decision?: "ask";
+  reason?: string;
+  additionalContext?: string;
+  stdout: string;
+}
+
+export function checkPreToolWithOberth(
+  host: "pi" | "omp",
+  toolName: string,
+  toolInput?: Record<string, unknown>,
+  meta: OberthHookMeta = {},
+): OberthPreToolResult {
+  const payload = JSON.stringify({
+    session_id: meta.sessionId,
+    cwd: meta.cwd ?? process.cwd(),
+    tool_name: toolName,
+    tool_input: toolInput ?? {},
+    hook_event_name: "PreToolUse",
+  });
+  const proc = spawnSync("oberth", ["hook", "pre-tool", "--host", host], {
+    input: payload,
+    encoding: "utf-8",
+    windowsHide: true,
+  });
+  const stdout = proc.stdout || "";
+  try {
+    const parsed = JSON.parse(stdout || "{}");
+    const decision = parsed.decision === "ask" ? "ask" : undefined;
+    const reason =
+      typeof parsed.reason === "string" && parsed.reason.trim() !== ""
+        ? parsed.reason.trim()
+        : undefined;
+    const ctx =
+      typeof parsed.additionalContext === "string" && parsed.additionalContext.trim() !== ""
+        ? parsed.additionalContext.trim()
+        : undefined;
+    return { decision, reason, additionalContext: ctx, stdout };
+  } catch {
+    return { stdout };
+  }
 }
 
 export interface OberthPostToolResult {
@@ -124,6 +167,28 @@ export default function (pi: any) {
   }
   const host = extensionHost();
   let stopFollowupInFlight = false;
+
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    const toolName = String(event?.toolName ?? "");
+    const input =
+      event && typeof event.input === "object" && event.input !== null
+        ? (event.input as Record<string, unknown>)
+        : {};
+    const res = checkPreToolWithOberth(host, toolName, input, metaFor(ctx));
+    if (res.decision === "ask" && res.reason) {
+      if (typeof ctx?.ui?.confirm === "function") {
+        const ok = await ctx.ui.confirm("Confirm oberth.yaml diff", res.reason);
+        if (!ok) {
+          return { block: true, reason: "User rejected oberth.yaml modification." };
+        }
+      } else {
+        return { block: true, reason: res.reason };
+      }
+    }
+    if (res.additionalContext && typeof ctx?.ui?.notify === "function") {
+      ctx.ui.notify(res.additionalContext, "info");
+    }
+  });
 
   pi.on("tool_result", async (event: any, ctx: any) => {
     const toolName = String(event?.toolName ?? "");

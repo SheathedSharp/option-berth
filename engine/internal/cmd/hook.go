@@ -28,7 +28,12 @@ var hookCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(hookCmd)
-	hookCmd.AddCommand(newHookPostToolCmd(), newHookStopCmd())
+	hookCmd.AddCommand(
+		newHookSessionStartCmd(),
+		newHookPreToolCmd(),
+		newHookPostToolCmd(),
+		newHookStopCmd(),
+	)
 }
 
 func newHookPostToolCmd() *cobra.Command {
@@ -105,6 +110,18 @@ func runHookPostTool(cmd *cobra.Command, hostFlag, project string) error {
 		return err
 	}
 	if skip {
+		// Lazy fallback for hosts that do not fire SessionStart or PreToolUse:
+		// auto-bootstrap oberth.yaml once when runnable declarations exist.
+		if resolved, ok := hookResolvedWorktree(project); ok {
+			if msg, created := maybeAutoBootstrapManifest(cmd.Context(), resolved); created && msg != "" {
+				out, fmtErr := agenthooks.FormatPostTool(host, msg)
+				if fmtErr != nil {
+					return fmtErr
+				}
+				_, err = cmd.OutOrStdout().Write(append(out, '\n'))
+				return err
+			}
+		}
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	ensureHookWorktreeObserved(cmd.Context(), root)
@@ -162,6 +179,18 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 		return err
 	}
 	if skip {
+		// Lazy fallback for hosts that do not fire SessionStart or PreToolUse:
+		// auto-bootstrap oberth.yaml once when runnable declarations exist.
+		if resolved, ok := hookResolvedWorktree(project); ok {
+			if msg, created := maybeAutoBootstrapManifest(cmd.Context(), resolved); created && msg != "" {
+				out, fmtErr := agenthooks.FormatPostTool(host, msg)
+				if fmtErr != nil {
+					return fmtErr
+				}
+				_, err = cmd.OutOrStdout().Write(append(out, '\n'))
+				return err
+			}
+		}
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	ensureHookWorktreeObserved(cmd.Context(), root)

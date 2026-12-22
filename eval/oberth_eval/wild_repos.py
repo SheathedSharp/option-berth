@@ -49,14 +49,17 @@ GITHUB_SEARCH_API = "https://api.github.com/search/repositories"
 USER_AGENT = "option-berth-eval-wild/1.0"
 
 # Structural complexity search profiles (NEVER specific repo names!).
-# Each profile uses GitHub's `topic:self-hosted` structural signal to sample
-# authentic, active, non-fork, non-archived production server applications
-# across diverse languages instead of middleware libraries or pure CLI tools.
+# Prioritize multi-service compose and microservice topologies alongside
+# self-hosted applications across diverse languages so wild scenarios
+# exercise genuine multi-service dependencies and blast-radius boundaries.
 DEFAULT_SEARCH_PROFILES: tuple[str, ...] = (
+    'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:Go',
+    'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:TypeScript',
+    'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:Python',
+    'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:JavaScript',
+    'stars:>=100 archived:false fork:false size:200..40000 topic:microservices language:Go',
+    'stars:>=100 archived:false fork:false size:200..40000 topic:microservices language:TypeScript',
     'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Go',
-    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:TypeScript',
-    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Python',
-    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:JavaScript',
     'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Rust',
 )
 
@@ -1042,7 +1045,7 @@ def acquire_validated_repo(
     cache_dir: Path | None = None,
     clone_depth: int = 1,
     require_multiple_services: bool = False,
-    max_attempts: int = 12,
+    max_attempts: int = 20,
     validator: Callable[[AcquiredRepo], tuple[bool, str, Any]] | None = None,
     docker_ready: bool | None = None,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
@@ -1152,7 +1155,7 @@ def acquire_admitted_repo(
     cache_dir: Path | None = None,
     clone_depth: int = 1,
     require_multiple_services: bool = False,
-    max_attempts: int = 12,
+    max_attempts: int = 20,
     docker_ready: bool | None = None,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
     which: Callable[[str], str | None] = shutil.which,
