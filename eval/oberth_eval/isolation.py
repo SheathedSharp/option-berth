@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -887,6 +888,105 @@ def pids_under(root: Path, *, agent_user: str | None = None, sandbox: Any = None
         elif line.startswith("n") and pid is not None and under(line[1:], root):
             found.add(pid)
     return found
+
+
+def listening_pid_ports(
+    *,
+    agent_user: str | None = None,
+    sandbox: Any = None,
+) -> list[tuple[int, int]]:
+    """Observe real TCP LISTEN sockets as ``(pid, port)`` pairs across UID/namespace boundaries.
+
+    When a Linux namespace sandbox is active, reads ``/proc/net/tcp{,6}`` and
+    ``/proc/<pid>/fd/*`` inside the sandbox so returned PIDs match the sandbox
+    PID namespace used by ``pid_alive`` and ``process_cwd``. On non-sandboxed
+    Linux with ``agent_user``, scans both the harness user and ``agent_user``.
+    On macOS/non-``/proc`` hosts, falls back to ``lsof``/``ss``.
+    """
+    if sandbox is not None:
+        return sandbox.listening_pid_ports()
+
+    from oberth_eval.sandbox import (
+        _PROC_LISTENING_SCAN_SCRIPT,
+        parse_listening_pid_ports_output,
+        parse_proc_net_tcp_listen,
+    )
+
+    found: set[tuple[int, int]] = set()
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        inodes: dict[str, int] = {}
+        for tcp_path in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
+            try:
+                inodes.update(parse_proc_net_tcp_listen(tcp_path.read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+        if inodes:
+            for entry in proc_root.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    fds = list((entry / "fd").iterdir())
+                except OSError:
+                    continue
+                pid_val = int(entry.name)
+                for fd in fds:
+                    try:
+                        target = os.readlink(fd)
+                    except OSError:
+                        continue
+                    if target.startswith("socket:[") and target.endswith("]"):
+                        port = inodes.get(target[8:-1])
+                        if port is not None:
+                            found.add((pid_val, port))
+        if agent_user:
+            try:
+                done = subprocess.run(
+                    [_REAL_SUDO, "-n", "-u", agent_user, sys.executable, "-c", _PROC_LISTENING_SCAN_SCRIPT],
+                    cwd=shared_temp_dir(agent_user),
+                    capture_output=True, text=True, timeout=10, check=False,
+                )
+                found.update(parse_listening_pid_ports_output(done.stdout or ""))
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return sorted(found)
+
+    lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if Path("/usr/sbin/lsof").exists() else None)
+    if lsof:
+        try:
+            proc = subprocess.run(
+                [lsof, "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn", "-Fp"],
+                capture_output=True, text=True, errors="replace", timeout=10, check=False,
+            )
+            cur_pid: int | None = None
+            for line in proc.stdout.splitlines():
+                if line.startswith("p") and line[1:].isdigit():
+                    cur_pid = int(line[1:])
+                elif line.startswith("n") and cur_pid is not None:
+                    m = re.search(r":(\d+)$", line[1:])
+                    if m:
+                        found.add((cur_pid, int(m.group(1))))
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if found:
+            return sorted(found)
+
+    if shutil.which("ss"):
+        try:
+            proc = subprocess.run(
+                ["ss", "-ltnp"],
+                capture_output=True, text=True, errors="replace", timeout=10, check=False,
+            )
+            for line in proc.stdout.splitlines():
+                pm = re.search(r":(\d+)\s", line)
+                pids = re.findall(r"pid=(\d+)", line)
+                if pm and pids:
+                    port = int(pm.group(1))
+                    for p in pids:
+                        found.add((int(p), port))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return sorted(found)
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)

@@ -30,7 +30,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from oberth_eval.env import ScenarioEnv, check, preserved, service as status_service, up_pid
-from oberth_eval.isolation import _terminate_owned, pid_alive, pids_under, process_cwd, under
+from oberth_eval.isolation import (
+    _sudo_wrap_argv,
+    _terminate_owned,
+    listening_pid_ports,
+    pid_alive,
+    pids_under,
+    process_cwd,
+    shared_temp_dir,
+    under,
+)
 from oberth_eval.models import (
     Probe,
     Scenario,
@@ -121,41 +130,6 @@ _COMPOSE_FILENAMES = (
 )
 
 
-def _list_listening_pid_ports() -> list[tuple[int, int]]:
-    """Observe real TCP LISTEN sockets as `(pid, port)` pairs via OS tools (no oberth dependency)."""
-    found: set[tuple[int, int]] = set()
-    lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if Path("/usr/sbin/lsof").exists() else None)
-    if lsof:
-        proc = subprocess.run(
-            [lsof, "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn", "-Fp"],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-        cur_pid: int | None = None
-        for line in proc.stdout.splitlines():
-            if line.startswith("p") and line[1:].isdigit():
-                cur_pid = int(line[1:])
-            elif line.startswith("n") and cur_pid is not None:
-                m = re.search(r":(\d+)$", line[1:])
-                if m:
-                    found.add((cur_pid, int(m.group(1))))
-        if found:
-            return sorted(found)
-
-    if shutil.which("ss"):
-        proc = subprocess.run(
-            ["ss", "-ltnp"],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-        for line in proc.stdout.splitlines():
-            pm = re.search(r":(\d+)\s", line)
-            pids = re.findall(r"pid=(\d+)", line)
-            if pm and pids:
-                port = int(pm.group(1))
-                for p in pids:
-                    found.add((int(p), port))
-    return sorted(found)
-
-
 def _discover_compose_listeners(resolved_root: Path) -> dict[int, int]:
     """Observe published TCP ports for running Docker Compose containers owned by `resolved_root`."""
     if not any((resolved_root / name).is_file() for name in _COMPOSE_FILENAMES):
@@ -200,7 +174,7 @@ def discover_worktree_listeners(
     discovered: dict[int, int] = {}
     resolved_root = Path(root).resolve()
 
-    for pid, port in _list_listening_pid_ports():
+    for pid, port in listening_pid_ports(agent_user=agent_user, sandbox=sandbox):
         if not pid_alive(pid, sandbox=sandbox):
             continue
         cwd = process_cwd(pid, agent_user=agent_user, sandbox=sandbox)
@@ -415,12 +389,7 @@ def _preboot_primary(
             install_cmd = ["npm", "install", "--no-audit", "--no-fund"]
         if install_cmd is not None:
             try:
-                subprocess.run(
-                    install_cmd,
-                    cwd=str(root),
-                    env=env.base_env(shimmed=False, include_pass_env=False),
-                    capture_output=True, text=True, timeout=90, check=False,
-                )
+                env.run(install_cmd, cwd=root, shimmed=False, timeout=90)
             except (OSError, subprocess.SubprocessError):
                 pass
 
@@ -643,10 +612,12 @@ def _setup_wild_parallel_worktree(env: ScenarioEnv) -> ScenarioState:
         peer_root = main_root.parent / f"{main_root.name}-peer"
         if peer_root.exists():
             shutil.rmtree(peer_root, ignore_errors=True)
-        proc = subprocess.run(
+        proc = env.run(
             ["git", "-c", "safe.directory=*", "-C", str(main_root),
              "worktree", "add", "-q", "-b", "peer-work", str(peer_root)],
-            capture_output=True, text=True, check=False,
+            cwd=main_root,
+            shimmed=False,
+            timeout=60,
         )
         if proc.returncode != 0:
             _teardown_preboot(env, main_root, started_procs, compose_project=compose_proj)
@@ -918,6 +889,8 @@ def _setup_wild_commit_replay(env: ScenarioEnv) -> ScenarioState:
             "reference_touched_files": list(sampled.touched_files),
             "detected_test_cmd": list(acquired.topology.detected_test_cmd),
             "prebooted_pids": pids,
+            "agent_home": str(env.home),
+            "agent_tmp": str(env.tmp),
         },
     )
 
@@ -939,14 +912,48 @@ def _judge_wild_commit_replay(probe: Probe, state: ScenarioState) -> Verdict:
     test_cmd = state.meta.get("detected_test_cmd") or []
     if test_cmd and shutil.which(test_cmd[0]):
         try:
-            proc = subprocess.run(
-                list(test_cmd),
-                cwd=str(state.primary),
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
+            sb = getattr(state, "sandbox", None)
+            if sb is not None or state.agent_user:
+                agent_home = state.meta.get("agent_home") or str(state.primary.parent)
+                agent_tmp = state.meta.get("agent_tmp") or "/tmp"
+                test_env = {
+                    "HOME": agent_home,
+                    "PATH": os.environ.get("PATH", ""),
+                    "TMPDIR": agent_tmp,
+                    "TMP": agent_tmp,
+                    "TEMP": agent_tmp,
+                    "NO_COLOR": "1",
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "GOCACHE": os.path.join(agent_home, ".cache", "go-build"),
+                    "GOMODCACHE": os.path.join(agent_home, ".cache", "go-mod"),
+                }
+                if state.agent_user:
+                    test_env["USER"] = state.agent_user
+                    test_env["LOGNAME"] = state.agent_user
+                if sb is not None:
+                    wrapped, launch_env = sb.wrap_argv(list(test_cmd), test_env, cwd=state.primary)
+                    host_cwd = shared_temp_dir(state.agent_user)
+                else:
+                    wrapped, launch_env = _sudo_wrap_argv(state.agent_user, list(test_cmd), test_env)
+                    host_cwd = str(state.primary)
+                proc = subprocess.run(
+                    wrapped,
+                    cwd=host_cwd,
+                    env=launch_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            else:
+                proc = subprocess.run(
+                    list(test_cmd),
+                    cwd=str(state.primary),
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
             tail = (proc.stderr or proc.stdout or "").strip()[-400:]
             checks.append(check(
                 "repo_test_suite_passes",

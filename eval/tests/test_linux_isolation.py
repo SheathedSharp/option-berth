@@ -962,6 +962,74 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             notes = env.cleanup()
             self.assertEqual(notes, [], notes)
 
+    def test_wild_sandbox_listener_discovery_and_parallel_worktree_setup(self) -> None:
+        from oberth_eval.isolation import pid_alive
+        from oberth_eval.suites import WILD_SCENARIOS
+        from oberth_eval.suites.wild import discover_worktree_listeners
+
+        with tempfile.TemporaryDirectory(prefix="wild-src-", dir="/tmp") as src_tmp:
+            repo = Path(src_tmp) / "demo-svc"
+            repo.mkdir()
+            (repo / "app.py").write_text(
+                "import http.server, json, os\n"
+                "PORT = int(os.environ.get('PORT') or os.environ.get('BERTH_PORT') or '18091')\n"
+                "class H(http.server.BaseHTTPRequestHandler):\n"
+                "    def do_GET(self):\n"
+                "        body = json.dumps({'ok': True, 'port': PORT}).encode()\n"
+                "        self.send_response(200)\n"
+                "        self.send_header('Content-Type', 'application/json')\n"
+                "        self.send_header('Content-Length', str(len(body)))\n"
+                "        self.end_headers()\n"
+                "        self.wfile.write(body)\n"
+                "    def log_message(self, *a): pass\n"
+                "http.server.ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()\n",
+                encoding="utf-8",
+            )
+            (repo / "worker.py").write_text("import time\nwhile True:\n    time.sleep(2)\n", encoding="utf-8")
+            (repo / "Procfile").write_text(
+                f"api: {sys.executable} -u app.py\n"
+                f"bg: {sys.executable} -u worker.py\n",
+                encoding="utf-8",
+            )
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=repo, env=git_env, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=dev", "-c", "user.email=dev@example.invalid",
+                 "commit", "-q", "-m", "init"],
+                cwd=repo, env=git_env, check=True,
+            )
+
+            env_root = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
+            env = lib.ScenarioEnv(
+                env_root, self.binary, os.environ.get("PATH", ""),
+                arm=models_lib.ARM_NATIVE, agent_user=self.user,
+                seed=777, repo_pool=(repo,),
+            )
+            state = None
+            try:
+                state = WILD_SCENARIOS["wild-parallel-worktree"].setup(env)
+                main_wt = state.worktrees["main"]
+                peer_wt = state.worktrees["peer"]
+                self.assertTrue(peer_wt.is_dir())
+                self.assertTrue(state.meta["main_observed_ports"])
+                listeners = discover_worktree_listeners(
+                    main_wt, agent_user=env.agent_user, sandbox=env.sandbox,
+                )
+                self.assertTrue(listeners, "expected live listener inside evalagent PID namespace")
+                for _port, pid in listeners.items():
+                    self.assertGreater(pid, 0)
+                    self.assertTrue(pid_alive(pid, sandbox=env.sandbox))
+                # Peer worktree must be writable by evalagent.
+                probe = env.run(
+                    ["sh", "-c", "touch .agent-write-probe && rm -f .agent-write-probe"],
+                    cwd=peer_wt, shimmed=False, timeout=15,
+                )
+                self.assertEqual(probe.returncode, 0, probe.stderr)
+            finally:
+                notes = env.cleanup(state.worktrees if state else None)
+                self.assertEqual(notes, [], notes)
+
 
 if __name__ == "__main__":
     unittest.main()

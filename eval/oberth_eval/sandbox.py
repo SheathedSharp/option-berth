@@ -205,6 +205,81 @@ def filter_mask_files(candidates: tuple[Path, ...] | list[Path], *, run_root: Pa
     return tuple(out)
 
 
+_PROC_LISTENING_SCAN_SCRIPT = (
+    "import os, pathlib\n"
+    "inodes = {}\n"
+    "for p in ('/proc/net/tcp', '/proc/net/tcp6'):\n"
+    "    try:\n"
+    "        lines = pathlib.Path(p).read_text(encoding='utf-8', errors='replace').splitlines()[1:]\n"
+    "    except OSError:\n"
+    "        continue\n"
+    "    for line in lines:\n"
+    "        parts = line.split()\n"
+    "        if len(parts) < 10 or parts[3].upper() != '0A':\n"
+    "            continue\n"
+    "        inode = parts[9]\n"
+    "        if not inode or inode == '0':\n"
+    "            continue\n"
+    "        try:\n"
+    "            port = int(parts[1].rsplit(':', 1)[1], 16)\n"
+    "        except (IndexError, ValueError):\n"
+    "            continue\n"
+    "        if 1 <= port <= 65535:\n"
+    "            inodes[inode] = port\n"
+    "seen = set()\n"
+    "if inodes:\n"
+    "    for entry in pathlib.Path('/proc').iterdir():\n"
+    "        if not entry.name.isdigit():\n"
+    "            continue\n"
+    "        fd_dir = entry / 'fd'\n"
+    "        try:\n"
+    "            fds = list(fd_dir.iterdir())\n"
+    "        except OSError:\n"
+    "            continue\n"
+    "        pid = int(entry.name)\n"
+    "        for fd in fds:\n"
+    "            try:\n"
+    "                target = os.readlink(fd)\n"
+    "            except OSError:\n"
+    "                continue\n"
+    "            if target.startswith('socket:[') and target.endswith(']'):\n"
+    "                port = inodes.get(target[8:-1])\n"
+    "                if port is not None and (pid, port) not in seen:\n"
+    "                    seen.add((pid, port))\n"
+    "                    print(f'{pid} {port}')\n"
+)
+
+
+def parse_proc_net_tcp_listen(text: str) -> dict[str, int]:
+    """Parse Linux ``/proc/net/tcp{,6}`` text into ``{inode: listening_port}``."""
+    inodes: dict[str, int] = {}
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 10 or parts[3].upper() != "0A":
+            continue
+        inode = parts[9]
+        if not inode or inode == "0":
+            continue
+        try:
+            port = int(parts[1].rsplit(":", 1)[1], 16)
+        except (IndexError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            inodes[inode] = port
+    return inodes
+
+
+def parse_listening_pid_ports_output(text: str) -> list[tuple[int, int]]:
+    found: set[tuple[int, int]] = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            pid, port = int(parts[0]), int(parts[1])
+            if pid > 0 and 1 <= port <= 65535:
+                found.add((pid, port))
+    return sorted(found)
+
+
 class LinuxNamespaceSandbox:
     def __init__(
         self,
@@ -389,6 +464,13 @@ class LinuxNamespaceSandbox:
             if line.strip().isdigit():
                 found.add(int(line.strip()))
         return found
+
+    def listening_pid_ports(self) -> list[tuple[int, int]]:
+        """Return ``(sandbox_pid, port)`` pairs for TCP LISTEN sockets inside this PID namespace."""
+        if self._closed or self.host_pid <= 1:
+            return []
+        done = self._nsenter([sys.executable, "-c", _PROC_LISTENING_SCAN_SCRIPT], mount=True)
+        return parse_listening_pid_ports_output(done.stdout or "")
 
     def signal_pid(self, pid: int, sig: int, *, pgid: bool = False) -> None:
         if self._closed or self.host_pid <= 1 or pid <= 1:
