@@ -331,3 +331,90 @@ func TestCmdMCPBackendEmitDeltaChanges(t *testing.T) {
 		t.Fatalf("port-attributed changes = %+v, want [wt_b]", changes)
 	}
 }
+
+func TestCmdMCPBackendInspectManifestlessReturnsLiveFacts(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	// Make it a manifest-less directory with a package.json declaration and a live listener.
+	pkgJSON := `{"name":"demo-app","scripts":{"dev":"vite --port 5173"}}`
+	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(pkgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	prevScan := scanPorts
+	scanPorts = func() ([]ports.ListeningPort, string, error) {
+		return []ports.ListeningPort{
+			{
+				Port:        5173,
+				PID:         9001,
+				Process:     "node",
+				Command:     "node ./node_modules/.bin/vite --port 5173",
+				Cwd:         root,
+				BindAddress: "127.0.0.1",
+				IPVersion:   "ipv4",
+				Type:        ports.PortTypeUser,
+			},
+			{
+				Port:        9999,
+				PID:         9002,
+				Process:     "other",
+				Command:     "other-server",
+				Cwd:         filepath.Dir(root),
+				BindAddress: "127.0.0.1",
+				IPVersion:   "ipv4",
+				Type:        ports.PortTypeUser,
+			},
+		}, "test", nil
+	}
+	t.Cleanup(func() { scanPorts = prevScan })
+
+	backend := newCmdMCPBackend(true)
+	snap, err := backend.Inspect(context.Background(), mcp.InspectRequest{WorktreeRoot: root})
+	if err != nil {
+		t.Fatalf("Inspect on manifest-less dir with listener failed: %v", err)
+	}
+	if !snap.ManifestMissing {
+		t.Fatalf("ManifestMissing = false, want true")
+	}
+	if len(snap.UnownedPorts) != 1 || snap.UnownedPorts[0].Port != 5173 {
+		t.Fatalf("UnownedPorts = %+v, want single port 5173 from this worktree", snap.UnownedPorts)
+	}
+	if len(snap.DeclaredCandidates) != 1 || snap.DeclaredCandidates[0].Name != "dev" {
+		t.Fatalf("DeclaredCandidates = %+v, want package.json dev script", snap.DeclaredCandidates)
+	}
+	if !strings.Contains(snap.Guidance, "oberth init") || !strings.Contains(snap.Guidance, "oberth start -d") {
+		t.Fatalf("Guidance = %q, want actionable init/start instructions", snap.Guidance)
+	}
+	if snap.World.Revision == "" {
+		t.Fatalf("expected non-empty World.Revision for delta caching")
+	}
+
+	// Idle empty directory without manifest, declarations, or listeners also returns live facts (not not_found).
+	emptyRoot := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(emptyRoot); err == nil {
+		emptyRoot = resolved
+	}
+	emptySnap, err := backend.Inspect(context.Background(), mcp.InspectRequest{WorktreeRoot: emptyRoot})
+	if err != nil {
+		t.Fatalf("Inspect on empty manifest-less dir failed: %v", err)
+	}
+	if !emptySnap.ManifestMissing || len(emptySnap.UnownedPorts) != 0 || len(emptySnap.DeclaredCandidates) != 0 {
+		t.Fatalf("unexpected empty manifest-less snapshot: %+v", emptySnap)
+	}
+	if !strings.Contains(emptySnap.Guidance, "oberth start -d") {
+		t.Fatalf("empty Guidance = %q, want ad-hoc start instruction", emptySnap.Guidance)
+	}
+
+	// Nonexistent directory must still return not_found error.
+	_, err = backend.Inspect(context.Background(), mcp.InspectRequest{WorktreeRoot: filepath.Join(root, "does-not-exist")})
+	if err == nil {
+		t.Fatal("expected not_found error for nonexistent directory")
+	}
+	if env := mcp.ClassifyError(err); env.Code != "not_found" {
+		t.Fatalf("nonexistent error = %+v, want not_found", env)
+	}
+}

@@ -340,8 +340,8 @@ func TestPiggybackAlertsSurfaceTriageAssessmentOncePerEnrichment(t *testing.T) {
 
 func TestPiggybackAlertsTruncateUTF8AndBoundTotal(t *testing.T) {
 	root := t.TempDir()
-	longSummary := strings.Repeat("错误", 400)   // 2400 bytes of multi-byte UTF-8
-	longErr := strings.Repeat("日志", 200)       // 1200 bytes
+	longSummary := strings.Repeat("错误", 400) // 2400 bytes of multi-byte UTF-8
+	longErr := strings.Repeat("日志", 200)     // 1200 bytes
 	mb := &mockBackend{
 		inspectSnap: mcp.InspectSnapshot{World: runtimecore.World{Revision: "r1", Health: runtimecore.WorldHealthy}},
 		liveNotes: attn.LiveNotesDocument{
@@ -405,5 +405,71 @@ func TestClassifyErrorNextTool(t *testing.T) {
 	env := mcp.ClassifyError(&mcp.CodedError{Code: "not_found", Message: "x"})
 	if env.NextTool != "oberth_inspect" || env.Category != "refusal" {
 		t.Fatalf("env = %+v", env)
+	}
+}
+
+func TestInspectManifestlessFieldsAndNoSelfLoopNextTool(t *testing.T) {
+	root := t.TempDir()
+	mb := &mockBackend{
+		inspectSnap: mcp.InspectSnapshot{
+			World: runtimecore.World{
+				Schema: runtimecore.WorldSchema, Revision: "r-ml",
+				Coverage: runtimecore.CoverageObservable, Health: runtimecore.WorldIdle,
+				Worktree: runtimecore.WorldIdentity{Root: root, Identity: "wt_ml", Group: "demo"},
+			},
+			ManifestMissing: true,
+			UnownedPorts:    []mcp.UnownedPort{{Port: 8000, PID: 4242, Command: "python app.py"}},
+			DeclaredCandidates: []mcp.DeclaredCandidate{
+				{Name: "web", Cmd: "npm run dev", Port: 3000, Source: "package.json#scripts.dev"},
+			},
+			Guidance: "No oberth.yaml yet.",
+		},
+	}
+	s := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: root})
+	ctx := context.Background()
+
+	res := callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root})
+	if res.IsError {
+		t.Fatalf("unexpected error: %+v", res)
+	}
+	body := structured(t, res)
+	wt, _ := body["worktree"].(map[string]any)
+	if wt["manifest_present"] != false {
+		t.Fatalf("manifest_present = %#v, want false", wt["manifest_present"])
+	}
+	if lengthOf(body["unowned_ports"]) != 1 {
+		t.Fatalf("unowned_ports = %#v, want 1", body["unowned_ports"])
+	}
+	if lengthOf(body["declared_candidates"]) != 1 {
+		t.Fatalf("declared_candidates = %#v, want 1", body["declared_candidates"])
+	}
+	if body["guidance"] != "No oberth.yaml yet." {
+		t.Fatalf("guidance = %#v", body["guidance"])
+	}
+
+	// If oberth_inspect itself returns not_found, it must not self-loop via next_tool="oberth_inspect".
+	mb.inspectErr = &mcp.CodedError{Code: "not_found", Message: "missing path"}
+	errRes := callTool(t, s, ctx, "oberth_inspect", map[string]any{"worktree": root})
+	if !errRes.IsError {
+		t.Fatalf("expected error result")
+	}
+	errBody := structured(t, errRes)
+	env, ok := errBody["error"].(mcp.ErrorEnvelope)
+	if !ok {
+		t.Fatalf("error body type = %T (%#v)", errBody["error"], errBody["error"])
+	}
+	if env.NextTool != "" {
+		t.Fatalf("oberth_inspect must not suggest itself as next_tool, got %+v", env)
+	}
+
+	// Another tool returning not_found still suggests oberth_inspect.
+	mb.logsErr = &mcp.CodedError{Code: "not_found", Message: "unknown service"}
+	logsErrRes := callTool(t, s, ctx, "oberth_logs", map[string]any{"service": "nope", "worktree": root})
+	if !logsErrRes.IsError {
+		t.Fatalf("expected logs error")
+	}
+	logsEnv, _ := structured(t, logsErrRes)["error"].(mcp.ErrorEnvelope)
+	if logsEnv.NextTool != "oberth_inspect" {
+		t.Fatalf("oberth_logs not_found next_tool = %q, want oberth_inspect", logsEnv.NextTool)
 	}
 }

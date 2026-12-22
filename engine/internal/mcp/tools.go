@@ -64,7 +64,14 @@ func toolOK(body any) CallToolResult {
 }
 
 func toolErr(err error) CallToolResult {
+	return toolErrFor("", err)
+}
+
+func toolErrFor(toolName string, err error) CallToolResult {
 	env := ClassifyError(err)
+	if env.NextTool != "" && env.NextTool == toolName {
+		env.NextTool = ""
+	}
 	body := map[string]any{"error": env}
 	return CallToolResult{
 		Content:           []ContentBlock{{Type: "text", Text: compactString(body)}},
@@ -127,7 +134,7 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	if scope == "worktrees" {
 		snap, err := s.opts.Backend.Worktrees(ctx, WorktreesRequest{Gone: args.Gone})
 		if err != nil {
-			return toolErr(err), nil
+			return toolErrFor(params.Name, err), nil
 		}
 		trees := snap.Worktrees
 		if trees == nil {
@@ -143,13 +150,13 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	}
 	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	snap, err := s.opts.Backend.Inspect(ctx, InspectRequest{
 		WorktreeRoot: root, Services: args.Services, Gone: args.Gone,
 	})
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	world := snap.World
 	scopeKey := inspectScopeKey(root, args.Services)
@@ -214,6 +221,12 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	}
 	if len(snap.UnownedPorts) > 0 {
 		body["unowned_ports"] = snap.UnownedPorts
+	}
+	if len(snap.DeclaredCandidates) > 0 {
+		body["declared_candidates"] = snap.DeclaredCandidates
+	}
+	if strings.TrimSpace(snap.Guidance) != "" {
+		body["guidance"] = snap.Guidance
 	}
 	if len(world.Machine) > 0 {
 		body["machine"] = world.Machine
@@ -342,13 +355,13 @@ func (s *Server) toolLogs(ctx context.Context, params CallToolParams) (CallToolR
 	}
 	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	snap, err := s.opts.Backend.Logs(ctx, LogsRequest{
 		WorktreeRoot: root, Service: args.Service, Run: run, Mode: mode, Lines: lines, MaxBytes: maxBytes,
 	})
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	outLines := snap.Lines
 	if outLines == nil {
@@ -421,11 +434,11 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 		wait = *args.Wait
 	}
 	if err := validateWaitTimeout(args.WaitTimeout, wait); err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	progress := s.progressBridge(params.Meta)
 	snap, err := s.opts.Backend.Up(ctx, UpRequest{
@@ -433,7 +446,7 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 		Wait: wait, WaitTimeout: args.WaitTimeout, AllowOutsideHome: args.AllowOutsideHome,
 	}, progress)
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	services := make([]UpServiceResult, len(snap.Services))
 	for i, svc := range snap.Services {
@@ -501,11 +514,11 @@ func (s *Server) toolRestart(ctx context.Context, params CallToolParams) (CallTo
 		wait = false
 	}
 	if err := validateWaitTimeout(args.WaitTimeout, wait); err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	progress := s.progressBridge(params.Meta)
 	snap, err := s.opts.Backend.Restart(ctx, RestartRequest{
@@ -513,7 +526,7 @@ func (s *Server) toolRestart(ctx context.Context, params CallToolParams) (CallTo
 		Force: args.Force, Wait: wait, WaitTimeout: args.WaitTimeout, AllowOutsideHome: args.AllowOutsideHome,
 	}, progress)
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	mode := snap.Mode
 	if mode == "" {
@@ -605,12 +618,12 @@ func (s *Server) toolDown(ctx context.Context, params CallToolParams) (CallToolR
 		var err error
 		root, err = ResolveWorktree(wt, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
 		if err != nil {
-			return toolErr(err), nil
+			return toolErrFor(params.Name, err), nil
 		}
 	}
 	snap, err := s.opts.Backend.Down(ctx, DownRequest{WorktreeRoot: root, Identity: id, Force: args.Force})
 	if err != nil {
-		return toolErr(err), nil
+		return toolErrFor(params.Name, err), nil
 	}
 	results := snap.Results
 	if results == nil {

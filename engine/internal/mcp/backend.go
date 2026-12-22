@@ -50,15 +50,26 @@ type InspectRequest struct {
 
 // InspectSnapshot is the inspect tool's source facts.
 type InspectSnapshot struct {
-	World           runtimecore.World
-	Observation     *rpc.ObservationStatus
-	AdHocRuns       []AdHocRun
-	UnownedPorts    []UnownedPort
-	ManifestMissing bool
-	WorktreeRoot    string
-	Identity        string
-	Branch          string
-	Group           string
+	World              runtimecore.World
+	Observation        *rpc.ObservationStatus
+	AdHocRuns          []AdHocRun
+	UnownedPorts       []UnownedPort
+	DeclaredCandidates []DeclaredCandidate
+	Guidance           string
+	ManifestMissing    bool
+	WorktreeRoot       string
+	Identity           string
+	Branch             string
+	Group              string
+}
+
+// DeclaredCandidate is a runnable service declared in compose, package.json, or
+// a Procfile before an oberth.yaml manifest exists.
+type DeclaredCandidate struct {
+	Name   string `json:"name"`
+	Cmd    string `json:"cmd"`
+	Port   int    `json:"port,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // AdHocRun is a non-manifest run the inspect projection may surface.
