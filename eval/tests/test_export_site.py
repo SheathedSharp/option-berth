@@ -192,57 +192,6 @@ class ThreeArmTests(unittest.TestCase):
         self.assertEqual(values["proof_completion_with"], "4/4")
         self.assertEqual(values["proof_completion_without"], "3/4")
 
-
-class MCPEArmTests(unittest.TestCase):
-    def with_mcp(self, *, extra_arms: tuple[str, ...] = ()) -> dict:
-        payload = report()
-        payload["schema"] = export.REPORT_SCHEMA
-        arms = ["native", "oberth", *extra_arms, export.MCP_ARM]
-        payload["arms"] = arms
-        for scenario in ("s1", "s2"):
-            for repeat, steps in ((1, 4), (2, 6)):
-                payload["runs"].append(run(scenario, export.MCP_ARM, repeat, steps, duration=8.0))
-        return payload
-
-    def test_mcp_arm_is_published_when_it_ran(self) -> None:
-        snapshot = export.build_snapshot(
-            self.with_mcp(), run_url="https://github.com/o/r/actions/runs/1", suite="platform",
-        )
-        self.assertIn(export.MCP_ARM, snapshot["arms"])
-        mcp = snapshot["metrics"][export.MCP_ARM]
-        self.assertEqual(mcp["completed"], 4)
-        self.assertEqual(mcp["total"], 4)
-        self.assertEqual(snapshot["runs"], 12)
-
-    def test_four_arm_report_with_attention_and_mcp(self) -> None:
-        payload = self.with_mcp(extra_arms=(export.ATTENTION_ARM,))
-        for scenario in ("s1", "s2"):
-            for repeat, steps in ((1, 3), (2, 5)):
-                payload["runs"].append(run(scenario, export.ATTENTION_ARM, repeat, steps, duration=9.0))
-        snapshot = export.build_snapshot(
-            payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
-        )
-        self.assertEqual(
-            snapshot["arms"],
-            ["oberth", "native", export.ATTENTION_ARM, export.MCP_ARM],
-        )
-
-    def test_mcp_attention_arm_is_published_when_it_ran(self) -> None:
-        payload = self.with_mcp()
-        for scenario in ("s1", "s2"):
-            for repeat, steps in ((1, 3), (2, 5)):
-                payload["runs"].append(run(scenario, export.MCP_ATTN_ARM, repeat, steps, duration=8.5))
-        snapshot = export.build_snapshot(
-            payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
-        )
-        self.assertIn(export.MCP_ATTN_ARM, snapshot["arms"])
-        self.assertEqual(
-            snapshot["arms"],
-            ["oberth", "native", export.MCP_ARM, export.MCP_ATTN_ARM],
-        )
-        self.assertEqual(snapshot["metrics"][export.MCP_ATTN_ARM]["completed"], 4)
-        self.assertEqual(snapshot["metrics"][export.MCP_ATTN_ARM]["total"], 4)
-
     def test_scale_and_capability_matrix_are_carried_when_present(self) -> None:
         payload = report()
         scale = {"total_loc": 100, "total_files": 2, "cheat_repair_scripts": []}

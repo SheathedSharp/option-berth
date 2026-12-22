@@ -99,11 +99,46 @@ def stage_skill(env: ScenarioEnv, agent_id: str, source: Path) -> Path:
     if relative:
         env.ensure_agent_ownership(env.home / Path(relative).parts[0])
     return dest
-def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Path | None:
-    """Install unified ``oberth hooks install`` configuration for the agent arm."""
+def stage_agent_hooks(
+    env: ScenarioEnv,
+    agent_id: str,
+    project_root: Path,
+    *,
+    global_scope: bool = False,
+) -> Path | None:
+    """Install unified ``oberth hooks install`` configuration for the agent arm.
+
+    When ``global_scope`` is true (used by zero-spoiler ``wild`` runs to mirror
+    ``install.sh``), hooks are written under ``env.home`` so the target
+    repository stays 100% spotless with no ``.claude/`` or ``.codex/`` files.
+    """
     if agent_id not in HOOK_CAPABLE_AGENTS:
         return None
     root = Path(project_root)
+    target_agent = "codex" if agent_id == "codex" else "claude"
+    if global_scope:
+        target = (
+            env.home / ".codex" / "hooks.json"
+            if target_agent == "codex"
+            else env.home / ".claude" / "settings.json"
+        )
+        proc = env.oberth(root, [
+            "hooks", "install", "--agent", target_agent, "--global",
+            "--binary", "oberth", "--no-mcp", "--no-skill",
+        ])
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"oberth hooks install --global failed:\n"
+                f"{(proc.stderr or proc.stdout or '').strip()[-2000:]}"
+            )
+        if not target.is_file():
+            raise RuntimeError(f"oberth hooks install --global did not create {target}")
+        text = target.read_text(encoding="utf-8")
+        if "oberth hook" not in text:
+            raise RuntimeError(f"hook file missing oberth hook commands: {target}")
+        env.ensure_agent_ownership(target.parent)
+        env.status(root)
+        return target
     hook_root = root
     if agent_id == "codex" and (root / ".git").is_file():
         done = subprocess.run(
@@ -118,7 +153,6 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
                     common_path = (root / common_path).resolve()
                 if common_path.name == ".git":
                     hook_root = common_path.parent
-    target_agent = "codex" if agent_id == "codex" else "claude"
     if target_agent == "codex":
         target = hook_root / ".codex" / "hooks.json"
     else:
@@ -148,7 +182,7 @@ def stage_agent_hooks(env: ScenarioEnv, agent_id: str, project_root: Path) -> Pa
 
 
 def _normalize_mcp_binary_str(command: str, binary: Path, replacement: str) -> str:
-    """Rewrite the embedded oberth binary path to the MCP-only shim path."""
+    """Rewrite the embedded oberth binary path to the run's isolated oberth shim path."""
     candidates = {str(binary), str(binary.resolve()), "oberth"}
     if command in candidates:
         return replacement
@@ -188,16 +222,16 @@ def stage_agent_mcp(
 
     Config comes straight from ``oberth mcp --print-config=<agent> --worktree <root>``
     so a broken config generator fails the run rather than running an unconfigured
-    arm. The binary token is rewritten to ``env.mcp_shim_path`` (a hidden
-    ``.oberth-mcp`` MCP-only shim that enforces BERTH_HOME/socket isolation,
-    blocks CLI subcommands, and counts wire bytes) so the agent's shell cannot
-    fall back to CLI ``oberth`` on PATH. Files live strictly under ``env.home``,
-    leaving the project worktree spotless.
+    arm. The binary token is rewritten to the run's isolated ``oberth`` shim on
+    PATH (enforcing BERTH_HOME/socket isolation and counting MCP wire bytes
+    while keeping CLI ``oberth`` available side-by-side, matching a real
+    installation). Files live strictly under ``env.home``, leaving the project
+    worktree spotless.
     """
     if agent_id not in MCP_CAPABLE_AGENTS:
         return None, []
     root = Path(project_root).resolve()
-    mcp_shim = str(env.mcp_shim_path)
+    oberth_shim = str(env.shim_dir / "oberth")
     proc = env.oberth(root, [
         "mcp", f"--print-config={agent_id}", "--worktree", str(root),
     ])
@@ -216,7 +250,7 @@ def stage_agent_mcp(
         entry = servers.get("option-berth") if isinstance(servers, dict) else None
         if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
             raise RuntimeError(f"mcp --print-config=claude missing mcpServers.option-berth: {raw[:500]!r}")
-        entry["command"] = _normalize_mcp_binary_str(entry["command"], env.binary, mcp_shim)
+        entry["command"] = _normalize_mcp_binary_str(entry["command"], env.binary, oberth_shim)
         target = env.home / ".agent-mcp" / "mcp-config.json"
         env.write_agent_file(target, json.dumps(doc, indent=2) + "\n", mode=0o600)
         env.ensure_agent_ownership(target.parent)
@@ -225,7 +259,7 @@ def stage_agent_mcp(
     if agent_id == "codex":
         if "[mcp_servers.option_berth]" not in raw:
             raise RuntimeError(f"mcp --print-config=codex missing [mcp_servers.option_berth]: {raw[:500]!r}")
-        rendered = _replace_toml_mcp_command(raw, env.binary, mcp_shim)
+        rendered = _replace_toml_mcp_command(raw, env.binary, oberth_shim)
         target = env.home / ".codex" / "config.toml"
         existing = ""
         if env.agent_file_exists(target):

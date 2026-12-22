@@ -32,8 +32,6 @@ SCHEMA = "oberth.site-eval/v1"
 # absence must not make an otherwise publishable report unpublishable.
 ARMS = ("oberth", "native")
 ATTENTION_ARM = "oberth+attn"
-MCP_ARM = "oberth-mcp"
-MCP_ATTN_ARM = "oberth-mcp+attn"
 
 
 class ExportError(RuntimeError):
@@ -109,8 +107,6 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
 
     by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
     by_arm[ATTENTION_ARM] = []
-    by_arm[MCP_ARM] = []
-    by_arm[MCP_ATTN_ARM] = []
     for run in valid_runs:
         arm = run.get("arm")
         if arm in by_arm:
@@ -118,15 +114,11 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     for arm in ARMS:
         if not by_arm[arm]:
             raise ExportError(f"no runs for arm {arm!r}")
-    # Optional arms publish when the report measured them; missing arms must not
-    # make an otherwise publishable report unpublishable.
+    # The attention arm publishes when the report measured it; its absence must
+    # not make an otherwise publishable report unpublishable.
     published_arms = list(ARMS)
     if by_arm[ATTENTION_ARM]:
         published_arms.append(ATTENTION_ARM)
-    if by_arm[MCP_ARM]:
-        published_arms.append(MCP_ARM)
-    if by_arm[MCP_ATTN_ARM]:
-        published_arms.append(MCP_ATTN_ARM)
 
     # The workflow records the model for every provider so that shards can be
     # merged without guessing; the snapshot needs the model of the one agent in

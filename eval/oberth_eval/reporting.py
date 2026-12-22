@@ -9,8 +9,6 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
-    ARM_OBERTH_MCP,
-    ARM_OBERTH_MCP_ATTN,
 )
 from oberth_eval.shims import blocked_action_attempts
 
@@ -328,10 +326,6 @@ COMPARE_PAIR_ORDER = (
     (ARM_OBERTH, ARM_NATIVE),
     (ARM_OBERTH_ATTN, ARM_OBERTH),
     (ARM_OBERTH_ATTN, ARM_NATIVE),
-    (ARM_OBERTH_MCP, ARM_NATIVE),
-    (ARM_OBERTH_MCP, ARM_OBERTH),
-    (ARM_OBERTH_MCP_ATTN, ARM_OBERTH_MCP),
-    (ARM_OBERTH_MCP_ATTN, ARM_NATIVE),
 )
 def default_compare_pairs(arms: list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
     """The comparisons this arm selection can honestly support."""
@@ -407,7 +401,7 @@ def _mcp_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         mcp = run.get("mcp")
         if not isinstance(mcp, dict):
             continue
-        key = (run["scenario"], str(run.get("arm", ARM_OBERTH_MCP)), run["agent"])
+        key = (run["scenario"], str(run.get("arm", ARM_OBERTH)), run["agent"])
         row = groups.setdefault(key, {
             "scenario": key[0],
             "arm": key[1],

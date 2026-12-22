@@ -47,19 +47,10 @@ def _expand_line(line: str, label: str, ports: dict[str, int], machine: dict[str
 def _oberth_readme_appendix() -> str:
     return (
         "\n## Runtime workflow\n\n"
-        "Services are declared in `oberth.yaml`. "
-        "`oberth up --wait --json` starts them in dependency order, and "
-        "`oberth status --json --brief` is the standard machine status read.\n"
-    )
-
-
-def _oberth_mcp_readme_appendix() -> str:
-    return (
-        "\n## Runtime workflow\n\n"
-        "Services are declared in `oberth.yaml`. "
-        "Use the connected `option-berth` MCP server tools "
-        "(`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) "
-        "to inspect and manage services; the `oberth` CLI is not available in this shell.\n"
+        "Services are declared in `oberth.yaml`. Use the connected `option-berth` MCP tools "
+        "(`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) or "
+        "the `oberth` CLI (`oberth up --wait --json`, `oberth status --json --brief`) "
+        "to inspect and manage services.\n"
     )
 
 

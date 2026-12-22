@@ -19,7 +19,6 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
     ARM_OBERTH_ATTN,
-    ARM_OBERTH_MCP_ATTN,
     ARMS,
     arm_uses_attn,
 )
@@ -148,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
                              f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
     parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
                         help="comma list of comparison arms: "
-                             "native,oberth,oberth+attn,oberth-mcp,oberth-mcp+attn "
+                             "native,oberth,oberth+attn "
                              "(default: native,oberth,oberth+attn)")
     parser.add_argument("--local-auth", action="store_true",
                         help="copy the locally logged-in provider's auth file into the isolated "
@@ -285,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if missing:
             parser.error(
-                f"Attention arms ({ARM_OBERTH_ATTN}, {ARM_OBERTH_MCP_ATTN}) need "
+                f"Attention arm ({ARM_OBERTH_ATTN}) needs "
                 f"{', '.join(missing)}: an enabled assessment with no "
                 "endpoint would run every row with triage silently unavailable"
             )
@@ -295,8 +294,8 @@ def main(argv: list[str] | None = None) -> int:
         if not is_loopback:
             if not args.attn_key_env.strip():
                 parser.error(
-                    f"Attention arms ({ARM_OBERTH_ATTN}, {ARM_OBERTH_MCP_ATTN}) with remote "
-                    f"endpoint {args.attn_endpoint!r} need --attn-key-env NAME"
+                    f"Attention arm ({ARM_OBERTH_ATTN}) with remote "
+                    f"endpoint {args.attn_endpoint!r} needs --attn-key-env NAME"
                 )
             if not os.environ.get(args.attn_key_env.strip(), "").strip():
                 parser.error(

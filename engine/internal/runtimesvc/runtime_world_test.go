@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/codeid"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -256,4 +257,112 @@ func TestServerWorldPopulatesFirstErrorFromStoreRunExits(t *testing.T) {
 func quoteJSON(value string) string {
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
+}
+
+func TestServerWorldRestartThrashDistinguishesUncommittedSourceEdits(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	group, root := worldTestGroup(t)
+	server := New(Options{Socket: "/test/world-thrash-digest.sock", Version: "test"})
+	base := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	head := "same-git-head"
+	spec := "same-spec-hash"
+	healthPath := "/health"
+	port, pid := 3000, 4242
+
+	for i, step := range []struct {
+		runID  string
+		digest string
+	}{
+		{"run-1", "digest-v1"},
+		{"run-2", "digest-v1"},
+		{"run-3", "digest-v2"},
+	} {
+		if err := codeid.Save(step.runID, codeid.Snapshot{
+			Version: codeid.SnapshotVersion,
+			Root:    root,
+			Sources: []string{"."},
+			Head:    head,
+			Digest:  step.digest,
+		}); err != nil {
+			t.Fatalf("codeid.Save(%s): %v", step.runID, err)
+		}
+		at := base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339)
+		runID := step.runID
+		group.Services = []state.Service{{
+			Name:            "api",
+			Running:         true,
+			RunID:           &runID,
+			PID:             &pid,
+			Port:            &port,
+			PortActual:      &port,
+			RuntimeSpecHash: &spec,
+			CodeHead:        &head,
+			Health:          &healthPath,
+			HealthStatus:    &state.Health{Status: state.HealthFail, Code: 503, Reason: "unhealthy"},
+		}}
+		server.publish(state.Snapshot{}, state.Snapshot{
+			Seq:         uint64(i + 1),
+			At:          at,
+			Groups:      []state.Group{group},
+			Observation: &state.Observation{State: state.ObservationObservable},
+		}, nil)
+	}
+
+	world, ok := server.World("shop", "")
+	if !ok {
+		t.Fatal("no world published")
+	}
+	for _, loop := range world.Diagnosis.Loops {
+		if loop.Kind == runtimecore.LoopRestartThrash {
+			t.Fatalf("uncommitted source edit must not trigger restart_thrash: %+v", world.Diagnosis.Loops)
+		}
+	}
+
+	// Control: three starts with identical spec AND identical source digest
+	// while still failing health MUST still surface restart_thrash.
+	sameServer := New(Options{Socket: "/test/world-thrash-same.sock", Version: "test"})
+	for i, runID := range []string{"same-1", "same-2", "same-3"} {
+		if err := codeid.Save(runID, codeid.Snapshot{
+			Version: codeid.SnapshotVersion,
+			Root:    root,
+			Sources: []string{"."},
+			Head:    head,
+			Digest:  "digest-same",
+		}); err != nil {
+			t.Fatalf("codeid.Save(%s): %v", runID, err)
+		}
+		at := base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339)
+		id := runID
+		group.Services = []state.Service{{
+			Name:            "api",
+			Running:         true,
+			RunID:           &id,
+			PID:             &pid,
+			Port:            &port,
+			PortActual:      &port,
+			RuntimeSpecHash: &spec,
+			CodeHead:        &head,
+			Health:          &healthPath,
+			HealthStatus:    &state.Health{Status: state.HealthFail, Code: 503, Reason: "unhealthy"},
+		}}
+		sameServer.publish(state.Snapshot{}, state.Snapshot{
+			Seq:         uint64(i + 1),
+			At:          at,
+			Groups:      []state.Group{group},
+			Observation: &state.Observation{State: state.ObservationObservable},
+		}, nil)
+	}
+	sameWorld, ok := sameServer.World("shop", "")
+	if !ok {
+		t.Fatal("no world published for unchanged thrash control")
+	}
+	foundThrash := false
+	for _, loop := range sameWorld.Diagnosis.Loops {
+		if loop.Kind == runtimecore.LoopRestartThrash && loop.Count == 3 {
+			foundThrash = true
+		}
+	}
+	if !foundThrash {
+		t.Fatalf("unchanged thrash control loops = %+v, want restart_thrash of 3", sameWorld.Diagnosis.Loops)
+	}
 }

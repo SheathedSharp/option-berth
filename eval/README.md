@@ -44,8 +44,14 @@ used only for `--smoke` and listener preflight.
 
 ## Arms
 
-Five control arms run against the same fixtures and judges:
-`native`, `oberth`, `oberth+attn`, `oberth-mcp`, and `oberth-mcp+attn`.
+Three control arms matching the real product installation run against the same
+fixtures and judges:
+
+- `native`: no `oberth` installed (control).
+- `oberth`: default zero-key `oberth` installation (CLI + built-in `oberth mcp`
+  stdio server + bundled skill + passive L1 hooks).
+- `oberth+attn`: the exact same default `oberth` installation plus opt-in L2
+  Attention model triage (isolating the single paid model variable).
 
 ## Scoring, Rankings & Blind LLM Judge
 

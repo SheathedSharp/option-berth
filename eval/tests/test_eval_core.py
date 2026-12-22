@@ -677,7 +677,9 @@ if cmd == "version":
 elif args[:2] == ["hooks", "install"]:
     import os
     agent = next((args[i + 1] for i, a in enumerate(args) if a == "--agent" and i + 1 < len(args)), "claude")
-    dir_path = next((args[i + 1] for i, a in enumerate(args) if a == "--dir" and i + 1 < len(args)), ".")
+    dir_path = next((args[i + 1] for i, a in enumerate(args) if a == "--dir" and i + 1 < len(args)), "")
+    if not dir_path:
+        dir_path = os.environ.get("HOME", ".") if "--global" in args else "."
     target = (
         os.path.join(dir_path, ".codex", "hooks.json")
         if agent == "codex"
@@ -690,6 +692,29 @@ elif args[:2] == ["hooks", "install"]:
             "Stop": [{"hooks": [{"type": "command", "command": "oberth hook stop", "timeout": 5}]}],
         }}, handle)
     sys.exit(0)
+elif cmd == "mcp":
+    target = "generic"
+    wt = ""
+    i = 1
+    while i < len(args):
+        if args[i].startswith("--print-config="):
+            target = args[i].split("=", 1)[1]
+        elif args[i] == "--worktree" and i + 1 < len(args):
+            wt = args[i + 1]
+            i += 1
+        i += 1
+    binary = os.path.realpath(sys.argv[0])
+    cmd_args = ["mcp", "--worktree", wt] if wt else ["mcp"]
+    if target == "claude":
+        print(json.dumps({"mcpServers": {"option-berth": {"command": binary, "args": cmd_args}}}))
+        sys.exit(0)
+    if target == "codex":
+        print("[mcp_servers.option_berth]")
+        print("command = " + json.dumps(binary))
+        print("args = " + json.dumps(cmd_args))
+        print('env_vars = ["BERTH_HOME","BERTH_RUNTIME_SERVICE_SOCKET"]')
+        sys.exit(0)
+    sys.exit(2)
 elif args[:2] == ["attn", "notes"]:
     print(json.dumps({"status": "notes", "source": "persisted", "active": [], "resolved": []}))
 elif args[:2] == ["attn", "status"]:
@@ -1017,26 +1042,23 @@ class ArmPairTests(unittest.TestCase):
                 models_lib.ARM_NATIVE,
                 models_lib.ARM_OBERTH,
                 models_lib.ARM_OBERTH_ATTN,
-                models_lib.ARM_OBERTH_MCP,
-                models_lib.ARM_OBERTH_MCP_ATTN,
             },
         )
-        for retired in ("oberth+hooks", "oberth-noskill", "oberth-cli-noskill"):
+        for retired in ("oberth+hooks", "oberth-noskill", "oberth-cli-noskill", "oberth-mcp", "oberth-mcp+attn"):
             self.assertNotIn(retired, lib.ARMS)
 
-    def test_the_mcp_attention_arm_predicates(self) -> None:
-        arm = models_lib.ARM_OBERTH_MCP_ATTN
+    def test_the_real_install_attention_arm_predicates(self) -> None:
+        arm = models_lib.ARM_OBERTH_ATTN
         self.assertTrue(lib.arm_has_oberth(arm))
         self.assertTrue(lib.arm_uses_mcp(arm))
         self.assertTrue(lib.arm_uses_attn(arm))
-        self.assertFalse(lib.arm_uses_hooks(arm))
-        self.assertFalse(lib.arm_uses_skill(arm))
+        self.assertTrue(lib.arm_uses_hooks(arm))
+        self.assertTrue(lib.arm_uses_skill(arm))
         import oberth_eval.runner as agent_eval
 
         pairs, skipped = agent_eval.agent_arm_pairs(["claude", "custom", "reference"], [arm])
-        self.assertEqual(pairs, [("claude", arm)])
+        self.assertEqual(pairs, [("claude", arm), ("reference", arm)])
         self.assertTrue(any("custom" in note and "MCP" in note for note in skipped))
-        self.assertTrue(any("reference" in note for note in skipped))
 
         payload = agent_eval.assemble_payload(
             {
@@ -1079,7 +1101,8 @@ class ArmPairTests(unittest.TestCase):
         import oberth_eval.cli as agent_eval_cli
         import oberth_eval.runner as agent_eval
 
-        with contextlib.redirect_stderr(io.StringIO()):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as caught:
                 agent_eval_cli.main([
                     "--execute", "--agents", "claude", "--arms", "oberth+attn",
@@ -1087,7 +1110,9 @@ class ArmPairTests(unittest.TestCase):
                     "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                 ])
         self.assertNotEqual(caught.exception.code, 0)
-        with contextlib.redirect_stderr(io.StringIO()):
+        self.assertIn("--attn-endpoint", err.getvalue())
+        err_retired = io.StringIO()
+        with contextlib.redirect_stderr(err_retired):
             with self.assertRaises(SystemExit) as caught:
                 agent_eval_cli.main([
                     "--execute", "--agents", "claude", "--arms", "oberth-mcp+attn",
@@ -1095,6 +1120,7 @@ class ArmPairTests(unittest.TestCase):
                     "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                 ])
         self.assertNotEqual(caught.exception.code, 0)
+        self.assertIn("unknown arm", str(caught.exception))
 
 
 class NativeIsolationTests(unittest.TestCase):
@@ -3288,13 +3314,95 @@ class HardeningAndIsolationTests(unittest.TestCase):
             'chmod 700 "$GITHUB_WORKSPACE/source"',
             "test_linux_isolation.py",
             "--dry-run --suite platform \\\n            --agent-user evalagent",
-            "native,oberth,oberth+attn,oberth-mcp,oberth-mcp+attn",
-            'any(a in ("oberth+attn", "oberth-mcp+attn") for a in arms)',
+            "Scenario suite (platform, wild, all)",
+            "native,oberth,oberth+attn",
+            'any(a == "oberth+attn" for a in arms)',
+            "pre_adopt",
+            "github_query",
+            "repo_urls",
+            "judge_model",
+            "judge_protocol",
+            "no_judge_swap",
         ):
             self.assertIn(required, workflow)
+        self.assertNotIn("oberth-mcp", workflow)
         self.assertNotIn("--suite cold", workflow)
         self.assertNotIn("preflight-cold", workflow)
         self.assertNotIn("cold-start fixtures", workflow)
+
+        # Execute the embedded options-validator block directly to prove wild
+        # seed resolution, repo_urls parsing, and blind LLM judge validation.
+        options_block = parsed_blocks[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "github_output.txt"
+            env_wild = {
+                **os.environ,
+                "SUITE": "wild",
+                "SCENARIOS": "all",
+            }
+            proc_wild = subprocess.run(
+                [sys.executable, "-", "{}", str(out_file), "native,oberth,oberth+attn"],
+                input=options_block,
+                env=env_wild,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc_wild.returncode, 0, proc_wild.stderr)
+            out_map = dict(
+                line.split("=", 1)
+                for line in out_file.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+            merged_wild = json.loads(out_map["options"])
+            self.assertTrue(merged_wild["use_wild"])
+            self.assertIsInstance(merged_wild["seed"], int)
+            self.assertGreater(merged_wild["seed"], 0)
+            self.assertFalse(merged_wild["pre_adopt"])
+            self.assertTrue(merged_wild["use_attn"])
+            self.assertFalse(merged_wild["use_judge"])
+
+            out_explicit = Path(tmp) / "github_output_explicit.txt"
+            explicit_json = json.dumps({
+                "seed": 42,
+                "pre_adopt": True,
+                "github_query": "language:Go",
+                "repo_urls": ["https://github.com/acme/demo"],
+                "judge_model": "judge-1",
+                "judge_protocol": "anthropic",
+                "no_judge_swap": True,
+            })
+            proc_explicit = subprocess.run(
+                [sys.executable, "-", explicit_json, str(out_explicit), "native,oberth"],
+                input=options_block,
+                env=env_wild,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc_explicit.returncode, 0, proc_explicit.stderr)
+            explicit_map = dict(
+                line.split("=", 1)
+                for line in out_explicit.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+            merged_explicit = json.loads(explicit_map["options"])
+            self.assertEqual(merged_explicit["seed"], 42)
+            self.assertTrue(merged_explicit["pre_adopt"])
+            self.assertEqual(merged_explicit["repo_urls"], ["https://github.com/acme/demo"])
+            self.assertTrue(merged_explicit["use_judge"])
+            self.assertFalse(merged_explicit["use_attn"])
+
+            # Invalid seed=0 must fail closed.
+            proc_bad = subprocess.run(
+                [sys.executable, "-", '{"seed": 0}', str(out_explicit), "native,oberth"],
+                input=options_block,
+                env=env_wild,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(proc_bad.returncode, 0)
 
         self.assertIn('TMPDIR="$RUNNER_TEMP" python3 -c', workflow)
         self.assertIsNone(
@@ -3780,7 +3888,7 @@ class EvalPackageIntegrityTests(unittest.TestCase):
             def fake_exec(scenario, agent_id, spec, repeat, **kwargs):
                 arm = kwargs["arm"]
                 calls.append((scenario.id, arm, repeat))
-                if arm == models_lib.ARM_OBERTH_MCP:
+                if arm == models_lib.ARM_OBERTH:
                     return {
                         **base_row, "scenario": scenario.id, "agent": agent_id,
                         "arm": arm, "repeat": repeat, "status": "agent_error", "completed": False,
@@ -3797,17 +3905,17 @@ class EvalPackageIntegrityTests(unittest.TestCase):
                 rc = agent_eval_cli.main([
                     "--execute", "--skip-preflight", "--agents", "claude",
                     "--scenarios", "missing-artifact",
-                    "--arms", f"{models_lib.ARM_OBERTH_MCP},{models_lib.ARM_NATIVE}",
+                    "--arms", f"{models_lib.ARM_OBERTH},{models_lib.ARM_NATIVE}",
                     "--repeat", "3",
                     "--max-consecutive-failures", "2",
                     "--binary", str(fake_bin),
                     "--out", str(root / "out"),
                 ])
             self.assertEqual(rc, 1)
-            mcp_calls = [c for c in calls if c[1] == models_lib.ARM_OBERTH_MCP]
+            oberth_calls = [c for c in calls if c[1] == models_lib.ARM_OBERTH]
             native_calls = [c for c in calls if c[1] == models_lib.ARM_NATIVE]
-            self.assertEqual(mcp_calls, [("missing-artifact", models_lib.ARM_OBERTH_MCP, 1),
-                                         ("missing-artifact", models_lib.ARM_OBERTH_MCP, 2)])
+            self.assertEqual(oberth_calls, [("missing-artifact", models_lib.ARM_OBERTH, 1),
+                                            ("missing-artifact", models_lib.ARM_OBERTH, 2)])
             self.assertEqual(len(native_calls), 3)
             journal_path = root / "out" / "journal.json"
             journal = json.loads(journal_path.read_text(encoding="utf-8"))
@@ -3865,6 +3973,7 @@ class EvalPackageIntegrityTests(unittest.TestCase):
                     mock.patch.object(lib.ScenarioEnv, "status", return_value=(mock.Mock(returncode=0), {"worktree": {"name": "p", "services": []}})), \
                     mock.patch.object(runner_lib, "stage_skill", return_value=skill_dir), \
                     mock.patch.object(runner_lib, "stage_agent_hooks"), \
+                    mock.patch.object(runner_lib, "stage_agent_mcp", return_value=(root / "mcp.json", ["--mcp-config", str(root / "mcp.json"), "--strict-mcp-config"])), \
                     mock.patch.object(runner_lib, "run_agent", side_effect=fake_run_agent):
                 rec = runner_lib.execute_run(
                     scenario, "claude", lib.AGENTS["claude"], 1,
