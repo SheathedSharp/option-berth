@@ -52,8 +52,10 @@ func TestEmbeddedConfigRoundTrip(t *testing.T) {
 }
 
 func TestIsInternalHook(t *testing.T) {
-	if !isInternalHook("oberth", []string{"hook", "post-tool", "x"}) {
-		t.Fatal("expected hook")
+	for _, sub := range []string{"session-start", "pre-tool", "post-tool", "stop"} {
+		if !isInternalHook("oberth", []string{"hook", sub, "--host", "claude"}) {
+			t.Fatalf("expected internal hook for %q", sub)
+		}
 	}
 	if isInternalHook("oberth", []string{"hook", "stop", "--help"}) {
 		t.Fatal("help must not bypass")

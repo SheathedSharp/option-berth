@@ -85,6 +85,7 @@ from oberth_eval.judge import (
     JudgeConfig,
     compute_objective_rankings,
     judge_experiment_runs,
+    summarize_judge_groups,
 )
 from oberth_eval.wild_repos import effective_repeat_seed, resolve_seed
 from oberth_eval.suites.platform import (
@@ -844,6 +845,7 @@ def execute_run(
             stdout_path=result.stdout_path,
             forbidden_roots=dedup_forbidden,
             withheld_binaries=withheld_binaries,
+            allow_readonly_external_probes=is_wild,
         )
         command_steps = len(call_actions)
         cli_oberth_calls = sum(
@@ -1403,6 +1405,7 @@ def merge_reports(
             "schema": "oberth.agent-eval.judge/v1",
             "config": merged_judge_cfg or {},
             "groups": merged_judge_groups,
+            "summary_by_arm": summarize_judge_groups(merged_judge_groups),
         }
         if merged_judge_groups or merged_judge_cfg is not None
         else None

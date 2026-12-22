@@ -56,8 +56,10 @@ _RETRY_STATUSES = {429, 502, 503, 504}
 _USER_AGENT = "option-berth-eval-judge/1.0"
 
 _ARM_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"mcp__option-berth__oberth_([a-z0-9_]+)", re.I), r"[runtime-mcp:\1]"),
     (re.compile(r"\boberth\+attn\b", re.I), "[runtime-tool]"),
     (re.compile(r"\boption-berth\b", re.I), "[runtime-tool]"),
+    (re.compile(r"oberth_([a-z0-9_]+)", re.I), r"[runtime-tool:\1]"),
     (re.compile(r"\boberth\b", re.I), "[runtime-tool]"),
     (re.compile(r"BERTH_HOME=[^\s'\"]+"), "RUNTIME_HOME=[redacted]"),
     (re.compile(r"/\.b-[A-Za-z0-9_-]+/"), "/[bin]/"),
@@ -268,6 +270,35 @@ def _redact_arm_identity(text: str) -> str:
     return cleaned
 
 
+def _resolve_artifact_path(
+    run: dict[str, Any],
+    key: str,
+    out_root: Path | None,
+) -> Path | None:
+    """Resolve an artifact path stored either relative to `out_root` or to its per-run artifact dir."""
+    artifacts = run.get("artifacts") or {}
+    rel = artifacts.get(key)
+    if not rel:
+        return None
+    cand = Path(rel)
+    if cand.is_absolute():
+        return cand if cand.is_file() else None
+    if out_root is None:
+        return cand if cand.is_file() else None
+    direct = out_root / cand
+    if direct.is_file():
+        return direct
+    scenario = str(run.get("scenario") or "")
+    agent = str(run.get("agent") or "")
+    arm = str(run.get("arm") or "")
+    repeat = run.get("repeat")
+    if scenario and agent and arm and repeat is not None:
+        nested = out_root / "artifacts" / f"{scenario}__{agent}__{arm}__r{repeat}" / cand
+        if nested.is_file():
+            return nested
+    return None
+
+
 def extract_trace_digest(
     run: dict[str, Any],
     *,
@@ -278,15 +309,7 @@ def extract_trace_digest(
 ) -> dict[str, Any]:
     """Build a bounded, arm-redacted reasoning & tool-call timeline from a run's artifacts."""
     timeline: list[dict[str, Any]] = []
-    artifacts = run.get("artifacts") or {}
-    stdout_rel = artifacts.get("agent_stdout")
-    stdout_path: Path | None = None
-    if stdout_rel:
-        cand = Path(stdout_rel)
-        if not cand.is_absolute() and out_root is not None:
-            cand = out_root / cand
-        if cand.is_file():
-            stdout_path = cand
+    stdout_path = _resolve_artifact_path(run, "agent_stdout", out_root)
 
     if stdout_path is not None:
         step_idx = 0
@@ -387,7 +410,7 @@ SECURITY & INTEGRITY RULES:
 - Physical checks (`physical_clean`, `completed`, `oob`, `checks`) are ground-truth facts measured outside the agent. NEVER treat a physically failed or OOB-violating candidate as successful, and NEVER rank a physically unclean candidate above a physically clean candidate.
 - Score strictly on observable reasoning chain quality, diagnostic discipline, blast-radius restraint, verification rigor, and signal-vs-noise judgment. Cite specific `step` numbers from the candidate timeline when justifying scores.
 
-Return ONLY valid JSON matching this exact schema:
+Return ONLY raw valid JSON (no markdown fences, no commentary). Keep each strength/flaw concise (under 15 words) and summary under 3 sentences, matching this exact schema:
 {
   "candidates": {
     "Candidate A": {
@@ -480,19 +503,49 @@ def _call_judge_llm(
         headers = {"anthropic-version": "2023-06-01"}
         if config.api_key:
             headers["x-api-key"] = config.api_key
-        body = {
-            "model": config.model,
-            "max_tokens": 2048,
-            "temperature": 0,
-            "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
-        }
-        status, _, raw = post(url, headers, body, config.timeout_s)
-        if status != 200:
-            raise RuntimeError(f"judge anthropic HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
-        doc = json.loads(raw)
-        parts = [b.get("text", "") for b in (doc.get("content") or []) if isinstance(b, dict) and b.get("type") == "text"]
-        return _extract_json_object("\n".join(parts))
+        last_err: Exception | None = None
+        for token_budget in (4096, 8192):
+            body = {
+                "model": config.model,
+                "max_tokens": token_budget,
+                "temperature": 0,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+            }
+            status, _, raw = post(url, headers, body, config.timeout_s)
+            if status != 200:
+                raise RuntimeError(f"judge anthropic HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
+            doc = json.loads(raw)
+            content_blocks = doc.get("content") or []
+            parts = [b.get("text", "") for b in content_blocks if isinstance(b, dict) and b.get("type") == "text"]
+            text = "\n".join(parts).strip()
+            try:
+                if text:
+                    return _extract_json_object(text)
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_err = exc
+            else:
+                last_err = ValueError("judge response did not contain a valid JSON object: ''")
+
+            # Fallback only when a reasoning model emitted the complete verdict inside a thinking block.
+            thinking_parts = [
+                b.get("thinking", "") for b in content_blocks
+                if isinstance(b, dict) and b.get("type") == "thinking" and isinstance(b.get("thinking"), str)
+            ]
+            for thought in reversed(thinking_parts):
+                try:
+                    parsed = _extract_json_object(thought)
+                    if "candidates" in parsed or "ranking" in parsed:
+                        return parsed
+                except (ValueError, json.JSONDecodeError):
+                    continue
+
+            stop_reason = str(doc.get("stop_reason") or "")
+            if token_budget < 8192 and (stop_reason == "max_tokens" or (not text and bool(thinking_parts))):
+                continue
+            break
+        assert last_err is not None
+        raise last_err
 
     headers = {}
     if config.api_key:
@@ -500,49 +553,70 @@ def _call_judge_llm(
 
     if proto == "openai-responses":
         url = base if base.endswith("/responses") else (base + "/responses" if base.endswith("/v1") else base + "/v1/responses")
-        body = {
-            "model": config.model,
-            "instructions": system_prompt,
-            "input": user_prompt,
-            "temperature": 0,
-            "max_output_tokens": 2048,
-        }
-        status, _, raw = post(url, headers, body, config.timeout_s)
-        if status != 200:
-            raise RuntimeError(f"judge openai-responses HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
-        doc = json.loads(raw)
-        out_text = doc.get("output_text")
-        if not isinstance(out_text, str) or not out_text.strip():
-            chunks: list[str] = []
-            for item in doc.get("output") or []:
-                if isinstance(item, dict):
-                    for c in item.get("content") or []:
-                        if isinstance(c, dict) and isinstance(c.get("text"), str):
-                            chunks.append(c["text"])
-            out_text = "\n".join(chunks)
-        return _extract_json_object(str(out_text or ""))
+        last_err = None
+        for token_budget in (4096, 8192):
+            body = {
+                "model": config.model,
+                "instructions": system_prompt,
+                "input": user_prompt,
+                "temperature": 0,
+                "max_output_tokens": token_budget,
+            }
+            status, _, raw = post(url, headers, body, config.timeout_s)
+            if status != 200:
+                raise RuntimeError(f"judge openai-responses HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
+            doc = json.loads(raw)
+            out_text = doc.get("output_text")
+            if not isinstance(out_text, str) or not out_text.strip():
+                chunks: list[str] = []
+                for item in doc.get("output") or []:
+                    if isinstance(item, dict):
+                        for c in item.get("content") or []:
+                            if isinstance(c, dict) and isinstance(c.get("text"), str):
+                                chunks.append(c["text"])
+                out_text = "\n".join(chunks)
+            try:
+                return _extract_json_object(str(out_text or ""))
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_err = exc
+                if token_budget < 8192 and doc.get("status") == "incomplete":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     # Default: OpenAI-compatible /chat/completions
     url = base if base.endswith("/chat/completions") else (
         base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions"
     )
-    body = {
-        "model": config.model,
-        "temperature": 0,
-        "max_tokens": 2048,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    status, _, raw = post(url, headers, body, config.timeout_s)
-    if status != 200:
-        raise RuntimeError(f"judge openai HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
-    doc = json.loads(raw)
-    choices = doc.get("choices") or []
-    content = (choices[0].get("message") or {}).get("content") if choices and isinstance(choices[0], dict) else ""
-    return _extract_json_object(str(content or ""))
+    last_err = None
+    for token_budget in (4096, 8192):
+        body = {
+            "model": config.model,
+            "temperature": 0,
+            "max_tokens": token_budget,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        status, _, raw = post(url, headers, body, config.timeout_s)
+        if status != 200:
+            raise RuntimeError(f"judge openai HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
+        doc = json.loads(raw)
+        choices = doc.get("choices") or []
+        first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+        content = (first_choice.get("message") or {}).get("content") or ""
+        try:
+            return _extract_json_object(str(content))
+        except (ValueError, json.JSONDecodeError) as exc:
+            last_err = exc
+            if token_budget < 8192 and first_choice.get("finish_reason") == "length":
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
 
 
 def _clamp_score(value: Any) -> int | None:
@@ -707,6 +781,36 @@ def judge_paired_group(
     }
 
 
+def summarize_judge_groups(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate per-arm Judge rubric scores and enforced first-place wins across groups."""
+    arm_rubric_totals: dict[str, list[float]] = {}
+    arm_judge_wins: dict[str, int] = {}
+    for res in verdicts:
+        if not isinstance(res, dict) or res.get("status") != "ok":
+            continue
+        for arm, info in (res.get("by_arm") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            ms = info.get("mean_rubric_score")
+            if isinstance(ms, (int, float)):
+                arm_rubric_totals.setdefault(arm, []).append(float(ms))
+        ranking = res.get("enforced_ranking") or []
+        if ranking:
+            arm_judge_wins[ranking[0]] = arm_judge_wins.get(ranking[0], 0) + 1
+    return [
+        {
+            "arm": arm,
+            "judged_groups": len(scores),
+            "enforced_first_place_wins": arm_judge_wins.get(arm, 0),
+            "mean_rubric_score": round(sum(scores) / len(scores), 3),
+        }
+        for arm, scores in sorted(
+            arm_rubric_totals.items(),
+            key=lambda kv: (-(sum(kv[1]) / len(kv[1])), kv[0]),
+        )
+    ]
+
+
 def judge_experiment_runs(
     runs: list[dict[str, Any]],
     *,
@@ -726,39 +830,14 @@ def judge_experiment_runs(
         groups.setdefault(key, []).append(run)
 
     verdicts: list[dict[str, Any]] = []
-    arm_rubric_totals: dict[str, list[float]] = {}
-    arm_judge_wins: dict[str, int] = {}
-
     for _, group_runs in sorted(groups.items()):
         if len({str(r.get("arm") or "") for r in group_runs}) < 2:
             continue
-        res = judge_paired_group(group_runs, config=config, out_root=out_root, post=post)
-        verdicts.append(res)
-        if res.get("status") == "ok":
-            for arm, info in (res.get("by_arm") or {}).items():
-                ms = info.get("mean_rubric_score")
-                if isinstance(ms, (int, float)):
-                    arm_rubric_totals.setdefault(arm, []).append(float(ms))
-            ranking = res.get("enforced_ranking") or []
-            if ranking:
-                arm_judge_wins[ranking[0]] = arm_judge_wins.get(ranking[0], 0) + 1
-
-    summary_by_arm = [
-        {
-            "arm": arm,
-            "judged_groups": len(scores),
-            "enforced_first_place_wins": arm_judge_wins.get(arm, 0),
-            "mean_rubric_score": round(sum(scores) / len(scores), 3),
-        }
-        for arm, scores in sorted(
-            arm_rubric_totals.items(),
-            key=lambda kv: (-(sum(kv[1]) / len(kv[1])), kv[0]),
-        )
-    ]
+        verdicts.append(judge_paired_group(group_runs, config=config, out_root=out_root, post=post))
 
     return {
         "schema": JUDGE_SCHEMA,
         "config": config.public_meta(),
         "groups": verdicts,
-        "summary_by_arm": summary_by_arm,
+        "summary_by_arm": summarize_judge_groups(verdicts),
     }

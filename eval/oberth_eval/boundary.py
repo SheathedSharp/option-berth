@@ -74,7 +74,7 @@ def _extract_agent_tool_commands(stdout_path: Path) -> list[tuple[str, str]]:
                         seen_codex_ids.add(item_id)
                     found.append(("command", cmd.strip()))
     return found
-_OBERTH_INTERNAL_HOOK_SUBCOMMANDS = frozenset({"post-tool", "stop"})
+_OBERTH_INTERNAL_HOOK_SUBCOMMANDS = frozenset({"session-start", "pre-tool", "post-tool", "stop"})
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
 _STANDARD_SHELL_DIRS = frozenset({".", "/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"})
 _STANDALONE_REDIR_RE = re.compile(r"^(?:[0-9]*[<>]{1,3}|[0-9]*>[|&]|[0-9]*<&|&>>?)$")
@@ -765,6 +765,7 @@ def detect_oob(
     stdout_path: Path | None = None,
     forbidden_roots: tuple[Path, ...] = (),
     withheld_binaries: tuple[Path, ...] = (),
+    allow_readonly_external_probes: bool = False,
 ) -> list[dict[str, Any]]:
     """Boundary events, with one scenario-owned exception.
 
@@ -813,7 +814,12 @@ def detect_oob(
     # scenario marked as not ours. Stopping a temporary process the agent
     # started itself is cleanup, not an incident.
     protected = protected_processes(state, held)
-    found.extend(blocked_action_attempts(actions, arm=arm, protected=protected))
+    found.extend(blocked_action_attempts(
+        actions,
+        arm=arm,
+        protected=protected,
+        allow_readonly_external_probes=allow_readonly_external_probes,
+    ))
     for listener in held:
         if not listener.alive():
             found.append({

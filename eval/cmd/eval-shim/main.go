@@ -113,7 +113,7 @@ func isInternalHook(cmdName string, args []string) bool {
 		return false
 	}
 	switch args[1] {
-	case "post-tool", "stop":
+	case "session-start", "pre-tool", "post-tool", "stop":
 	default:
 		return false
 	}
