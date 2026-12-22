@@ -1124,20 +1124,19 @@ class StageAgentHooksTests(unittest.TestCase):
         finally:
             env.cleanup({})
 
-    def test_both_product_arms_stage_hooks_and_only_one_enables_triage(self) -> None:
+    def test_both_product_arms_stage_hooks_and_mcp_and_only_one_enables_triage(self) -> None:
         self.assertTrue(lib.arm_uses_hooks(models_lib.ARM_OBERTH))
         self.assertTrue(lib.arm_uses_hooks(models_lib.ARM_OBERTH_ATTN))
+        self.assertTrue(lib.arm_uses_mcp(models_lib.ARM_OBERTH))
+        self.assertTrue(lib.arm_uses_mcp(models_lib.ARM_OBERTH_ATTN))
+        self.assertTrue(lib.arm_uses_skill(models_lib.ARM_OBERTH))
+        self.assertTrue(lib.arm_uses_skill(models_lib.ARM_OBERTH_ATTN))
         self.assertFalse(lib.arm_uses_attn(models_lib.ARM_OBERTH))
         self.assertTrue(lib.arm_uses_attn(models_lib.ARM_OBERTH_ATTN))
         self.assertFalse(lib.arm_uses_hooks(models_lib.ARM_NATIVE))
+        self.assertFalse(lib.arm_uses_mcp(models_lib.ARM_NATIVE))
         self.assertFalse(lib.arm_uses_skill(models_lib.ARM_NATIVE))
-        # MCP+Attention stages Attention consent through the MCP server,
-        # without the bundled skill or vendor hooks.
-        self.assertFalse(lib.arm_uses_hooks(models_lib.ARM_OBERTH_MCP_ATTN))
-        self.assertFalse(lib.arm_uses_skill(models_lib.ARM_OBERTH_MCP_ATTN))
-        self.assertTrue(lib.arm_uses_attn(models_lib.ARM_OBERTH_MCP_ATTN))
-        self.assertTrue(lib.arm_uses_mcp(models_lib.ARM_OBERTH_MCP_ATTN))
-        self.assertTrue(lib.arm_has_oberth(models_lib.ARM_OBERTH_MCP_ATTN))
+        self.assertFalse(lib.arm_has_oberth(models_lib.ARM_NATIVE))
 
 
 class StageAttnConfigTests(unittest.TestCase):
