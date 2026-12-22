@@ -4,10 +4,13 @@ import "testing"
 
 func TestInspectClaudeStyleHooks(t *testing.T) {
 	cases := []struct {
-		name         string
-		raw          string
-		wantPostTool bool
-		wantStop     bool
+		name             string
+		raw              string
+		wantSessionStart bool
+		wantPreTool      bool
+		wantPostTool     bool
+		wantStop         bool
+		wantFull         bool
 	}{
 		{
 			name: "plain oberth commands",
@@ -17,6 +20,20 @@ func TestInspectClaudeStyleHooks(t *testing.T) {
 			}}`,
 			wantPostTool: true,
 			wantStop:     true,
+		},
+		{
+			name: "full unified wiring with session-start and pre-tool",
+			raw: `{"hooks":{
+				"SessionStart":[{"hooks":[{"type":"command","command":"oberth hook session-start --host claude","timeout":5}]}],
+				"PreToolUse":[{"hooks":[{"type":"command","command":"oberth hook pre-tool --host claude","timeout":5}]}],
+				"PostToolUse":[{"hooks":[{"type":"command","command":"oberth hook post-tool --host claude","timeout":5}]}],
+				"Stop":[{"hooks":[{"type":"command","command":"oberth hook stop --host claude","timeout":5}]}]
+			}}`,
+			wantSessionStart: true,
+			wantPreTool:      true,
+			wantPostTool:     true,
+			wantStop:         true,
+			wantFull:         true,
 		},
 		{
 			name: "quoted path with spaces and flags",
@@ -64,8 +81,13 @@ func TestInspectClaudeStyleHooks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := InspectClaudeStyleHooks(tc.raw)
-			if got.HasPostTool != tc.wantPostTool || got.HasStop != tc.wantStop {
-				t.Fatalf("InspectClaudeStyleHooks() = %+v, want post=%v stop=%v", got, tc.wantPostTool, tc.wantStop)
+			if got.HasSessionStart != tc.wantSessionStart ||
+				got.HasPreTool != tc.wantPreTool ||
+				got.HasPostTool != tc.wantPostTool ||
+				got.HasStop != tc.wantStop ||
+				got.Full() != tc.wantFull {
+				t.Fatalf("InspectClaudeStyleHooks() = %+v (full=%v), want session=%v pre=%v post=%v stop=%v full=%v",
+					got, got.Full(), tc.wantSessionStart, tc.wantPreTool, tc.wantPostTool, tc.wantStop, tc.wantFull)
 			}
 		})
 	}

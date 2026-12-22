@@ -26,6 +26,7 @@ type NormalizedEvent struct {
 	Cwd            string
 	HookEvent      string
 	ToolName       string
+	ToolInput      map[string]any
 	Command        string
 	FilePaths      []string
 	TaskHint       string
@@ -66,10 +67,11 @@ func NormalizeHookEvent(raw []byte, fallbackCwd string) (NormalizedEvent, error)
 			ev.ToolName = strings.ToLower(firstString(tc, "name", "tool_name", "toolName"))
 		}
 	}
+	ev.ToolInput = toolInput(root)
 	ev.Command = firstString(root, "command", "cmd", "command_line")
 	if ev.Command == "" {
-		if input := toolInput(root); input != nil {
-			ev.Command = firstString(input, "command", "cmd", "command_line", "CommandLine", "Command")
+		if ev.ToolInput != nil {
+			ev.Command = firstString(ev.ToolInput, "command", "cmd", "command_line", "CommandLine", "Command")
 		}
 	}
 	ev.StopHookActive = firstBool(root, "stop_hook_active", "stopHookActive")
