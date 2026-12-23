@@ -159,6 +159,23 @@ jobs:
         run: |
           set -o pipefail
           go test -count=1 -timeout=8m ./... 2>&1 | tee ../verification/unit.log
+      - name: Statebranch real PostgreSQL and Redis integration tests
+        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true' && (success() || failure())
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/retry.sh
+          retry 4 5 -- sudo apt-get update -qq
+          retry 4 5 -- sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql redis-server
+          sudo systemctl stop postgresql redis-server || true
+          retry 4 5 -- docker pull postgres:16-alpine
+          retry 4 5 -- docker pull redis:7-alpine
+          pg_bins=(/usr/lib/postgresql/*/bin)
+          pg_bin="${pg_bins[0]}"
+          test -x "$pg_bin/pg_ctl"
+          export PATH="$pg_bin:$PATH"
+          cd engine
+          go test -tags integration -v -count=1 -timeout=5m ./internal/statebranch -run '^TestIntegration' 2>&1 | tee ../verification/statebranch-integration.log
       - name: Native Git, worktree, and observation tests
         if: needs.changes.outputs.git == 'true' && (success() || failure())
         working-directory: engine
