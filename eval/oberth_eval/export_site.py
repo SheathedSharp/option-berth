@@ -32,6 +32,10 @@ SCHEMA = "oberth.site-eval/v1"
 # absence must not make an otherwise publishable report unpublishable.
 ARMS = ("oberth", "native")
 ATTENTION_ARM = "oberth+attn"
+_SUITE_PREFIXES = {
+    "platform": "plat-",
+    "wild": "wild-",
+}
 
 
 class ExportError(RuntimeError):
@@ -84,6 +88,23 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     runs = report.get("runs") or []
     if not runs:
         raise ExportError("the report has no runs")
+
+    # A merged `suite=all` report carries both `plat-*` and `wild-*` runs.
+    # When the caller promotes a single named suite (`platform` or `wild`),
+    # isolate that suite's runs instead of silently mixing two benchmarks.
+    # Synthetic unit fixtures with arbitrary scenario names (e.g. `s1`) pass
+    # through untouched when no suite-prefixed scenario is present.
+    suite_prefix = _SUITE_PREFIXES.get(suite)
+    if suite_prefix and any(
+        str(run.get("scenario") or "").startswith(tuple(_SUITE_PREFIXES.values()))
+        for run in runs
+    ):
+        runs = [
+            run for run in runs
+            if str(run.get("scenario") or "").startswith(suite_prefix)
+        ]
+        if not runs:
+            raise ExportError(f"the report has no runs for suite {suite!r}")
 
     agents = report.get("agents") or {}
     if agent_id is None:
@@ -215,11 +236,17 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         "comparable_scenarios": comparable_scenarios,
     }
     scale = report.get("benchmark_scale")
-    if isinstance(scale, dict):
+    if isinstance(scale, dict) and suite != "wild":
         snapshot["benchmark_scale"] = scale
     matrix = report.get("capability_matrix")
     if isinstance(matrix, list):
-        snapshot["capability_matrix"] = matrix
+        scenario_set = set(scenarios)
+        filtered = [
+            item for item in matrix
+            if not isinstance(item, dict) or not item.get("id") or item["id"] in scenario_set
+        ]
+        if filtered:
+            snapshot["capability_matrix"] = filtered
     return snapshot
 
 

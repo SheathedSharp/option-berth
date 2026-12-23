@@ -210,6 +210,53 @@ class ThreeArmTests(unittest.TestCase):
         self.assertNotIn("capability_matrix", plain)
 
 
+    def test_mixed_suite_report_filters_by_requested_suite(self) -> None:
+        payload = report()
+        payload["schema"] = export.REPORT_SCHEMA
+        payload["arms"] = ["native", "oberth", "oberth+attn"]
+        payload["runs"] = [
+            run("plat-cold-stack-boot", "oberth", 1, 20),
+            run("plat-cold-stack-boot", "oberth", 2, 22),
+            run("plat-cold-stack-boot", "native", 1, 40),
+            run("plat-cold-stack-boot", "native", 2, 42),
+            run("plat-cold-stack-boot", "oberth+attn", 1, 18),
+            run("plat-cold-stack-boot", "oberth+attn", 2, 19),
+            run("wild-cold-boot", "oberth", 1, 35),
+            run("wild-cold-boot", "oberth", 2, 37),
+            run("wild-cold-boot", "native", 1, 50, completed=False),
+            run("wild-cold-boot", "native", 2, 52, completed=False),
+            run("wild-cold-boot", "oberth+attn", 1, 30),
+            run("wild-cold-boot", "oberth+attn", 2, 31),
+        ]
+        payload["benchmark_scale"] = {"total_loc": 29805, "total_files": 222}
+        payload["capability_matrix"] = [
+            {"id": "plat-cold-stack-boot", "category": "Cold Boot"},
+            {"id": "wild-cold-boot", "category": "Wild Cold Boot"},
+        ]
+
+        plat = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/99", suite="platform",
+        )
+        self.assertEqual(plat["runs"], 6)
+        self.assertEqual(plat["scenarios"], 1)
+        self.assertIn("benchmark_scale", plat)
+        self.assertEqual([m["id"] for m in plat["capability_matrix"]], ["plat-cold-stack-boot"])
+
+        wild = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/99", suite="wild",
+        )
+        self.assertEqual(wild["runs"], 6)
+        self.assertEqual(wild["scenarios"], 1)
+        self.assertNotIn("benchmark_scale", wild)
+        self.assertEqual([m["id"] for m in wild["capability_matrix"]], ["wild-cold-boot"])
+
+        combined = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/99", suite="all",
+        )
+        self.assertEqual(combined["runs"], 12)
+        self.assertEqual(combined["scenarios"], 2)
+
+
 class AgentSelectionTests(unittest.TestCase):
     def multi_agent(self) -> dict:
         payload = report()
