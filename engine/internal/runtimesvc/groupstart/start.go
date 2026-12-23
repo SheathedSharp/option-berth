@@ -1202,6 +1202,14 @@ func alreadyRunning(ctx context.Context, rt *runtimesvc.HostContext, group strin
 				Port: *row.PortActual, Group: group, Service: svc.Name,
 			})
 		}
+		if holder != nil && strings.TrimSpace(holder.Group) != "" && strings.TrimSpace(holder.Group) != strings.TrimSpace(group) {
+			reason := fmt.Sprintf("port held by sibling worktree %s", strings.TrimSpace(holder.Group))
+			if row.PortActual != nil {
+				reason = fmt.Sprintf("port %d is held by sibling worktree %s", *row.PortActual, strings.TrimSpace(holder.Group))
+			}
+			hint := "use port: auto or an isolated port in this worktree; do not stop the sibling worktree"
+			return reason, "", hint, true, nil
+		}
 		if holder != nil && (holder.Kind == state.PortHolderRun || holder.Kind == state.PortHolderPrevious) {
 			run := "that run"
 			if holder.RunID != "" {
@@ -1225,8 +1233,13 @@ func alreadyRunning(ctx context.Context, rt *runtimesvc.HostContext, group strin
 		hint := "stop that process or free the port, then retry; option-berth does not take over a process it did not start"
 		if row.PortActual != nil {
 			reason = fmt.Sprintf("already running on port %d", *row.PortActual)
-			hint = fmt.Sprintf("run `oberth kill %d` then retry, or pass `oberth up --only %s --replace --wait`; option-berth does not take over a process it did not start",
-				*row.PortActual, svc.Name)
+			if (holder != nil && holder.PID <= 0) || (holder == nil && (row.PID == nil || *row.PID <= 0)) {
+				hint = fmt.Sprintf("port %d is held by an external container or unmanaged listener; inspect it or switch %s to port: auto",
+					*row.PortActual, svc.Name)
+			} else {
+				hint = fmt.Sprintf("run `oberth kill %d` then retry, or pass `oberth up --only %s --replace --wait`; option-berth does not take over a process it did not start",
+					*row.PortActual, svc.Name)
+			}
 		}
 		if row.PID != nil && *row.PID > 0 {
 			reason += fmt.Sprintf(" (pid %d)", *row.PID)

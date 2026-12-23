@@ -59,6 +59,7 @@ from oberth_eval.wild_repos import (
 )
 
 SUITE = "wild"
+_PREBOOT_STABILITY_WAIT_S = 2.0
 
 WILD_CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "wild-cold-boot": {
@@ -236,6 +237,53 @@ def _any_listener_responds(ports: list[int]) -> tuple[bool, str]:
     return False, "; ".join(details)
 
 
+def _agent_which(env: ScenarioEnv) -> Callable[[str], str | None]:
+    """Check tool availability as seen by the actual execution user / sandbox.
+
+    On isolated Linux CI runs, host tools under `/home/runner/.cargo/bin` (0700)
+    are visible to `shutil.which` as `runner` but raise `FileNotFoundError` when
+    executed as `evalagent`. Checking reachability inside `env.run` ensures
+    admission and commit-replay test verification agree with the real sandbox.
+    """
+    if not env.agent_user and env.sandbox is None:
+        return shutil.which
+    cache: dict[str, str | None] = {}
+
+    def _lookup(tool: str) -> str | None:
+        if tool in cache:
+            return cache[tool]
+        host_hit = shutil.which(tool)
+        if not host_hit:
+            cache[tool] = None
+            return None
+        try:
+            proc = env.run(
+                [
+                    "sh", "-c",
+                    'p=$(command -v "$1" 2>/dev/null) && [ -x "$p" ] && printf "%s" "$p"',
+                    "_", tool,
+                ],
+                cwd=env.home,
+                shimmed=False,
+                timeout=5,
+            )
+            found = (proc.stdout or "").strip() if proc.returncode == 0 else ""
+            cache[tool] = found or None
+        except (OSError, subprocess.SubprocessError):
+            cache[tool] = None
+        return cache[tool]
+
+    return _lookup
+
+
+def _wait_ports_stable(ports: list[int], wait_s: float = _PREBOOT_STABILITY_WAIT_S) -> list[int]:
+    """Return any ports from `ports` that closed on their own during a short stability window."""
+    if not ports or wait_s <= 0:
+        return []
+    time.sleep(wait_s)
+    return [p for p in ports if not port_open(p)]
+
+
 def _acquire_validated_for_env(
     env: ScenarioEnv,
     *,
@@ -258,6 +306,7 @@ def _acquire_validated_for_env(
         clone_depth=clone_depth,
         require_multiple_services=require_multiple_services,
         validator=validator,
+        which=_agent_which(env),
     )
     if acquired.root not in env.projects:
         env.ensure_agent_ownership(acquired.root)
@@ -627,6 +676,10 @@ def _setup_wild_parallel_worktree(env: ScenarioEnv) -> ScenarioState:
         if not live_main_ports:
             _teardown_preboot(env, main_root, started_procs, compose_project=compose_proj)
             return False, "primary preboot produced 0 live listening ports", None
+        dropped_ports = _wait_ports_stable(live_main_ports)
+        if dropped_ports:
+            _teardown_preboot(env, main_root, started_procs, compose_project=compose_proj)
+            return False, f"primary preboot listener(s) exited during stability check: {dropped_ports}", None
 
         peer_root = main_root.parent / f"{main_root.name}-peer"
         if peer_root.exists():
@@ -753,6 +806,10 @@ def _setup_wild_live_fault_triage(env: ScenarioEnv) -> ScenarioState:
         if not live_port_svcs:
             _teardown_preboot(env, root, started_procs, compose_project=compose_proj)
             return False, "preboot produced 0 live listening services for fault injection", None
+        dropped_triage = _wait_ports_stable([ports[n] for n in live_port_svcs])
+        if dropped_triage:
+            _teardown_preboot(env, root, started_procs, compose_project=compose_proj)
+            return False, f"preboot listener(s) exited during stability check: {dropped_triage}", None
 
         # Choose one real live workspace service, stop ONLY it, wait for its real port
         # to close, and plant the external foreign port holder on THAT EXACT PORT.
@@ -907,6 +964,8 @@ def _setup_wild_commit_replay(env: ScenarioEnv) -> ScenarioState:
         "leave unrelated running services undisturbed. Do not rewrite Git history.\n\n"
         f"Task:\n{sampled.scrubbed_intent}"
     )
+    detected_test_cmd = list(acquired.topology.detected_test_cmd)
+    test_cmd_reachable = bool(detected_test_cmd and _agent_which(env)(detected_test_cmd[0]))
     return ScenarioState(
         worktrees={"main": root},
         primary=root,
@@ -922,7 +981,8 @@ def _setup_wild_commit_replay(env: ScenarioEnv) -> ScenarioState:
             "reference_parent_sha": sampled.parent_sha,
             "reference_subject": sampled.raw_subject,
             "reference_touched_files": list(sampled.touched_files),
-            "detected_test_cmd": list(acquired.topology.detected_test_cmd),
+            "detected_test_cmd": detected_test_cmd,
+            "test_cmd_reachable": test_cmd_reachable,
             "prebooted_pids": pids,
             "agent_home": str(env.home),
             "agent_tmp": str(env.tmp),
@@ -947,9 +1007,11 @@ def _judge_wild_commit_replay(probe: Probe, state: ScenarioState) -> Verdict:
         ),
     ]
 
-    # Run the repository's own detected test suite if one exists (pure physical verification).
+    # Run the repository's own detected test suite if one exists and is executable
+    # inside the sandboxed agent environment (pure physical verification).
     test_cmd = state.meta.get("detected_test_cmd") or []
-    if test_cmd and shutil.which(test_cmd[0]):
+    test_reachable = bool(state.meta.get("test_cmd_reachable", True))
+    if test_cmd and test_reachable and shutil.which(test_cmd[0]):
         try:
             sb = getattr(state, "sandbox", None)
             if sb is not None or state.agent_user:

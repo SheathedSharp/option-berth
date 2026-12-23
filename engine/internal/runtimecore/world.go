@@ -349,7 +349,7 @@ func reduceService(in WorldInput, svc state.Service, coverage string) ServiceRun
 
 	loop := loopFor(in.Loops, svc.Name)
 	sr.State = lifecycleState(sr, coverage, loop)
-	sr.Drifts = driftsFor(sr, svc, loop)
+	sr.Drifts = driftsFor(sr, svc, loop, in.Group.Name)
 	return sr
 }
 
@@ -419,7 +419,7 @@ func lifecycleState(sr ServiceRuntime, coverage string, loop *LoopSignal) Servic
 	return ServiceStopped
 }
 
-func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal) []Drift {
+func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal, currentGroup string) []Drift {
 	var out []Drift
 	if sr.Running {
 		if svc.CodeChangedSinceStart != nil && *svc.CodeChangedSinceStart {
@@ -444,7 +444,7 @@ func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal) []Drift {
 			})
 		}
 		if sr.PortHolder != nil {
-			command, _ := portConflictRemediation(sr)
+			command, _ := portConflictRemediation(sr, currentGroup)
 			out = append(out, Drift{
 				Kind: DriftUnownedListener, Severity: SeverityHigh,
 				Summary: "listener on port " + portText(sr.PortActual) + " is not this run",
@@ -462,10 +462,10 @@ func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal) []Drift {
 	if !sr.Running && sr.LastExit != nil {
 		switch sr.LastExit.Reason {
 		case "port_occupied":
-			command, _ := portConflictRemediation(sr)
+			command, _ := portConflictRemediation(sr, currentGroup)
 			out = append(out, Drift{
 				Kind: DriftPortOccupied, Severity: SeverityCritical,
-				Summary: portConflictSummary(sr), Command: command,
+				Summary: portConflictSummary(sr, currentGroup), Command: command,
 			})
 		case "ready_timeout":
 			out = append(out, Drift{
@@ -497,10 +497,10 @@ func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal) []Drift {
 	// remaining endings need the observation stated as a fault, or a worktree
 	// reads as idle while its ports answer.
 	if !sr.Running && sr.PortHolder != nil && (sr.LastExit == nil || sr.LastExit.Reason != "port_occupied") {
-		command, _ := portConflictRemediation(sr)
+		command, _ := portConflictRemediation(sr, currentGroup)
 		out = append(out, Drift{
 			Kind: DriftUnownedListener, Severity: SeverityHigh,
-			Summary: portConflictSummary(sr), Command: command,
+			Summary: portConflictSummary(sr, currentGroup), Command: command,
 		})
 	}
 	if loop != nil && loop.Kind == LoopCrashLoop {
@@ -590,7 +590,7 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 			}
 			continue
 		}
-		if root, ok := rootCauseFor(sr); ok {
+		if root, ok := rootCauseFor(sr, in.Group.Name); ok {
 			roots = append(roots, root)
 			continue
 		}
@@ -612,7 +612,7 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 		Drifts:     aggregateDrifts(services),
 		Loops:      activeLoops(in.Loops, services),
 	}
-	diagnosis.NextActions = nextActions(diagnosis, services)
+	diagnosis.NextActions = nextActions(diagnosis, services, in.Group.Name)
 	return diagnosis
 }
 
@@ -889,12 +889,12 @@ func isFaulted(sr ServiceRuntime) bool {
 }
 
 // rootCauseFor builds the one root cause a service carries, if it carries one.
-func rootCauseFor(sr ServiceRuntime) (RootCause, bool) {
+func rootCauseFor(sr ServiceRuntime, currentGroup string) (RootCause, bool) {
 	drift, ok := faultDrift(sr)
 	if !ok {
 		return RootCause{}, false
 	}
-	command, _ := remediation(sr, drift)
+	command, _ := remediation(sr, drift, currentGroup)
 	return RootCause{
 		ID:         stableCauseID(sr.Name, drift.Kind, lastExitReason(sr), lastExitRunID(sr)),
 		Service:    sr.Name,
@@ -933,10 +933,10 @@ func faultDrift(sr ServiceRuntime) (Drift, bool) {
 	return Drift{}, false
 }
 
-func remediation(sr ServiceRuntime, drift Drift) (command, safety string) {
+func remediation(sr ServiceRuntime, drift Drift, currentGroup string) (command, safety string) {
 	switch drift.Kind {
 	case DriftPortOccupied, DriftUnownedListener:
-		return portConflictRemediation(sr)
+		return portConflictRemediation(sr, currentGroup)
 	case DriftCodeStale, DriftBinaryStale, DriftManifestStale:
 		return "oberth restart --only " + sr.Name, SafetyLocalRestart
 	default:
@@ -947,14 +947,33 @@ func remediation(sr ServiceRuntime, drift Drift) (command, safety string) {
 	}
 }
 
+// isSiblingWorktreeHolder reports whether holder belongs to a different
+// worktree group than the one currently being diagnosed.
+func isSiblingWorktreeHolder(holder *state.PortHolder, currentGroup string) bool {
+	if holder == nil {
+		return false
+	}
+	hg := strings.TrimSpace(holder.Group)
+	cg := strings.TrimSpace(currentGroup)
+	return hg != "" && cg != "" && hg != cg
+}
+
 // portConflictRemediation never suggests signalling a process option-berth did
-// not start. A previous generation of the same service is ours to stop; every
-// other holder is a human decision, and the command names the port to free and
-// the service to start afterwards so the decision is one step, not a lookup.
-func portConflictRemediation(sr ServiceRuntime) (command, safety string) {
+// not start, and never suggests killing a sibling worktree or a PID-less
+// container listener. A previous generation of the same service is ours to
+// restart; a sibling worktree or container conflict asks the reader to inspect
+// or switch this worktree to port: auto; only an isolated foreign host process
+// with a real PID surfaces the explicit human-decision kill command.
+func portConflictRemediation(sr ServiceRuntime, currentGroup string) (command, safety string) {
 	holder := sr.PortHolder
 	if holder != nil && holder.Kind == state.PortHolderPrevious {
 		return "oberth restart --only " + sr.Name, SafetyLocalRestart
+	}
+	if isSiblingWorktreeHolder(holder, currentGroup) {
+		return "oberth worktrees --json", SafetyHumanDecision
+	}
+	if holder != nil && holder.PID <= 0 {
+		return "oberth status --json", SafetyHumanDecision
 	}
 	if port := conflictPort(sr); port > 0 {
 		return fmt.Sprintf("oberth kill %d && oberth up --only %s --wait", port, sr.Name), SafetyHumanDecision
@@ -981,7 +1000,7 @@ func conflictPort(sr ServiceRuntime) int {
 	return 0
 }
 
-func portConflictSummary(sr ServiceRuntime) string {
+func portConflictSummary(sr ServiceRuntime, currentGroup string) string {
 	port := "the declared port"
 	if sr.LastExit != nil && sr.LastExit.PortHint > 0 {
 		port = "port " + fmt.Sprint(sr.LastExit.PortHint)
@@ -992,10 +1011,19 @@ func portConflictSummary(sr ServiceRuntime) string {
 	if holder == nil {
 		return port + " was already occupied when the run tried to bind"
 	}
-	who := "pid " + fmt.Sprint(holder.PID)
+	cmdSuffix := ""
 	if holder.Command != "" {
-		who += " (" + holder.Command + ")"
+		cmdSuffix = " (" + holder.Command + ")"
 	}
+	if isSiblingWorktreeHolder(holder, currentGroup) {
+		return fmt.Sprintf("%s is held by sibling worktree %s%s; do not kill it — use port: auto or an isolated port in this worktree",
+			port, strings.TrimSpace(holder.Group), cmdSuffix)
+	}
+	if holder.PID <= 0 {
+		return fmt.Sprintf("%s is held by an external container or unmanaged listener%s; inspect it or switch this service to port: auto",
+			port, cmdSuffix)
+	}
+	who := "pid " + fmt.Sprint(holder.PID) + cmdSuffix
 	return port + " is held by " + who
 }
 
@@ -1090,7 +1118,7 @@ func aggregateDrifts(services []ServiceRuntime) []Drift {
 	return out
 }
 
-func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime) []NextAction {
+func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime, currentGroup string) []NextAction {
 	byName := make(map[string]ServiceRuntime, len(services))
 	for _, sr := range services {
 		byName[sr.Name] = sr
@@ -1111,7 +1139,7 @@ func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime) []NextAct
 	// Root-cause evidence and remediation come first.
 	for _, root := range diagnosis.RootCauses {
 		sr := byName[root.Service]
-		command, safety := remediation(sr, Drift{Kind: root.Kind})
+		command, safety := remediation(sr, Drift{Kind: root.Kind}, currentGroup)
 		if root.Command != "" {
 			command = root.Command
 		}

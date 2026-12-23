@@ -871,3 +871,90 @@ func serviceRuntimeByName(services []ServiceRuntime, name string) ServiceRuntime
 	}
 	return ServiceRuntime{}
 }
+
+func TestReduceWorldSiblingWorktreeAndContainerPortConflictNeverSuggestKill(t *testing.T) {
+	t.Run("sibling worktree listener (docker pid 0) never suggests oberth kill", func(t *testing.T) {
+		port := 9624
+		sibling := "homelab"
+		group := state.Group{
+			Name: "homelab@peer",
+			Services: []state.Service{
+				{Name: "homelab-agent", Port: intPointer(port)},
+			},
+		}
+		world := ReduceWorld(WorldInput{
+			Group: group,
+			Ports: []state.Port{
+				{Port: port, PID: 0, Command: "homelab-agent", Group: &sibling},
+			},
+			Observation: &state.Observation{State: state.ObservationObservable},
+		})
+		if len(world.Diagnosis.RootCauses) != 1 {
+			t.Fatalf("root causes = %+v, want 1", world.Diagnosis.RootCauses)
+		}
+		rc := world.Diagnosis.RootCauses[0]
+		if strings.Contains(rc.Command, "oberth kill") {
+			t.Fatalf("sibling worktree conflict must never suggest oberth kill, got %q", rc.Command)
+		}
+		if rc.Command != "oberth worktrees --json" {
+			t.Fatalf("command = %q, want oberth worktrees --json", rc.Command)
+		}
+		if !strings.Contains(rc.Summary, "sibling worktree homelab") || !strings.Contains(rc.Summary, "port: auto") {
+			t.Fatalf("summary = %q, want sibling worktree guidance", rc.Summary)
+		}
+		for _, act := range world.Diagnosis.NextActions {
+			if strings.Contains(act.Command, "oberth kill") {
+				t.Fatalf("next action must never suggest oberth kill on sibling worktree: %+v", act)
+			}
+		}
+	})
+
+	t.Run("sibling worktree managed run with real pid never suggests oberth kill", func(t *testing.T) {
+		port := 8080
+		sibling := "shop"
+		group := state.Group{
+			Name: "shop@feat",
+			Services: []state.Service{
+				{Name: "api", Port: intPointer(port)},
+			},
+		}
+		world := ReduceWorld(WorldInput{
+			Group: group,
+			Ports: []state.Port{
+				{
+					Port: port, PID: 4444, Command: "go run ./cmd/api", Group: &sibling,
+					Run: &state.Run{ID: "api-1", Group: sibling, Name: "api"},
+				},
+			},
+			Observation: &state.Observation{State: state.ObservationObservable},
+		})
+		if len(world.Diagnosis.RootCauses) != 1 {
+			t.Fatalf("root causes = %+v, want 1", world.Diagnosis.RootCauses)
+		}
+		if strings.Contains(world.Diagnosis.RootCauses[0].Command, "oberth kill") {
+			t.Fatalf("sibling managed run must never suggest oberth kill, got %+v", world.Diagnosis.RootCauses[0])
+		}
+	})
+
+	t.Run("unattributed docker container listener (pid 0) never suggests oberth kill", func(t *testing.T) {
+		port := 5432
+		group := testGroup(state.Service{Name: "db", Port: intPointer(port)})
+		world := ReduceWorld(WorldInput{
+			Group: group,
+			Ports: []state.Port{
+				{Port: port, PID: 0, Command: "postgres:16"},
+			},
+			Observation: &state.Observation{State: state.ObservationObservable},
+		})
+		if len(world.Diagnosis.RootCauses) != 1 {
+			t.Fatalf("root causes = %+v, want 1", world.Diagnosis.RootCauses)
+		}
+		rc := world.Diagnosis.RootCauses[0]
+		if strings.Contains(rc.Command, "oberth kill") {
+			t.Fatalf("pid 0 container conflict must never suggest oberth kill, got %q", rc.Command)
+		}
+		if rc.Command != "oberth status --json" {
+			t.Fatalf("command = %q, want oberth status --json", rc.Command)
+		}
+	})
+}
