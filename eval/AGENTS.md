@@ -10,8 +10,8 @@ python3 eval/run.py --list                             # 查看场景与套件
 python3 eval/run.py --dry-run --suite platform         # 预检监听与容器环境（不调模型）
 python3 eval/run.py --dry-run --suite wild --seed 42 --repo-pool /path/to/repos
 python3 eval/run.py --dry-run --scenarios missing-artifact
-python3 eval/run.py --plan --agents claude,codex --suite platform --arms native,oberth,oberth+attn --repeat 2
-python3 eval/run.py --plan --agents claude --suite wild --seed 42 --arms native,oberth,oberth+attn --repeat 3
+python3 eval/run.py --plan --agents claude,codex --suite platform --arms native,oberth --repeat 2
+python3 eval/run.py --plan --agents claude --suite wild --seed 42 --arms native,oberth --repeat 3
 ```
 
 - 本地真实执行（需明确授权，会产生模型调用费用）：

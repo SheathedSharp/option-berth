@@ -18,5 +18,5 @@ go test ./internal/skill   # 校验内嵌 skill 与 skills/option-berth/ 字节�
 
 - **先看 `TestMain` 再跑测试**：多个包使用 `internal/testenv` 或会启停进程、发信号；未获副作用授权时仅用 `go test -c` 编译检查。
 - **不把包命名为 `runtime`**：领域归约在 `internal/runtimecore`，后台宿主在 `internal/runtimesvc`，避免与 Go 标准库冲突。
-- **模型隔离边界**：`internal/attn/model` 不得进入 `runtimesvc`、`runtimecore`、`scanner`、`groups`、`ports`、`servicefacts` 的依赖闭包（由 `internal/cmd/attention_boundary_test.go` 校验）。
+- **观察者隔离边界**：`runtimesvc`、`runtimecore`、`scanner`、`groups`、`ports`、`servicefacts` 与 `mcp` 不导入 `internal/attn/engine`；内生 Attention 观察者仅在 CLI 入口 `cmd/runtime_service_run.go` 经 `Server.RegisterWorldObserver` 挂载。
 - **内嵌 skill 同步**：修改 `skills/option-berth/` 时必须同步更新 `internal/skill/bundle/`。

@@ -44,14 +44,12 @@ used only for `--smoke` and listener preflight.
 
 ## Arms
 
-Three control arms matching the real product installation run against the same
+Two control arms matching the real product installation run against the same
 fixtures and judges:
 
 - `native`: no `oberth` installed (control).
 - `oberth`: default zero-key `oberth` installation (CLI + built-in `oberth mcp`
-  stdio server + bundled skill + passive L1 hooks).
-- `oberth+attn`: the exact same default `oberth` installation plus opt-in L2
-  Attention model triage (isolating the single paid model variable).
+  stdio server + bundled skill + unified hooks + deterministic local Attention).
 
 ## Scoring, Rankings & Blind LLM Judge
 
@@ -73,13 +71,13 @@ Evaluation uses a strict two-layer architecture:
 for platform runs), the Scenario Capability Matrix (`capability_matrix`), sampled
 repository metadata (`seed`, `repo_meta`), `objective_rankings`, and optional
 `llm_judge` verdicts. The site export (`oberth.site-eval/v1`) carries the scale
-card, capability matrix, and any optional arm that ran.
+card, capability matrix, and the two-arm comparison metrics.
 
 ```bash
 python3 eval/run.py --list
 PYTHONPATH=eval python3 -m oberth_eval --dry-run --suite platform
 PYTHONPATH=eval python3 -m oberth_eval --dry-run --suite wild --seed 42 --repo-pool /path/to/repos
-PYTHONPATH=eval python3 -m oberth_eval --plan --suite wild --seed 42 --agents claude --arms native,oberth,oberth+attn --repeat 3
+PYTHONPATH=eval python3 -m oberth_eval --plan --suite wild --seed 42 --agents claude --arms native,oberth --repeat 3
 PYTHONPATH=eval python3 -m oberth_eval.gateway --help
 PYTHONPATH=eval python3 -m oberth_eval.export_site --help
 ```
