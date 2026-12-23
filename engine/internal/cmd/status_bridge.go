@@ -6,20 +6,23 @@ package cmd
 // checkout right now?
 //
 // Both answers are derived from facts that already exist — the runtime
-// service's own status, the project's hook wiring, the published attention
-// artifact, the notes document and the local quality ledger. Nothing here
-// invents a counter, and nothing here writes: the bridge is a read, and its
-// one bounded risk is a dial to a runtime service that is already running
-// (never an autostart).
+// service's own status, the project's hook wiring, and the local notes
+// document. Nothing here invents a counter, and nothing here writes: the bridge
+// is a read, and its one bounded risk is a dial to a runtime service that is
+// already running (never an autostart).
 
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/sheathedsharp/option-berth/engine/internal/attn/runner"
+	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
+	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 )
 
@@ -30,7 +33,7 @@ import (
 const statusBridgeRuntimeTimeout = 400 * time.Millisecond
 
 // statusBridge is this worktree's communication state: the runtime service on
-// one side, the coding agent's hooks and Attention links on the other.
+// one side, the coding agent's hooks and local Attention notes on the other.
 //
 // It is unexported and lives only on statusDocument's unexported field, so it
 // can never reach the `--json` documents. The bridge is for the human screen;
@@ -48,25 +51,10 @@ type statusBridge struct {
 	Scanner string
 
 	// Coding-agent half: hook wiring and note delivery counts.
-	HooksPresent    bool
-	HooksEnabled    bool
-	HookConsumed    int
-	HookUnconsumed  int
-	ArtifactPresent bool
-	// ArtifactEventKind is the anomaly kind the published artifact carries, and
-	// ArtifactObservedAfter says whether an observation followed it.
-	ArtifactEventKind     string
-	ArtifactObservedAfter bool
-
-	// Attention half.
-	AttnEnabled        bool
-	AttnMode           string
-	AttnModel          string
-	AttnAssessments    int
-	AttnModelCalls     int
-	AttnCacheHits      int
-	AttnActivityState  string
-	AttnLastObservedAt string
+	HooksPresent   bool
+	HooksEnabled   bool
+	HookConsumed   int
+	HookUnconsumed int
 
 	// Notes half: open work, how severe, and what has been resolved.
 	NotesActive   int
@@ -82,7 +70,7 @@ func (b *statusBridge) BridgeState() string {
 	if b == nil || !b.RuntimeOnline {
 		return "offline"
 	}
-	if b.RuntimeSubscribers > 0 || b.ArtifactObservedAfter {
+	if b.RuntimeSubscribers > 0 {
 		return "active"
 	}
 	if b.HooksEnabled {
@@ -102,7 +90,6 @@ func collectStatusBridge(ctx context.Context, doc statusDocument) *statusBridge 
 	bridge.NotesHigh = doc.notesSummary.High
 	if root := strings.TrimSpace(doc.Scope.Root); root != "" {
 		bridge.collectAgentFacts(root)
-		bridge.NotesResolved = resolvedNoteCount(root)
 	}
 	return bridge
 }
@@ -142,44 +129,62 @@ func (b *statusBridge) collectRuntimeFacts(ctx context.Context) {
 	b.Scanner = scannerDemandState(status.Subscribers)
 }
 
-// collectAgentFacts reads hook wiring, note delivery counts and the local
-// quality ledger. Each reader already treats its own failures as "no facts",
-// so one missing file does not hide the others.
-func (b *statusBridge) collectAgentFacts(root string) {
-	report, _ := runner.QualityReport(0, "")
-	loop := collectAttnLoopFacts(root, report.Activity)
-
-	// Either host wiring project or global hooks counts as wired; the
-	// delivery counts below come from the worktree's NoteStore.
-	b.HooksPresent = loop.hooks.Present || loop.codexHooks.Present || len(loop.agentHooks) > 0
-	b.HooksEnabled = loop.hooksWired()
-	b.HookConsumed = loop.delivery.Delivered
-	b.HookUnconsumed = loop.delivery.Undelivered
-	b.ArtifactPresent = loop.artifact.Present
-	b.ArtifactEventKind = loop.artifact.EventKind
-	b.ArtifactObservedAfter = loop.observedAfter
-
-	consent := attnResolvedConsent()
-	b.AttnEnabled = consent.Enabled && consent.Reason == ""
-	b.AttnMode = consent.Mode
-	b.AttnModel = consent.Model
-	b.AttnAssessments = report.AssessmentRecords
-	b.AttnModelCalls = report.ModelCalls
-	b.AttnCacheHits = report.CacheHits
-	b.AttnActivityState = report.Activity.State
-	b.AttnLastObservedAt = report.Activity.LastObservedAt
+func repoHookConfigured(root string, agent agenthooks.AgentKind) (present, enabled bool) {
+	path := agenthooks.HookPath(agent, root, agenthooks.ScopeRepo)
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return false, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true, false
+	}
+	return true, agenthooks.InspectClaudeStyleHooks(string(data)).Complete()
 }
 
-// resolvedNoteCount is how many notes this worktree has already resolved. The
-// existing summary reader counts only open work, so the resolved half comes
-// from the same note document through the reader `attn status` already uses.
-func resolvedNoteCount(root string) int {
-	notes := attnNoteSummary(root)
-	if notes == nil {
-		return 0
+func noteWasDelivered(note attnengine.Note) bool {
+	return strings.TrimSpace(note.DeliveredAt) != "" || strings.TrimSpace(note.DeliveredRev) != ""
+}
+
+// collectAgentFacts reads hook wiring and local note delivery/resolution counts.
+// Each reader treats its own failures as "no facts", so one missing file does
+// not hide the others.
+func (b *statusBridge) collectAgentFacts(root string) {
+	checkout, inRepo := groups.Locate(root)
+	if !inRepo {
+		return
 	}
-	resolved, _ := notes["resolved"].(int)
-	return resolved
+	claudePresent, claudeEnabled := repoHookConfigured(checkout.Root, agenthooks.AgentClaude)
+	codexPresent, codexEnabled := repoHookConfigured(checkout.Root, agenthooks.AgentCodex)
+	anyAgentHooks := false
+	if userHome, err := os.UserHomeDir(); err == nil {
+		for _, p := range agenthooks.ProbeAgents(userHome, checkout.Root, "oberth") {
+			if p.HookConfiguredGlobal || p.HookConfiguredRepo {
+				anyAgentHooks = true
+				break
+			}
+		}
+	}
+	b.HooksPresent = claudePresent || codexPresent || anyAgentHooks
+	b.HooksEnabled = claudeEnabled || codexEnabled || anyAgentHooks
+
+	store := attnengine.NoteStore{Home: paths.Dir()}
+	doc, err := store.Load(checkout.Root)
+	if err != nil {
+		return
+	}
+	for _, note := range doc.Notes {
+		if note.Status == attnengine.NoteResolved {
+			b.NotesResolved++
+		}
+		if noteWasDelivered(note) {
+			b.HookConsumed++
+			continue
+		}
+		if note.Status != attnengine.NoteResolved {
+			b.HookUnconsumed++
+		}
+	}
 }
 
 // linkLine is the one line that draws the chain:
@@ -262,8 +267,6 @@ type projectHelp struct {
 	NotesOpen     int
 	NotesResolved int
 	Delivered     int
-	Assessments   int
-	TriageOn      bool
 }
 
 // projectHelpSummary reduces the document to the counts the help line prints.
@@ -296,8 +299,6 @@ func projectHelpSummary(doc statusDocument) projectHelp {
 	if doc.bridge != nil {
 		help.NotesResolved = doc.bridge.NotesResolved
 		help.Delivered = doc.bridge.HookConsumed
-		help.Assessments = doc.bridge.AttnAssessments
-		help.TriageOn = doc.bridge.AttnEnabled
 	}
 	return help
 }
@@ -324,17 +325,12 @@ func (h projectHelp) String() string {
 	parts = append(parts,
 		fmt.Sprintf("notes %d open / %d resolved", h.NotesOpen, h.NotesResolved),
 		fmt.Sprintf("%d delivered", h.Delivered))
-	if h.TriageOn {
-		parts = append(parts, fmt.Sprintf("triage %d %s", h.Assessments, pluralWord(h.Assessments, "assessment")))
-	} else {
-		parts = append(parts, "triage off")
-	}
 	return strings.Join(parts, " · ")
 }
 
 // Compact is the 80-column form of the help strip: it drops verbose labels so
-// delivery and triage counters stay visible instead of being clipped off the
-// right edge of a narrow watch terminal.
+// delivery counters stay visible instead of being clipped off the right edge of
+// a narrow watch terminal.
 func (h projectHelp) Compact() string {
 	parts := []string{
 		fmt.Sprintf("%d/%d running", h.Running, h.Declared),
@@ -349,10 +345,5 @@ func (h projectHelp) Compact() string {
 	parts = append(parts,
 		fmt.Sprintf("notes %d/%d", h.NotesOpen, h.NotesResolved),
 		fmt.Sprintf("%d delivered", h.Delivered))
-	if h.TriageOn {
-		parts = append(parts, fmt.Sprintf("triage %d", h.Assessments))
-	} else {
-		parts = append(parts, "triage off")
-	}
 	return strings.Join(parts, " · ")
 }

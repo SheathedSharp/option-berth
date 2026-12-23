@@ -121,26 +121,11 @@ type statusDocument struct {
 	// command reads. It is the symmetric half of Exits: without it a run that
 	// holds no listener appears in no section at all, which is how an
 	// `oberth start -d` worker became visible only to `ps`.
-	Runs  []rpc.RunRecord `json:"runs"`
-	Exits []rpc.RunRecord `json:"exits"`
-	// AttnPath points to a derived, fact-only handoff for an optional
-	// agent adapter. It is absent when there is no current anomaly.
-	AttnPath string `json:"attn_path,omitempty"`
-	// AttnRevision lets an agent compare an artifact it read with the
-	// exact deterministic facts represented by this status response.
-	AttnRevision string `json:"attn_revision,omitempty"`
-	// Attn says whether this handoff can be assessed right now. It is present
-	// exactly when AttnPath is, so path presence means "there is an anomaly",
-	// not "the person opted in".
-	Attn *statusAttn `json:"attn,omitempty"`
-	// attnEvent is whether the deterministic classifier derived a definite
-	// anomaly. It never reaches the wire: it drives the one-line offer of the
-	// enhancement, which must stay reachable while the assessment is off.
+	Runs           []rpc.RunRecord `json:"runs"`
+	Exits          []rpc.RunRecord `json:"exits"`
 	attentionExits []rpc.RunRecord
-	attnEvent      bool
-	// notesSummary is how many Attention notes are still open for this
-	// worktree. It never reaches the wire either: it is the one line that
-	// tells a reader at the entry point that `attn notes` has open work.
+	// notesSummary is how many local Attention notes are still open for this
+	// worktree. It stays off the wire and drives the human/watch status summary.
 	notesSummary attn.NotesSummary
 	// Changed is absent on the first run: there is nothing to compare against,
 	// which is not the same as nothing having changed (`empty` inside says
@@ -474,9 +459,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 		attentionExits:  exits,
 		Observation:     publicObservation(obs),
 	}
-	// Open notes are a read of one small document, not another scan. It is
-	// what lets `status` itself say that Attention has open work, instead of
-	// requiring a second `attn notes` round trip to find out.
+	// Open notes are a read of one small local document, not another scan.
 	doc.notesSummary = attn.SummarizeNotes(paths.Dir(), root)
 	// An older runtime service does not publish a service row's holder yet.
 	// Fill only what is missing, from the full scan rather than doc.Ports: the
@@ -491,7 +474,6 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	if pending, ok := draft.PendingFor(name); ok {
 		doc.Drafts = append(doc.Drafts, pending)
 	}
-	publishAttention(&doc)
 
 	// The mark and the comparison. Looking without marking still compares — it
 	// just does not move the anchor, which is what an agent wants when it is
@@ -559,149 +541,6 @@ func statusExitEvidence(doc statusDocument) []runtimecore.ExitEvidence {
 		})
 	}
 	return out
-}
-
-// statusAttn is the consent and assessment state of the published handoff.
-// Assessment is "assessed" when the artifact already carries a validated
-// result, "pending" when the configuration could assess it now, and
-// "unavailable" otherwise; Reason carries the fixed code when nothing can run.
-type statusAttn struct {
-	Enabled    bool   `json:"enabled"`
-	Reason     string `json:"reason,omitempty"`
-	Assessment string `json:"assessment"`
-}
-
-// publishAttention makes the deterministic anomaly visible to an optional
-// agent adapter without putting a model or network call in status' read path.
-// Failure to publish the optional artifact never makes the facts unavailable.
-//
-// The artifact is a local fact derived by code: publishing it sends nothing
-// anywhere, so consent is not what decides whether it exists. An `attn_path`
-// means "there is an anomaly"; the adjacent `attn` block says whether an
-// assessment is possible and why not. Keeping the two decisions separate means
-// an agent can use the fact-only handoff, and offer the enhancement, without
-// the person having configured a model first.
-func publishAttention(doc *statusDocument) string {
-	if doc == nil {
-		return ""
-	}
-	doc.AttnPath = ""
-	doc.AttnRevision = ""
-	doc.Attn = nil
-	doc.attnEvent = false
-	facts := attn.Facts{
-		WorktreeRoot: doc.Scope.Root,
-		Branch:       doc.Worktree.Branch,
-		Services:     make([]attn.Service, 0, len(doc.Worktree.Services)),
-		Machine:      make([]attn.Machine, 0, len(doc.Worktree.Machine)),
-	}
-	for _, service := range doc.Worktree.Services {
-		// Listener absence is not evidence of a stopped service under degraded observation.
-		// An owner-recorded exit is positive evidence: preserve its declared
-		// service identity even when listeners cannot currently be observed.
-		if runtimeObservationUnknown(*doc) && !service.Running && service.RunID == nil && service.LastExit == nil {
-			continue
-		}
-		item := attn.Service{
-			Name:    service.Name,
-			Running: service.Running,
-		}
-		if service.HealthStatus != nil {
-			item.HealthStatus = service.HealthStatus.Status
-			item.HealthCode = service.HealthStatus.Code
-			item.HealthReason = service.HealthStatus.Reason
-		}
-		if service.Port != nil {
-			port := *service.Port
-			item.DeclaredPort = &port
-		}
-		if service.PortActual != nil {
-			port := *service.PortActual
-			item.ActualPort = &port
-		}
-		if service.LogPath != nil {
-			item.LogPath = *service.LogPath
-		}
-		if service.RunID != nil {
-			item.RunID = *service.RunID
-		}
-		if service.StartedAt != nil {
-			item.StartedAt = *service.StartedAt
-		}
-		if service.LastExit != nil {
-			item.LastExit = &attn.Exit{
-				Code:   service.LastExit.Code,
-				Reason: service.LastExit.Reason,
-				RunID:  service.LastExit.RunID,
-			}
-			if at, err := time.Parse(time.RFC3339Nano, service.LastExit.At); err == nil {
-				item.LastExit.At = at
-			}
-		}
-		facts.Services = append(facts.Services, item)
-	}
-	for _, machine := range doc.Worktree.Machine {
-		facts.Machine = append(facts.Machine, attn.Machine{
-			Name: machine.Name, Port: machine.Port, Listening: machine.Listening,
-		})
-	}
-	for _, port := range doc.Ports {
-		item := attn.Listener{Port: port.Port, Cwd: port.Cwd}
-		if port.ProjectRoot != nil {
-			item.ProjectRoot = *port.ProjectRoot
-		}
-		facts.Listeners = append(facts.Listeners, item)
-	}
-	for _, run := range doc.Exits {
-		at, err := time.Parse(time.RFC3339Nano, run.ExitedAt)
-		if err != nil {
-			continue
-		}
-		facts.History = append(facts.History, attn.ExitHistory{
-			Service: run.Name, Reason: run.Reason, RunID: run.ID, At: at,
-		})
-	}
-	for _, run := range runtimeRunFacts(*doc) {
-		item := attn.Service{Name: run.Name, RunID: run.ID, RunOnly: true, StartedAt: run.StartedAt, Running: run.Status == "running" || run.Status == "starting"}
-		if run.Status == "exited" && run.ExitCode != nil {
-			at, _ := time.Parse(time.RFC3339Nano, run.ExitedAt)
-			item.LastExit = &attn.Exit{RunID: run.ID, Code: *run.ExitCode, Reason: run.Reason, At: at}
-		}
-		facts.Runs = append(facts.Runs, item)
-	}
-	facts.StateRevision = attn.Revision(facts)
-	facts.ObservedAt = time.Now().UTC()
-	artifact, ok := attn.Derive(facts, facts.ObservedAt, attn.DefaultTTL)
-	if !ok {
-		// No anomaly: there is nothing to offer and nothing to publish.
-		_ = attn.Clear(paths.Dir(), doc.Scope.Root)
-		return ""
-	}
-	doc.attnEvent = true
-	path, err := attn.Write(paths.Dir(), artifact)
-	if err != nil {
-		return ""
-	}
-	doc.AttnPath = path
-	doc.AttnRevision = artifact.StateRevision
-	doc.Attn = attnState(path)
-	return path
-}
-
-// attnState reports whether the published artifact can be assessed now. It
-// reads consent for this process, never the artifact, and never contacts an
-// endpoint.
-func attnState(path string) *statusAttn {
-	consent := attnResolvedConsent()
-	state := &statusAttn{Enabled: consent.Enabled, Reason: consent.Reason, Assessment: "unavailable"}
-	if stored, err := attn.Read(path); err == nil && stored.Assessment != nil {
-		state.Assessment = "assessed"
-		return state
-	}
-	if consent.Enabled && consent.Reason == "" {
-		state.Assessment = "pending"
-	}
-	return state
 }
 
 // localStatusGroupWith is the cold-start fallback for a manifest the runtime service has
@@ -1211,9 +1050,7 @@ var statusLabels = []string{
 	"link", "help",
 }
 
-// notesSummaryText is the one line that turns an open-note count into a next
-// step. The severity paints the count, so a critical note is visible before
-// the reader compares numbers; the command is the exact read behind it.
+// notesSummaryText renders the open-note count painted by highest severity.
 func notesSummaryText(summary attn.NotesSummary) string {
 	breakdown := notesSeverityBreakdown(summary)
 	var phrase string
@@ -1234,7 +1071,7 @@ func notesSummaryText(summary attn.NotesSummary) string {
 	case "high":
 		painted = display.Yellow(phrase)
 	}
-	return painted + " · `oberth attn notes`"
+	return painted
 }
 
 // notesSeverityBreakdown names the non-zero severities in the order a reader

@@ -763,18 +763,18 @@ elif [ "$NO_SETUP" = 1 ]; then
 	if supports_onboard; then
 		"$DIR/oberth" __onboard --mark-skipped >/dev/null 2>&1 || true
 	fi
-	echo "onboarding skipped (--no-setup); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'"
+	echo "onboarding skipped (--no-setup); adjust anytime with 'oberth hooks' or 'oberth feedback'"
 elif [ -n "${CI:-}" ]; then
 	echo "onboarding skipped (CI)"
 elif [ "$INTERACTIVE_ONBOARD" = 1 ]; then
 	echo
 	if [ "$NO_HOOKS" = 1 ]; then
-		"$DIR/oberth" __onboard --no-hooks </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'" >&2
+		"$DIR/oberth" __onboard --no-hooks </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks' or 'oberth feedback'" >&2
 	else
-		"$DIR/oberth" __onboard </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'" >&2
+		"$DIR/oberth" __onboard </dev/tty || echo "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks' or 'oberth feedback'" >&2
 	fi
 elif [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
-	echo "onboarding not run: this release predates first-run onboarding; run 'oberth hooks', 'oberth attn', or 'oberth feedback' anytime"
+	echo "onboarding not run: this release predates first-run onboarding; run 'oberth hooks' or 'oberth feedback' anytime"
 else
 	echo "onboarding skipped (non-interactive); run 'oberth' in a terminal to finish setup"
 fi

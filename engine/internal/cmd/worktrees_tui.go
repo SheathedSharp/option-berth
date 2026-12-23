@@ -1003,9 +1003,9 @@ func (m *worktreesTUIModel) renderInspectorLines(row worktreeIdentityRow, inner,
 	case !row.Exists:
 		nextVal = pal.Dim(fmt.Sprintf("identity kept for app_%s / .data/%s  · Enter details", row.Identity, row.Identity))
 	case worktreeHasAlerts(row):
-		cmdStr := "oberth attn notes"
+		cmdStr := "oberth status"
 		if !worktreeIsHere(row, m.currentRoot) && row.Root != "" {
-			cmdStr += " --project " + clipPathMiddle(shortPath(row.Root), 36)
+			cmdStr += " " + clipPathMiddle(shortPath(row.Root), 36)
 		}
 		nextVal = pal.Accent("Enter") + pal.Dim(" inspect services  ·  ") + pal.Yellow(cmdStr)
 	case worktreeIsHere(row, m.currentRoot):
@@ -1284,7 +1284,7 @@ func (m *worktreesTUIModel) buildDetailBody(snap worktreeDetailSnapshot, inner i
 		section("attention notes", fmt.Sprintf("%d open", len(snap.Notes)))
 		for i, n := range snap.Notes {
 			if i >= 6 {
-				lines = append(lines, "  "+pal.Dim(fmt.Sprintf("+%d more — run `oberth attn notes`", len(snap.Notes)-6)))
+				lines = append(lines, "  "+pal.Dim(fmt.Sprintf("+%d more — run `oberth status`", len(snap.Notes)-6)))
 				break
 			}
 			g := pal.Yellow("▲")

@@ -1006,13 +1006,13 @@ func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDis
 			continue
 		}
 		if alertHints >= 2 {
-			hints = append(hints, fmt.Sprintf("  %s", pal.Dim("more worktrees have open alerts; pass --project <path> to oberth attn notes")))
+			hints = append(hints, fmt.Sprintf("  %s", pal.Dim("more worktrees have open alerts; run oberth status <path>")))
 			break
 		}
 		isHere := worktreeIsHere(row, opts.CurrentRoot)
-		cmdText := "oberth attn notes"
+		cmdText := "oberth status"
 		if !isHere && row.Root != "" {
-			cmdText += " --project " + shortPath(row.Root)
+			cmdText += " " + shortPath(row.Root)
 		}
 		hints = append(hints, fmt.Sprintf("  %s  %s", pal.Dim(display.PadDisplay("alerts:", 10)), cmdText))
 		alertHints++

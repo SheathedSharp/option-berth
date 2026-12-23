@@ -23,7 +23,6 @@ func TestBridgeStateNamesTheLink(t *testing.T) {
 		{"no bridge at all", nil, "offline"},
 		{"no runtime service", &statusBridge{}, "offline"},
 		{"a subscriber", &statusBridge{RuntimeOnline: true, RuntimeSubscribers: 2}, "active"},
-		{"a followed observation", &statusBridge{RuntimeOnline: true, ArtifactObservedAfter: true}, "active"},
 		{"hooks wired, nothing moving", &statusBridge{RuntimeOnline: true, HooksEnabled: true}, "ready"},
 		{"hooks not wired", &statusBridge{RuntimeOnline: true, HooksPresent: true}, "unwired"},
 		{"wired but no runtime service", &statusBridge{HooksEnabled: true, RuntimeSubscribers: 1}, "offline"},
@@ -113,7 +112,7 @@ func TestProjectHelpSummaryCountsDocumentFacts(t *testing.T) {
 	}
 	doc.notesSummary = attn.NotesSummary{Active: 2, Critical: 1, High: 1}
 	doc.bridge = &statusBridge{
-		NotesResolved: 3, HookConsumed: 4, AttnAssessments: 5, AttnEnabled: true,
+		NotesResolved: 3, HookConsumed: 4,
 	}
 
 	help := projectHelpSummary(doc)
@@ -126,14 +125,14 @@ func TestProjectHelpSummaryCountsDocumentFacts(t *testing.T) {
 	if help.NotesOpen != 2 || help.NotesResolved != 3 {
 		t.Fatalf("notes = %d open / %d resolved, want 2/3", help.NotesOpen, help.NotesResolved)
 	}
-	if help.Delivered != 4 || help.Assessments != 5 || !help.TriageOn {
-		t.Fatalf("attention = %+v, want 4 delivered, 5 assessments, triage on", help)
+	if help.Delivered != 4 {
+		t.Fatalf("attention = %+v, want 4 delivered", help)
 	}
 
 	line := help.String()
 	for _, want := range []string{
 		"2/4 services running", "1 failure", "1 root cause", "1 drift",
-		"notes 2 open / 3 resolved", "4 delivered", "triage 5 assessments",
+		"notes 2 open / 3 resolved", "4 delivered",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("help line = %q, want %q", line, want)
@@ -147,7 +146,7 @@ func TestProjectHelpSummaryKeepsZeroesAndDropsEmptyOptionals(t *testing.T) {
 	noColor(t)
 	clean := statusDocument{Worktree: state.Group{Services: []state.Service{{Name: "api", Running: true}}}}
 	line := projectHelpSummary(clean).String()
-	for _, want := range []string{"0 failures", "0 root causes", "notes 0 open / 0 resolved", "triage off"} {
+	for _, want := range []string{"0 failures", "0 root causes", "notes 0 open / 0 resolved", "0 delivered"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("help line = %q, want %q", line, want)
 		}
