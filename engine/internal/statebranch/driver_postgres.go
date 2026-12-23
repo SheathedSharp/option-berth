@@ -29,8 +29,8 @@ var safePGIdent = regexp.MustCompile(`[^a-zA-Z0-9_]+`)
 //     base via `source.snapshot_dir`, `source.snapshot_cmd`, or `pg_basebackup`
 //     against `source.url`, stores it in the shared golden base pool,
 //     CoW-clones it into the worktree branch dir, layers minimal
-//     `oberth.override.conf` via `postgresql.auto.conf` (`port`,
-//     `unix_socket_directories`, + user `config_delta`), and manages an
+//     `oberth.override.conf` via `postgresql.auto.conf` (`listen_addresses`,
+//     `port`, `unix_socket_directories`, + user `config_delta`), and manages an
 //     isolated `pg_ctl` child Postgres instance.
 type PostgresDriver struct{}
 
@@ -53,16 +53,23 @@ func (d *PostgresDriver) Capabilities() Capabilities {
 func (d *PostgresDriver) Snapshot(ctx context.Context, req SnapshotRequest) (SnapshotResult, error) {
 	if req.Branch != nil && req.Branch.DataDir != "" {
 		// Quiesce dedicated branch cleanly before CoW checkpoint so checkpoint is crash-free.
-		wasRunning := req.Branch.PID > 0 && IsProcessAlive(req.Branch.PID)
+		livePID := activePGPid(*req.Branch)
+		wasRunning := livePID > 0
 		if wasRunning {
-			_ = d.stopPG(ctx, req.Resource.Options, req.Branch.DataDir, req.Branch.PID)
+			if err := d.stopPG(ctx, req.Resource.Options, req.Branch.DataDir, livePID); err != nil {
+				return SnapshotResult{}, fmt.Errorf("stop postgres before checkpoint: %w", err)
+			}
 		}
-		rep, err := CloneTree(req.Branch.DataDir, req.TargetDir)
+		rep, cloneErr := CloneTree(req.Branch.DataDir, req.TargetDir)
+		var restartErr error
 		if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-			_, _ = d.startPG(ctx, req.Resource.Options, req.Branch.DataDir, req.Branch.LogPath, req.Branch.Port)
+			_, restartErr = d.startPG(ctx, req.Resource.Options, req.Branch.DataDir, req.Branch.LogPath, req.Branch.Port)
 		}
-		if err != nil {
-			return SnapshotResult{}, err
+		if cloneErr != nil {
+			return SnapshotResult{}, cloneErr
+		}
+		if restartErr != nil {
+			return SnapshotResult{}, fmt.Errorf("restart postgres after checkpoint: %w", restartErr)
 		}
 		return SnapshotResult{Path: req.TargetDir, Strategy: rep.Strategy, Bytes: rep.Bytes}, nil
 	}
@@ -139,7 +146,7 @@ func (d *PostgresDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult,
 		if templateDB == "" {
 			templateDB = baseDB
 		}
-		branchDB := sanitizePGIdent(baseDB + "_" + req.WorktreeID)
+		branchDB := buildPGBranchDBName(baseDB, req.WorktreeID)
 		branchURL, err := replacePGDatabase(masterURL, branchDB)
 		if err != nil {
 			return ForkResult{}, err
@@ -166,10 +173,6 @@ func (d *PostgresDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult,
 
 	// Dedicated compute: safety-checked clean golden base -> CoW PGDATA -> minimal override conf -> isolated pg_ctl.
 	dataDir := filepath.Join(req.BranchDir, "pgdata")
-	sockDir := filepath.Join(req.BranchDir, "sock")
-	if err := os.MkdirAll(sockDir, 0o700); err != nil {
-		return ForkResult{}, err
-	}
 	rec.DataDir = dataDir
 	rec.ConfigPath = filepath.Join(req.BranchDir, "oberth.override.conf")
 	rec.LogPath = filepath.Join(req.BranchDir, "postgres.log")
@@ -243,7 +246,7 @@ func (d *PostgresDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult,
 		return ForkResult{}, err
 	}
 	rec.Port = port
-	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, dataDir, sockDir, port, rec.ConfigDelta); err != nil {
+	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, dataDir, port, rec.ConfigDelta); err != nil {
 		return ForkResult{}, err
 	}
 
@@ -254,14 +257,16 @@ func (d *PostgresDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult,
 	if optDB := strings.TrimSpace(req.Resource.Options["database"]); optDB != "" {
 		dbName = optDB
 	}
-	branchURL := fmt.Sprintf("postgres://127.0.0.1:%d/%s?sslmode=disable", port, dbName)
+	branchURL := buildDedicatedPGURL(req.Resource.Source.URL, port, dbName)
 	rec.Bindings["host"] = "127.0.0.1"
 	rec.Bindings["port"] = strconv.Itoa(port)
 	rec.Bindings["database"] = dbName
 	rec.Bindings["url"] = branchURL
 	rec.Bindings["dsn"] = branchURL
 	rec.Bindings["dir"] = dataDir
-	rec.Bindings["socket_dir"] = sockDir
+	if sockDir := strings.TrimSpace(rec.ConfigDelta["unix_socket_directories"]); sockDir != "" {
+		rec.Bindings["socket_dir"] = sockDir
+	}
 	rec.Bindings["config"] = rec.ConfigPath
 	rec.Bindings["branch"] = req.WorktreeID
 
@@ -300,10 +305,8 @@ func (d *PostgresDriver) Status(_ context.Context, req StatusRequest) (StatusRes
 		rec.Detail = "branch PGDATA missing on disk"
 		return StatusResult{Record: rec}, nil
 	}
-	if pid := readPGPid(rec.DataDir); pid > 0 && IsProcessAlive(pid) {
+	if pid := activePGPid(rec); pid > 0 {
 		rec.PID = pid
-		rec.State = StateRunning
-	} else if rec.PID > 0 && IsProcessAlive(rec.PID) {
 		rec.State = StateRunning
 	} else if rec.State == StateSuspended {
 		rec.PID = 0
@@ -338,9 +341,12 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 		return RewindResult{Record: rec}, nil
 	}
 
-	wasRunning := rec.PID > 0 && IsProcessAlive(rec.PID)
+	livePID := activePGPid(rec)
+	wasRunning := livePID > 0
 	if wasRunning {
-		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, rec.PID)
+		if err := d.stopPG(ctx, req.Resource.Options, rec.DataDir, livePID); err != nil {
+			return RewindResult{}, fmt.Errorf("stop postgres before rewind: %w", err)
+		}
 		rec.PID = 0
 	}
 	if req.TargetPath != "" {
@@ -358,11 +364,7 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 		rec.ConfigDelta = cloneStringMap(req.TargetConfigDelta)
 	}
 	baseCfg := resolveManifestPath(req.Resource.Source.ConfigFile, req.ManifestDir)
-	sockDir := rec.Bindings["socket_dir"]
-	if sockDir == "" {
-		sockDir = filepath.Join(rec.BranchDir, "sock")
-	}
-	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, rec.DataDir, sockDir, rec.Port, rec.ConfigDelta); err != nil {
+	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, rec.DataDir, rec.Port, rec.ConfigDelta); err != nil {
 		return RewindResult{}, err
 	}
 	if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
@@ -383,8 +385,8 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 
 func (d *PostgresDriver) Suspend(ctx context.Context, req SuspendRequest) (BranchRecord, error) {
 	rec := req.Record
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
-		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, rec.PID)
+	if pid := activePGPid(rec); pid > 0 {
+		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, pid)
 	}
 	rec.PID = 0
 	rec.State = StateSuspended
@@ -399,7 +401,8 @@ func (d *PostgresDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRe
 		rec.State = StateReady
 		return rec, nil
 	}
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
+	if pid := activePGPid(rec); pid > 0 {
+		rec.PID = pid
 		rec.State = StateRunning
 		return rec, nil
 	}
@@ -412,16 +415,16 @@ func (d *PostgresDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRe
 	if dbName == "" {
 		dbName = "postgres"
 	}
-	branchURL := fmt.Sprintf("postgres://127.0.0.1:%d/%s?sslmode=disable", port, dbName)
+	sourceURL := req.Resource.Source.URL
+	if sourceURL == "" {
+		sourceURL = rec.Bindings["url"]
+	}
+	branchURL := buildDedicatedPGURL(sourceURL, port, dbName)
 	rec.Bindings["port"] = strconv.Itoa(port)
 	rec.Bindings["url"] = branchURL
 	rec.Bindings["dsn"] = branchURL
 	baseCfg := resolveManifestPath(req.Resource.Source.ConfigFile, req.ManifestDir)
-	sockDir := rec.Bindings["socket_dir"]
-	if sockDir == "" {
-		sockDir = filepath.Join(rec.BranchDir, "sock")
-	}
-	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, rec.DataDir, sockDir, port, rec.ConfigDelta); err != nil {
+	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, rec.DataDir, port, rec.ConfigDelta); err != nil {
 		return rec, err
 	}
 	if strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
@@ -443,8 +446,8 @@ func (d *PostgresDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRe
 
 func (d *PostgresDriver) Destroy(ctx context.Context, req DestroyRequest) (DestroyResult, error) {
 	rec := req.Record
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
-		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, rec.PID)
+	if pid := activePGPid(rec); pid > 0 {
+		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, pid)
 	}
 	if rec.Compute == ComputeShared && rec.Mode != ModeShared && rec.Mode != ModeReadonly {
 		if !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
@@ -574,14 +577,19 @@ func (d *PostgresDriver) populateCleanPGData(ctx context.Context, res groups.Sta
 	return "", errors.New("no valid postgres baseline source configured")
 }
 
-func (d *PostgresDriver) writePGConfigOverlay(baseCfg, overridePath, dataDir, sockDir string, port int, userDelta map[string]string) error {
+func (d *PostgresDriver) writePGConfigOverlay(baseCfg, overridePath, dataDir string, port int, userDelta map[string]string) error {
 	merged := make(map[string]string, len(userDelta)+4)
 	for k, v := range userDelta {
 		merged[k] = v
 	}
 	merged["listen_addresses"] = "127.0.0.1"
 	merged["port"] = strconv.Itoa(port)
-	merged["unix_socket_directories"] = sockDir
+	if _, ok := merged["unix_socket_directories"]; !ok {
+		// Disable Unix-domain sockets by default so deep BERTH_HOME paths never hit
+		// SUN_LEN (104B macOS / 108B Linux) and distro defaults like /var/run/postgresql
+		// never fail permissions under non-postgres users.
+		merged["unix_socket_directories"] = ""
+	}
 	if _, err := RenderConfigOverlay(ConfigFormatPostgres, baseCfg, overridePath, merged); err != nil {
 		return err
 	}
@@ -735,6 +743,54 @@ func readPGPid(dataDir string) int {
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(lines[0]))
 	return pid
+}
+
+func activePGPid(rec BranchRecord) int {
+	if rec.DataDir != "" {
+		if pid := readPGPid(rec.DataDir); pid > 0 && IsProcessAlive(pid) {
+			return pid
+		}
+	}
+	if rec.PID > 0 && IsProcessAlive(rec.PID) {
+		return rec.PID
+	}
+	return 0
+}
+
+func buildDedicatedPGURL(sourceURL string, port int, dbName string) string {
+	u := &url.URL{
+		Scheme:   "postgres",
+		Host:     fmt.Sprintf("127.0.0.1:%d", port),
+		Path:     "/" + dbName,
+		RawQuery: "sslmode=disable",
+	}
+	if parsed, err := url.Parse(strings.TrimSpace(sourceURL)); err == nil && parsed.User != nil {
+		u.User = parsed.User
+	}
+	return u.String()
+}
+
+func buildPGBranchDBName(baseDB, worktreeID string) string {
+	wt := sanitizePGIdent(worktreeID)
+	if !strings.HasPrefix(wt, "wt_") {
+		wt = "wt_" + wt
+	}
+	base := sanitizePGIdent(baseDB)
+	const maxLen = 60
+	maxBase := maxLen - 1 - len(wt)
+	if maxBase < 1 {
+		if len(wt) > maxLen {
+			return wt[:maxLen]
+		}
+		return wt
+	}
+	if len(base) > maxBase {
+		base = strings.TrimRight(base[:maxBase], "_")
+	}
+	if base == "" {
+		base = "db"
+	}
+	return base + "_" + wt
 }
 
 func parsePGURL(rawURL string) (host, port, db string, ok bool) {

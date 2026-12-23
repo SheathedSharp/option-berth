@@ -4,8 +4,11 @@ package statebranch
 
 import (
 	"os"
+	"os/exec"
 	"time"
 )
+
+func detachManagedCmd(_ *exec.Cmd) {}
 
 func IsProcessAlive(pid int) bool {
 	if pid <= 0 {
