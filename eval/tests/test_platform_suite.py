@@ -73,27 +73,6 @@ if args[:2] == ["hooks", "install"]:
     with open(target, "w", encoding="utf-8") as handle:
         json.dump({"hooks": hooks}, handle)
     sys.exit(0)
-elif args[:2] == ["attn", "notes"]:
-    print(json.dumps({
-        "status": "notes", "source": "persisted",
-        "active": [
-            {"id": "a", "delivered_at": "2026-01-01T00:00:00Z",
-             "triage": {"model": "triage-model", "triaged_at": "2026-01-01T00:00:01Z"}},
-            {"id": "b"},
-        ],
-        "resolved": [{"id": "c", "delivered_rev": "77"}],
-    }))
-elif args[:2] == ["attn", "status"]:
-    print(json.dumps({
-        "enabled": True, "model": "triage-model", "protocol": "decisions", "mode": "assist",
-        "quality": {
-            "model_calls": 4, "cache_hits": 1, "assessment_records": 3, "unique_cases": 2,
-            "assessment_availability": {"assessed": 2},
-            "status_counts": {"human_required": 1, "unavailable": 1},
-            "unavailable_reasons": {"timeout": 1},
-            "detection_latency": {"samples": 2, "mean_ms": 12.345},
-        },
-    }))
 elif args[:1] == ["status"]:
     print(json.dumps({"worktree": {"name": "fixture", "services": [], "machine": []}}))
 '''
@@ -1124,59 +1103,15 @@ class StageAgentHooksTests(unittest.TestCase):
         finally:
             env.cleanup({})
 
-    def test_both_product_arms_stage_hooks_and_mcp_and_only_one_enables_triage(self) -> None:
+    def test_product_arm_stages_hooks_mcp_and_skill_and_native_stays_bare(self) -> None:
         self.assertTrue(lib.arm_uses_hooks(models_lib.ARM_OBERTH))
-        self.assertTrue(lib.arm_uses_hooks(models_lib.ARM_OBERTH_ATTN))
         self.assertTrue(lib.arm_uses_mcp(models_lib.ARM_OBERTH))
-        self.assertTrue(lib.arm_uses_mcp(models_lib.ARM_OBERTH_ATTN))
         self.assertTrue(lib.arm_uses_skill(models_lib.ARM_OBERTH))
-        self.assertTrue(lib.arm_uses_skill(models_lib.ARM_OBERTH_ATTN))
-        self.assertFalse(lib.arm_uses_attn(models_lib.ARM_OBERTH))
-        self.assertTrue(lib.arm_uses_attn(models_lib.ARM_OBERTH_ATTN))
+        self.assertTrue(lib.arm_has_oberth(models_lib.ARM_OBERTH))
         self.assertFalse(lib.arm_uses_hooks(models_lib.ARM_NATIVE))
         self.assertFalse(lib.arm_uses_mcp(models_lib.ARM_NATIVE))
         self.assertFalse(lib.arm_uses_skill(models_lib.ARM_NATIVE))
         self.assertFalse(lib.arm_has_oberth(models_lib.ARM_NATIVE))
-
-
-class StageAttnConfigTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.binary = fake_binary(self.root)
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def test_the_settings_file_is_owner_only_and_matches_the_engine_schema(self) -> None:
-        env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""))
-        try:
-            path = lib.stage_attn_config(
-                env, endpoint="http://127.0.0.1:9/v1/decisions", model="triage-model",
-                protocol="decisions", mode="assist", api_key="sk-owner-secret",
-                timeout_ms=1234,
-            )
-            self.assertEqual(path, env.berth_home / "attn.json")
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            document = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(document["schema"], "oberth.attn-settings/v1")
-            self.assertTrue(document["enabled"])
-            self.assertEqual(document["endpoint"], "http://127.0.0.1:9/v1/decisions")
-            self.assertEqual(document["model"], "triage-model")
-            self.assertEqual(document["timeout_ms"], 1234)
-            self.assertEqual(document["protocol"], "decisions")
-            self.assertEqual(document["mode"], "assist")
-            # What the harness records about the arm never includes the secret.
-            record = {
-                "attn_settings": str(path),
-                "attn": {"endpoint": document["endpoint"], "model": document["model"],
-                         "protocol": document["protocol"], "mode": document["mode"],
-                         "timeout_ms": document["timeout_ms"]},
-            }
-            self.assertNotIn("sk-owner-secret", json.dumps(record))
-            self.assertNotIn("sk-owner-secret", str(path))
-        finally:
-            env.cleanup({})
 
 
 class TelemetryTests(unittest.TestCase):
@@ -1190,101 +1125,38 @@ class TelemetryTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_notes_and_the_quality_ledger_are_summarized(self) -> None:
+    def test_local_notes_document_is_summarized_directly(self) -> None:
+        import hashlib
+
         env = lib.ScenarioEnv(self.root / "env", self.binary, os.environ.get("PATH", ""))
         try:
-            telemetry = lib.collect_attn_and_hook_telemetry(env, "claude", self.project)
+            wid = hashlib.sha256(str(self.project.resolve()).encode("utf-8")).hexdigest()[:24]
+            notes_path = env.berth_home / "attention" / "notes" / f"{wid}.json"
+            notes_path.parent.mkdir(parents=True, exist_ok=True)
+            notes_path.write_text(json.dumps({
+                "schema": "oberth.attn.notes/v1",
+                "worktree_id": wid,
+                "notes": [
+                    {"id": "a", "status": "delivered", "delivered_at": "2026-01-01T00:00:00Z"},
+                    {"id": "b", "status": "open"},
+                    {"id": "c", "status": "resolved", "delivered_rev": "77"},
+                ],
+            }), encoding="utf-8")
+            telemetry = lib.collect_hook_telemetry(env, "claude", self.project)
             self.assertTrue(telemetry["staged"])
             self.assertEqual(telemetry["active_notes"], 2)
             self.assertEqual(telemetry["resolved_notes"], 1)
             self.assertEqual(telemetry["delivered_notes"], 2)
-            self.assertEqual(telemetry["triaged_notes"], 1)
-            self.assertTrue(telemetry["attn_enabled"])
-            self.assertEqual(telemetry["attn_model"], "triage-model")
-            self.assertEqual(telemetry["attn_protocol"], "decisions")
-            self.assertEqual(telemetry["attn_mode"], "assist")
-            self.assertEqual(telemetry["triage_model_calls"], 4)
-            self.assertEqual(telemetry["triage_cache_hits"], 1)
-            self.assertEqual(telemetry["triage_assessments"], 3)
-            self.assertEqual(telemetry["triage_unique_cases"], 2)
-            self.assertEqual(telemetry["triage_assessed"], 2)
-            self.assertEqual(telemetry["triage_human_required"], 1)
-            self.assertEqual(telemetry["triage_unavailable"], 1)
-            self.assertEqual(telemetry["triage_unavailable_reasons"], {"timeout": 1})
-            self.assertEqual(telemetry["triage_detection_latency_mean_ms"], 12.3)
         finally:
             env.cleanup({})
 
     def test_a_provider_without_a_project_hook_file_is_not_staged(self) -> None:
         env = lib.ScenarioEnv(self.root / "env2", self.binary, os.environ.get("PATH", ""))
         try:
-            telemetry = lib.collect_attn_and_hook_telemetry(env, "custom", self.project)
+            telemetry = lib.collect_hook_telemetry(env, "custom", self.project)
             self.assertFalse(telemetry["staged"])
         finally:
             env.cleanup({})
-
-
-class LiveAttnTest(unittest.TestCase):
-    """The real binary against a loopback decisions endpoint."""
-
-    @unittest.skipUnless(BINARY.exists(), "bin/oberth is not built")
-    def test_attn_test_answers_ok_after_the_staged_config(self) -> None:
-        seen: dict = {}
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802
-                length = int(self.headers.get("Content-Length") or 0)
-                seen["path"] = self.path
-                seen["body"] = json.loads(self.rfile.read(length) or b"{}")
-                payload = {
-                    "model": "test-model",
-                    "answers": {
-                        "task_relevant": {"type": "noul", "noul": 0.9},
-                        "needs_human": {"type": "noul", "noul": 0.2},
-                        "urgency": {"type": "score", "score": 0.5},
-                        "next_option": {
-                            "type": "choice", "choice": "inspect_logs",
-                            "probabilities": {"inspect_logs": 0.9, "continue_without_action": 0.1},
-                            "confidence": 0.9,
-                        },
-                    },
-                }
-                data = json.dumps(payload).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, fmt: str, *args: object) -> None:
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        port = int(server.server_address[1])
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            env = lib.ScenarioEnv(root / "env", BINARY, os.environ.get("PATH", ""))
-            try:
-                lib.stage_attn_config(
-                    env,
-                    endpoint=f"http://127.0.0.1:{port}/v1/decisions",
-                    model="test-model", protocol="decisions", mode="assist",
-                )
-                proc, document = env.oberth_json(root, ["attn", "test"], timeout=60)
-            finally:
-                env.cleanup({})
-                server.shutdown()
-                server.server_close()
-                thread.join(timeout=5)
-        self.assertEqual(proc.returncode, 0, (proc.stderr or proc.stdout)[-1000:])
-        self.assertIsInstance(document, dict)
-        self.assertEqual(document.get("status"), "ok")
-        self.assertEqual(seen["path"], "/v1/decisions")
-        criteria = seen["body"]["questions"]["urgency"]["criteria"]
-        self.assertIsInstance(criteria, list)
-        self.assertEqual([point["score"] for point in criteria], [0, 1])
 
 
 # --------------------------------------------------------------------------- #
@@ -1380,37 +1252,26 @@ class ComparisonTests(unittest.TestCase):
             row["hooks"] = hooks
         return row
 
-    def test_every_ladder_pair_is_rendered(self) -> None:
+    def test_two_arm_comparison_and_hook_telemetry_are_rendered(self) -> None:
         rows = [
             self.row(models_lib.ARM_NATIVE, steps=20),
             self.row(models_lib.ARM_OBERTH, steps=10, hooks={
-                "delivered_notes": 1,
-                "triaged_notes": 0, "triage_model_calls": 0,
-                "triage_human_required": 0, "triage_unavailable": 0,
-            }),
-            self.row(models_lib.ARM_OBERTH_ATTN, steps=8, hooks={
-                "delivered_notes": 1,
-                "triaged_notes": 1, "triage_model_calls": 3,
-                "triage_human_required": 1, "triage_unavailable": 0,
+                "active_notes": 1, "resolved_notes": 3, "delivered_notes": 2,
             }),
         ]
         summary = lib.summarize_runs(rows, "abc")
-        pairs = lib.default_compare_pairs([models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN])
+        pairs = lib.default_compare_pairs([models_lib.ARM_NATIVE, models_lib.ARM_OBERTH])
         self.assertEqual(pairs, [
             (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE),
-            (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH),
-            (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_NATIVE),
         ])
         comparison = lib.compare_arm_pairs(summary, pairs)
-        self.assertEqual(len(comparison), 3)
+        self.assertEqual(len(comparison), 1)
         payload = {
             "generated_at": "now",
             "build": {"version": "v", "commit": "c", "sha256": "abc", "platform": "test"},
             "skill": {"version": "1", "commit": "s", "path": "/skill"},
             "repeat": 1,
-            "arms": [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN],
-            "attn": {"endpoint": "http://127.0.0.1:9/v1/decisions", "model": "triage-model",
-                     "protocol": "decisions", "mode": "assist", "timeout_ms": 10000},
+            "arms": [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH],
             "comparable": True,
             "runs": rows,
             "summary": summary,
@@ -1418,19 +1279,9 @@ class ComparisonTests(unittest.TestCase):
             "notes": [],
         }
         text = lib.render_markdown(payload)
-        for heading in (
-            "## oberth vs native",
-            "## oberth+attn vs oberth",
-            "## oberth+attn vs native",
-        ):
-            self.assertIn(heading, text)
-        self.assertIn(
-            "- attn: triage-model (decisions, mode=assist, "
-            "endpoint=http://127.0.0.1:9/v1/decisions)",
-            text,
-        )
-        self.assertIn("## Hooks & Attention telemetry", text)
-        self.assertIn("| plat-cold-stack-boot | oberth+attn | claude | 1 | 1 | 3 | 1 | 0 |", text)
+        self.assertIn("## oberth vs native", text)
+        self.assertIn("## Hooks & local notes telemetry", text)
+        self.assertIn("| plat-cold-stack-boot | oberth | claude | 1 | 3 | 2 |", text)
 
     def test_the_telemetry_section_is_absent_without_hook_records(self) -> None:
         rows = [self.row(models_lib.ARM_NATIVE, steps=5)]
@@ -1443,8 +1294,7 @@ class ComparisonTests(unittest.TestCase):
             "comparison": [], "notes": [],
         }
         text = lib.render_markdown(payload)
-        self.assertNotIn("Hooks & Attention telemetry", text)
-        self.assertNotIn("- attn:", text)
+        self.assertNotIn("Hooks & local notes telemetry", text)
 
 class PlatformScenarioContractTests(unittest.TestCase):
     EXPECTED_IDS = {

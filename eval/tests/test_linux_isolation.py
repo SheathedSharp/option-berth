@@ -9,8 +9,8 @@ Every assertion here corresponds to a real production isolation pitfall:
   1. PAM (``pam_systemd``) injecting caller's ``XDG_RUNTIME_DIR=/run/user/<uid>``
      or ``sudoers`` resetting ``HOME`` / ``PATH`` / ``TMPDIR``.
   2. ``oberth runtime service`` tightening ``BERTH_HOME`` to ``0700`` owned by
-     ``agent_user`` and subsequent harness writes/reads (``attn.json``,
-     ``config.yaml``, delivery ``lease.json``).
+     ``agent_user`` and subsequent harness writes/reads (``config.yaml``,
+     delivery ``lease.json``, local notes).
   3. Harness running from a ``0700`` private ``cwd`` (e.g., locked ``source/``)
      while spawning ``sudo -n -u <agent_user>`` helpers.
   4. OS-enforced ``0700`` denial on harness files, ``actions.ndjson``, ``logs/``,
@@ -414,23 +414,15 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     self.assertTrue(doc.get("running"), doc)
 
                     # Post-start writes/checks inside 0700 BERTH_HOME must all succeed.
-                    attn_path = lib.stage_attn_config(
-                        env,
-                        endpoint="http://127.0.0.1:11434/v1/decisions",
-                        model="test-model",
-                        api_key="synthetic-key",
-                    )
-                    self.assertTrue(env.agent_file_exists(attn_path))
+                    probe_path = env.berth_home / "probe.json"
+                    env.write_agent_file(probe_path, '{"ok": true}\n', mode=0o600)
+                    self.assertTrue(env.agent_file_exists(probe_path))
                     mode_check = env.run(
-                        [sys.executable, "-c", "import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))", str(attn_path)],
+                        [sys.executable, "-c", "import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))", str(probe_path)],
                         cwd=env.home, shimmed=False,
                     )
                     self.assertEqual(mode_check.returncode, 0, mode_check.stderr)
                     self.assertEqual(mode_check.stdout.strip(), "0o600")
-                    attn_status_proc, attn_status = env.oberth_json(env.run_root, ["attn", "status"])
-                    self.assertEqual(attn_status_proc.returncode, 0, attn_status_proc.stderr)
-                    self.assertIsInstance(attn_status, dict)
-                    self.assertTrue(attn_status.get("enabled"), attn_status)
 
                     cfg_path = env.write_agent_config("claude", ["--flag"])
                     self.assertTrue(env.agent_file_exists(cfg_path))

@@ -21,7 +21,7 @@ from oberth_eval.agents import (
     AgentSpec,
     HOOK_CAPABLE_AGENTS,
     MCP_CAPABLE_AGENTS,
-    collect_attn_and_hook_telemetry,
+    collect_hook_telemetry,
     collect_secret_values,
     redact_file,
     run_agent,
@@ -29,7 +29,6 @@ from oberth_eval.agents import (
     scrub_artifact_tree,
     stage_agent_hooks,
     stage_agent_mcp,
-    stage_attn_config,
     stage_local_auth,
     stage_skill,
 )
@@ -40,12 +39,10 @@ from oberth_eval.isolation import detect_exit_reaped_services, shared_temp_dir
 from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
-    ARM_OBERTH_ATTN,
     ARMS,
     Probe,
     ScenarioState,
     arm_has_oberth,
-    arm_uses_attn,
     arm_uses_hooks,
     arm_uses_mcp,
     arm_uses_skill,
@@ -139,8 +136,7 @@ def parse_repo_pool(raw_items: list[str] | tuple[str, ...] | None) -> tuple[Path
 # One line per arm, in ARMS order, for --list.
 ARM_DESCRIPTIONS = (
     "native tools only (control)",
-    "default oberth install: CLI, built-in oberth mcp, bundled skill and passive L1 hooks (zero extra model cost)",
-    "the same default oberth install, plus opt-in L2 Attention model triage",
+    "default zero-key oberth install: CLI, built-in oberth mcp, bundled skill, passive hooks, and deterministic local Attention notes",
 )
 
 
@@ -150,12 +146,12 @@ def benchmark_scale_for(scenario_ids: list[str] | tuple[str, ...]) -> dict[str, 
         return measure_benchmark_scale()
     return {}
 
-REFERENCE_ARMS = frozenset({ARM_OBERTH, ARM_OBERTH_ATTN})
+REFERENCE_ARMS = frozenset({ARM_OBERTH})
 
 LOCAL_PRESET = {
     "suite": PLATFORM_SUITE,
     "agents": "claude,codex",
-    "arms": f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
+    "arms": f"{ARM_NATIVE},{ARM_OBERTH}",
     "repeat": 2,
 }
 
@@ -180,27 +176,14 @@ def apply_preset(args: argparse.Namespace, argv: list[str]) -> None:
 def agent_arm_pairs(agent_ids: list[str], arm_ids: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
     """The (agent, arm) pairs this build can honestly run, and why others drop.
 
-    Two rules, both about measuring something real: ``oberth+attn`` delivers
-    its triage through native hooks or piggybacked MCP alerts, so it needs a
-    provider that reads at least one delivery channel, and the reference script
-    is the oberth family's self-check rather than a model arm.
+    The reference script is the oberth self-check rather than a model arm.
     """
     pairs: list[tuple[str, str]] = []
     skipped: list[str] = []
     for agent_id in agent_ids:
         for arm in arm_ids:
-            if (
-                arm_uses_attn(arm)
-                and agent_id not in HOOK_CAPABLE_AGENTS
-                and agent_id not in MCP_CAPABLE_AGENTS
-            ):
-                skipped.append(
-                    f"{arm} delivers triage through native hooks or MCP alerts, which {agent_id} does not read; "
-                    f"skipped {agent_id}"
-                )
-                continue
             if agent_id == "reference" and arm not in REFERENCE_ARMS:
-                skipped.append(f"the reference script is the oberth-family self-check; skipped {arm}")
+                skipped.append(f"the reference script is the oberth self-check; skipped {arm}")
                 continue
             pairs.append((agent_id, arm))
     return pairs, skipped
@@ -401,11 +384,11 @@ def _expand_config_argv(raw_argv: list[str]) -> list[str]:
 def eval_secrets_for_run(args: argparse.Namespace) -> list[str]:
     """Literal values to scrub from artifacts; never written into reports."""
     extras: list[str] = []
-    for attr in ("attn_api_key", "judge_api_key"):
+    for attr in ("judge_api_key",):
         direct_key = getattr(args, attr, "") or ""
         if direct_key.strip():
             extras.append(direct_key.strip())
-    for env_attr in ("attn_key_env", "judge_key_env"):
+    for env_attr in ("judge_key_env",):
         key_env = getattr(args, env_attr, "") or ""
         if key_env.strip():
             val = os.environ.get(key_env.strip(), "")
@@ -733,19 +716,6 @@ def execute_run(
         "exit_reaped_services": [],
     }
     try:
-        if arm_uses_attn(arm):
-            # Consent is written before the Runtime Service starts: the service
-            # resolves the assessment once, and a file that appears afterwards
-            # would leave the first turn untriaged.
-            record["attn_settings"] = str(stage_attn_config(
-                env,
-                endpoint=args.attn_endpoint,
-                model=args.attn_model,
-                protocol=args.attn_protocol,
-                mode=args.attn_mode,
-                api_key=os.environ.get(args.attn_key_env, "") if args.attn_key_env else "",
-                timeout_ms=args.attn_timeout_ms,
-            ))
         if arm_has_oberth(arm):
             env.start_runtime_service()
         state = scenario.setup(env)
@@ -798,8 +768,8 @@ def execute_run(
                 env=env, out_dir=run_dir, timeout=args.timeout, extras=run_extras,
                 secrets=secrets or (),
             )
-        if arm_uses_hooks(arm) or arm_uses_attn(arm):
-            record["hooks"] = collect_attn_and_hook_telemetry(env, agent_id, state.primary)
+        if arm_uses_hooks(arm):
+            record["hooks"] = collect_hook_telemetry(env, agent_id, state.primary)
         time.sleep(0.4)
         actions = read_actions(env.actions_log)
         # A completed oberth call records a second result row with its stdout
@@ -1272,32 +1242,6 @@ def merge_reports(
             )
             return 1
 
-    # Two shards that both configure or run an Attention arm must agree on the
-    # Attention metadata. A shard that recorded no Attention-arm run carries an
-    # empty attn dict; it may still merge with the rest of the same dispatch as
-    # long as it produced none of those rows.
-    merged_attn: dict[str, Any] = {}
-    for path, doc in shards:
-        shard_attn = doc.get("attn") or {}
-        has_attn_runs = any(
-            arm_uses_attn(run.get("arm", "")) for run in (doc.get("runs") or [])
-        )
-        if has_attn_runs and not shard_attn:
-            print(
-                f"merge: shard {path} has Attention-arm runs without attn metadata; "
-                "refusing to combine incomparable rows",
-                file=sys.stderr,
-            )
-            return 1
-        if shard_attn:
-            if merged_attn and shard_attn != merged_attn:
-                print(
-                    f"merge: shard {path} differs on attn; refusing to combine incomparable rows",
-                    file=sys.stderr,
-                )
-                return 1
-            merged_attn = shard_attn
-
     # A scenario id measured with a different prompt in another shard is a
     # different task even though the id matches. The control arm's prompt is
     # graded the same way, for the same reason.
@@ -1429,7 +1373,6 @@ def merge_reports(
         "passed_env": base.get("passed_env") or [],
         "agent_args": base.get("agent_args") or {},
         "models": base.get("models") or {},
-        "attn": merged_attn,
         "repeat": base.get("repeat"),
         "scenarios": scenarios,
         "scenario_prompts": scenario_prompts,
@@ -1547,13 +1490,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
     if ARM_OBERTH in arms:
         notes.append(
             f"{ARM_OBERTH} rows run the real default zero-key oberth installation: CLI, built-in "
-            "oberth mcp stdio server, bundled skill, and passive L1 hooks with Attention triage off"
-        )
-    if ARM_OBERTH_ATTN in arms:
-        notes.append(
-            f"{ARM_OBERTH_ATTN} rows are {ARM_OBERTH} with one difference: opt-in L2 Attention "
-            "model triage is enabled in $BERTH_HOME/attn.json (only hook- or MCP-capable providers "
-            "run this arm)"
+            "oberth mcp stdio server, bundled skill, passive hooks, and built-in deterministic local Attention notes"
         )
     if meta.get("local_auth"):
         notes.append(
@@ -1573,9 +1510,6 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "passed_env": meta.get("passed_env") or [],
         "agent_args": meta.get("agent_args") or {},
         "models": meta.get("models") or {},
-        # Non-secret assessment configuration: endpoint, model, protocol, mode
-        # and timeout. The key is never part of the report.
-        "attn": meta.get("attn") or {},
         "repeat": repeat,
         "scenarios": scenarios,
         "scenario_prompts": meta.get("scenario_prompts") or {},

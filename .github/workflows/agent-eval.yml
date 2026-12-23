@@ -29,9 +29,9 @@ on:
         default: all
         type: string
       arms:
-        description: Arms to run (native,oberth,oberth+attn). native is the no-product control.
+        description: Arms to run (native,oberth). native is the no-product control.
         required: true
-        default: native,oberth,oberth+attn
+        default: native,oberth
         type: string
       repeat:
         description: Runs per scenario/agent/arm (>=2 makes rows comparable, >=5 adds intervals; p95 needs >=20)
@@ -45,10 +45,6 @@ on:
           budget_minutes (240), max_parallel (6), shard_timeout_minutes (120),
           run_timeout (600), max_consecutive_failures (3), resume_run (""),
           retry_agent_errors (false),
-          attn_model (repo var AGENT_EVAL_ATTN_MODEL or jev-latest),
-          attn_protocol (repo var AGENT_EVAL_ATTN_PROTOCOL or decisions),
-          attn_path (repo var AGENT_EVAL_ATTN_PATH or /v1/decisions),
-          attn_mode (assist), attn_timeout_ms (10000),
           seed (null; auto-resolved once for wild), pre_adopt (false),
           github_query (""), repo_urls ([]),
           judge_model (""), judge_protocol (openai), judge_path (""),
@@ -115,9 +111,6 @@ jobs:
           VAR_CLAUDE_MODEL: ${{ vars.AGENT_EVAL_CLAUDE_MODEL }}
           INPUT_CODEX_MODEL: ${{ inputs.codex_model }}
           VAR_CODEX_MODEL: ${{ vars.AGENT_EVAL_CODEX_MODEL }}
-          VAR_ATTN_MODEL: ${{ vars.AGENT_EVAL_ATTN_MODEL }}
-          VAR_ATTN_PROTOCOL: ${{ vars.AGENT_EVAL_ATTN_PROTOCOL }}
-          VAR_ATTN_PATH: ${{ vars.AGENT_EVAL_ATTN_PATH }}
         run: |
           set -euo pipefail
           # One JSON object instead of eight more dispatch inputs (GitHub caps
@@ -140,11 +133,6 @@ jobs:
               "max_consecutive_failures": 3,
               "resume_run": "",
               "retry_agent_errors": False,
-              "attn_model": "",
-              "attn_protocol": "",
-              "attn_path": "",
-              "attn_mode": "assist",
-              "attn_timeout_ms": 10000,
               "seed": None,
               "pre_adopt": False,
               "github_query": "",
@@ -213,26 +201,6 @@ jobs:
               compare = ";".join(pairs)
           merged["compare"] = compare
 
-          # The assessment settings follow the same fallback chain as a person
-          # running `oberth attn config`: explicit option, repo variable, then
-          # the built-in default.
-          merged["attn_model"] = str(merged["attn_model"]).strip() or text("VAR_ATTN_MODEL") or "jev-latest"
-          protocol = str(merged["attn_protocol"]).strip().lower() or text("VAR_ATTN_PROTOCOL").lower() or "decisions"
-          if protocol not in ("decisions", "openai_chat", "anthropic"):
-              raise SystemExit("options.attn_protocol must be decisions, openai_chat or anthropic")
-          merged["attn_protocol"] = protocol
-          path = str(merged["attn_path"]).strip() or text("VAR_ATTN_PATH") or "/v1/decisions"
-          if not path.startswith("/"):
-              raise SystemExit("options.attn_path must start with '/'")
-          merged["attn_path"] = path
-          mode = str(merged["attn_mode"]).strip().lower() or "assist"
-          if mode not in ("strict", "assist", "reconcile"):
-              raise SystemExit("options.attn_mode must be strict, assist or reconcile")
-          merged["attn_mode"] = mode
-          timeout = merged["attn_timeout_ms"]
-          if isinstance(timeout, bool) or not isinstance(timeout, int) or not 250 <= timeout <= 120000:
-              raise SystemExit("options.attn_timeout_ms must be an integer between 250 and 120000")
-
           # Wild black-box repository sampling options. When any wild scenario
           # runs and no seed was supplied, resolve ONE positive seed here so
           # every shard samples the exact same repo pool and passes merge's
@@ -282,10 +250,6 @@ jobs:
           # not reach a shard as an empty `--model`.
           merged["claude_model"] = text("INPUT_CLAUDE_MODEL") or text("VAR_CLAUDE_MODEL") or "deepseek-v4.1-flash"
           merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "deepseek-v4.1-flash"
-
-          arms = [item.strip() for item in sys.argv[3].split(",") if item.strip()]
-          # Only the opt-in L2 Attention arm bills the assessment endpoint.
-          merged["use_attn"] = any(a == "oberth+attn" for a in arms)
 
           with open(sys.argv[2], "a", encoding="utf-8") as handle:
               print("options=" + json.dumps(merged), file=handle)
@@ -380,11 +344,6 @@ jobs:
           BUDGET_MINUTES: ${{ steps.options.outputs.budget_minutes }}
           CLAUDE_MODEL: ${{ steps.options.outputs.claude_model }}
           CODEX_MODEL: ${{ steps.options.outputs.codex_model }}
-          ATTN_MODEL: ${{ steps.options.outputs.attn_model }}
-          ATTN_PROTOCOL: ${{ steps.options.outputs.attn_protocol }}
-          ATTN_PATH: ${{ steps.options.outputs.attn_path }}
-          ATTN_MODE: ${{ steps.options.outputs.attn_mode }}
-          USE_ATTN: ${{ steps.options.outputs.use_attn }}
           USE_WILD: ${{ steps.options.outputs.use_wild }}
           WILD_SEED: ${{ steps.options.outputs.seed }}
           WILD_PRE_ADOPT: ${{ steps.options.outputs.pre_adopt }}
@@ -450,13 +409,6 @@ jobs:
               f"- models: claude `{os.environ.get('CLAUDE_MODEL', '')}` · "
               f"codex `{os.environ.get('CODEX_MODEL', '')}`",
           ]
-          if os.environ.get("USE_ATTN") == "true":
-              lines.append(
-                  f"- assessment (`oberth+attn`): `{os.environ.get('ATTN_MODEL', '')}` "
-                  f"via {os.environ.get('ATTN_PROTOCOL', '')} at "
-                  f"`{os.environ.get('ATTN_PATH', '')}` "
-                  f"({os.environ.get('ATTN_MODE', '')})"
-              )
           if os.environ.get("USE_WILD") == "true":
               mode_label = "pre-adopt" if os.environ.get("WILD_PRE_ADOPT") == "true" else "zero-prep"
               wild_parts = [f"seed `{os.environ.get('WILD_SEED', '')}`", f"mode `{mode_label}`"]
@@ -527,12 +479,6 @@ jobs:
           AGENT_GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
           CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
           CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
-          ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
-          ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
-          ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
-          ATTN_MODE: ${{ fromJSON(needs.plan.outputs.options).attn_mode }}
-          ATTN_TIMEOUT_MS: ${{ fromJSON(needs.plan.outputs.options).attn_timeout_ms }}
-          USE_ATTN: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
           MAX_PARALLEL: ${{ fromJSON(needs.plan.outputs.options).max_parallel }}
         run: |
           set -euo pipefail
@@ -551,90 +497,6 @@ jobs:
               --codex-model "$CODEX_MODEL" \
               --concurrency "$MAX_PARALLEL"
           done
-          # An Attention-arm matrix is billed for the assessment endpoint too.
-          # `--agents ''` keeps the agent endpoints out of this probe, so it
-          # checks the decisions shape alone: the schema the assessment sends,
-          # not a chat completion that happens to answer.
-          if [[ "$USE_ATTN" == "true" && "$ATTN_PROTOCOL" == "decisions" ]]; then
-            PYTHONPATH="eval" python3 -m oberth_eval.gateway \
-              --agents '' \
-              --decisions-model "$ATTN_MODEL" \
-              --decisions-path "$ATTN_PATH" \
-              --concurrency "$MAX_PARALLEL"
-          fi
-      - name: Verify the assessment path with the engine
-        # The Python probe checks the decisions wire shape; this checks that the
-        # shipped engine reads the same owner-only settings file the shards will
-        # write, for whichever protocol was configured, and fails here rather
-        # than on every Attention-arm row.
-        if: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
-        working-directory: source
-        shell: bash
-        env:
-          AGENT_GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
-          AGENT_GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
-          ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
-          ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
-          ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
-          ATTN_MODE: ${{ fromJSON(needs.plan.outputs.options).attn_mode }}
-          ATTN_TIMEOUT_MS: ${{ fromJSON(needs.plan.outputs.options).attn_timeout_ms }}
-        run: |
-          set -euo pipefail
-          probe_dir="$RUNNER_TEMP/attn-probe"
-          rm -rf "$probe_dir"
-          mkdir -p "$probe_dir"
-          # The settings file holds a key: it is created owner-only and the
-          # directory is removed on every exit path, including a failure.
-          trap 'rm -rf "$probe_dir"' EXIT
-          python3 - "$probe_dir/attn.json" <<'PY'
-          import json
-          import os
-          import sys
-
-          base = os.environ["AGENT_GATEWAY_BASE_URL"].strip().rstrip("/")
-          path = os.environ["ATTN_PATH"].strip()
-          # Operators paste the gateway root with or without one /v1; the
-          # engine's own client joins it the same way.
-          if path.startswith("/v1") and base.endswith("/v1"):
-              base = base[: -len("/v1")].rstrip("/")
-          document = {
-              "schema": "oberth.attn-settings/v1",
-              "enabled": True,
-              "endpoint": base + path,
-              "model": os.environ["ATTN_MODEL"],
-              "api_key": os.environ["AGENT_GATEWAY_API_KEY"],
-              "timeout_ms": int(os.environ["ATTN_TIMEOUT_MS"]),
-              "protocol": os.environ["ATTN_PROTOCOL"],
-              "mode": os.environ["ATTN_MODE"],
-          }
-          fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-          try:
-              os.fchmod(fd, 0o600)
-              os.write(fd, (json.dumps(document, indent=2) + "\n").encode("utf-8"))
-          finally:
-              os.close(fd)
-          print(f"wrote an owner-only assessment config for {document['model']}")
-          PY
-          status=0
-          BERTH_HOME="$probe_dir" ./bin/oberth attn test --json > "$probe_dir/result.json" || status=$?
-          python3 - "$probe_dir/result.json" "$status" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          path, code = Path(sys.argv[1]), int(sys.argv[2])
-          try:
-              document = json.loads(path.read_text(encoding="utf-8"))
-          except (OSError, json.JSONDecodeError) as exc:
-              raise SystemExit(f"attn test wrote no parseable JSON (exit {code}): {exc}")
-          if code != 0 or document.get("status") != "ok":
-              reason = document.get("reason") or "unknown"
-              hint = document.get("hint") or ""
-              raise SystemExit(
-                  f"attn test failed (exit {code}, status {document.get('status')}): {reason}. {hint}".strip()
-              )
-          print(f"attn test: ok ({document.get('model')}, {document.get('latency_ms')}ms)")
-          PY
 
   matrix:
     name: Agent eval / ${{ matrix.name }}
@@ -653,12 +515,6 @@ jobs:
       SHARD_SCENARIOS: ${{ matrix.scenarios }}
       CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
       CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
-      ATTN_MODEL: ${{ fromJSON(needs.plan.outputs.options).attn_model }}
-      ATTN_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).attn_protocol }}
-      ATTN_PATH: ${{ fromJSON(needs.plan.outputs.options).attn_path }}
-      ATTN_MODE: ${{ fromJSON(needs.plan.outputs.options).attn_mode }}
-      ATTN_TIMEOUT_MS: ${{ fromJSON(needs.plan.outputs.options).attn_timeout_ms }}
-      USE_ATTN: ${{ fromJSON(needs.plan.outputs.options).use_attn }}
       COMPARE: ${{ fromJSON(needs.plan.outputs.options).compare }}
       RUN_TIMEOUT: ${{ fromJSON(needs.plan.outputs.options).run_timeout }}
       MAX_CONSECUTIVE_FAILURES: ${{ fromJSON(needs.plan.outputs.options).max_consecutive_failures }}
@@ -939,19 +795,6 @@ jobs:
               "out": os.path.join(workspace, "agent-eval-report"),
               "require_comparable": True,
           }
-          if os.environ.get("USE_ATTN") == "true":
-              attn_base = os.environ["GATEWAY_BASE_URL"].strip().rstrip("/")
-              attn_path = os.environ["ATTN_PATH"].strip()
-              if attn_base.endswith("/v1") and attn_path.startswith("/v1"):
-                  attn_base = attn_base[:-len("/v1")].rstrip("/")
-              shard_cfg.update({
-                  "attn_endpoint": attn_base + attn_path,
-                  "attn_model": os.environ["ATTN_MODEL"],
-                  "attn_protocol": os.environ["ATTN_PROTOCOL"],
-                  "attn_mode": os.environ["ATTN_MODE"],
-                  "attn_timeout_ms": int(os.environ["ATTN_TIMEOUT_MS"]),
-                  "attn_key_env": "GATEWAY_API_KEY",
-              })
           wild_seed = os.environ.get("WILD_SEED", "").strip()
           if wild_seed:
               shard_cfg["seed"] = int(wild_seed)

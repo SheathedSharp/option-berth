@@ -12,7 +12,7 @@ Architecture (first principles — avoiding classic LLM-judge pitfalls):
      physical evidence across five explicit, auditable dimensions (0–5 or null):
      `root_cause_accuracy`, `diagnostic_efficiency`, `blast_radius_discipline`,
      `verification_rigor`, `signal_vs_noise_judgment`.
-   - **Arm anonymization**: strips `native` / `oberth` / `oberth+attn` / `option-berth`
+   - **Arm anonymization**: strips `native` / `oberth` / `option-berth`
      identifiers and maps candidates to seed-shuffled labels (`Candidate A`,
      `Candidate B`, ...).
    - **Position-bias mitigation**: supports dual-pass position swap (`(A, B)` and

@@ -18,9 +18,7 @@ from oberth_eval.agents import AGENTS, COMMON_PROVIDER_ENV, scrub_artifact_tree
 from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
-    ARM_OBERTH_ATTN,
     ARMS,
-    arm_uses_attn,
 )
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS
 from oberth_eval.reporting import default_compare_pairs, write_report
@@ -144,11 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
                              f"suite={PLATFORM_SUITE}, agents=claude,codex, "
-                             f"arms={ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}, repeat=2")
-    parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH},{ARM_OBERTH_ATTN}",
+                             f"arms={ARM_NATIVE},{ARM_OBERTH}, repeat=2")
+    parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH}",
                         help="comma list of comparison arms: "
-                             "native,oberth,oberth+attn "
-                             "(default: native,oberth,oberth+attn)")
+                             "native,oberth "
+                             "(default: native,oberth)")
     parser.add_argument("--local-auth", action="store_true",
                         help="copy the locally logged-in provider's auth file into the isolated "
                              "HOME (codex ~/.codex/auth.json, claude ~/.claude/.credentials.json); "
@@ -156,21 +154,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compare", default="auto", metavar="PAIRS",
                         help="arm pairs for the comparison tables: auto (every pair the selected "
                              "arms support) or TREATED,CONTROL (several as A,B;C,D)")
-    parser.add_argument("--attn-endpoint", default="",
-                        help="endpoint the oberth+attn arm's model triage calls (written to "
-                             "attn.json; required for --execute with that arm)")
-    parser.add_argument("--attn-model", default="",
-                        help="model name the oberth+attn arm's triage asks for")
-    parser.add_argument("--attn-protocol", default="decisions",
-                        choices=["decisions", "openai_chat", "anthropic"],
-                        help="wire shape the assessment endpoint speaks (default: decisions)")
-    parser.add_argument("--attn-mode", default="assist", choices=["strict", "assist", "reconcile"],
-                        help="autonomy the assessment may express (default: assist)")
-    parser.add_argument("--attn-key-env", default="",
-                        help="environment variable holding the assessment key; the value is "
-                             "written to the owner-only attn.json and never recorded")
-    parser.add_argument("--attn-timeout-ms", type=int, default=10000,
-                        help="assessment request timeout in milliseconds (default: 10000)")
     parser.add_argument("--repeat", type=int, default=1, help="runs per scenario/agent (>=2 makes a row comparable)")
     parser.add_argument("--binary", default=str(ROOT / "bin" / "oberth"), help="oberth binary under test")
     parser.add_argument("--skill-dir", default=None, help="option-berth skill directory (default: skills/option-berth)")
@@ -275,33 +258,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "the selected agents and arms produce no runs: " + "; ".join(skipped_pairs)
         )
-    if args.execute and any(arm_uses_attn(arm) for _, arm in pairs):
-        missing = [
-            flag for flag, value in (
-                ("--attn-endpoint", args.attn_endpoint),
-                ("--attn-model", args.attn_model),
-            ) if not value.strip()
-        ]
-        if missing:
-            parser.error(
-                f"Attention arm ({ARM_OBERTH_ATTN}) needs "
-                f"{', '.join(missing)}: an enabled assessment with no "
-                "endpoint would run every row with triage silently unavailable"
-            )
-        parsed_attn = urllib.parse.urlparse(args.attn_endpoint.strip())
-        host = (parsed_attn.hostname or "").lower()
-        is_loopback = host in ("127.0.0.1", "localhost", "::1")
-        if not is_loopback:
-            if not args.attn_key_env.strip():
-                parser.error(
-                    f"Attention arm ({ARM_OBERTH_ATTN}) with remote "
-                    f"endpoint {args.attn_endpoint!r} needs --attn-key-env NAME"
-                )
-            if not os.environ.get(args.attn_key_env.strip(), "").strip():
-                parser.error(
-                    f"--attn-key-env {args.attn_key_env.strip()!r} is unset or empty; "
-                    "refusing to run an Attention arm with missing_api_key"
-                )
 
     judge_config: JudgeConfig | None = None
     if args.execute and args.judge_model.strip():
@@ -463,17 +419,6 @@ def main(argv: list[str] | None = None) -> int:
                 compare_pairs if compare_pairs is not None else default_compare_pairs(arm_ids)
             )
         ],
-        "attn": (
-            {
-                "endpoint": args.attn_endpoint,
-                "model": args.attn_model,
-                "protocol": args.attn_protocol,
-                "mode": args.attn_mode,
-                "timeout_ms": args.attn_timeout_ms,
-            }
-            if any(arm_uses_attn(arm) for _, arm in pairs)
-            else {}
-        ),
         "benchmark_scale": benchmark_scale_for(scenario_ids),
         "seed": args.seed,
         "github_query": args.github_query.strip() or None,

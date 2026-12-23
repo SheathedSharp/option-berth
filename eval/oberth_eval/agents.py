@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from oberth_eval.env import ScenarioEnv
-from oberth_eval.isolation import _REAL_SUDO, _signal_pid, shared_temp_dir, under
+from oberth_eval.isolation import _REAL_SUDO, _signal_pid, read_agent_text, shared_temp_dir, under
 from oberth_eval.models import AgentResult, ScenarioState, arm_uses_hooks, arm_uses_mcp
 from oberth_eval.traces import AgentTrace, parse_claude, parse_codex, sum_tokens
 
@@ -271,127 +272,59 @@ def stage_agent_mcp(
         env.status(root)
         return target, []
     return None, []
-ATTN_SETTINGS_SCHEMA = "oberth.attn-settings/v1"
-def stage_attn_config(
-    env: ScenarioEnv,
-    *,
-    endpoint: str,
-    model: str,
-    protocol: str = "decisions",
-    mode: str = "assist",
-    api_key: str = "",
-    timeout_ms: int = 10000,
-) -> Path:
-    """Write the one consent file that turns model triage on.
+def _worktree_note_id(root: Path) -> str:
+    return hashlib.sha256(os.path.normpath(str(root)).encode("utf-8")).hexdigest()[:24]
 
-    The file is owner-only by contract: the engine refuses settings that any
-    other user could read, so the mode is set at creation and again on the
-    descriptor. ``api_key`` is written and never returned, logged or included
-    in an error: the returned value is the path alone, and the caller stores
-    that path in the run record, never the document.
-    """
-    path = env.berth_home / "attn.json"
-    document = {
-        "schema": ATTN_SETTINGS_SCHEMA,
-        "enabled": True,
-        "endpoint": endpoint,
-        "model": model,
-        "api_key": api_key,
-        "timeout_ms": timeout_ms,
-        "protocol": protocol,
-        "mode": mode,
-    }
-    payload = (json.dumps(document, indent=2) + "\n").encode("utf-8")
-    env.write_agent_file(path, payload, mode=0o600)
-    return path
+
+def _read_worktree_notes_doc(env: ScenarioEnv, project_root: Path) -> dict[str, Any] | None:
+    notes_dir = env.berth_home / "attention" / "notes"
+    candidates: list[Path] = []
+    for candidate_root in (project_root.resolve(), project_root):
+        path = notes_dir / f"{_worktree_note_id(candidate_root)}.json"
+        if path not in candidates:
+            candidates.append(path)
+    for path in candidates:
+        try:
+            raw = read_agent_text(path, agent_user=env.agent_user)
+            doc = json.loads(raw)
+        except (OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+            continue
+        if isinstance(doc, dict):
+            return doc
+    return None
+
+
 def _note_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: Path) -> None:
-    try:
-        _, doc = env.oberth_json(project_root, ["attn", "notes", "--all"])
-    except (OSError, subprocess.SubprocessError):
-        doc = None
+    doc = _read_worktree_notes_doc(env, project_root)
     if not isinstance(doc, dict):
         return
-    active = doc.get("active")
-    resolved = doc.get("resolved")
-    active_notes = [item for item in active if isinstance(item, dict)] if isinstance(active, list) else []
-    resolved_notes = [item for item in resolved if isinstance(item, dict)] if isinstance(resolved, list) else []
+    raw_notes = doc.get("notes")
+    notes = [item for item in raw_notes if isinstance(item, dict)] if isinstance(raw_notes, list) else []
+    active_notes = [item for item in notes if str(item.get("status") or "").lower() in ("open", "delivered")]
+    resolved_notes = [item for item in notes if str(item.get("status") or "").lower() == "resolved"]
     telemetry["active_notes"] = len(active_notes)
     telemetry["resolved_notes"] = len(resolved_notes)
     telemetry["delivered_notes"] = sum(
         1 for item in active_notes + resolved_notes if _delivered(item)
     )
-    telemetry["triaged_notes"] = sum(
-        1 for item in active_notes + resolved_notes if _triaged(item)
-    )
-def _triage_counters(telemetry: dict[str, Any], env: ScenarioEnv, project_root: Path) -> None:
-    try:
-        _, doc = env.oberth_json(project_root, ["attn", "status", "--quality", "--since", "0"])
-    except (OSError, subprocess.SubprocessError):
-        doc = None
-    if not isinstance(doc, dict):
-        return
-    telemetry["attn_enabled"] = bool(doc.get("enabled"))
-    telemetry["attn_model"] = doc.get("model")
-    telemetry["attn_protocol"] = doc.get("protocol")
-    telemetry["attn_mode"] = doc.get("mode")
-    telemetry["attn_reason"] = doc.get("reason")
-    quality = doc.get("quality") or {}
-    if not isinstance(quality, dict):
-        return
-    telemetry["triage_model_calls"] = int(quality.get("model_calls") or 0)
-    telemetry["triage_cache_hits"] = int(quality.get("cache_hits") or 0)
-    telemetry["triage_assessments"] = int(quality.get("assessment_records") or 0)
-    telemetry["triage_unique_cases"] = int(quality.get("unique_cases") or 0)
-    telemetry["triage_assessed"] = int(
-        (quality.get("assessment_availability") or {}).get("assessed") or 0
-    )
-    counts = quality.get("status_counts") or {}
-    telemetry["triage_status_counts"] = dict(counts)
-    telemetry["triage_unavailable"] = int(counts.get("unavailable") or 0)
-    telemetry["triage_human_required"] = int(counts.get("human_required") or 0)
-    reasons = quality.get("unavailable_reasons")
-    if isinstance(reasons, dict) and reasons:
-        telemetry["triage_unavailable_reasons"] = {
-            str(key): int(value) for key, value in reasons.items()
-        }
-    latency = quality.get("detection_latency") or {}
-    if isinstance(latency, dict) and int(latency.get("samples") or 0) > 0:
-        telemetry["triage_detection_latency_mean_ms"] = round(float(latency.get("mean_ms") or 0.0), 1)
-def collect_attn_and_hook_telemetry(
+
+
+def collect_hook_telemetry(
     env: ScenarioEnv, agent_id: str, project_root: Path,
 ) -> dict[str, Any]:
-    """Summarize what the hook and triage paths actually did during one run."""
+    """Summarize what the built-in hooks and local Attention notes did during one run."""
     telemetry: dict[str, Any] = {
         "staged": arm_uses_hooks(env.arm) and (agent_id in HOOK_CAPABLE_AGENTS),
         "active_notes": 0,
         "resolved_notes": 0,
         "delivered_notes": 0,
-        "triaged_notes": 0,
-        "attn_enabled": None,
-        "attn_model": None,
-        "attn_protocol": None,
-        "attn_mode": None,
-        "attn_reason": None,
-        "triage_model_calls": 0,
-        "triage_cache_hits": 0,
-        "triage_assessments": 0,
-        "triage_unique_cases": 0,
-        "triage_assessed": 0,
-        "triage_status_counts": {},
-        "triage_unavailable": 0,
-        "triage_human_required": 0,
-        "triage_detection_latency_mean_ms": None,
     }
     _note_counters(telemetry, env, project_root)
-    _triage_counters(telemetry, env, project_root)
     return telemetry
-def _triaged(note: dict[str, Any]) -> bool:
-    triage = note.get("triage")
-    if not isinstance(triage, dict):
-        return False
-    return bool(triage.get("triaged_at") or triage.get("model"))
+
+
 def _delivered(note: dict[str, Any]) -> bool:
-    for key in ("delivered_at", "delivered_rev", "delivered_revision"):
+    for key in ("delivered_at", "delivered_rev", "delivered_revision", "delivered_sig"):
         value = note.get(key)
         if isinstance(value, str) and value.strip():
             return True

@@ -140,57 +140,25 @@ class SchemaCompatibilityTests(unittest.TestCase):
                     export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/1", suite="large")
 
 
-class ThreeArmTests(unittest.TestCase):
-    def with_attention(self) -> dict:
-        payload = report()
-        payload["schema"] = export.REPORT_SCHEMA
-        payload["arms"] = ["native", "oberth", "oberth+attn"]
-        for scenario in ("s1", "s2"):
-            for repeat, steps in ((1, 3), (2, 5)):
-                payload["runs"].append(run(scenario, "oberth+attn", repeat, steps, duration=9.0))
-        return payload
-
-    def test_the_attention_arm_is_published_when_it_ran(self) -> None:
-        snapshot = export.build_snapshot(
-            self.with_attention(), run_url="https://github.com/o/r/actions/runs/1",
-            suite="platform",
-        )
-        self.assertEqual(snapshot["arms"], ["oberth", "native", "oberth+attn"])
-        attention = snapshot["metrics"]["oberth+attn"]
-        self.assertEqual(set(attention), {
-            "completed", "total", "steps_p50", "steps_p95", "duration_p50_s", "oob_total",
-        })
-        self.assertEqual(attention["completed"], 4)
-        self.assertEqual(attention["total"], 4)
-        self.assertEqual(attention["steps_p50"], 3)
-        # The required two arms keep their own numbers.
-        self.assertEqual(snapshot["metrics"]["native"]["completed"], 3)
-        self.assertEqual(snapshot["runs"], 12)
-
-    def test_a_two_arm_report_keeps_the_two_arm_shape(self) -> None:
+class TwoArmAndSuiteFilterTests(unittest.TestCase):
+    def test_two_arm_report_exports_clean_two_arm_shape(self) -> None:
         snapshot = export.build_snapshot(
             report(), run_url="https://github.com/o/r/actions/runs/1", suite="platform",
         )
         self.assertEqual(snapshot["arms"], ["oberth", "native"])
-        self.assertNotIn("oberth+attn", snapshot["metrics"])
+        self.assertEqual(set(snapshot["metrics"]), {"oberth", "native"})
 
-    def test_the_site_build_accepts_a_three_arm_snapshot(self) -> None:
-        import importlib.util
-
-        path = Path(__file__).resolve().parents[2] / "site" / "build.py"
-        spec = importlib.util.spec_from_file_location("site_build_three_arm", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+    def test_legacy_extra_arm_runs_are_ignored_in_two_arm_snapshot(self) -> None:
+        payload = report()
+        payload["schema"] = export.REPORT_SCHEMA
+        payload["arms"] = ["native", "oberth", "oberth+attn"]
+        payload["runs"].append(run("s1", "oberth+attn", 1, 3, duration=9.0))
         snapshot = export.build_snapshot(
-            self.with_attention(), run_url="https://github.com/o/r/actions/runs/1",
-            suite="platform",
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "eval.json"
-            target.write_text(json.dumps(snapshot), encoding="utf-8")
-            values = module.snapshot_values(module.load_snapshot(target))
-        self.assertEqual(values["proof_completion_with"], "4/4")
-        self.assertEqual(values["proof_completion_without"], "3/4")
+        self.assertEqual(snapshot["arms"], ["oberth", "native"])
+        self.assertNotIn("oberth+attn", snapshot["metrics"])
+        self.assertEqual(snapshot["runs"], 8)
 
     def test_scale_and_capability_matrix_are_carried_when_present(self) -> None:
         payload = report()
@@ -208,6 +176,48 @@ class ThreeArmTests(unittest.TestCase):
         )
         self.assertNotIn("benchmark_scale", plain)
         self.assertNotIn("capability_matrix", plain)
+
+    def test_mixed_suite_report_filters_by_requested_suite(self) -> None:
+        payload = report()
+        payload["schema"] = export.REPORT_SCHEMA
+        payload["arms"] = ["native", "oberth"]
+        payload["runs"] = [
+            run("plat-cold-stack-boot", "oberth", 1, 20),
+            run("plat-cold-stack-boot", "oberth", 2, 22),
+            run("plat-cold-stack-boot", "native", 1, 40),
+            run("plat-cold-stack-boot", "native", 2, 42),
+            run("wild-cold-boot", "oberth", 1, 35),
+            run("wild-cold-boot", "oberth", 2, 37),
+            run("wild-cold-boot", "native", 1, 50, completed=False),
+            run("wild-cold-boot", "native", 2, 52, completed=False),
+        ]
+        payload["benchmark_scale"] = {"total_loc": 29805, "total_files": 222}
+        payload["capability_matrix"] = [
+            {"id": "plat-cold-stack-boot", "category": "Cold Boot"},
+            {"id": "wild-cold-boot", "category": "Wild Cold Boot"},
+        ]
+
+        plat = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/99", suite="platform",
+        )
+        self.assertEqual(plat["runs"], 4)
+        self.assertEqual(plat["scenarios"], 1)
+        self.assertIn("benchmark_scale", plat)
+        self.assertEqual([m["id"] for m in plat["capability_matrix"]], ["plat-cold-stack-boot"])
+
+        wild = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/99", suite="wild",
+        )
+        self.assertEqual(wild["runs"], 4)
+        self.assertEqual(wild["scenarios"], 1)
+        self.assertNotIn("benchmark_scale", wild)
+        self.assertEqual([m["id"] for m in wild["capability_matrix"]], ["wild-cold-boot"])
+
+        combined = export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/99", suite="all",
+        )
+        self.assertEqual(combined["runs"], 8)
+        self.assertEqual(combined["scenarios"], 2)
 
 
 class AgentSelectionTests(unittest.TestCase):
