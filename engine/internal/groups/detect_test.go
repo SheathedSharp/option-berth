@@ -197,3 +197,29 @@ func TestDetectProcfileAndRenderAutoManifest(t *testing.T) {
 		t.Fatalf("RenderAutoManifest(nil) = (%q, %v, %v), want nil", string(emptyData), emptyCfg, err)
 	}
 }
+
+func TestRenderAutoManifestUsesPortAutoInLinkedWorktree(t *testing.T) {
+	base := tempTree(t)
+	mainRepo := mkdir(t, base, "app")
+	// Minimal linked-worktree git metadata: .git/worktrees/peer/commondir and peer/.git pointing to it.
+	wtGitDir := mkdir(t, mainRepo, ".git", "worktrees", "peer")
+	writeAt(t, wtGitDir, "commondir", "../..\n")
+	peerDir := mkdir(t, base, "app-peer")
+	writeAt(t, peerDir, ".git", "gitdir: "+wtGitDir+"\n")
+	writeAt(t, peerDir, "compose.yaml", "services:\n  web:\n    image: nginx\n    ports: [\"8080:80\"]\n")
+
+	declared := Detect(peerDir)
+	data, cfg, err := RenderAutoManifest(peerDir, declared)
+	if err != nil {
+		t.Fatalf("RenderAutoManifest(linked): %v", err)
+	}
+	if cfg == nil || len(cfg.Services) != 1 {
+		t.Fatalf("cfg = %#v, want 1 service", cfg)
+	}
+	if !cfg.Services[0].PortAuto || cfg.Services[0].Port != 0 {
+		t.Fatalf("linked worktree service = %+v, want PortAuto=true Port=0", cfg.Services[0])
+	}
+	if !strings.Contains(string(data), "port: auto") {
+		t.Fatalf("generated yaml missing port: auto:\n%s", string(data))
+	}
+}
