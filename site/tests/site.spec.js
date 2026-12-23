@@ -104,16 +104,18 @@ test('install copy buttons reveal the command and confirm the copy', async ({pag
 test('measured proof is present in both locales', async ({page}) => {
   await page.goto('./');
   await expect(page.locator('#proof-title')).toBeVisible();
+  await expect(page.locator('.proof-table-wrap')).toHaveAttribute('tabindex', '0');
+  await expect(page.locator('.proof-table-wrap')).toHaveAttribute('role', 'region');
   await expect(page.locator('.proof-table')).toContainText('15/16');
   await expect(page.locator('.proof-table')).toContainText('4/16');
-  await expect(page.locator('.proof-table')).toContainText('12/12');
-  await expect(page.locator('.proof-table')).toContainText('10/11');
-  await expect(page.locator('.proof-bar')).toHaveCount(32);
+  await expect(page.locator('.proof-table')).toContainText('17/18');
+  await expect(page.locator('.proof-table')).toContainText('13/18');
+  await expect(page.locator('.proof-bar')).toHaveCount(16);
   await page.locator('.lang').click();
-  await expect(page.locator('#proof-title')).toContainText('Measured across 107 real agent runs');
-  await expect(page.locator('.proof-table')).toContainText('12/12');
-  await expect(page.locator('.proof-table')).toContainText('11/12');
-  await expect(page.locator('.proof-table')).toContainText('10/11');
+  await expect(page.locator('#proof-title')).toContainText('Measured across 68 real agent runs');
+  await expect(page.locator('.proof-table')).toContainText('17/18');
+  await expect(page.locator('.proof-table')).toContainText('13/18');
+  await expect(page.locator('.proof-table thead th')).toHaveCount(3);
 });
 
 test('real static language navigation and product links', async ({page}) => {
@@ -122,7 +124,7 @@ test('real static language navigation and product links', async ({page}) => {
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('h1')).toHaveText('Stop burning tokens on blind local debugging.');
-  await expect(page.locator('.hero-lede')).toContainText('84%');
+  await expect(page.locator('.hero-lede')).toContainText('43%');
   await expect(page.locator('.products a[href$="skills/option-berth/SKILL.md"]')).toHaveCount(1);
   await page.locator('.lang').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');

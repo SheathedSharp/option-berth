@@ -37,15 +37,15 @@ oberth status --json --brief</code></pre>
 </figure>
 <p>Keep the two reads separate. <code>runtime inspect</code> is the full record for diagnosis; <code>status --brief</code> is the short read an agent can repeat without flooding its context.</p>
 
-<h2 id="attention">Native Attention during a turn</h2>
-<p>Attention is opt-in. Deterministic notes (<code>oberth attn notes</code>) run locally with zero keys. Run <code>oberth attn config</code> in a terminal for the five-step interactive TUI (Provider, Model, Mode, Key, Verify) with a live probe and explicit enable choice, or manage state with <code>oberth attn status</code> and <code>oberth attn on</code>.</p>
+<h2 id="attention">Built-in Attention and hooks</h2>
+<p>Attention runs locally by default with zero API keys and zero external model calls. Wire supported coding agents once with <code>oberth hooks</code> (or inspect wiring with <code>oberth hooks status</code> and runtime alerts with <code>oberth status</code>).</p>
 <figure class="fragment" data-ui>
-  <figcaption class="fragment-label">configure, inspect, enable</figcaption>
-  <pre><code>oberth attn config
-oberth attn status --json
-oberth attn notes --json</code></pre>
+  <figcaption class="fragment-label">wire hooks, check status</figcaption>
+  <pre><code>oberth hooks
+oberth hooks status
+oberth status --json --brief</code></pre>
 </figure>
-<p>The three triage modes are <code>strict</code>, <code>assist</code>, and <code>reconcile</code>. Hooks (<code>PostToolUse</code>) and MCP piggybacked <code>alerts</code> share one on-disk delivery cursor so enabling both never delivers the same alert twice, and read-only exploration never churns worktree focus. The adapter supports Decisions API, OpenAI, and Anthropic. Suggestions never grant permission; humans still decide on side effects.</p>
+<p><code>oberth hooks</code> registers four unified events (<code>SessionStart</code>, <code>PreToolUse</code>, <code>PostToolUse</code>, and <code>Stop</code>). Hooks silently bootstrap an initial <code>oberth.yaml</code> from deterministic project declarations, prompt the human with a unified diff whenever an agent tries to edit or delete an existing manifest, and share one on-disk delivery cursor with <code>oberth mcp</code> piggybacked <code>alerts</code> so alerts never double-deliver. Read-only exploration never churns worktree focus, and alerts never grant permission for side effects.</p>
 
 <h2 id="mcp">Built-in MCP server</h2>
 <p><code>oberth mcp</code> owns the coding agent's daily inspect, logs, up, restart, and down loop with five fixed O(1) tools (<code>oberth_inspect</code>, <code>oberth_logs</code>, <code>oberth_up</code>, <code>oberth_restart</code>, <code>oberth_down</code>) and deduplicated Attention alerts. <code>oberth_up</code> intentionally omits <code>--replace</code> so MCP stays non-destructive; setup, diagnostics, and destructive port takeover stay on the CLI. Run bare <code>oberth hooks</code> in a terminal for an interactive checklist, or print a reviewable snippet without touching disk.</p>

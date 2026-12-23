@@ -87,7 +87,7 @@
       ],
       machine: [{ name: 'postgres', port: 5432, listening: true, listening_known: true }],
       diagnosis: { healthy: true, summary: 'all declared services ready', root_causes: [] },
-      attention: { mode: 'assist', notes: [] },
+      attention: { local: true, notes: [] },
     }),
     cascade: wt => ({
       health: 'broken',
@@ -117,7 +117,7 @@
           command: 'oberth logs auth --once --run current --first-error',
         }],
       },
-      attention: { mode: 'assist', notes: [{ state: 'triaged', urgency: 0.92, action: 'inspect_logs', target: 'auth' }] },
+      attention: { local: true, notes: [{ state: 'open', severity: 'critical', action: 'inspect_logs', target: 'auth' }] },
     }),
     port: wt => ({
       health: 'broken',
@@ -151,7 +151,7 @@
           command: 'oberth status --only billing',
         }],
       },
-      attention: { mode: 'strict', notes: [{ state: 'open', urgency: 0.64, action: 'inspect_port', target: 'billing' }] },
+      attention: { local: true, notes: [{ state: 'open', severity: 'high', action: 'use_auto_port', target: 'billing' }] },
     }),
     drift: wt => ({
       health: 'drifted',
@@ -187,8 +187,8 @@
         }],
       },
       attention: {
-        mode: 'assist',
-        notes: [{ state: 'triaged', urgency: 0.81, action: 'restart_service', target: 'web', command: 'oberth restart --only web' }],
+        local: true,
+        notes: [{ state: 'open', severity: 'warning', action: 'restart_service', target: 'web', command: 'oberth restart --only web' }],
       },
     }),
   };

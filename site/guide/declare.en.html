@@ -68,6 +68,6 @@ services:
     <li>One YAML document only. A second document, or the same service declaring <code>port</code> twice, is an error with a line number.</li>
     <li>A reference has one of five shapes: the service's own <code>${port}</code> or <code>${url}</code>, another service's address, a <code>machine:</code> or <code>workspace:</code> address, and <code>${worktree}</code>. Any other <code>${...}</code> stays text.</li>
     <li><code>machine:</code> and <code>workspace:</code> are read-only. <code>up</code>, <code>down</code> and <code>restart</code> never start or stop the other side.</li>
-    <li>An agent's draft never writes <code>oberth.yaml</code>. Only a person's <code>init adopt</code> does.</li>
+    <li><code>oberth init draft</code> never writes <code>oberth.yaml</code>; only <code>oberth init adopt</code> does. With <code>oberth hooks</code> wired, hooks may silently bootstrap an initial manifest from deterministic project files and prompt with a unified diff whenever an agent tries to edit or delete an existing one.</li>
   </ul>
 </aside>

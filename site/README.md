@@ -150,15 +150,15 @@ PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
 python3 site/build.py && (cd site && npm test)
 ```
 
-快照 schema 是 `oberth.site-eval/v1`，只包含页面需要的事实：测量时间、run URL、agent 和
-模型、repeat、场景数、各臂（`oberth`、`oberth+attn`、`oberth-mcp`、`oberth-mcp+attn`、`native`）的完成数、轮次 P50/P95、时长中位、Token/成本中位、OOB，以及「轮次更少的场景数」。CI 的 report 结构变化时只改 exporter 和它的测试，页面的数据契约不变。
+快照 schema 是 `oberth.site-eval/v1`，只包含页面需要的双臂对照事实：测量时间、run URL、agent 和
+模型、repeat、场景数、`oberth` 与 `native` 两臂的完成数、轮次 P50/P95、时长中位、Token/成本中位、OOB，以及「轮次更少的场景数」。CI 的 report 结构变化时只改 exporter 和它的测试，页面的数据契约不变。
 
 页面展示每个 agent 各自独立的实测数据而不混算平均。README 和快照记下确切条件，是为了让这组数字可复核，而不是
 把它外推成对所有模型都成立。
 
-当前快照分别来自两次独立 CI 运行（共 107 次有效运行，每格 n=2，P95 仅作方向性参考）：
-- Claude Code（`2.1.334` / `deepseek-v4.1-flash`，2026-12-20，CI Run `50528600148`，20 服务 Meridian v6 `platform` 6 场景 × 5 臂 = 59 次有效运行）：`oberth-mcp` 任务完成 `12/12`（100%，0 OOB）、用时中位 `64s`、`402K` Token（`$2.21`）；`oberth+attn` `11/12`、轮次中位 `15`、`333K` Token（`-84%`，`$2.37`）；`oberth-mcp+attn` `11/12`、`$2.10`；`oberth` `11/12`、`26` 轮、`616K` Token（`$3.33`）；对照 `native` `10/11`、`39` 轮、`166s`、`2.12M` Token（`$11.03`）；`5/6` 场景轮次更少。
-- Codex（`codex-cli 0.172.0` / `gpt-6-luna`，2026-12-08，CI Run `47967888989`，旧版 8 场景 `platform` × 3 臂 = 48 次有效运行）：任务完成 `15/16`（`oberth` 与 `oberth+attn`，93.8%）对 `4/16`（25%）；轮次中位 `10` / `11` 对 `20`；用时中位 `95s` / `86s` 对 `164s`；Token 中位 `235K` / `237K` 对 `412K`（`-43%`）；OOB `1` / `0` 对 `3`；`6/8` 场景轮次更少。
+当前快照分别来自两次独立 CI 运行的双臂对照（共 68 次有效运行，P95 仅作方向性参考）：
+- Claude Code（`2.1.334` / `deepseek-v4.1-flash`，2026-12-22，CI Run `51007000114`，20 服务 Meridian v6 `platform` 6 场景 × 2 臂 × `repeat=3` = 36 次有效运行，0 次夹具报错）：默认零密钥 `oberth`（内置 CLI + MCP + hooks + 本地 Attention）任务完成 `17/18`（94.4%）、中位 `40` 轮、用时 `150s`、`1.13M` Token（`$5.98`）、OOB `2`；对照 `native` `13/18`（72.2%）、`57` 轮、`267s`、`1.51M` Token（`$10.55`）、OOB `4`；`6/6` 场景全部减少轮次。
+- Codex（`codex-cli 0.172.0` / `gpt-6-luna`，2026-12-08，CI Run `47967888989`，旧版 8 场景 `platform` × 2 臂 × `repeat=2` = 32 次对照运行）：任务完成 `15/16`（93.8%）对 `4/16`（25%）；轮次中位 `10` 对 `20`；用时中位 `95s` 对 `164s`；Token 中位 `235K` 对 `412K`（`-43%`）；OOB `1` 对 `3`；`6/8` 场景减少轮次。
 套件与指标入口见
 [eval/README.md](../eval/README.md)，原始报告保存在对应 CI run 的
 `agent-eval-merged-*` artifact 里。
