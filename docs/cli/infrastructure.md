@@ -16,7 +16,7 @@ The Runtime Service, this installation, the self-checks, the optional improvemen
   `--only project_config` still warns when a git worktree has no `oberth.yaml`, and the fix remains `oberth init`. When the directory is not inside a git worktree (for example the home directory), the same row warns that this is not a project and tells you to run doctor inside a project or pass `--project`; it does not recommend `oberth init` there.
   `--only claude_hooks` and `--only codex_hooks` check both project hook files and user-global hooks installed by `oberth hooks` (still ignoring `.claude/settings.local.json`), and point missing setups at `oberth hooks install`.
   `--only mcp_config` validates project and user MCP launcher files for `oberth mcp` (JSON `mcpServers`, Codex `[mcp_servers.option_berth]` with required `env_vars`); see [MCP](../mcp.md#doctor-mcp_config).
-- `oberth hooks` (`install` / `remove` / `status`): installs, inspects, or cleanly removes Attention hooks, `oberth mcp` registration, and the bundled skill; see [agent attention hooks](handoff.md#agent-attention-hooks).
+- `oberth hooks` (`install` / `remove` / `status`): installs, inspects, or cleanly removes coding-agent hooks (`session-start`, `pre-tool`, `post-tool`, `stop`), `oberth mcp` registration, and the bundled skill; see [agent hooks](../attention.md#agent-hooks).
 - oberth runtime service run|status|path|stop|restart|log|schema: manages or inspects the background collector. `runtime service status --json`
   carries `observation` (`state`, `code`, `detail`, `hint`, `checked_at`), saying whether the runtime service itself can see listeners;
   `runtime.service.hello` carries the same result, and clients must not take a blind runtime service's empty port table as fact.

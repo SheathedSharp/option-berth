@@ -24,8 +24,6 @@
 | `observation.recovered_at` | `status` | 降级之后当前这段健康运行从何时开始；从未降级时为空。 |
 | `ports[].source` | `status` | 产出这一行的采集器；只在合并读时出现，此时每一级各贡献了其中一部分行。 |
 | `machine[].listening_known` | `status` | `listening` 是否是观察到的；false 表示这张表看不到该端口的所有者。 |
-| `attn_path` | `status` | 当前异常的派生交接文件；没有异常时缺省。 |
-| `attn` | `status` | 这份交接现在能否被评估：`enabled`、固定 `reason`、`assessment`（`assessed`、`pending` 或 `unavailable`）。 |
 | `services[].starting` | `status` | 正在启动的瞬时事实；不是 run，也不等于 `running`。 |
 | `starting.phase` | `status` | `waiting_dependency`、`prepare` 或 `spawning`。 |
 | `starting.waiting_on` | `status` | 仍在等的依赖；观察失败时保留上次已知集合。 |

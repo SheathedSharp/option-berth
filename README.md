@@ -8,7 +8,7 @@ English | [中文](README.zh.md)
 
 Open a second Git worktree or hand a branch to a coding agent, and local dev stacks fall apart fast: fixed ports collide across checkouts, one dead dependency cascades into ten failing services, stale binaries keep serving old edits, and agents burn dozens of turns running `ps`, `lsof`, and `tail` guessing what broke.
 
-`oberth` gives every Git worktree its own isolated service lifecycle, automatic port allocation, and deterministic Runtime World (`oberth.runtime.world/v1`). Humans run the CLI; coding agents read the exact same verified facts through a five-tool stdio MCP server (`oberth mcp`), passive hooks, and a bundled skill installed in one command.
+`oberth` gives every Git worktree its own isolated service lifecycle, automatic port allocation, worktree-isolated middleware state branches, and deterministic Runtime World (`oberth.runtime.world/v1`). Humans run the CLI; coding agents read the exact same verified facts through a five-tool stdio MCP server (`oberth mcp`), built-in zero-key Attention, passive hooks, and a bundled skill installed in one command.
 
 ## Before and after
 
@@ -29,17 +29,14 @@ With oberth (one read: `oberth runtime inspect --json` or MCP `oberth_inspect`)
 
 ## Measured on a 29.8K LOC, 20-service benchmark
 
-We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,805 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, max depth 8). Results below come from CI run [50528600148](https://github.com/SheathedSharp/option-berth/actions/runs/50528600148) (`2026-12-20`, Claude Code / `deepseek-v4.1-flash`, optional Attention L2 triage `jev-latest` via `/v1/decisions`, all 6 orthogonal scenarios including Mid-Task Drift and Noisy Multi-Fault Triage, `repeat=2`, 59 valid runs):
+We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,805 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, max depth 8). Results below come from CI run [51007000114](https://github.com/SheathedSharp/option-berth/actions/runs/51007000114) (`2026-12-22`, commit `3fa141ab`, Claude Code / `deepseek-v4.1-flash`, all 6 orthogonal scenarios including Mid-Task Drift and Noisy Multi-Fault Triage, `repeat=3`, 36 valid runs, 0 harness errors):
 
-| Arm | Completed (valid) | Median Steps | Median Wall-Clock | Median Tokens | Median Cost | OOB |
+| Arm | Completed | Median Steps | Median Wall-Clock | Median Tokens | Median Cost | OOB |
 | --- | --- | --- | --- | --- | --- | --- |
-| `native` (no `oberth`) | 10 / 11 (90.9%) | 39 | 166s | 2.12M | $11.03 | 1 |
-| `oberth` (CLI + bundled skill + L1 alerts) | 11 / 12 (91.7%) | 26 (-33%) | 84s (-50%) | 616K (-71%) | $3.33 (-70%) | 1 |
-| `oberth+attn` (CLI + Attention L2 triage) | 11 / 12 (91.7%) | **15 (-62%)** | 83s (-50%) | **333K (-84%)** | $2.37 (-79%) | 1 |
-| `oberth-mcp` (5-tool stdio MCP) | **12 / 12 (100%)** | 17 (-56%) | **64s (-62%)** | 402K (-81%) | $2.21 (-80%) | **0** |
-| `oberth-mcp+attn` (MCP + Attention L2 triage) | 11 / 12 (91.7%) | 19 (-51%) | 67s (-60%) | 353K (-83%) | **$2.10 (-81%)** | 1 |
+| `native` (no `oberth`) | 13 / 18 (72.2%) | 57 | 267s | 1.51M | $10.55 | 4 |
+| `oberth` (built-in CLI + MCP + hooks + local Attention) | **17 / 18 (94.4%)** | **40 (-30%)** | **150s (-44%)** | **1.13M (-25%)** | **$5.98 (-43%)** | **2 (-50%)** |
 
-> Scope note: 1 of the 12 `native` runs (`plat-selective-impact-rebuild`, repeat 2) failed during fixture setup due to an ownership-chown race against live background worker heartbeats (0 agent turns; fixed in PR #570) and is excluded from `native`'s valid denominator (`10 / 11`), matching `oberth_eval.reporting`. Adding Attention L2 triage on top of CLI `oberth` cut median steps from 26 to 15 (-42%) and median tokens from 616K to 333K (-46%), with 0 unavailable model assessments across all 24 Attention runs.
+> Scope note: `oberth` uses zero external model API keys and beat `native` on turn count in all 6 of 6 scenarios. Full per-scenario metrics and artifacts are linked in the CI run above.
 
 ## Install in one command
 
@@ -49,13 +46,13 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh
 ```
 
-The installer verifies SHA256 checksums, installs `oberth`, registers the user-level background Runtime Service, and on a fresh interactive install walks through a four-step arrow-key onboarding TUI (detected coding agents with hooks, `oberth mcp`, and the bundled skill; optional live-probed Attention; redacted feedback via `gh` or a coding-agent prompt). Package installs open the same guide once on the first interactive run of bare `oberth`; upgrades skip the wizard and silently refresh already-wired agents. Pass `--no-setup` or `--no-hooks` for scripted installs; Windows PowerShell, manual archives, `.deb`/`.rpm`, and uninstall instructions live in the [installation guide](docs/install.md).
+The installer verifies SHA256 checksums, installs `oberth`, registers the user-level background Runtime Service, and on a fresh interactive install opens a three-step onboarding TUI (connect detected coding agents with hooks, `oberth mcp`, and the bundled skill; configure optional redacted feedback; view ready summary). Built-in local Attention runs automatically with zero keys. Package installs open the same guide once on the first interactive run of bare `oberth`; upgrades skip the wizard and silently refresh already-wired agents. Pass `--no-setup` or `--no-hooks` for scripted installs; Windows PowerShell, manual archives, `.deb`/`.rpm`, and uninstall instructions live in the [installation guide](docs/install.md).
 
-Full service lifecycle verification covers macOS and Linux. Windows provides native builds and smoke verification.
+Full service lifecycle verification covers macOS and Linux (including real PostgreSQL and Redis state-branch container tests on Linux CI). Windows provides native builds and smoke verification.
 
 ## Declare once, run isolated everywhere
 
-Create `oberth.yaml` at the root of a project (or draft one with `oberth init`):
+Create `oberth.yaml` at the root of a project, draft one with `oberth init`, or let `oberth hooks` bootstrap one automatically from existing `docker-compose`, `package.json`, or `Procfile` files:
 
 ```yaml
 name: demo
@@ -91,19 +88,20 @@ Both interfaces read and mutate the same Runtime World (`worktree -> manifest ->
 
 | Job | Interface | Why |
 | --- | --- | --- |
-| Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), smaller payloads, and deduplicated Attention alerts |
+| Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), live listener facts even without `oberth.yaml`, and deduplicated Attention alerts |
 | Human terminal work and live dashboard | **CLI** (`oberth status`, `oberth status --watch`, `oberth logs -f`, `oberth up --wait`) | Color tables, live status dashboard, and guided interactive TUI flows |
-| Setup, manifest drafting, diagnostics, and hooks | **CLI** (`init`, `hooks`, `doctor`, `attn config`, `runtime`, `config`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
+| Setup, state branches, diagnostics, and hooks | **CLI** (`init`, `state`, `hooks`, `doctor`, `runtime`, `config`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
 | Destructive port takeover and ad-hoc processes | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` strictly non-destructive (`destructiveHint: false`) |
 
 Agents running without MCP fall back to `oberth status --json --brief`, `oberth up --wait --json`, and `oberth logs <service> --once --json --run current --first-error`. See [MCP](docs/mcp.md) and the [bundled skill](skills/option-berth/SKILL.md).
 
-## Two-layer Attention: deterministic first, model opt-in
+## Built-in deterministic Attention and agent hooks
 
-- **Layer 1 (always on, zero keys, offline):** Every Runtime World reduction writes local Attention Notes (`oberth attn notes`) to `BERTH_HOME` with owner-only `0600` permissions. They track crashes, port conflicts, stale code/binaries, and recovery automatically.
-- **Layer 2 (opt-in model triage):** Run `oberth attn config` to walk through the five-step interactive TUI (Provider, Model, Mode, Key, Verify) with a live connectivity probe before saving. Choose `strict`, `assist`, or `reconcile`; triage sends only a redacted causal summary (never source files, full logs, or secrets) and shares a single on-disk delivery cursor between hooks and MCP so alerts never double-deliver.
+Every Runtime World reduction produces local Attention Notes stored owner-only (`0600`) in `BERTH_HOME`, with zero API keys and zero external model calls. Notes track crashes, port conflicts, stale code or binaries, and automatic recovery, and share one on-disk delivery cursor between `oberth mcp` alerts and passive agent hooks so alerts never double-deliver.
 
-Review consent rules and privacy boundaries in the [Attention guide](docs/attention.md).
+Running `oberth hooks` wires all four hook events (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`), registers `oberth mcp`, and installs the bundled skill for detected agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`). In a repo without `oberth.yaml`, hooks silently bootstrap a manifest from deterministic project declarations (using `port: auto` in linked worktrees and honoring later deletion); when an agent tries to modify or delete an existing `oberth.yaml`, `PreToolUse` shows the exact unified diff for human confirmation.
+
+See [Attention and hooks](docs/attention.md).
 
 ## Documentation
 
@@ -112,9 +110,10 @@ Review consent rules and privacy boundaries in the [Attention guide](docs/attent
 | Product model, Runtime World, and safety boundaries | [Product overview](docs/product.md) |
 | Install, upgrade, `.deb`/`.rpm`, and uninstall | [Installation](docs/install.md) |
 | Running multiple Git worktrees side by side | [Multiple worktrees](docs/worktrees.md) |
+| Worktree-isolated middleware state branches (Postgres, Redis, FS) | [Worktree state branching](docs/state.md) |
 | Built-in stdio MCP server (`oberth mcp`) | [MCP](docs/mcp.md) |
 | Connecting Claude Code, Codex, Cursor, and orchestrators | [Integrations](docs/integrations.md), [coding-agent skill](skills/option-berth/SKILL.md) |
-| Attention notes, model triage, and hooks | [Attention](docs/attention.md) |
+| Built-in Attention notes, focus filtering, and agent hooks | [Attention and hooks](docs/attention.md) |
 | Background Runtime Service lifecycle | [Runtime Service](docs/runtime-service.md) |
 | Startup, port, and sandbox troubleshooting | [Troubleshooting](docs/troubleshooting.md) |
 | Full CLI flags, JSON contracts, RPC, and manifest schema | [CLI reference](docs/cli.md) |

@@ -81,8 +81,6 @@ class ExtractionTests(unittest.TestCase):
                 "observation.recovered_at",
                 "ports[].source",
                 "machine[].listening_known",
-                "attn_path",
-                "attn",
                 "services[].starting",
                 "starting.phase",
                 "starting.waiting_on",

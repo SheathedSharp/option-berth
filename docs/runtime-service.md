@@ -37,7 +37,7 @@ A project operation may autostart the matching host only when its observation pr
 
 The host publishes the same reduced document you get from `oberth runtime inspect`: the worktree, its services, the machine dependencies, the coverage of this observation and the causal diagnosis, in one revision-stamped shape (`oberth.runtime.world/v1`). It answers the `runtime.world.read` method under the `runtime.world` capability (introduced in protocol `3.1.0`, current host protocol `4.1.0`).
 
-In-process components attach through one seam, `Server.RegisterWorldObserver(func(runtimecore.World))`, which receives each world the host reduces. The deterministic notes engine is such a plugin, wired in `cmd/runtime_service_run.go`; the optional model client is not, and a test asserts that the host, the scanner, the reducers and the control-path commands never depend on it. An observer therefore extends what the host already knows without becoming a second source of runtime truth.
+In-process components attach through one seam, `Server.RegisterWorldObserver(func(runtimecore.World))`, which receives each world the host reduces. The deterministic local Attention engine is wired through this seam in `cmd/runtime_service_run.go`. An observer extends what the host already knows without becoming a second source of runtime truth.
 
 ## Storage and version switches
 

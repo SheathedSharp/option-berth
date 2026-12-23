@@ -39,25 +39,22 @@ Declare services, start them in dependency order, wait for readiness, read logs 
 
 | Action | Boundary |
 | --- | --- |
-| Edit the manifest | A person confirms it; an agent may draft, but drafting is not adoption |
+| Edit the manifest | Hooks may bootstrap an initial `oberth.yaml` from deterministic project files; agent edits or deletions on an existing `oberth.yaml` trigger a `PreToolUse` unified-diff confirmation prompt |
 | Start/stop/restart | Only the selected declared services or explicitly named low-level target; verify identity before signalling |
 | Observe `machine:` dependencies | Read-only; never include them in project start/stop targets |
 | Read `workspace:` addresses | Explicit relations only; an address reference does not grant lifecycle control |
 | Use Git context | Product Git operations are read-only |
-| Use a model | Optional, separately consented advice; never a prerequisite for control |
 | Send feedback | Opt-in with the stated collection and redaction boundaries |
 
 Cancellation, failure and partial progress stay distinct. A successful stop request is not proof of exit; failures preserve per-item receipts. Recovery validates records before publishing them without relying on a second state cache.
 
-## Attention is optional, and layered
+## Attention is built in and deterministic
 
-Two layers share the name. Attention Notes are deterministic: they are derived from the Runtime World, stored owner-only on this machine, and computed with no key, no network call and no consent. Above them sits an opt-in model triage that can judge whether an anomaly matters to the current task.
-
-The triage runs in one of three modes. `strict` keeps it to facts and evidence. `assist` adds urgency, relevance, a bounded summary and one recommended fixed option. `reconcile` may additionally mark a note eligible for an automatic local restart, and only when every gate holds: a restarted local service, low uncertainty, high confidence, no crash loop and no foreign port holder. Even then it does not kill a process it did not start and does not edit a manifest. Model output can select only from the published option vocabulary; it cannot produce a command or widen authority. See [Attention](attention.md).
+Attention Notes are derived deterministically from the Runtime World, stored owner-only (`0600`) on this machine, and computed with zero API keys and zero external model calls. Focus-aware noise filtering suppresses unfocused mechanical staleness and `attention.mute_services` patterns while delivering cascading faults, focused faults, `attention.always_alert` services, and `human_decision` notes once across both `oberth mcp` and agent hooks via a shared on-disk cursor. See [Attention and hooks](attention.md).
 
 ## Agents and interfaces
 
-The CLI and the built-in stdio MCP server (`oberth mcp`) expose the same runtime state with distinct jobs. MCP owns the coding agent's daily inspect, logs, up, restart, and down loop with compact delta reads, an O(1) five-tool catalog, and deduplicated Attention alerts ([MCP](mcp.md)). The CLI owns the human terminal experience, interactive setup (`init`, `hooks`, `attn config`), diagnostics (`doctor`), destructive port takeover (`up --replace`), ad-hoc `start`/`kill`, and the `--json` fallback for shell-only agents and orchestrators ([integrations](integrations.md)). Coding assistants learn the operating rules from the [bundled skill](../skills/option-berth/SKILL.md). `oberth hooks` wires passive runtime hooks and MCP registration and installs the bundled skill for detected coding agents (reversible with `oberth hooks remove`), without touching unrelated settings or bypassing manifest confirmation.
+The CLI and the built-in stdio MCP server (`oberth mcp`) expose the same runtime state with distinct jobs. MCP owns the coding agent's daily inspect, logs, up, restart, and down loop with compact delta reads, live manifestless inspection, an O(1) five-tool catalog, and deduplicated Attention alerts ([MCP](mcp.md)). The CLI owns the human terminal experience, interactive setup (`init`, `hooks`), state branches (`state`), diagnostics (`doctor`), destructive port takeover (`up --replace`), ad-hoc `start`/`kill`, and the `--json` fallback for shell-only agents and orchestrators ([integrations](integrations.md)). Coding assistants learn the operating rules from the [bundled skill](../skills/option-berth/SKILL.md). `oberth hooks` wires passive runtime hooks, automatic manifest bootstrap and diff confirmation, MCP registration, and the bundled skill for detected coding agents (reversible with `oberth hooks remove`), without touching unrelated settings.
 
 External agent sessions remain the external provider's responsibility: login, model, approvals, tool execution and conversation history are not reimplemented here. Oberth never auto-approves, weakens provider permissions, or takes over an agent's terminal.
 
@@ -65,4 +62,4 @@ External agent sessions remain the external provider's responsibility: login, mo
 
 It is not OS-level isolation: service commands run with the user's permissions and can reach shared files, databases and containers. It is not a production scheduler, remote-host manager, public port-sharing service, whole-machine radar or autonomous cleanup agent.
 
-Attention can judge task relevance but cannot establish process truth or authorize side effects. The engine stays usable without keys, network access or a model. [Open work](backlog.md) limits claims to evidence actually obtained.
+Attention surfaces deterministic runtime notes but cannot establish process truth or authorize side effects. The engine runs completely offline with zero external model keys. [Open work](backlog.md) limits claims to evidence actually obtained.

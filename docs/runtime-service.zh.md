@@ -35,7 +35,7 @@ oberth runtime service stop
 
 宿主发布的，就是你从 `oberth runtime inspect` 拿到的那份收敛文档：工作树、它的服务、`machine:` 依赖、这一轮观察的覆盖范围和因果诊断，共享一个带修订号的结构（`oberth.runtime.world/v1`）。它响应 `runtime.world` 能力下的 `runtime.world.read` 方法（自协议 `3.1.0` 引入，当前宿主协议 `4.1.0`）。
 
-进程内组件只通过一个接缝接入——`Server.RegisterWorldObserver(func(runtimecore.World))`，宿主每收敛出一份世界就交给它。确定性提示引擎就是这样一个插件，在 `cmd/runtime_service_run.go` 里接上；可选的模型客户端不是插件，并且有测试断言宿主、扫描器、各归约器和控制路径命令都不依赖它。观察者因此只是扩展宿主已知的东西，不会变成第二份运行真相。
+进程内组件只通过一个接缝接入——`Server.RegisterWorldObserver(func(runtimecore.World))`，宿主每收敛出一份世界就交给它。内置的确定性本地 Attention 引擎正是通过 `cmd/runtime_service_run.go` 接在这条接缝上。观察者只扩展宿主已知的事实，不会变成第二份运行真相。
 
 ## 数据库与版本切换
 

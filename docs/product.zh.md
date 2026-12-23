@@ -39,25 +39,22 @@
 
 | 操作 | 边界 |
 | --- | --- |
-| 修改配置文件 | 由人确认；助手可以起草，起草不等于批准采用 |
+| 修改配置文件 | hooks 可根据确定性项目文件自动生成初始 `oberth.yaml`；助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 展示统一 diff 请人确认 |
 | 启动、停止、重启 | 只针对选中的已声明服务或明确点名的底层目标；发信号前验证身份 |
 | 观察 `machine:` 依赖 | 只读，不加入项目的启停目标 |
 | 读取 `workspace:` 地址 | 必须明确关联；引用地址不授予启停权 |
 | 获取 Git 上下文 | 产品自身的 Git 操作只读 |
-| 使用模型 | 可选建议，需要单独同意；不是启停服务的前提 |
 | 发送反馈 | 可选，遵守说明的收集与脱敏范围 |
 
 取消、失败和部分完成必须分清。停止请求成功不等于进程已经退出；失败要保留逐项结果。恢复记录先验证再发布，不另外缓存一份状态来绕过失败。
 
-## Attention 可选，而且分层
+## Attention 内置且完全确定性
 
-两层东西共用一个名字。Attention Notes 是确定性的：从 Runtime World 派生，以仅本人可读的权限存在本机，不需要密钥、网络或授权。它上面还有一层可选的模型分诊，判断某个异常是否影响当前任务。
-
-分诊有三种模式。`strict` 只看事实和证据。`assist` 增加紧急度、相关性、有界摘要和一条固定选项建议。`reconcile` 还可以把一条提示标成「可自动本地重启」，但只有在所有门都成立时：重启的是本地服务、不确定性低、置信度高、不是崩溃循环、且端口没有被外部进程占用。即便如此，它也不会去杀不是它启动的进程，更不会改清单。模型输出只能从已发布的选项词表里挑，不能生成命令，也不能扩大权限。见 [Attention](attention.zh.md)。
+Attention Notes 由 Runtime World 确定性派生，以仅本人可读权限（`0600`）存在本机，零密钥且不发起外部模型调用。焦点感知降噪会自动抑制非聚焦服务的机械过时与 `attention.mute_services` 匹配项，同时经由 `oberth mcp` 与 agent hooks 共享的落盘游标，将级联严重故障、焦点服务故障、`attention.always_alert` 服务与安全类 `human_decision` 提示去重投递一次。见 [Attention 与 hooks](attention.zh.md)。
 
 ## 编程助手与其他界面
 
-CLI 与内置 stdio MCP 服务器（`oberth mcp`）暴露同一份运行状态，但分工明确。MCP 承担编程助手的日常 inspect、logs、up、restart、down 闭环，提供增量读取、固定五工具目录与共享去重的 Attention 告警（见 [MCP](mcp.zh.md)）；CLI 承担人类终端体验、交互式配置（`init`、`hooks`、`attn config`）、自检（`doctor`）、破坏性端口接管（`up --replace`）、临时进程控制（`start`/`kill`），以及面向无 MCP 助手与编排器的 `--json` 入口（见[接入指南](integrations.zh.md)）。编程助手从[内置 skill](../skills/option-berth/SKILL.md)学习操作规则。`oberth hooks` 为已检测到的编程助手幂等接入被动运行 hooks、MCP 注册并安装内置 skill（可用 `oberth hooks remove` 干净移除），不改动无关配置，也不绕过清单的人工确认。
+CLI 与内置 stdio MCP 服务器（`oberth mcp`）暴露同一份运行状态，但分工明确。MCP 承担编程助手的日常 inspect、logs、up、restart、down 闭环，提供增量读取、无清单目录实时探查、固定五工具目录与共享去重的 Attention 告警（见 [MCP](mcp.zh.md)）；CLI 承担人类终端体验、交互式配置（`init`、`hooks`）、状态分支（`state`）、自检（`doctor`）、破坏性端口接管（`up --replace`）、临时进程控制（`start`/`kill`），以及面向无 MCP 助手与编排器的 `--json` 入口（见[接入指南](integrations.zh.md)）。编程助手从[内置 skill](../skills/option-berth/SKILL.md)学习操作规则。`oberth hooks` 为已检测到的编程助手幂等接入被动运行 hooks、自动清单生成与变更 diff 确认、MCP 注册并安装内置 skill（可用 `oberth hooks remove` 干净移除），不改动无关配置。
 
 外部编程助手的登录、模型、审批、工具执行与会话历史仍由对方负责。Oberth 不自动批准、不放宽权限，也不接管编程助手的终端会话。
 
@@ -65,4 +62,4 @@ CLI 与内置 stdio MCP 服务器（`oberth mcp`）暴露同一份运行状态�
 
 这里没有操作系统级隔离：服务命令使用当前用户权限，仍可能访问共享文件、数据库和容器。它不是生产调度器、远程主机管理器、公网端口分享服务、全机雷达或自主清理程序。
 
-Attention 可以辅助判断任务相关性，但不能确定进程真相，也不能授权副作用。没有密钥、网络或模型，引擎仍可使用。[待办](backlog.zh.md)把承诺限制在已经取得的证据内。
+Attention 只呈现确定性运行提示，不能确定进程真相，也不能授权副作用。引擎全程离线可用，无需外部模型密钥。[待办](backlog.zh.md)把承诺限制在已经取得的证据内。

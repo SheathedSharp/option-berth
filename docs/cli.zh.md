@@ -6,7 +6,7 @@
 
 工作树（worktree）是一份独立项目目录；配置文件（manifest）是 `oberth.yaml`；服务（service）是声明的命令；运行（run）是一次具体启动；Runtime Service 是拥有运行注册和存储的本机后台。进程、监听和健康是不同状态，未知不能写成不存在。
 
-先用[文档导航](index.zh.md)选择任务；下面给出所有命令共同遵守的规则、层表，以及每一层命令各自的页面。模型建议的授权入口见 [Attention](attention.zh.md)。
+先用[文档导航](index.zh.md)选择任务；下面给出所有命令共同遵守的规则、层表，以及每一层命令各自的页面。内置 Attention 提示与编程助手 hooks 见 [Attention 与 hooks](attention.zh.md)。
 
 ## 参考页
 
@@ -16,7 +16,7 @@
 | [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`state`、`start`、`kill` |
 | [声明与清单](cli/declaration.zh.md) | `init`、清单边界与引用 |
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
-| [助手与 Attention](cli/handoff.zh.md) | `attn`、`hooks`、`mcp` 指针、原生 Claude/Codex hooks |
+| [Attention 与 hooks](attention.zh.md) | 内置确定性 Attention 提示、焦点降噪、`oberth hooks` 与原生助手 hooks |
 | [基础设施](cli/infrastructure.zh.md) | `doctor`、`runtime service`、`config`、`version`、`completion`、`feedback`、协议 4、首屏 |
 | [agent 读取的 JSON 字段](cli/json.zh.md) | `status`、`up`、`restart` 输出里 agent 据此判断的字段 |
 
@@ -102,7 +102,7 @@ Attention，以及维护本机安装环境。根帮助按这四层分组，新�
 |---|---|---|
 | 观察（Observe） | `status` · `logs` · `events` · `worktrees` · `stats` | 当前项目的声明、实况与变化；本机见过的 checkout 身份与本地助手效用账本 |
 | 操作（Operate） | `init` · `up` · `restart` · `down` · `state` · `start` · `kill` | 起草/采纳清单、按清单起停、管理多 worktree 状态分支，或明确点名低层进程入口 |
-| 助手（Agents） | `mcp` · `attn` · `hooks` | 内置 stdio MCP 服务器、确定性提示与可选模型分诊、编程助手 hooks/MCP/skill 接入 |
+| 助手（Agents） | `mcp` · `hooks` | 内置 stdio MCP 服务器与编程助手 hooks、MCP 配置、内置 skill 接入 |
 | 系统（System） | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | 自检、后台采集器、引擎配置文件、可选改进报告、构建版本与补全 |
 
 `oberth --help` 末尾另有一节 **For agents**，先指引支持 MCP 的编程助手接入

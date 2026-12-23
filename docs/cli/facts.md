@@ -27,8 +27,7 @@ running services, declared/actual ports,
 health results, the current exit reason and next step, code changes (`code_changed_since_start`,
 `code_changed_files`, `code_hint`), the executable facts (`executable_path`,
 `executable_modified_at`, `executable_changed_since_start`), and listening ports plus `observation`.
-It does not output `git`,
-`drafts`, `changed`, the attention handoff, or the per-service manifest fields; use the full `status`
+It does not output `git`, `drafts`, `changed`, or the per-service manifest fields; use the full `status`
 when you need those.
 
 Per-service facts appear only when they exist: `health` when a health verdict was observed,
@@ -74,7 +73,7 @@ In the full human view only, two summary rows sit below the header: `link` rende
 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)` (showing runtime scanner status and agent hook
 delivery, plus `oberth runtime service run -d` when offline or
 `oberth hooks install --agent detected --global` when unwired), and `help` summarizes declared running
-services, failures, root causes, open/resolved notes, hook deliveries, and triage state. `--brief`,
+services, failures, root causes, open/resolved notes, and hook deliveries. `--brief`,
 `--json`, and `oberth runtime inspect` skip this bridge read completely.
 
 Each declared service prints on its own line with a one-cell status glyph (`●` clean, `▲` starting /
@@ -249,27 +248,6 @@ When faults or drifts exist, full `status` and `--brief` add a `diagnosis` objec
 `summary`, `root_causes[]`, `drifts[]`, `loops[]`, `next_actions[]`) matching the Runtime World
 shape, scoped by `--only` when passed.
 
-A definite abnormal event adds a fact-only handoff to the JSON regardless of whether model triage
-is enabled. `attn_path` points to an expirable `oberth.attn/v1` file under
-`BERTH_HOME/attention/` (absent when healthy). **Its presence means "there is an anomaly", not "the
-person opted in"**, because publishing a local fact sends nothing off-machine.
-
-The adjacent `attn` block reports whether triage can run: `enabled` is the consent bit, `reason` is
-the fixed unavailable code when off/unusable, and `assessment` is `assessed`, `pending`, or
-`unavailable`. Agents may read the fact-only handoff without any model configured, and must check
-`attn.enabled` before calling `oberth attn assess`. `attn_revision` matches the file's
-`state_revision` so callers can verify freshness within the same `status` response; undeclared
-listeners are never treated as abnormalities.
-
-The `oberth.attn/v1` file holds `event_id`, `state_revision`, `worktree_root`, optional `branch`,
-`generated_at`, `fresh_until`, `first_seen`, `last_seen`, optional `recovered_at`, compatibility
-`event` plus authoritative `events`, `evidence`, and fixed `options` (no shell commands or model
-calls). If an adapter attaches `assessment`, agents still re-read `status --json` to verify
-worktree, `attn_revision == state_revision`, and `fresh_until` before asking the user.
-`assessment.context_id` is only a hash cache key and grants no permission. Deterministic facts live
-in `internal/attn`, model clients in `internal/attn/model`, enforced by
-`internal/cmd/attention_boundary_test.go`.
-
 ### `--watch` (`-w`) and `--interval <duration>`
 
 `oberth status --watch` (`-w`) runs a live-refreshing human dashboard at `--interval <duration>`
@@ -309,7 +287,7 @@ Each row in `services[]` carries `state` (`ready`, `starting`, `degraded`, `cras
 
 - `healthy` and `summary` answer "is anything wrong" in one line.
 - `root_causes[]` names each cause by `id`, `service`, `kind`, and `severity`, with `summary`, `impacted` services, `evidence`, `first_error`, and executable `command`.
-- Each service blocked by an unmanaged port holder gets its own root cause (`port_occupied` after a failed bind, `unowned_listener` when stopped while its port answers), with `safety: human_decision` and `command: oberth kill <port> && oberth up --only <service> --wait` (a previous generation of the same service keeps `oberth restart --only <service>`).
+- Each service blocked by a port holder gets its own root cause (`port_occupied` after a failed bind, `unowned_listener` when stopped while its port answers). A previous generation of the same service recommends `oberth restart --only <service>`. A sibling worktree or a container listener (`pid <= 0`) keeps `safety: human_decision` and recommends `port: auto` or an isolated port instead of `oberth kill`. Only an unowned external host process keeps `command: oberth kill <port> && oberth up --only <service> --wait`.
 - `drifts[]` and `loops[]` record anomalies (`crash_loop` over a 10-minute window; `restart_thrash` over a 5-minute window).
 - `next_actions[]` ranks next steps with `priority`, `safety` (`read_only`, `local_restart`, or `human_decision`), `service`, `summary`, and `command`.
 
@@ -476,7 +454,7 @@ alerts, and state branches (always with `Mark: false`). Pass `--no-tui` (or pipe
 aligned static table with width-bounded columns and middle-clipped paths, `--all` (`-a`) to include
 idle gone checkouts in static output or open the TUI on the `All` tab, and `--gone` to focus on
 deleted checkouts. Actionable next steps (`oberth down --identity`, `oberth state prune`,
-`oberth attn notes`) stay visible whenever live processes, orphaned state branches, or open alerts
+`oberth status`) stay visible whenever live processes, orphaned state branches, or open alerts
 need attention.
 
 ~~~json
