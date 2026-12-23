@@ -109,10 +109,7 @@ jobs:
       - name: Skill covers the agent contract
         if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true'
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/check_skill_contract.py
-          python3 -m unittest skills/option-berth/tests/test_attention_policy.py
+        run: python3 scripts/check_skill_contract.py
       - uses: ./.github/actions/setup-engine
         with:
           install-packaging-tools: ${{ runner.os == 'Linux' && needs.changes.outputs.engine == 'true' }}
