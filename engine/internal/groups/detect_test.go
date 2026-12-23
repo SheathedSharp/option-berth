@@ -198,7 +198,7 @@ func TestDetectProcfileAndRenderAutoManifest(t *testing.T) {
 	}
 }
 
-func TestRenderAutoManifestUsesPortAutoInLinkedWorktree(t *testing.T) {
+func TestRenderAutoManifestAvoidsFixedPortCollisionInLinkedWorktree(t *testing.T) {
 	base := tempTree(t)
 	mainRepo := mkdir(t, base, "app")
 	// Minimal linked-worktree git metadata: .git/worktrees/peer/commondir and peer/.git pointing to it.
@@ -206,20 +206,27 @@ func TestRenderAutoManifestUsesPortAutoInLinkedWorktree(t *testing.T) {
 	writeAt(t, wtGitDir, "commondir", "../..\n")
 	peerDir := mkdir(t, base, "app-peer")
 	writeAt(t, peerDir, ".git", "gitdir: "+wtGitDir+"\n")
-	writeAt(t, peerDir, "compose.yaml", "services:\n  web:\n    image: nginx\n    ports: [\"8080:80\"]\n")
 
-	declared := Detect(peerDir)
+	declared := []Declared{
+		{Name: "web", Cmd: "docker compose up web", Port: 8080, Source: "compose.yaml"},
+		{Name: "api", Cmd: "go run ./cmd/api", Port: 3000, Source: "Procfile"},
+	}
 	data, cfg, err := RenderAutoManifest(peerDir, declared)
 	if err != nil {
 		t.Fatalf("RenderAutoManifest(linked): %v", err)
 	}
-	if cfg == nil || len(cfg.Services) != 1 {
-		t.Fatalf("cfg = %#v, want 1 service", cfg)
+	if cfg == nil || len(cfg.Services) != 2 {
+		t.Fatalf("cfg = %#v, want 2 services", cfg)
 	}
-	if !cfg.Services[0].PortAuto || cfg.Services[0].Port != 0 {
-		t.Fatalf("linked worktree service = %+v, want PortAuto=true Port=0", cfg.Services[0])
+	// Compose service must omit fixed port (not fake port: auto, since compose ignores $PORT).
+	if cfg.Services[0].Port != 0 || cfg.Services[0].PortAuto {
+		t.Fatalf("linked compose service = %+v, want Port=0 PortAuto=false", cfg.Services[0])
 	}
-	if !strings.Contains(string(data), "port: auto") {
-		t.Fatalf("generated yaml missing port: auto:\n%s", string(data))
+	// Native service uses port: auto cleanly.
+	if cfg.Services[1].Port != 0 || !cfg.Services[1].PortAuto {
+		t.Fatalf("linked native service = %+v, want Port=0 PortAuto=true", cfg.Services[1])
+	}
+	if !strings.Contains(string(data), "fixed compose ports omitted") || !strings.Contains(string(data), "port: auto") {
+		t.Fatalf("unexpected generated yaml:\n%s", string(data))
 	}
 }

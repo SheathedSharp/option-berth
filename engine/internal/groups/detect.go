@@ -93,6 +93,11 @@ func sanitizeAutoServiceName(raw string) string {
 	return s
 }
 
+func isComposeCommand(cmd string) bool {
+	fields := strings.Fields(cmd)
+	return len(fields) >= 2 && (fields[0] == "docker" || fields[0] == "podman") && fields[1] == "compose"
+}
+
 // RenderAutoManifest builds a valid, runnable oberth.yaml from deterministic
 // project declarations (compose, package.json, Procfile). It returns nil bytes
 // when declared is empty so repositories without runnable service declarations
@@ -110,6 +115,7 @@ func RenderAutoManifest(root string, declared []Declared) ([]byte, *Config, erro
 	seenSources := make(map[string]bool, len(declared))
 	services := make([]Service, 0, len(declared))
 	usedAutoPort := false
+	omittedComposePorts := false
 
 	for _, d := range declared {
 		cmd := strings.TrimSpace(d.Cmd)
@@ -128,13 +134,18 @@ func RenderAutoManifest(root string, declared []Declared) ([]byte, *Config, erro
 			Cmd:  cmd,
 			Port: d.Port,
 		}
-		// In a linked Git worktree, declared fixed ports would immediately collide
-		// with the primary checkout. Prefer `port: auto` so this checkout allocates
-		// disjoint ports cleanly instead of inheriting the primary's listeners.
+		// In a linked Git worktree, copying fixed host ports collides with the
+		// primary checkout. Native services can use `port: auto` (PORT/BERTH_PORT),
+		// whereas `docker compose` files hardcode host bindings and typically ignore
+		// PORT — so omit the fixed port rather than waiting on an unused random port.
 		if linkedWorktree && d.Port > 0 {
 			svc.Port = 0
-			svc.PortAuto = true
-			usedAutoPort = true
+			if isComposeCommand(cmd) {
+				omittedComposePorts = true
+			} else {
+				svc.PortAuto = true
+				usedAutoPort = true
+			}
 		}
 		services = append(services, svc)
 		if src := strings.TrimSpace(d.Source); src != "" && !seenSources[src] {
@@ -155,6 +166,9 @@ func RenderAutoManifest(root string, declared []Declared) ([]byte, *Config, erro
 	}
 	if usedAutoPort {
 		b.WriteString("# Linked worktree: using port: auto to keep ports disjoint from the primary checkout.\n")
+	}
+	if omittedComposePorts {
+		b.WriteString("# Linked worktree: fixed compose ports omitted to avoid colliding with the primary checkout.\n")
 	}
 	b.WriteString("# Edit anytime; coding-agent changes to this file prompt for diff confirmation.\n\n")
 

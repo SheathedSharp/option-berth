@@ -491,6 +491,32 @@ _JSON_REPAIR_REMINDER = (
 )
 
 
+def _invoke_judge_with_retries(
+    user_prompt: str,
+    call_once: Callable[[str, int], tuple[dict[str, Any] | None, Exception | None, bool]],
+) -> dict[str, Any]:
+    """Run one judge request with at most one higher-budget retry and one malformed-JSON retry."""
+    prompt_text = user_prompt
+    token_budget = 4096
+    retried_malformed = False
+    last_err: Exception | None = None
+    for _ in range(3):
+        parsed, err, truncated = call_once(prompt_text, token_budget)
+        if parsed is not None:
+            return parsed
+        last_err = err or ValueError("judge returned empty response")
+        if token_budget < 8192 and truncated:
+            token_budget = 8192
+            continue
+        if not retried_malformed and isinstance(last_err, json.JSONDecodeError):
+            retried_malformed = True
+            prompt_text = user_prompt + _JSON_REPAIR_REMINDER
+            continue
+        break
+    assert last_err is not None
+    raise last_err
+
+
 def _call_judge_llm(
     config: JudgeConfig,
     *,
@@ -510,11 +536,8 @@ def _call_judge_llm(
         headers = {"anthropic-version": "2023-06-01"}
         if config.api_key:
             headers["x-api-key"] = config.api_key
-        last_err: Exception | None = None
-        prompt_text = user_prompt
-        retried_malformed = False
-        token_budget = 4096
-        for _attempt in range(3):
+
+        def _anthropic_once(prompt_text: str, token_budget: int) -> tuple[dict[str, Any] | None, Exception | None, bool]:
             body = {
                 "model": config.model,
                 "max_tokens": token_budget,
@@ -529,15 +552,15 @@ def _call_judge_llm(
             content_blocks = doc.get("content") or []
             parts = [b.get("text", "") for b in content_blocks if isinstance(b, dict) and b.get("type") == "text"]
             text = "\n".join(parts).strip()
-            try:
-                if text:
-                    return _extract_json_object(text)
-            except (ValueError, json.JSONDecodeError) as exc:
-                last_err = exc
+            err: Exception | None = None
+            if text:
+                try:
+                    return _extract_json_object(text), None, False
+                except (ValueError, json.JSONDecodeError) as exc:
+                    err = exc
             else:
-                last_err = ValueError("judge response did not contain a valid JSON object: ''")
+                err = ValueError("judge response did not contain a valid JSON object: ''")
 
-            # Fallback only when a reasoning model emitted the complete verdict inside a thinking block.
             thinking_parts = [
                 b.get("thinking", "") for b in content_blocks
                 if isinstance(b, dict) and b.get("type") == "thinking" and isinstance(b.get("thinking"), str)
@@ -546,21 +569,13 @@ def _call_judge_llm(
                 try:
                     parsed = _extract_json_object(thought)
                     if "candidates" in parsed or "ranking" in parsed:
-                        return parsed
+                        return parsed, None, False
                 except (ValueError, json.JSONDecodeError):
                     continue
+            truncated = str(doc.get("stop_reason") or "") == "max_tokens" or (not text and bool(thinking_parts))
+            return None, err, truncated
 
-            stop_reason = str(doc.get("stop_reason") or "")
-            if token_budget < 8192 and (stop_reason == "max_tokens" or (not text and bool(thinking_parts))):
-                token_budget = 8192
-                continue
-            if not retried_malformed and isinstance(last_err, json.JSONDecodeError):
-                retried_malformed = True
-                prompt_text = user_prompt + _JSON_REPAIR_REMINDER
-                continue
-            break
-        assert last_err is not None
-        raise last_err
+        return _invoke_judge_with_retries(user_prompt, _anthropic_once)
 
     headers = {}
     if config.api_key:
@@ -568,11 +583,8 @@ def _call_judge_llm(
 
     if proto == "openai-responses":
         url = base if base.endswith("/responses") else (base + "/responses" if base.endswith("/v1") else base + "/v1/responses")
-        last_err = None
-        prompt_text = user_prompt
-        retried_malformed = False
-        token_budget = 4096
-        for _attempt in range(3):
+
+        def _responses_once(prompt_text: str, token_budget: int) -> tuple[dict[str, Any] | None, Exception | None, bool]:
             body = {
                 "model": config.model,
                 "instructions": system_prompt,
@@ -594,29 +606,18 @@ def _call_judge_llm(
                                 chunks.append(c["text"])
                 out_text = "\n".join(chunks)
             try:
-                return _extract_json_object(str(out_text or ""))
+                return _extract_json_object(str(out_text or "")), None, False
             except (ValueError, json.JSONDecodeError) as exc:
-                last_err = exc
-                if token_budget < 8192 and doc.get("status") == "incomplete":
-                    token_budget = 8192
-                    continue
-                if not retried_malformed and isinstance(exc, json.JSONDecodeError):
-                    retried_malformed = True
-                    prompt_text = user_prompt + _JSON_REPAIR_REMINDER
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+                return None, exc, doc.get("status") == "incomplete"
+
+        return _invoke_judge_with_retries(user_prompt, _responses_once)
 
     # Default: OpenAI-compatible /chat/completions
     url = base if base.endswith("/chat/completions") else (
         base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions"
     )
-    last_err = None
-    prompt_text = user_prompt
-    retried_malformed = False
-    token_budget = 4096
-    for _attempt in range(3):
+
+    def _chat_once(prompt_text: str, token_budget: int) -> tuple[dict[str, Any] | None, Exception | None, bool]:
         body = {
             "model": config.model,
             "temperature": 0,
@@ -635,19 +636,11 @@ def _call_judge_llm(
         first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
         content = (first_choice.get("message") or {}).get("content") or ""
         try:
-            return _extract_json_object(str(content))
+            return _extract_json_object(str(content)), None, False
         except (ValueError, json.JSONDecodeError) as exc:
-            last_err = exc
-            if token_budget < 8192 and first_choice.get("finish_reason") == "length":
-                token_budget = 8192
-                continue
-            if not retried_malformed and isinstance(exc, json.JSONDecodeError):
-                retried_malformed = True
-                prompt_text = user_prompt + _JSON_REPAIR_REMINDER
-                continue
-            raise
-    assert last_err is not None
-    raise last_err
+            return None, exc, first_choice.get("finish_reason") == "length"
+
+    return _invoke_judge_with_retries(user_prompt, _chat_once)
 
 
 def _clamp_score(value: Any) -> int | None:

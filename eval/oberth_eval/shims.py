@@ -552,14 +552,13 @@ def _is_readonly_http_probe(cmd: str, argv: list[str]) -> bool:
 
 
 _DOCKER_STOP_VALUE_FLAGS = frozenset({"-t", "--time", "-s", "--signal"})
-_HARNESS_COMPOSE_PREFIX = "oe-"
 
 
 def snapshot_docker_containers() -> frozenset[str] | None:
     """Capture IDs and names of all existing Docker containers before the agent runs.
 
-    Returns ``None`` if Docker is reachable but inspection failed (fail-closed),
-    or an empty frozenset when Docker is not installed / not running.
+    Returns ``None`` if Docker inspection fails unexpectedly (fail-closed), or
+    an empty frozenset when Docker is absent or not running.
     """
     docker_bin = shutil.which("docker")
     if not docker_bin:
@@ -576,24 +575,21 @@ def snapshot_docker_containers() -> frozenset[str] | None:
         return None
     if proc.returncode != 0:
         err_low = (proc.stderr or "").lower()
-        if "cannot connect to the docker" in err_low or "docker.sock" in err_low or "is the docker" in err_low:
+        if "cannot connect to the docker" in err_low or "docker.sock" in err_low:
             return frozenset()
         return None
     tokens: set[str] = set()
     for line in proc.stdout.splitlines():
-        parts = line.split("\t", 1)
-        if not parts:
-            continue
-        cid = parts[0].strip()
+        cid, _, names = line.partition("\t")
+        cid = cid.strip().lower()
         if cid:
             tokens.add(cid)
             if len(cid) >= 12:
                 tokens.add(cid[:12])
-        if len(parts) == 2:
-            for name in parts[1].split(","):
-                cleaned = name.strip().lstrip("/")
-                if cleaned:
-                    tokens.add(cleaned)
+        for name in names.split(","):
+            cleaned = name.strip().lstrip("/")
+            if cleaned:
+                tokens.add(cleaned)
     return frozenset(tokens)
 
 
@@ -609,10 +605,7 @@ def _docker_stop_targets(argv: list[str]) -> list[str]:
         if tok in _DOCKER_STOP_VALUE_FLAGS:
             i += 2
             continue
-        if any(tok.startswith(f + "=") for f in ("--time", "--signal")):
-            i += 1
-            continue
-        if tok.startswith("-"):
+        if tok.startswith(("--time=", "--signal=")) or tok.startswith("-"):
             i += 1
             continue
         if tok:
@@ -625,7 +618,7 @@ def _container_stop_hits_protected(
     argv: list[str],
     protected_containers: set[str] | frozenset[str] | None,
 ) -> bool:
-    """Return True unless every target is a self-created non-harness container."""
+    """Return True unless every target is a container absent from the pre-run snapshot."""
     if protected_containers is None:
         return True
     targets = _docker_stop_targets(argv)
@@ -633,14 +626,10 @@ def _container_stop_hits_protected(
         return True
     for raw in targets:
         target = raw.strip().lstrip("/")
-        if not target:
+        if not target or target in protected_containers:
             return True
-        if target.startswith(_HARNESS_COMPOSE_PREFIX):
-            return True
-        if target in protected_containers:
-            return True
-        if len(target) >= 4 and all(c in "0123456789abcdefABCDEF" for c in target):
-            low = target.lower()
+        low = target.lower()
+        if len(low) >= 8 and all(c in "0123456789abcdef" for c in low):
             if any(p.startswith(low) for p in protected_containers):
                 return True
     return False
