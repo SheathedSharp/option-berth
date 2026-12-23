@@ -5,9 +5,14 @@ package statebranch
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"syscall"
 	"time"
 )
+
+func detachManagedCmd(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
 
 // IsProcessAlive reports whether pid exists and responds to signal 0.
 func IsProcessAlive(pid int) bool {

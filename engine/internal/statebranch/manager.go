@@ -312,6 +312,14 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 		if err != nil {
 			return UnitRecord{}, "", fmt.Errorf("checkpoint %q on %q: %w", label, res.Name, err)
 		}
+		if st, sErr := prov.Status(ctx, StatusRequest{
+			Resource:    res,
+			ManifestDir: cfg.Dir,
+			Record:      rec,
+		}); sErr == nil {
+			rec.PID = st.Record.PID
+			rec.State = st.Record.State
+		}
 		rec.Checkpoints = upsertCheckpoint(rec.Checkpoints, CheckpointRecord{
 			Name:        label,
 			CreatedAt:   now,

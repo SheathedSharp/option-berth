@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -48,7 +49,9 @@ func (d *RedisDriver) Capabilities() Capabilities {
 func (d *RedisDriver) Snapshot(ctx context.Context, req SnapshotRequest) (SnapshotResult, error) {
 	if req.Branch != nil && req.Branch.DataDir != "" {
 		if req.Branch.Port > 0 && IsProcessAlive(req.Branch.PID) {
-			_ = redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", req.Branch.Port), "", 5*time.Second)
+			if err := redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", req.Branch.Port), "", 5*time.Second); err != nil {
+				return SnapshotResult{}, fmt.Errorf("save redis branch before checkpoint: %w", err)
+			}
 		}
 		rep, err := CloneTree(req.Branch.DataDir, req.TargetDir)
 		if err != nil {
@@ -291,7 +294,9 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 		if urlStr := rec.Bindings["url"]; urlStr != "" {
 			if hostPort, pass, ok := parseRedisEndpoint(urlStr); ok {
 				dbIdx, _ := strconv.Atoi(rec.ProviderData["db_index"])
-				_ = redisFlushDB(ctx, hostPort, pass, dbIdx)
+				if err := redisFlushDB(ctx, hostPort, pass, dbIdx); err != nil {
+					return RewindResult{}, fmt.Errorf("flush shared redis DB %d for %q: %w", dbIdx, rec.Resource, err)
+				}
 			}
 		}
 		rec.UpdatedAt = time.Now().UTC()
@@ -338,11 +343,11 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 	return RewindResult{Record: rec}, nil
 }
 
-func (d *RedisDriver) Suspend(_ context.Context, req SuspendRequest) (BranchRecord, error) {
+func (d *RedisDriver) Suspend(ctx context.Context, req SuspendRequest) (BranchRecord, error) {
 	rec := req.Record
 	if rec.PID > 0 && IsProcessAlive(rec.PID) {
 		if rec.Port > 0 {
-			_ = redisSaveWait(context.Background(), fmt.Sprintf("127.0.0.1:%d", rec.Port), "", 3*time.Second)
+			_ = redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", rec.Port), "", 3*time.Second)
 		}
 		_ = StopManagedProcess(rec.PID, 3*time.Second)
 	}
@@ -488,6 +493,7 @@ func (d *RedisDriver) startChildRedis(ctx context.Context, opts map[string]strin
 		return 0, fmt.Errorf("open redis branch log %s: %w", logPath, err)
 	}
 	cmd := exec.Command(bin, cfgPath)
+	detachManagedCmd(cmd)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
@@ -496,12 +502,15 @@ func (d *RedisDriver) startChildRedis(ctx context.Context, opts map[string]strin
 	}
 	pid := cmd.Process.Pid
 	_ = logFile.Close()
+	// Reap the child asynchronously if this caller outlives redis-server
+	// (long-lived runtime service, MCP server, or tests); otherwise a stopped
+	// child stays a zombie and kill(pid, 0) keeps reporting it alive.
+	go func() { _ = cmd.Wait() }()
 	// Wait for TCP readiness on loopback.
 	if err := WaitTCPReady(ctx, port, 5*time.Second); err != nil {
 		_ = StopManagedProcess(pid, 1*time.Second)
 		return 0, fmt.Errorf("isolated redis-server (pid %d) did not accept connections on 127.0.0.1:%d: %w", pid, port, err)
 	}
-	_ = cmd.Process.Release()
 	return pid, nil
 }
 
@@ -586,14 +595,46 @@ func redisRoundTrip(ctx context.Context, addr, password string, args ...string) 
 		if _, err := writeRESP(conn, "AUTH", password); err != nil {
 			return "", err
 		}
-		if _, err := r.ReadString('\n'); err != nil {
+		if _, err := readRESPReply(r); err != nil {
 			return "", err
 		}
 	}
 	if _, err := writeRESP(conn, args...); err != nil {
 		return "", err
 	}
-	return r.ReadString('\n')
+	return readRESPReply(r)
+}
+
+func readRESPReply(r *bufio.Reader) (string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if line == "" {
+		return "", errors.New("empty RESP reply")
+	}
+	switch line[0] {
+	case '+', ':':
+		return line[1:], nil
+	case '-':
+		return "", errors.New(line[1:])
+	case '$':
+		n, err := strconv.Atoi(line[1:])
+		if err != nil {
+			return "", fmt.Errorf("invalid RESP bulk length %q: %w", line, err)
+		}
+		if n < 0 {
+			return "", nil
+		}
+		buf := make([]byte, n+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return "", err
+		}
+		return string(buf[:n]), nil
+	default:
+		return line, nil
+	}
 }
 
 func writeRESP(conn net.Conn, args ...string) (int, error) {
@@ -606,26 +647,43 @@ func writeRESP(conn net.Conn, args ...string) (int, error) {
 }
 
 func redisSaveWait(ctx context.Context, addr, password string, timeout time.Duration) error {
-	before, err := redisRoundTrip(ctx, addr, password, "LASTSAVE")
-	if err != nil {
-		return err
-	}
 	if _, err := redisRoundTrip(ctx, addr, password, "BGSAVE"); err != nil {
-		return err
+		if !strings.Contains(strings.ToLower(err.Error()), "already in progress") {
+			return err
+		}
 	}
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		after, err := redisRoundTrip(ctx, addr, password, "LASTSAVE")
-		if err == nil && after != before {
+	for {
+		info, err := redisRoundTrip(ctx, addr, password, "INFO", "persistence")
+		if err != nil {
+			return err
+		}
+		if !redisInfoFieldEquals(info, "rdb_bgsave_in_progress", "1") {
+			if redisInfoFieldEquals(info, "rdb_last_bgsave_status", "err") {
+				return errors.New("redis BGSAVE finished with rdb_last_bgsave_status=err")
+			}
 			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for redis BGSAVE after %s", timeout)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	return nil
+}
+
+func redisInfoFieldEquals(info, key, want string) bool {
+	prefix := key + ":"
+	for _, raw := range strings.Split(info, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix)) == want
+		}
+	}
+	return false
 }
 
 func redisFlushDB(ctx context.Context, addr, password string, db int) error {
@@ -641,18 +699,22 @@ func redisFlushDB(ctx context.Context, addr, password string, db int) error {
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	r := bufio.NewReader(conn)
 	if password != "" {
-		_, _ = writeRESP(conn, "AUTH", password)
-		_, _ = r.ReadString('\n')
+		if _, err := writeRESP(conn, "AUTH", password); err != nil {
+			return err
+		}
+		if _, err := readRESPReply(r); err != nil {
+			return err
+		}
 	}
 	if _, err := writeRESP(conn, "SELECT", strconv.Itoa(db)); err != nil {
 		return err
 	}
-	if _, err := r.ReadString('\n'); err != nil {
+	if _, err := readRESPReply(r); err != nil {
 		return err
 	}
 	if _, err := writeRESP(conn, "FLUSHDB"); err != nil {
 		return err
 	}
-	_, err = r.ReadString('\n')
+	_, err = readRESPReply(r)
 	return err
 }

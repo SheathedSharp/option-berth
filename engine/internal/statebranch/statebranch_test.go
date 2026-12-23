@@ -562,3 +562,84 @@ func TestRedisSharedComputeIsolatesDBAndFlushesOnlyBranchDBOnDestroy(t *testing.
 		t.Fatalf("unsafe command touched master DB 0 or FLUSHALL: %q", joined)
 	}
 }
+
+func TestPostgresBranchDBNameAndDedicatedURLHelpers(t *testing.T) {
+	longBase := strings.Repeat("production_orders_", 5) // 90 chars
+	branchDB := buildPGBranchDBName(longBase, "wt_0123456789ab")
+	if len(branchDB) > 60 {
+		t.Fatalf("branchDB len = %d (%q), want <= 60", len(branchDB), branchDB)
+	}
+	if !strings.Contains(branchDB, "_wt_0123456789ab") {
+		t.Fatalf("branchDB %q lost worktree suffix required by dropLogicalDB", branchDB)
+	}
+
+	gotURL := buildDedicatedPGURL("postgres://appuser:s3cret@db.internal:5432/shop?sslmode=require", 34567, "shop")
+	wantURL := "postgres://appuser:s3cret@127.0.0.1:34567/shop?sslmode=disable"
+	if gotURL != wantURL {
+		t.Fatalf("buildDedicatedPGURL = %q, want %q", gotURL, wantURL)
+	}
+	noUserURL := buildDedicatedPGURL("", 34567, "postgres")
+	if noUserURL != "postgres://127.0.0.1:34567/postgres?sslmode=disable" {
+		t.Fatalf("buildDedicatedPGURL(empty) = %q", noUserURL)
+	}
+}
+
+func TestRedisSaveWaitCompletesViaInfoPersistenceWithoutSpinning(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var infoCalls int
+	var mu sync.Mutex
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || !strings.HasPrefix(line, "*") {
+						return
+					}
+					n, _ := strconv.Atoi(strings.TrimSpace(line[1:]))
+					var parts []string
+					for i := 0; i < n; i++ {
+						_, _ = r.ReadString('\n')
+						arg, _ := r.ReadString('\n')
+						parts = append(parts, strings.TrimSpace(arg))
+					}
+					switch strings.ToUpper(parts[0]) {
+					case "BGSAVE":
+						_, _ = c.Write([]byte("+Background saving started\r\n"))
+					case "INFO":
+						mu.Lock()
+						infoCalls++
+						inProg := "0"
+						if infoCalls == 1 {
+							inProg = "1"
+						}
+						mu.Unlock()
+						body := "# Persistence\r\nrdb_bgsave_in_progress:" + inProg + "\r\nrdb_last_bgsave_status:ok\r\n"
+						_, _ = c.Write([]byte("$" + strconv.Itoa(len(body)) + "\r\n" + body + "\r\n"))
+					default:
+						_, _ = c.Write([]byte("+OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	start := time.Now()
+	if err := redisSaveWait(context.Background(), ln.Addr().String(), "", 3*time.Second); err != nil {
+		t.Fatalf("redisSaveWait failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("redisSaveWait took %s, expected fast completion via INFO persistence", elapsed)
+	}
+}
