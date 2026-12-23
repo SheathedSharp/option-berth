@@ -88,13 +88,24 @@ or context-only handoff goes back to the person.
 ## Native project hooks (`oberth hooks`)
 
 Project enablement is explicit: `oberth hooks` (`oberth hooks install`) reversibly
-installs Oberth's unified `oberth hook post-tool` and `oberth hook stop` entries,
-`oberth mcp` registration, and the bundled option-berth skill for supported
-agents, and `oberth hooks remove` removes only Oberth's own entries. An installed
-skill or `attn on` is not proof that a native session attached. Do not install
-hooks or modify the person's settings on your own. The
+installs Oberth's unified `oberth hook session-start`, `oberth hook pre-tool`,
+`oberth hook post-tool`, and `oberth hook stop` entries (`pre-tool`, `post-tool`,
+and `stop` on Cursor/Grok/Agy), `oberth mcp` registration, and the bundled
+option-berth skill for supported agents, and `oberth hooks remove` removes only
+Oberth's own entries. An installed skill or `attn on` is not proof that a
+native session attached. Do not install hooks or modify the person's settings
+on your own. The
 [CLI contract](https://github.com/SheathedSharp/option-berth/blob/main/docs/cli/handoff.md#agent-attention-hooks)
 owns flags, configuration examples, support boundaries, and output details.
+
+`oberth hook session-start` auto-bootstraps a starter `oberth.yaml` once per
+worktree with no prompt when no manifest exists and deterministic project
+declarations (`compose`, `package.json`, or `Procfile`) are present (non-compose
+services in linked Git worktrees use `port: auto`; a per-worktree marker
+respects deletion; set `OBERTH_NO_AUTO_MANIFEST=1` to disable). `oberth hook
+pre-tool` allows reads and creating a new `oberth.yaml`, lazily auto-bootstraps
+when needed, and prompts the human with a unified diff whenever a coding agent
+attempts to modify, overwrite, or delete an existing `oberth.yaml`.
 
 `oberth hook post-tool` reads the host `PostToolUse` JSON from stdin, resolves
 the worktree from `--project` or the event cwd, and may inject mid-turn context
@@ -106,13 +117,13 @@ signature. `oberth hook stop` reads the Stop JSON; it stays silent when
 `decision: "block"` with a bounded reason when critical or high-severity notes,
 human-decision notes, reconcile-eligible notes, or notes with `needs_human >= 0.5`
 remain undelivered. `OBERTH_HOOK_MODE=edit` (or the legacy per-host edit env
-vars) keeps pure-edit sessions silent. Neither hook autostarts the Runtime
+vars) keeps pure-edit sessions silent. None of the hooks autostart the Runtime
 Service; the first hook event for a worktree with a manifest and no notes file
 may register the manifest with an already-running service within a short dial.
 `oberth doctor --only claude_hooks` and `--only codex_hooks` check committed
-project hook files and global hooks for both commands without editing them, and
-`--only agent_skill` compares installed skill copies against the bundled skill
-version.
+project hook files and global hooks for the core `post-tool` and `stop`
+commands without editing them, and `--only agent_skill` compares installed
+skill copies against the bundled skill version.
 
 Stop delivery is bounded; evidence does not grant tool permissions, approve side
 effects, or prove that the agent fixed a fault. Never start or stop services

@@ -99,12 +99,14 @@ a clock-independent deterministic `revision`):
   `next_actions[]`):
   - `root_causes[]` names each cause by `id`, `service`, `kind`, `severity`,
     `summary`, `impacted` services, `evidence`, `first_error`, and executable
-    `command`. A port held by a non-oberth process stays its own root cause per
-    affected service (`port_occupied` after a failed bind, `unowned_listener`
-    when stopped while the port answers), with `oberth kill <port> && oberth up
-    --only <service> --wait` as `safety: human_decision`; a `previous_run` of
-    the same service keeps `oberth restart --only <service>` as
-    `local_restart`.
+    `command`. A port held by an isolated unmanaged host process stays its own
+    root cause per affected service (`port_occupied` after a failed bind,
+    `unowned_listener` when stopped while the port answers), with `oberth kill
+    <port> && oberth up --only <service> --wait` as `safety: human_decision`; a
+    sibling worktree (`oberth_run` in another group) or container listener
+    (`pid: 0`) never suggests `oberth kill` or `--replace` and instead
+    recommends `port: auto` or an isolated port; a `previous_run` of the same
+    service keeps `oberth restart --only <service>` as `local_restart`.
   - `drifts[]` lists noticed drifts (`code_stale`, `binary_stale`,
     `manifest_stale`, `port_occupied`, `unowned_listener`, `health_failing`,
     `ready_timeout`, `service_crashed`, `start_failed`, `repeated_crash`,
@@ -222,7 +224,7 @@ document. Read one shape, not both.
 | `start_failed` | The command could not be started (missing executable, unusable cwd, or outside the home boundary). | Check `cmd` and `cwd`. There is no process log because no process ran. For `outside_home`, pass `--allow-outside-home` only when the person asks; otherwise report the refusal and its hint. |
 | `crashed` (non-zero exit) | The process ran and exited; the cause is in its output. | `oberth logs <service> --once --json --run current --first-error`, fix the generated file, data, or command the line names, then `up` again. |
 | `crash_loop` / `repeated_crash` | The service crashed repeatedly (counted over 10m; `restart_thrash` over 5m). | Inspect `oberth logs <service> --once --json --run current --first-error` and `diagnosis.root_causes[]` (`safety: read_only`); fix the root cause before restarting instead of looping `up`/`restart`. |
-| `port_occupied` | The declared fixed port is owned by another process. `worktree.services[].port_holder` / `last_exit.port_holder` names the holder at read time. | Inspect `port_holder` first. For a stale same-project unmanaged listener, use `oberth up --only <service> --replace --wait --json` (or `oberth restart --only <service>` for `previous_run`). For an unrelated foreign listener (`safety: human_decision`), never kill/replace or edit `oberth.yaml`; report the port and `port_holder` so the person decides. |
+| `port_occupied` | The declared fixed port is owned by another process. `worktree.services[].port_holder` / `last_exit.port_holder` names the holder at read time. | Inspect `port_holder` first. For a sibling worktree (`oberth_run` in another group) or container listener (`pid: 0`), never kill or `--replace`; isolate the port (`port: auto` or an unused port). For a stale same-project unmanaged host listener, use `oberth up --only <service> --replace --wait --json` (or `oberth restart --only <service>` for `previous_run`). For an unrelated foreign listener (`safety: human_decision`), never kill/replace or edit `oberth.yaml`; report the port and `port_holder` so the person decides. |
 | `ready_timeout` | The process started but did not listen or pass `health:` before the deadline. | Read its log; check the bind address, port, and health declaration. Fix the input, then `restart --only <service>`. An already-running instance is not stopped by this timeout. |
 | `dependency_not_ready` / `dependency_timeout` | A declared `depends_on` dependency did not resolve or become ready. | Read the **dependency's** log (`oberth logs <dependency> --once --json`), fix the dependency first, then `up` the dependent. The failure hint names the dependency. |
 | `stopped` / `exited` (code 0) | Normal stop or clean exit, not a failure. | Report the state; do not "recover" it. |

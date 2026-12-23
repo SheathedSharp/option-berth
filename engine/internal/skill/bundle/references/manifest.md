@@ -219,9 +219,16 @@ oberth init adopt --replace
 oberth init adopt --merge
 ```
 
-Use `--replace` or `--merge` only after the person chooses that write. Do not
-edit `oberth.yaml`, invent a service command, install hooks/MCP, or adopt a
-draft on the agent's own authority.
+Use `--replace` or `--merge` only after the person chooses that write. When
+Oberth hooks are wired, `session-start` / `pre-tool` may auto-bootstrap an
+initial `oberth.yaml` once from deterministic project declarations (`compose`,
+`package.json`, or `Procfile`, using `port: auto` for non-compose services in
+linked Git worktrees, and respecting user deletion; set
+`OBERTH_NO_AUTO_MANIFEST=1` to disable). Whenever a coding agent attempts to
+modify or delete an existing `oberth.yaml`, `oberth hook pre-tool` prompts the
+person with a unified diff. Do not invent a service command, install hooks/MCP,
+adopt a draft on the agent's own authority, or edit `oberth.yaml` to hide a
+failure.
 
 A worktree created with `git worktree add` starts without a manifest, whatever a
 sibling worktree declares: the file belongs to that directory, not to the

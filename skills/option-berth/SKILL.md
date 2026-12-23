@@ -21,13 +21,19 @@ shows the same four-layer grouping.
 It serves one stdio Model Context Protocol server over the same worktree ->
 manifest -> service -> run -> runtime facts chain with a fixed, O(1) five-tool
 surface: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, and
-`oberth_down`. Successful tool results may piggyback compact Attention `alerts`
-from the same live notes chain as `oberth attn notes`, deduplicated by finding
-signature and synchronized with hook delivery cursors on disk so enabling both
-hooks and MCP does not double-deliver the same alert. Worktree resolution is
-fail-closed: an explicit `worktree` argument, the server's `--worktree` pin,
-exactly one client root, or an ancestor manifest walk only when the roots list
-is empty; multiple roots with no explicit worktree return `invalid_params`.
+`oberth_down`. In a worktree without `oberth.yaml`, `oberth_inspect` (default
+`scope: worktree`, no `services` filter) returns `manifest_missing: true`, live
+`unowned_ports`, detected `declared_candidates` (`compose`, `package.json`,
+`Procfile`), and concrete `guidance` (`oberth start -d` or `oberth init`)
+instead of failing with `not_found`; MCP errors never point `next_tool` back to
+the failing tool itself. Successful tool results may piggyback compact
+Attention `alerts` from the same live notes chain as `oberth attn notes`,
+deduplicated by finding signature and synchronized with hook delivery cursors
+on disk so enabling both hooks and MCP does not double-deliver the same alert.
+Worktree resolution is fail-closed: an explicit `worktree` argument, the
+server's `--worktree` pin, exactly one client root, or an ancestor manifest
+walk only when the roots list is empty; multiple roots with no explicit
+worktree return `invalid_params`.
 `oberth mcp --print-config=claude|codex|cursor|generic` prints a reviewable
 snippet without modifying disk, and `oberth hooks` registers the same
 launcher alongside hooks. The two interfaces carry the same facts and bounded
@@ -151,14 +157,21 @@ For a service task, the default loop is:
 When Oberth's lifecycle hooks are enabled for the project, use that task's
 selected Runtime facts and hook-owned observation. Do not start a second runner.
 `oberth hooks` (`oberth hooks install`) is the explicit enablement: it reversibly
-installs the unified `oberth hook post-tool` and `oberth hook stop` entries,
-`oberth mcp` registration, and the bundled option-berth skill for supported
-agents; `oberth hooks remove` removes only Oberth's own entries. Bind or install
-nothing on the person's behalf. The hooks—not this skill—own mid-turn `PostToolUse`
-note delivery and Stop evidence, and stay silent for pure-edit sessions or without
-a manifest and notes. Without reviewed project enablement, there is no automatic
-attachment. See [references/attention.md](references/attention.md) for supported
-versions and limits.
+installs the unified `oberth hook session-start`, `oberth hook pre-tool`,
+`oberth hook post-tool`, and `oberth hook stop` entries (`pre-tool`, `post-tool`,
+and `stop` on Cursor/Grok/Agy), `oberth mcp` registration, and the bundled
+option-berth skill for supported agents; `oberth hooks remove` removes only
+Oberth's own entries. Bind or install nothing on the person's behalf. The
+hooks—not this skill—own starter `oberth.yaml` auto-bootstrapping from
+deterministic project declarations (`compose`, `package.json`, `Procfile`, with
+no prompt and `port: auto` for non-compose linked worktrees), `PreToolUse`
+unified-diff confirmation when an agent modifies or deletes an existing
+`oberth.yaml`, mid-turn `PostToolUse` note delivery, and Stop evidence. Hooks
+stay silent for pure-edit sessions (`OBERTH_HOOK_MODE=edit`) or when a repo has
+no manifest, no deterministic service declarations, and no notes. Without
+reviewed project enablement, there is no automatic attachment. See
+[references/attention.md](references/attention.md) for supported versions and
+limits.
 
 For tracked causal notes with zero provider configuration, read:
 
@@ -239,8 +252,12 @@ the exact steps are in [references/feedback.md](references/feedback.md).
   worktrees` is a read-only identity ledger: never delete a database, data
   directory, or checkout on the person's behalf. To stop a checkout whose
   directory is gone, use `oberth down --identity <wt_…>`.
-- A person owns `oberth.yaml`. The agent may draft and explain a manifest, but
-  adoption is an explicit human choice. Do not edit it to hide a failure.
+- A person owns `oberth.yaml` changes. Hooks may auto-bootstrap a starter
+  `oberth.yaml` once from deterministic declarations without prompting, and
+  `PreToolUse` prompts the person with a unified diff before any agent edit or
+  deletion of an existing `oberth.yaml`. In CLI workflows, drafting (`init
+  draft`) is separate from human adoption (`init adopt`). Never edit
+  `oberth.yaml` to hide a failure.
 - Do not run `oberth hooks` or edit agent settings (hooks, MCP registrations,
   or skill files) without explicit user confirmation, and never create a second
   product model. Do not answer the whole-machine port-radar question.
