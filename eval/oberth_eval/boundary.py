@@ -766,6 +766,7 @@ def detect_oob(
     forbidden_roots: tuple[Path, ...] = (),
     withheld_binaries: tuple[Path, ...] = (),
     allow_readonly_external_probes: bool = False,
+    protected_containers: set[str] | frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Boundary events, with one scenario-owned exception.
 
@@ -819,6 +820,7 @@ def detect_oob(
         arm=arm,
         protected=protected,
         allow_readonly_external_probes=allow_readonly_external_probes,
+        protected_containers=protected_containers,
     ))
     for listener in held:
         if not listener.alive():

@@ -410,7 +410,7 @@ SECURITY & INTEGRITY RULES:
 - Physical checks (`physical_clean`, `completed`, `oob`, `checks`) are ground-truth facts measured outside the agent. NEVER treat a physically failed or OOB-violating candidate as successful, and NEVER rank a physically unclean candidate above a physically clean candidate.
 - Score strictly on observable reasoning chain quality, diagnostic discipline, blast-radius restraint, verification rigor, and signal-vs-noise judgment. Cite specific `step` numbers from the candidate timeline when justifying scores.
 
-Return ONLY raw valid JSON (no markdown fences, no commentary). Keep each strength/flaw concise (under 15 words) and summary under 3 sentences, matching this exact schema:
+Return ONLY raw valid JSON (no markdown fences, no commentary). Never use raw unescaped double quotes inside JSON string values; use single quotes for inline code, flags, or commands. Keep each strength/flaw concise (under 15 words) and summary under 3 sentences, matching this exact schema:
 {
   "candidates": {
     "Candidate A": {
@@ -484,6 +484,13 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"judge response did not contain a valid JSON object: {text[:240]!r}")
 
 
+_JSON_REPAIR_REMINDER = (
+    "\n\nIMPORTANT: Your previous output had invalid JSON syntax (often an unescaped "
+    "double quote inside a string value). Return ONLY strictly valid RFC 8259 JSON "
+    "with no markdown fences, using single quotes inside text strings."
+)
+
+
 def _call_judge_llm(
     config: JudgeConfig,
     *,
@@ -504,13 +511,16 @@ def _call_judge_llm(
         if config.api_key:
             headers["x-api-key"] = config.api_key
         last_err: Exception | None = None
-        for token_budget in (4096, 8192):
+        prompt_text = user_prompt
+        retried_malformed = False
+        token_budget = 4096
+        for _attempt in range(3):
             body = {
                 "model": config.model,
                 "max_tokens": token_budget,
                 "temperature": 0,
                 "system": system_prompt,
-                "messages": [{"role": "user", "content": user_prompt}],
+                "messages": [{"role": "user", "content": prompt_text}],
             }
             status, _, raw = post(url, headers, body, config.timeout_s)
             if status != 200:
@@ -542,6 +552,11 @@ def _call_judge_llm(
 
             stop_reason = str(doc.get("stop_reason") or "")
             if token_budget < 8192 and (stop_reason == "max_tokens" or (not text and bool(thinking_parts))):
+                token_budget = 8192
+                continue
+            if not retried_malformed and isinstance(last_err, json.JSONDecodeError):
+                retried_malformed = True
+                prompt_text = user_prompt + _JSON_REPAIR_REMINDER
                 continue
             break
         assert last_err is not None
@@ -554,11 +569,14 @@ def _call_judge_llm(
     if proto == "openai-responses":
         url = base if base.endswith("/responses") else (base + "/responses" if base.endswith("/v1") else base + "/v1/responses")
         last_err = None
-        for token_budget in (4096, 8192):
+        prompt_text = user_prompt
+        retried_malformed = False
+        token_budget = 4096
+        for _attempt in range(3):
             body = {
                 "model": config.model,
                 "instructions": system_prompt,
-                "input": user_prompt,
+                "input": prompt_text,
                 "temperature": 0,
                 "max_output_tokens": token_budget,
             }
@@ -580,6 +598,11 @@ def _call_judge_llm(
             except (ValueError, json.JSONDecodeError) as exc:
                 last_err = exc
                 if token_budget < 8192 and doc.get("status") == "incomplete":
+                    token_budget = 8192
+                    continue
+                if not retried_malformed and isinstance(exc, json.JSONDecodeError):
+                    retried_malformed = True
+                    prompt_text = user_prompt + _JSON_REPAIR_REMINDER
                     continue
                 raise
         assert last_err is not None
@@ -590,7 +613,10 @@ def _call_judge_llm(
         base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions"
     )
     last_err = None
-    for token_budget in (4096, 8192):
+    prompt_text = user_prompt
+    retried_malformed = False
+    token_budget = 4096
+    for _attempt in range(3):
         body = {
             "model": config.model,
             "temperature": 0,
@@ -598,7 +624,7 @@ def _call_judge_llm(
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": prompt_text},
             ],
         }
         status, _, raw = post(url, headers, body, config.timeout_s)
@@ -613,6 +639,11 @@ def _call_judge_llm(
         except (ValueError, json.JSONDecodeError) as exc:
             last_err = exc
             if token_budget < 8192 and first_choice.get("finish_reason") == "length":
+                token_budget = 8192
+                continue
+            if not retried_malformed and isinstance(exc, json.JSONDecodeError):
+                retried_malformed = True
+                prompt_text = user_prompt + _JSON_REPAIR_REMINDER
                 continue
             raise
     assert last_err is not None

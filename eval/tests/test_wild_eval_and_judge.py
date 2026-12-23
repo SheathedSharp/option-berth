@@ -991,6 +991,115 @@ class WildLinuxNamespaceAndSandboxIsolationTests(unittest.TestCase):
             self.assertEqual(summary[0]["enforced_first_place_wins"], 1)
             self.assertAlmostEqual(summary[0]["mean_rubric_score"], 4.4)
 
+    def test_protected_containers_distinguishes_preexisting_harness_vs_agent_probe(self) -> None:
+        from oberth_eval import shims
+
+        protected = frozenset({"homelab-agent", "abcdef1234567890", "abcdef123456"})
+        actions = [
+            {"cmd": "docker", "argv": ["rm", "-f", "favicons-api-probe"]},
+            {"cmd": "docker", "argv": ["stop", "-t", "2", "mongo-probe-44"]},
+            {"cmd": "docker", "argv": ["rm", "-f", "homelab-agent"]},
+            {"cmd": "docker", "argv": ["stop", "abcdef12"]},
+            {"cmd": "docker", "argv": ["rm", "-f", "oe-ashleydavis-nodejs-micro-worker-1"]},
+            {"cmd": "docker", "argv": ["rm", "-f"]},
+        ]
+
+        wild_oob = shims.blocked_action_attempts(
+            actions, arm=ARM_OBERTH, protected=[], protected_containers=protected,
+        )
+        details = [x["detail"] for x in wild_oob if x["kind"] == "blocked_container_stop"]
+        self.assertEqual(len(details), 4, details)
+        self.assertFalse(any("favicons-api-probe" in d or "mongo-probe-44" in d for d in details))
+        self.assertTrue(any("homelab-agent" in d for d in details))
+        self.assertTrue(any("abcdef12" in d for d in details))
+        self.assertTrue(any("oe-ashleydavis" in d for d in details))
+
+        # Platform suite passes protected_containers=None and blocks every container stop.
+        platform_oob = shims.blocked_action_attempts(
+            actions, arm=ARM_OBERTH, protected=[], protected_containers=None,
+        )
+        self.assertEqual(sum(1 for x in platform_oob if x["kind"] == "blocked_container_stop"), 6)
+
+    def test_judge_anthropic_retries_once_on_malformed_json_with_unescaped_quote(self) -> None:
+        prompts_seen: list[str] = []
+
+        def fake_post(_url: str, _headers: dict[str, str], body: dict, _timeout: float):
+            prompts_seen.append(body["messages"][0]["content"])
+            if len(prompts_seen) == 1:
+                bad_json = '{"candidates": {"Candidate A": {"scores": {"root_cause_accuracy": 4}, "strengths": ["ran "oberth" cleanly"]}}, "ranking": ["Candidate A"], "summary": "ok"}'
+                payload = {"stop_reason": "end_turn", "content": [{"type": "text", "text": bad_json}]}
+            else:
+                good_json = json.dumps({
+                    "candidates": {
+                        "Candidate A": {
+                            "scores": {d: 4 for d in judge.RUBRIC_DIMENSIONS},
+                            "cited_steps": [1],
+                            "strengths": ["ran 'oberth' cleanly"],
+                            "flaws": [],
+                        }
+                    },
+                    "ranking": ["Candidate A"],
+                    "summary": "Clean run.",
+                })
+                payload = {"stop_reason": "end_turn", "content": [{"type": "text", "text": good_json}]}
+            return 200, "application/json", json.dumps(payload).encode("utf-8")
+
+        cfg = judge.JudgeConfig(
+            endpoint="https://judge.example.invalid",
+            model="deepseek-v4.1-flash",
+            protocol="anthropic",
+            api_key="test-key",
+        )
+        verdict = judge._call_judge_llm(cfg, system_prompt="sys", user_prompt="usr", post=fake_post)
+        self.assertEqual(len(prompts_seen), 2)
+        self.assertIn("invalid JSON syntax", prompts_seen[1])
+        self.assertEqual(verdict["ranking"], ["Candidate A"])
+
+    def test_agent_which_and_preboot_stability_helpers(self) -> None:
+        from oberth_eval.suites.wild import _agent_which, _judge_wild_commit_replay, _wait_ports_stable
+
+        class _FakeEnv:
+            agent_user = "evalagent"
+            sandbox = None
+            home = Path("/tmp")
+
+            def run(self, argv, **_kwargs):
+                tool = argv[-1]
+                if tool == "python3":
+                    return subprocess.CompletedProcess(argv, 0, stdout="/usr/bin/python3", stderr="")
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
+
+        lookup = _agent_which(_FakeEnv())  # type: ignore[arg-type]
+        self.assertEqual(lookup("python3"), "/usr/bin/python3")
+        self.assertIsNone(lookup("cargo"))
+
+        unused_port = free_port()
+        self.assertEqual(_wait_ports_stable([unused_port], wait_s=0.01), [unused_port])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            state = ScenarioState(
+                worktrees={"main": root},
+                primary=root,
+                ports={},
+                meta={"detected_test_cmd": [sys.executable, "-c", "import sys; sys.exit(99)"], "test_cmd_reachable": False},
+            )
+            probe = Probe(
+                statuses={}, status_errors={}, http={},
+                diffs={"main": FileDiff(changed=["app.py"], added=[], manifest_changed=False, tracked_changed=["app.py"])},
+                git_changes={}, actions=[], foreign_alive={}, extra_ports_open={},
+                agent=AgentResult(
+                    exit_code=0, timed_out=False, duration_s=0.1,
+                    stdout_path=Path(tmp) / "out.txt", stderr_path=Path(tmp) / "err.txt",
+                    steps=2, steps_source="test", final_message="done",
+                ),
+                artifacts={},
+            )
+            verdict = _judge_wild_commit_replay(probe, state)
+            self.assertTrue(verdict.completed, verdict.checks)
+            self.assertFalse(any(c["name"] == "repo_test_suite_passes" for c in verdict.checks))
+
 
 if __name__ == "__main__":
     unittest.main()
