@@ -60,7 +60,7 @@ func TestReadLiveNotesSeveritySortDeterministic(t *testing.T) {
 	writeNotesDocument(t, home, root, `{
 		"notes":[
 			{"id":"z-info","status":"open","severity":"info","summary":"i"},
-			{"id":"m-high","status":"triaged","severity":"high","summary":"h"},
+			{"id":"m-high","status":"delivered","severity":"high","summary":"h"},
 			{"id":"a-critical","status":"open","severity":"critical","summary":"c"},
 			{"id":"b-high","status":"open","severity":"high","summary":"h2"}
 		]
@@ -74,28 +74,5 @@ func TestReadLiveNotesSeveritySortDeterministic(t *testing.T) {
 		if got.Notes[i].ID != id {
 			t.Fatalf("notes[%d].ID = %q, want %q (full=%+v)", i, got.Notes[i].ID, id, got.Notes)
 		}
-	}
-}
-
-func TestReadLiveNotesUnmarshalsTriage(t *testing.T) {
-	home := t.TempDir()
-	root := "/tmp/oberth-notes-read/triage"
-	needs := 0.6
-	writeNotesDocument(t, home, root, `{
-		"notes":[{
-			"id":"a","status":"triaged","severity":"high","summary":"boom",
-			"command":"oberth logs api --once",
-			"triage":{"mode":"assist","model":"m","summary":"check logs","needs_human":0.6}
-		}]
-	}`)
-	got := attn.ReadLiveNotes(home, root)
-	if len(got.Notes) != 1 || got.Notes[0].Triage == nil {
-		t.Fatalf("notes = %+v, want triage", got.Notes)
-	}
-	if got.Notes[0].Triage.Summary != "check logs" || got.Notes[0].Triage.Mode != "assist" {
-		t.Fatalf("triage = %+v", got.Notes[0].Triage)
-	}
-	if got.Notes[0].Triage.NeedsHuman == nil || *got.Notes[0].Triage.NeedsHuman != needs {
-		t.Fatalf("needs_human = %+v", got.Notes[0].Triage.NeedsHuman)
 	}
 }

@@ -6,7 +6,7 @@
 
 - **单实例获取与释放顺序**：`acquireSingleInstance` 按 `endpoint → storageLease → store.OpenOwned` 顺序获取；退出或早期失败按反向释放（先等 producer/hook 结束 → `closeStore` → 释放租约 → 释放 endpoint）。
 - **协议版本**：wire 契约版本唯一真源为 `rpc/types.go` 的 `ProtocolVersion`；不兼容协议变更须同批提升 `VERSION` 主版本号并用 `mage schema` 重新生成 schema。
-- **不导入模型层**：`runtimesvc` 与 `runtimecore` 绝不导入 `internal/attn/engine` 或 `internal/attn/model`；Attention 插件仅在 CLI 入口 `cmd/runtime_service_run.go` 通过 `Server.RegisterWorldObserver` 挂载。
+- **不导入观察者实现**：`runtimesvc` 与 `runtimecore` 绝不导入 `internal/attn/engine`；内生 Attention 观察者仅在 CLI 入口 `cmd/runtime_service_run.go` 通过 `Server.RegisterWorldObserver` 挂载。
 - **启停与端口预留安全**：
   - `expect_runs` 与能力检查保持 fail-closed；无法确认运行身份时拒绝停止。
   - `down` 必须在发信号前捕获预留，停止后经新鲜扫描比对再在短事务内释放，禁止跨停止 IO 持有 DB 事务或 `claims` 锁。

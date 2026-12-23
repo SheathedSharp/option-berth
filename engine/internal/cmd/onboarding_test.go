@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
-	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/feedback"
 	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
@@ -135,7 +134,6 @@ func TestOnboardingWizardFullFlowWithDeterministicAttnAndAgentFeedback(t *testin
 			wired = append(wired, opts.Agent)
 			return agenthooks.InitResult{Agent: opts.Agent.Slug(), Changed: true, HookChanged: true, MCPChanged: true, SkillChanged: true}, nil
 		},
-		loadAttn: func() (model.LocalConfig, bool, error) { return model.LocalConfig{}, false, nil },
 		probeGH: func(_ context.Context) feedback.GHAccount {
 			return feedback.GHAccount{State: feedback.GHNotInstalled, Reason: "gh not found"}
 		},
@@ -192,7 +190,6 @@ func TestOnboardingWizardCancelRecordsDismissed(t *testing.T) {
 			return nil
 		},
 		probeAgents: func(_, _, _ string) []agenthooks.AgentProbeInfo { return nil },
-		loadAttn:    func() (model.LocalConfig, bool, error) { return model.LocalConfig{}, false, nil },
 		probeGH: func(_ context.Context) feedback.GHAccount {
 			return feedback.GHAccount{State: feedback.GHNotInstalled}
 		},
@@ -224,7 +221,6 @@ func TestNeedsFirstRunOnboardingDetectsExistingState(t *testing.T) {
 		return onboardingDeps{
 			onboardingPath:     "/tmp/none/onboarding.json",
 			feedbackPath:       "/tmp/none/feedback.json",
-			attnPath:           "/tmp/none/attn.json",
 			dbPath:             "/tmp/none/option-berth.db",
 			fileExists:         func(string) bool { return false },
 			probeAgents:        func(_, _, _ string) []agenthooks.AgentProbeInfo { return nil },
@@ -245,9 +241,6 @@ func TestNeedsFirstRunOnboardingDetectsExistingState(t *testing.T) {
 		}},
 		{"feedback record present", func(d *onboardingDeps) {
 			d.fileExists = func(p string) bool { return p == d.feedbackPath }
-		}},
-		{"attn config present", func(d *onboardingDeps) {
-			d.fileExists = func(p string) bool { return p == d.attnPath }
 		}},
 		{"database present", func(d *onboardingDeps) {
 			d.fileExists = func(p string) bool { return p == d.dbPath }

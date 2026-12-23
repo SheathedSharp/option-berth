@@ -8,7 +8,6 @@ from typing import Any
 from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
-    ARM_OBERTH_ATTN,
 )
 from oberth_eval.shims import blocked_action_attempts
 
@@ -235,11 +234,9 @@ def compare_arms(
 ) -> list[dict[str, Any]]:
     """Pair two arms of the same scenario and provider.
 
-    Defaults keep the historical product comparison: oberth against the native
-    control. Passing (ARM_OBERTH_ATTN, ARM_OBERTH) instead isolates what the
-    consent boolean adds on top of the same binary, the same skill and the same
-    hooks. Ratios are treated / control; below 1 means the treated arm used
-    less. Completion delta is in percentage points.
+    Defaults compare the default zero-key ``oberth`` install against the
+    ``native`` control. Ratios are treated / control; below 1 means the treated
+    arm used less. Completion delta is in percentage points.
     """
     rows = {
         (row["scenario"], row["agent"], row.get("arm", ARM_OBERTH)): row
@@ -324,8 +321,6 @@ def compare_arms(
     return comparison
 COMPARE_PAIR_ORDER = (
     (ARM_OBERTH, ARM_NATIVE),
-    (ARM_OBERTH_ATTN, ARM_OBERTH),
-    (ARM_OBERTH_ATTN, ARM_NATIVE),
 )
 def default_compare_pairs(arms: list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
     """The comparisons this arm selection can honestly support."""
@@ -374,8 +369,7 @@ def _format_tokens(value: float | int | None) -> str:
 def _format_cost(value: float | int | None) -> str:
     return "n/a" if not isinstance(value, (int, float)) else f"${value:.2f}"
 TELEMETRY_SUM_FIELDS = (
-    "delivered_notes", "triaged_notes",
-    "triage_model_calls", "triage_human_required", "triage_unavailable",
+    "active_notes", "resolved_notes", "delivered_notes",
 )
 def _hook_telemetry_rows(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One telemetry row per (scenario, arm, agent), summed over repeats."""
@@ -512,15 +506,6 @@ def render_markdown(payload: dict[str, Any]) -> str:
         f"- arms: {', '.join(payload.get('arms') or [ARM_OBERTH])}",
         f"- comparable: {'yes' if payload.get('comparable') else 'no'}",
     ]
-    attn = payload.get("attn") or {}
-    if attn:
-        # Endpoint, model, protocol and mode are configuration, not a secret:
-        # the key is never in this block and never in the report at all.
-        lines.append(
-            f"- attn: {attn.get('model') or 'unknown'} "
-            f"({attn.get('protocol') or 'decisions'}, mode={attn.get('mode') or 'assist'}, "
-            f"endpoint={attn.get('endpoint') or 'unknown'})"
-        )
     if payload.get("seed") is not None:
         mode = "pre-adopt" if payload.get("pre_adopt") else "zero-prep (black-box)"
         lines.append(f"- seed: `{payload['seed']}` (mode: {mode})")
@@ -657,22 +642,19 @@ def render_markdown(payload: dict[str, Any]) -> str:
     if telemetry:
         lines.extend([
             "",
-            "## Hooks & Attention telemetry",
+            "## Hooks & local notes telemetry",
             "",
-            "What the hook and assessment paths actually did, summed over this row's runs. "
+            "What the built-in hooks and local Attention notes did, summed over this row's runs. "
             "These counters are evidence, not scoring: a zero means the path was never "
             "exercised, and that is a fact about the run, not a verdict.",
             "",
-            "| scenario | arm | agent | delivered notes | "
-            "triaged notes | triage calls | human required | unavailable |",
-            "|---|---|---|---:|---:|---:|---:|---:|",
+            "| scenario | arm | agent | active notes | resolved notes | delivered notes |",
+            "|---|---|---|---:|---:|---:|",
         ])
         for row in telemetry:
             lines.append(
                 f"| {row['scenario']} | {row['arm']} | {row['agent']} | "
-                f"{row['delivered_notes']} | {row['triaged_notes']} | "
-                f"{row['triage_model_calls']} | {row['triage_human_required']} | "
-                f"{row['triage_unavailable']} |"
+                f"{row['active_notes']} | {row['resolved_notes']} | {row['delivered_notes']} |"
             )
 
     mcp_rows = _mcp_telemetry_rows(payload["runs"])

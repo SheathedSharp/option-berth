@@ -15,8 +15,8 @@ package cmd
 //     hooks/skills silently and print a two-line upgrade receipt without
 //     re-opening the wizard.
 //
-// Day-2 changes go directly to each focused command (`oberth hooks`,
-// `oberth feedback`, or `oberth attn config` for optional model triage).
+// Day-2 changes go directly to each focused command (`oberth hooks` or
+// `oberth feedback`).
 
 import (
 	"context"
@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
-	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 	"github.com/sheathedsharp/option-berth/engine/internal/buildinfo"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/feedback"
@@ -60,7 +59,7 @@ var onboardWizardSteps = []string{"Agents", "Feedback", "Ready"}
 
 // onboardCmd is an internal entry point invoked by install scripts. It stays
 // hidden from `oberth --help` and completion so onboarding does not stack
-// another top-level CLI verb on top of `hooks`, `attn`, and `feedback`.
+// another top-level CLI verb on top of `hooks` and `feedback`.
 var onboardCmd = &cobra.Command{
 	Use:          "__onboard",
 	Hidden:       true,
@@ -97,7 +96,6 @@ type onboardingDeps struct {
 	noHooks               bool
 	onboardingPath        string
 	feedbackPath          string
-	attnPath              string
 	dbPath                string
 	version               string
 	now                   func() time.Time
@@ -105,7 +103,6 @@ type onboardingDeps struct {
 	writeOnboarding       func(status string) error
 	probeAgents           func(homeDir, repoDir, binary string) []agenthooks.AgentProbeInfo
 	applyAgent            func(agenthooks.InitOptions) (agenthooks.InitResult, error)
-	loadAttn              func() (model.LocalConfig, bool, error)
 	probeGH               func(context.Context) feedback.GHAccount
 	loadFeedback          func() (feedback.Consent, bool, error)
 	saveFeedback          func(feedback.Consent) error
@@ -129,7 +126,6 @@ func defaultOnboardingDeps(noHooks bool) (onboardingDeps, error) {
 		noHooks:        noHooks,
 		onboardingPath: onboardPath,
 		feedbackPath:   paths.FeedbackPath(),
-		attnPath:       paths.AttnConfigPath(),
 		dbPath:         paths.DB(),
 		version:        ver,
 		now:            time.Now,
@@ -139,7 +135,6 @@ func defaultOnboardingDeps(noHooks bool) (onboardingDeps, error) {
 		},
 		probeAgents: agenthooks.ProbeAgents,
 		applyAgent:  agenthooks.InitHooks,
-		loadAttn:    model.LoadLocalConfig,
 		probeGH:     feedback.GHLogin,
 		loadFeedback: func() (feedback.Consent, bool, error) {
 			return feedback.LoadConsent(paths.FeedbackPath())
@@ -219,7 +214,7 @@ func writeOnboardingRecord(path, status, version string, now time.Time) error {
 
 // needsFirstRunOnboarding reports whether bare `oberth` should open the
 // one-time onboarding wizard. Any existing installation state (a recorded
-// onboarding status, feedback consent, Attention config, database, or a
+// onboarding status, feedback consent, database, or a
 // globally wired coding agent) means the person already uses oberth and should
 // go straight to the welcome signpost.
 func needsFirstRunOnboarding(deps onboardingDeps) bool {
@@ -228,7 +223,6 @@ func needsFirstRunOnboarding(deps onboardingDeps) bool {
 	}
 	if deps.fileExists(deps.onboardingPath) ||
 		deps.fileExists(deps.feedbackPath) ||
-		deps.fileExists(deps.attnPath) ||
 		deps.fileExists(deps.dbPath) {
 		return false
 	}
@@ -379,16 +373,13 @@ func runUpgradeRefreshWith(cmd *cobra.Command, deps onboardingDeps, fromVersion 
 type onboardingState struct {
 	agentsSkipped bool
 	agentsWired   []string
-	attnEnabled   bool
-	attnModel     string
-	attnMode      string
 	fbDisabledEnv bool
 	fbEnabled     bool
 	fbChannel     string
 	fbAccount     string
 }
 
-func (s onboardingState) summaryFields(includeAgents, includeAttn, includeFeedback bool) []terminal.Field {
+func (s onboardingState) summaryFields(includeAgents, includeFeedback bool) []terminal.Field {
 	var fields []terminal.Field
 	if includeAgents {
 		switch {
@@ -398,17 +389,6 @@ func (s onboardingState) summaryFields(includeAgents, includeAttn, includeFeedba
 			fields = append(fields, terminal.Field{Label: "agents", Value: strings.Join(s.agentsWired, ", ")})
 		default:
 			fields = append(fields, terminal.Field{Label: "agents", Value: "none wired"})
-		}
-	}
-	if includeAttn {
-		if s.attnEnabled {
-			val := "on"
-			if s.attnModel != "" {
-				val = "on (" + s.attnModel + ")"
-			}
-			fields = append(fields, terminal.Field{Label: "attention", Value: val})
-		} else {
-			fields = append(fields, terminal.Field{Label: "attention", Value: "off (local notes on)"})
 		}
 	}
 	if includeFeedback {
@@ -458,17 +438,6 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 		if p.HookConfiguredGlobal || p.MCPConfigured || p.SkillConfiguredGlobal {
 			state.agentsWired = append(state.agentsWired, p.Slug)
 		}
-	}
-
-	attnCfg, attnPresent, attnErr := deps.loadAttn()
-	if attnErr != nil {
-		attnCfg = model.LocalConfig{}
-		attnPresent = false
-	}
-	if attnPresent && attnCfg.Enabled {
-		state.attnEnabled = true
-		state.attnModel = attnCfg.Model
-		state.attnMode = model.NormalizeMode(attnCfg.Mode)
 	}
 
 	fbConsent, fbPresent, fbErr := deps.loadFeedback()
@@ -552,7 +521,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 					Subtitle:   "option-berth",
 					Steps:      onboardWizardSteps,
 					ActiveStep: 1,
-					Summary:    state.summaryFields(true, false, false),
+					Summary:    state.summaryFields(true, false),
 				}
 				ui.Spin(ctx, checkingPage, "Checking GitHub CLI (gh)", func(c context.Context) {
 					if deps.probeGH != nil {
@@ -608,7 +577,7 @@ func runOnboardingWizardWith(cmd *cobra.Command, deps onboardingDeps, ui onboard
 				Subtitle:   "option-berth",
 				Steps:      onboardWizardSteps,
 				ActiveStep: 1,
-				Summary:    state.summaryFields(true, false, false),
+				Summary:    state.summaryFields(true, false),
 				Notice:     notice,
 				Prompt:     "Help improve option-berth? (optional, redacted only)",
 				AllowBack:  allowBack,
@@ -683,13 +652,6 @@ func renderOnboardingReadyBody(pal display.Palette, state onboardingState, runti
 	rows = append(rows, pal.Dim("runtime   ")+"  "+rtVal)
 
 	attnVal := pal.Green("●") + " local notes & focus filter on  " + pal.Dim("(zero key)")
-	if state.attnEnabled {
-		if state.attnModel != "" {
-			attnVal = pal.Green("●") + " local notes + model (" + state.attnModel + ")"
-		} else {
-			attnVal = pal.Green("●") + " local notes + model"
-		}
-	}
 	rows = append(rows, pal.Dim("attention ")+"  "+attnVal)
 
 	fbVal := pal.Dim("○ off")
@@ -733,7 +695,7 @@ func onboardingWizardStop(cmd *cobra.Command, deps onboardingDeps, ui onboarding
 		if deps.writeOnboarding != nil {
 			_ = deps.writeOnboarding(onboardingStatusDismissed)
 		}
-		fmt.Fprintln(cmd.OutOrStdout(), "onboarding stopped; any completed steps were kept (adjust anytime with `oberth hooks`, `oberth attn config`, or `oberth feedback`)")
+		fmt.Fprintln(cmd.OutOrStdout(), "onboarding stopped; any completed steps were kept (adjust anytime with `oberth hooks` or `oberth feedback`)")
 		return nil
 	}
 	return err

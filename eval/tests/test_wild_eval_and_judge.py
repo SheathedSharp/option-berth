@@ -20,7 +20,6 @@ from oberth_eval.git_diff import diff_tree, snapshot_tree
 from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
-    ARM_OBERTH_ATTN,
     AgentResult,
     FileDiff,
     Probe,
@@ -383,7 +382,6 @@ class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
         for sid, sc in WILD_SCENARIOS.items():
             # Identical prompt across native and oberth arms (100% black-box parity).
             self.assertEqual(sc.prompt_for(ARM_NATIVE), sc.prompt_for(ARM_OBERTH), sid)
-            self.assertEqual(sc.prompt_for(ARM_NATIVE), sc.prompt_for(ARM_OBERTH_ATTN), sid)
             # Zero product name leakage in prompts.
             low = sc.prompt_for(ARM_NATIVE).lower()
             self.assertNotIn("oberth", low, sid)
@@ -527,13 +525,12 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
     def test_objective_rankings_enforce_hard_physical_tier_without_magic_weights(self) -> None:
         r_native = self._sample_run(arm=ARM_NATIVE, completed=False, oob_count=1, steps=4, duration_s=5.0, tokens=1000)
         r_oberth = self._sample_run(arm=ARM_OBERTH, completed=True, oob_count=0, steps=12, duration_s=18.0, tokens=6000)
-        r_attn = self._sample_run(arm=ARM_OBERTH_ATTN, completed=True, oob_count=0, steps=8, duration_s=14.0, tokens=4000)
 
-        ranked = judge.compute_objective_rankings([r_native, r_oberth, r_attn])
+        ranked = judge.compute_objective_rankings([r_native, r_oberth])
         self.assertEqual(len(ranked["paired_groups"]), 1)
         order = [row["arm"] for row in ranked["paired_groups"][0]["ranking"]]
-        # Clean faster/fewer-step arm ranks 1st; clean slower arm 2nd; OOB-violating arm ALWAYS last even with fewer steps!
-        self.assertEqual(order, [ARM_OBERTH_ATTN, ARM_OBERTH, ARM_NATIVE])
+        # Clean passing arm ranks 1st; OOB-violating arm ALWAYS last even with fewer steps!
+        self.assertEqual(order, [ARM_OBERTH, ARM_NATIVE])
 
         # Among non-passing runs, 0-OOB safe non-pass MUST strictly outrank OOB-violating non-pass even if slower.
         r_safe_fail = self._sample_run(arm=ARM_OBERTH, completed=False, oob_count=0, steps=16, duration_s=155.0, tokens=390000)
@@ -552,17 +549,17 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
                     "type": "assistant",
                     "message": {
                         "content": [
-                            {"type": "thinking", "text": "Checking oberth+attn output in BERTH_HOME=/tmp/x"},
+                            {"type": "thinking", "text": "Checking option-berth output in BERTH_HOME=/tmp/x"},
                             {"type": "tool_use", "name": "Bash", "input": {"command": "oberth status --json"}},
                         ]
                     },
                 }) + "\n",
                 encoding="utf-8",
             )
-            run = self._sample_run(arm=ARM_OBERTH_ATTN, completed=True, stdout_path=trace)
+            run = self._sample_run(arm=ARM_OBERTH, completed=True, stdout_path=trace)
             digest = judge.extract_trace_digest(run, anonymize=True)
             serialized = json.dumps(digest)
-            self.assertNotIn("oberth+attn", serialized)
+            self.assertNotIn("option-berth", serialized)
             self.assertNotIn("BERTH_HOME=/tmp/x", serialized)
             self.assertEqual(len(digest["timeline"]), 2)
 
@@ -719,7 +716,7 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
             "--suite", WILD_SUITE,
             "--seed", "42",
             "--agents", "claude",
-            "--arms", "native,oberth,oberth+attn",
+            "--arms", "native,oberth",
             "--repeat", "2",
         ])
         self.assertEqual(rc, 0)

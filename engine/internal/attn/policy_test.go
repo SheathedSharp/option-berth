@@ -5,8 +5,8 @@ import "testing"
 func TestRuntimeIntrinsicHygieneProtectsHiddenCouplingLeavesByDefault(t *testing.T) {
 	pol := DefaultDeliveryPolicy()
 
-	// Unrelated isolated leaf CRASH with NO semantic model must NOT be blindly
-	// swallowed by default — it could be an implicitly coupled queue/DB consumer.
+	// Unrelated isolated leaf crash must NOT be blindly swallowed by default —
+	// it could be an implicitly coupled queue/DB consumer.
 	leaf := DeterministicInput{
 		Service:       "worker-notifier",
 		Kind:          "service_crashed",
@@ -15,7 +15,7 @@ func TestRuntimeIntrinsicHygieneProtectsHiddenCouplingLeavesByDefault(t *testing
 		FocusRelation: "unrelated",
 	}
 	if ShouldDeferDeterministic(leaf, pol) {
-		t.Fatal("default Runtime hygiene must not blindly swallow crashing leaf without semantic triage")
+		t.Fatal("default hygiene must not blindly swallow crashing leaf")
 	}
 
 	// Unrelated mechanical staleness IS safe to suppress deterministically.
@@ -27,7 +27,7 @@ func TestRuntimeIntrinsicHygieneProtectsHiddenCouplingLeavesByDefault(t *testing
 		FocusRelation: "unrelated",
 	}
 	if !ShouldDeferDeterministic(stale, pol) {
-		t.Fatal("unrelated mechanical staleness must defer under default Runtime hygiene")
+		t.Fatal("unrelated mechanical staleness must defer under default hygiene")
 	}
 
 	// Opt-in closed-DAG focus_filter=true suppresses unrelated leaves when explicitly chosen.
@@ -59,53 +59,6 @@ func TestRuntimeIntrinsicHygieneProtectsHiddenCouplingLeavesByDefault(t *testing
 	focused.FocusRelation = "direct"
 	if ShouldDeferDeterministic(focused, optIn) {
 		t.Fatal("focused service must never defer deterministically")
-	}
-}
-
-func TestSemanticDecisionModelOverridesBothHiddenCouplingAndNoisyInGraph(t *testing.T) {
-	highRel := 0.92
-	lowRel := 0.10
-	lowHuman := 0.05
-
-	// Case 1: Hidden-coupling leaf (outside depends_on, FocusRelation=unrelated)
-	// judged relevant by semantic decision model MUST surface even with FocusFilter=true!
-	hiddenCouplingLeaf := DeterministicInput{
-		Service:            "worker-notifier",
-		Kind:               "service_crashed",
-		Severity:           "critical",
-		Safety:             "read_only",
-		FocusRelation:      "unrelated",
-		TriageAvailable:    true,
-		TriageTaskRelevant: &highRel,
-		TriageNeedsHuman:   &lowHuman,
-	}
-	if ShouldDeferDeterministic(hiddenCouplingLeaf, DeliveryPolicy{FocusFilter: true, SuppressStaleUnfocused: true}) {
-		t.Fatal("semantic model high relevance must surface hidden-coupling leaf even if focus_filter=true")
-	}
-
-	// Case 2: Noisy non-cascading dependency INSIDE focus/depends_on judged
-	// low-relevance by semantic decision model MUST defer!
-	noisyInGraph := DeterministicInput{
-		Service:            "svc-cms",
-		Kind:               "health_failing",
-		Severity:           "high",
-		Safety:             "read_only",
-		FocusRelation:      "direct",
-		ImpactedCount:      0,
-		TriageAvailable:    true,
-		TriageTaskRelevant: &lowRel,
-		TriageNeedsHuman:   &lowHuman,
-	}
-	if !ShouldDeferDeterministic(noisyInGraph, DefaultDeliveryPolicy()) {
-		t.Fatal("semantic model low relevance must suppress noisy non-cascading in-graph warning")
-	}
-
-	// Case 3: Cascading critical outage NEVER suppressed even if model returns low relevance.
-	cascadingCritical := noisyInGraph
-	cascadingCritical.Severity = "critical"
-	cascadingCritical.ImpactedCount = 3
-	if ShouldDeferDeterministic(cascadingCritical, DefaultDeliveryPolicy()) {
-		t.Fatal("cascading critical outage must never be suppressed")
 	}
 }
 

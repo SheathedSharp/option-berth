@@ -5,19 +5,16 @@ package runtimecheck
 import (
 	"context"
 	"encoding/json"
-	"github.com/sheathedsharp/option-berth/engine/internal/attn/runner"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runs"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/runsreg"
 	"github.com/sheathedsharp/option-berth/engine/internal/scanner"
-	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,56 +148,6 @@ func TestRuntimeMeasurement(t *testing.T) {
 	}
 	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
 	t.Logf("MEASURE {\"kind\":\"busy_worker\",\"samples\":%d,\"status_reads\":%d,\"os_collections\":%d,\"median_us\":%d,\"p95_us\":%d}", samples, samples, collections.Load(), durations[samples/2].Microseconds(), durations[18].Microseconds())
-}
-func TestAttentionReadMeasurement(t *testing.T) {
-	if os.Getenv("OBERTH_RUNTIME_MEASURE") != "1" {
-		t.Skip("opt-in scaled fake-source comparative measurement")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	changes := make(chan state.StateChanged, 2)
-	ready := make(chan struct{})
-	var once sync.Once
-	var reads atomic.Int32
-	done := make(chan runner.SubscriptionStats, 1)
-	go func() {
-		stats, err := measurementSubscribe(ctx, func(context.Context, string, string) (runner.Status, error) {
-			reads.Add(1)
-			once.Do(func() { close(ready) })
-			var s runner.Status
-			s.Scope.Root = "/synthetic/a"
-			return s, nil
-		}, changes)
-		if err != nil {
-			t.Error(err)
-		}
-		done <- stats
-	}()
-	select {
-	case <-ready:
-	case <-time.After(time.Second):
-		t.Fatal("no initial status")
-	}
-	// Same scaled 250ms timeline, 5ms checks, changes at 75ms and 160ms.
-	first := time.NewTimer(75 * time.Millisecond)
-	<-first.C
-	changes <- state.StateChanged{Seq: 1, Source: &state.EventSource{WorktreeID: "a"}, Changed: []string{"service_changed"}}
-	second := time.NewTimer(85 * time.Millisecond)
-	<-second.C
-	changes <- state.StateChanged{Seq: 2, Source: &state.EventSource{WorktreeID: "a"}, Changed: []string{"service_changed"}}
-	finish := time.NewTimer(90 * time.Millisecond)
-	<-finish.C
-	cancel()
-	var stats runner.SubscriptionStats
-	select {
-	case stats = <-done:
-	case <-time.After(time.Second):
-		t.Fatal("task worker did not join")
-	}
-	if stats.ModelCalls != 0 || stats.NoEventPolls != stats.Polls {
-		t.Fatalf("normal fake status called provider: %+v", stats)
-	}
-	t.Logf("MEASURE {\"kind\":\"idle_attention\",\"timeline_ms\":250,\"interval_ms\":5,\"candidate_calibration_ms\":50,\"events\":2,\"status_reads\":%d,\"model_calls\":%d}", reads.Load(), stats.ModelCalls)
 }
 func TestRuntimeFormatCompatibility(t *testing.T) {
 	path := os.Getenv("OBERTH_COMPAT_PATH")

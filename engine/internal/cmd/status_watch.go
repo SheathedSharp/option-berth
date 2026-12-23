@@ -308,7 +308,7 @@ func watchTopBar(doc statusDocument, now time.Time) string {
 // watchHelpStrip is the communication metrics strip. Its counts are the same
 // reduction the full status view prints, so the two screens cannot disagree.
 // When the full line exceeds width (e.g. 80-col terminals), it switches to the
-// compact form so delivery and triage counts stay visible instead of being
+// compact form so delivery counts stay visible instead of being
 // clipped off the right edge.
 func watchHelpStrip(doc statusDocument, width int) string {
 	help := projectHelpSummary(doc)

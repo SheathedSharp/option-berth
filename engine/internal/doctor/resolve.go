@@ -9,7 +9,6 @@ import (
 
 	"github.com/sheathedsharp/option-berth/engine/internal/config"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
-	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
@@ -59,7 +58,6 @@ func (e *Env) resolvePaths() {
 	resolvePath(&e.ConfigDir, runtimesvc.ConfigDir)
 	resolvePath(&e.SocketPath, runtimesvc.SocketPath)
 	resolvePath(&e.DBPath, store.Path)
-	resolvePath(&e.SettingsPath, paths.AttnConfigPath)
 }
 
 // resolveSeams fills the functions a check calls to see something the doctor

@@ -382,7 +382,7 @@ function Install-Oberth {
         if ($hasOnboard) {
             try { & $installed __onboard --mark-skipped *> $null } catch { }
         }
-        Write-Host "onboarding skipped (-NoSetup); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'"
+        Write-Host "onboarding skipped (-NoSetup); adjust anytime with 'oberth hooks' or 'oberth feedback'"
     }
     elseif ($env:CI) {
         Write-Host 'onboarding skipped (CI)'
@@ -431,83 +431,18 @@ function Install-Oberth {
                 }
                 catch { }
             }
-            $attnSummary = 'off (run ''oberth attn'' anytime)'
+            $attnSummary = 'built-in local notes & focus filter (zero key)'
             $fbSummary = 'off (run ''oberth feedback'' anytime)'
 
             Write-Host ''
-            Write-Host "option-berth $Version - 2 quick optional choices (press Ctrl-C to stop anytime)"
+            Write-Host "option-berth $Version - 1 quick optional choice (press Ctrl-C to stop anytime)"
             Write-Host ''
 
-            # [1/2] Attention
-            $attnStatus = $null
-            try { $attnStatus = (& $installed attn status --json 2>$null) -join "`n" | ConvertFrom-Json } catch { }
-            if ($null -ne $attnStatus) {
-                Write-CardOpen '1/2 - Attention (optional, off by default)'
-                if ($attnStatus.enabled) {
-                    $attnModel = if ($attnStatus.model) { " ($($attnStatus.model))" } else { '' }
-                    Write-CardLine "Already on$attnModel. Run 'oberth attn' anytime to change." 'Green'
-                    $attnSummary = "on$attnModel"
-                }
-                else {
-                    Write-CardLine 'Uses a small model to watch background services and alert your coding agent'
-                    Write-CardLine 'only when an issue affects its work. Never sends source code or secrets.'
-                    $ans = Read-Host '|  > Enable Attention now? [y/N]'
-                    if ($ans -match '^(?i)y(es)?$') {
-                        while ($true) {
-                            $preset = (Read-Host '|  > Provider (openrouter, typesafe, openai, anthropic, ollama, or custom) [openai]').Trim()
-                            if (-not $preset) { $preset = 'openai' }
-                            $cfgArgs = @('attn', 'config')
-                            $needsKey = $true
-                            if ($preset -eq 'custom') {
-                                $endpoint = (Read-Host '|  > Endpoint URL').Trim()
-                                $protocol = (Read-Host '|  > Protocol (openai_chat, anthropic, decisions) [openai_chat]').Trim()
-                                if (-not $protocol) { $protocol = 'openai_chat' }
-                                $modelName = (Read-Host '|  > Model name').Trim()
-                                $cfgArgs += @('--endpoint', $endpoint, '--protocol', $protocol, '--model', $modelName)
-                                if ($endpoint -match '^https?://(127\.0\.0\.1|localhost|\[::1\])(:|/)') { $needsKey = $false }
-                            }
-                            else {
-                                $cfgArgs += @('--preset', $preset)
-                                $modelName = (Read-Host '|  > Model name (press Enter for preset default)').Trim()
-                                if ($modelName) { $cfgArgs += @('--model', $modelName) }
-                                if ($preset -eq 'ollama') { $needsKey = $false }
-                            }
-                            if ($needsKey) {
-                                $sec = Read-Host '|  > API key (input hidden)' -AsSecureString
-                                $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-                                try { $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-                                $cfgArgs += '--key-stdin'
-                                $plainKey | & $installed @cfgArgs
-                            }
-                            else {
-                                & $installed @cfgArgs
-                            }
-                            if ($LASTEXITCODE -eq 0) {
-                                & $installed attn on | Out-Null
-                                Write-CardLine 'Attention is on.' 'Green'
-                                $attnSummary = 'on'
-                                break
-                            }
-                            $retry = Read-Host '|  > Connection check failed. Try again? [y/N]'
-                            if ($retry -notmatch '^(?i)y(es)?$') {
-                                Write-CardLine "Skipped Attention (run 'oberth attn' anytime)."
-                                break
-                            }
-                        }
-                    }
-                    else {
-                        Write-CardLine "Skipped Attention (run 'oberth attn' anytime)."
-                    }
-                }
-                Write-CardClose
-                Write-Host ''
-            }
-
-            # [2/2] Feedback
+            # [1/1] Feedback
             $fbStatus = $null
             try { $fbStatus = (& $installed feedback status --json 2>$null) -join "`n" | ConvertFrom-Json } catch { }
             if ($null -ne $fbStatus) {
-                Write-CardOpen '2/2 - Help improve option-berth (optional, off by default)'
+                Write-CardOpen '1/1 - Help improve option-berth (optional, off by default)'
                 if ($fbStatus.disabled_by_env) {
                     Write-CardLine 'Disabled by BERTH_NO_FEEDBACK.'
                     $fbSummary = 'disabled by BERTH_NO_FEEDBACK'
@@ -559,11 +494,11 @@ function Install-Oberth {
             Write-CardLine "feedback   $fbSummary"
             Write-CardLine "new repo   cd <project> && oberth init" 'Green'
             Write-CardLine "existing   cd <project> && oberth up --wait" 'Green'
-            Write-CardLine "Check or change settings anytime: 'oberth hooks', 'oberth attn config', 'oberth feedback'."
+            Write-CardLine "Check or change settings anytime: 'oberth hooks', 'oberth feedback'."
             Write-CardClose
         }
         catch {
-            Write-Warning "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks', 'oberth attn config', or 'oberth feedback'"
+            Write-Warning "onboarding did not complete (installation still succeeded); adjust anytime with 'oberth hooks' or 'oberth feedback'"
         }
     }
     else {

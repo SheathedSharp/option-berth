@@ -34,7 +34,7 @@ var mcpCmd = &cobra.Command{
 		"carries newline-delimited JSON-RPC.\n\n" +
 		"MCP owns the agent's daily inspect/log/up/restart/down loop. Setup, manifest editing,\n" +
 		"destructive port takeover (`oberth up --replace`), ad-hoc `start`/`kill`, `doctor`,\n" +
-		"`hooks`, and `attn config` stay on the CLI by design.\n\n" +
+		"and `hooks` stay on the CLI by design.\n\n" +
 		"Use --print-config to print a reviewable client snippet without modifying disk.",
 	Args: cobra.MaximumNArgs(1),
 	RunE: mcpRun,

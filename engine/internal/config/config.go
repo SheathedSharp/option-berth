@@ -164,7 +164,7 @@ type AttentionConfig struct {
 	SuppressStaleUnfocused *bool `yaml:"suppress_stale_unfocused"`
 	// MuteServices lists service names or filepath.Match globs (e.g.
 	// "*-telemetry", "storybook") to silence from mid-turn hooks and MCP
-	// piggybacks. Notes remain visible in `oberth attn notes` and `oberth status`.
+	// piggybacks. Notes remain visible in `oberth status`.
 	MuteServices []string `yaml:"mute_services"`
 	// AlwaysAlert lists service names or globs (e.g. "auth*", "payments") that
 	// bypass focus deferral and always deliver immediately.
@@ -520,7 +520,7 @@ const template = `# option-berth configuration
 #   # weights:                     # optional DIY baseline overrides (any action name)
 #   #   logs_first_error: { tokens: 4000, steps: 2.0, seconds: 10 }
 
-# attention:        # Runtime-intrinsic hygiene & optional semantic triage rules
+# attention:        # Built-in deterministic alert delivery rules (zero key)
 #   suppress_stale_unfocused: true  # default true: suppress mechanical staleness outside focus
 #   focus_filter: false             # opt-in true only for strict closed-DAG repos (off by default to protect hidden queue/DB consumers)
 #   mute_services: []               # service names or globs, e.g. ["*-telemetry", "storybook"]

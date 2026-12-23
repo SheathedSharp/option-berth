@@ -49,7 +49,6 @@ func publishNotes(t *testing.T, home, root, revision string) {
 	t.Helper()
 	root = groups.Canonical(root)
 	engine := attnengine.New(attnengine.Options{Home: home})
-	t.Cleanup(engine.Stop)
 	engine.Observe(hookWorld(root, revision))
 }
 

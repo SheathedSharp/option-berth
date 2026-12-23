@@ -38,7 +38,6 @@ func TestEverythingIsInTheOneDirectory(t *testing.T) {
 		got  string
 	}{
 		{"config", ConfigPath()},
-		{"attention settings", AttnConfigPath()},
 		{"database", DB()},
 		{"socket", Socket()},
 		{"log file", LogPath()},

@@ -59,8 +59,8 @@ func TestStatusPrintsOneLineForAnOpenNote(t *testing.T) {
 			if !strings.Contains(out, "1 high note open") {
 				t.Fatalf("%s output is missing the open-note line:\n%s", name, out)
 			}
-			if !strings.Contains(out, "`oberth attn notes`") {
-				t.Fatalf("%s output does not point at the exact read:\n%s", name, out)
+			if strings.Contains(out, "oberth attn") {
+				t.Fatalf("%s output should not reference removed oberth attn:\n%s", name, out)
 			}
 		})
 	}

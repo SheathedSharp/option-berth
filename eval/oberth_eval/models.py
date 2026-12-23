@@ -26,32 +26,26 @@ from typing import Any, Callable
 
 ARM_NATIVE = "native"
 ARM_OBERTH = "oberth"
-ARM_OBERTH_ATTN = "oberth+attn"
 ARMS = (
     ARM_NATIVE,
     ARM_OBERTH,
-    ARM_OBERTH_ATTN,
 )
 def arm_has_oberth(arm: str) -> bool:
     """Whether this arm is given the product under test.
 
-    Both oberth arms reflect the real default installation (CLI + built-in
-    oberth mcp + bundled skill + passive L1 hooks) and share the same safety
-    boundary so comparing `oberth` vs `oberth+attn` isolates the single opt-in
-    paid L2 Attention model variable.
+    ``oberth`` reflects the real default zero-key installation: CLI, built-in
+    ``oberth mcp``, bundled skill, passive hooks, and built-in deterministic
+    local Attention notes.
     """
-    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
+    return arm == ARM_OBERTH
 def arm_uses_skill(arm: str) -> bool:
-    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
+    return arm == ARM_OBERTH
 def arm_uses_hooks(arm: str) -> bool:
-    """Whether this arm stages passive Attention hooks alongside the product."""
-    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
-def arm_uses_attn(arm: str) -> bool:
-    """Whether this arm turns the optional paid L2 model triage on."""
-    return arm == ARM_OBERTH_ATTN
+    """Whether this arm stages built-in hooks alongside the product."""
+    return arm == ARM_OBERTH
 def arm_uses_mcp(arm: str) -> bool:
     """Whether this arm registers the built-in stdio `oberth mcp` server."""
-    return arm in (ARM_OBERTH, ARM_OBERTH_ATTN)
+    return arm == ARM_OBERTH
 @dataclasses.dataclass
 class HttpResult:
     status: int | None

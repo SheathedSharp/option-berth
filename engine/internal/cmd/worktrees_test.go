@@ -295,7 +295,7 @@ func TestPrintWorktreesBirdEyeTableAndHints(t *testing.T) {
 		"demo@billing", "feat/billing", "3/4 broken", "2 open",
 		"demo@old", "gone · 1 running", ":21790",
 		"stop gone:  oberth down --identity wt_abcdef012345",
-		"alerts:     oberth attn notes --project /work/demo-billing",
+		"alerts:     oberth status /work/demo-billing",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)

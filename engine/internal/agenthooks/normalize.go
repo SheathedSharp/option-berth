@@ -228,7 +228,6 @@ func IsOberthToolOrCommand(ev NormalizedEvent) bool {
 		"oberth restart",
 		"oberth down",
 		"oberth runtime inspect",
-		"oberth attn notes",
 	} {
 		if strings.Contains(lower, verb) {
 			return true

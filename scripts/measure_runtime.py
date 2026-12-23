@@ -33,14 +33,14 @@ def main():
             source.extractall(baseline, filter="data")
         target = baseline / "engine/internal/runtimecheck"
         target.mkdir()
-        for name in ("measure_test.go", "measure_poll_test.go"):
+        for name in ("measure_test.go",):
             # Adapt only shared harness imports when the archive predates the host rename.
             fixture = (repo / "engine/internal/runtimecheck" / name).read_text()
             if (baseline / "engine/internal/daemon").is_dir():
                 fixture = fixture.replace("/engine/internal/runtimesvc/", "/engine/internal/daemon/")
             (target / name).write_text(fixture)
         env = os.environ.copy()
-        env.update(HOME=str(root / "home"), BERTH_HOME=str(root / "state"), BERTH_ATTN="0",
+        env.update(HOME=str(root / "home"), BERTH_HOME=str(root / "state"),
                    GOPROXY="off", GOTOOLCHAIN="local", GOCACHE=cache, GOPATH=gopath,
                    OBERTH_RUNTIME_MEASURE="1", OBERTH_COMPAT_PATH=str(root / "compat.db"))
         for candidate in (True, False):
@@ -50,7 +50,7 @@ def main():
             command = ["go", "test", "-v", "-count=1", "-timeout=30s"]
             if candidate:
                 command += ["-tags=runtime_events"]
-            command += ["./internal/runtimecheck", "-run", "^(TestRuntimeMeasurement|TestAttentionReadMeasurement|TestRuntimeFormatCompatibility)$"]
+            command += ["./internal/runtimecheck", "-run", "^(TestRuntimeMeasurement|TestRuntimeFormatCompatibility)$"]
             subprocess.run(command, cwd=(repo if candidate else baseline) / "engine", env=env, check=True)
 
         # Reverse direction: prior writer -> candidate read-only history reader.

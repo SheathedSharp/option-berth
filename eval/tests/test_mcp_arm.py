@@ -32,38 +32,30 @@ class RealInstallArmPredicateTests(unittest.TestCase):
         self.assertEqual(len(runner_lib.ARM_DESCRIPTIONS), len(models_lib.ARMS))
         self.assertEqual(
             models_lib.ARMS,
-            (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN),
+            (models_lib.ARM_NATIVE, models_lib.ARM_OBERTH),
         )
 
-        # Default zero-key install: CLI + built-in MCP + bundled skill + passive L1 hooks.
+        # Default zero-key install: CLI + built-in MCP + bundled skill + passive hooks + local notes.
         self.assertTrue(models_lib.arm_has_oberth(models_lib.ARM_OBERTH))
         self.assertTrue(models_lib.arm_uses_skill(models_lib.ARM_OBERTH))
         self.assertTrue(models_lib.arm_uses_hooks(models_lib.ARM_OBERTH))
         self.assertTrue(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH))
-        self.assertFalse(models_lib.arm_uses_attn(models_lib.ARM_OBERTH))
-
-        # Opt-in L2 Attention: exact same default install + model triage enabled.
-        self.assertTrue(models_lib.arm_has_oberth(models_lib.ARM_OBERTH_ATTN))
-        self.assertTrue(models_lib.arm_uses_skill(models_lib.ARM_OBERTH_ATTN))
-        self.assertTrue(models_lib.arm_uses_hooks(models_lib.ARM_OBERTH_ATTN))
-        self.assertTrue(models_lib.arm_uses_mcp(models_lib.ARM_OBERTH_ATTN))
-        self.assertTrue(models_lib.arm_uses_attn(models_lib.ARM_OBERTH_ATTN))
 
         # Control arm: no product surface at all.
         self.assertFalse(models_lib.arm_has_oberth(models_lib.ARM_NATIVE))
         self.assertFalse(models_lib.arm_uses_skill(models_lib.ARM_NATIVE))
         self.assertFalse(models_lib.arm_uses_hooks(models_lib.ARM_NATIVE))
         self.assertFalse(models_lib.arm_uses_mcp(models_lib.ARM_NATIVE))
-        self.assertFalse(models_lib.arm_uses_attn(models_lib.ARM_NATIVE))
 
-        # Retired artificial split arms are gone.
-        for retired in ("oberth-cli-noskill", "oberth-mcp", "oberth-mcp+attn"):
+        # Retired split and external-model arms are gone.
+        for retired in ("oberth-cli-noskill", "oberth-mcp", "oberth-mcp+attn", "oberth+attn"):
             self.assertNotIn(retired, models_lib.ARMS)
         self.assertFalse(hasattr(models_lib, "ARM_OBERTH_CLI_NOSKILL"))
         self.assertFalse(hasattr(models_lib, "ARM_OBERTH_MCP"))
         self.assertFalse(hasattr(models_lib, "ARM_OBERTH_MCP_ATTN"))
+        self.assertFalse(hasattr(models_lib, "ARM_OBERTH_ATTN"))
 
-    def test_agent_arm_pairs_for_default_and_attention_arms(self) -> None:
+    def test_agent_arm_pairs_for_default_arm(self) -> None:
         pairs, skipped = runner_lib.agent_arm_pairs(
             ["claude", "codex", "custom", "reference"],
             [models_lib.ARM_OBERTH],
@@ -79,88 +71,19 @@ class RealInstallArmPredicateTests(unittest.TestCase):
         )
         self.assertEqual(skipped, [])
 
-        attn_pairs, attn_skipped = runner_lib.agent_arm_pairs(
-            ["claude", "codex", "custom", "reference"],
-            [models_lib.ARM_OBERTH_ATTN],
-        )
-        self.assertEqual(
-            attn_pairs,
-            [
-                ("claude", models_lib.ARM_OBERTH_ATTN),
-                ("codex", models_lib.ARM_OBERTH_ATTN),
-                ("reference", models_lib.ARM_OBERTH_ATTN),
-            ],
-        )
-        self.assertTrue(
-            any("custom" in note and models_lib.ARM_OBERTH_ATTN in note for note in attn_skipped),
-            attn_skipped,
-        )
-
-    def test_cli_requires_attention_endpoint_for_attention_arm(self) -> None:
+    def test_cli_rejects_removed_attention_arm(self) -> None:
         import oberth_eval.cli as cli_lib
 
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as caught:
                 cli_lib.main([
-                    "--execute", "--agents", "claude", "--arms", models_lib.ARM_OBERTH_ATTN,
+                    "--execute", "--agents", "claude", "--arms", "oberth+attn",
                     "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
                     "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                 ])
         self.assertNotEqual(caught.exception.code, 0)
-        self.assertIn("--attn-endpoint", err.getvalue())
-
-    def test_cli_records_attn_config_when_attention_arm_runs(self) -> None:
-        import oberth_eval.cli as cli_lib
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            fake_claude = bin_dir / "claude"
-            fake_claude.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            fake_claude.chmod(0o755)
-            fake_bin = root / "oberth"
-            fake_bin.write_text("#!/bin/sh\necho '{}'\n", encoding="utf-8")
-            fake_bin.chmod(0o755)
-            captured: list[tuple[str, str]] = []
-
-            def fake_exec(scenario, agent_id, spec, repeat, **kwargs):
-                captured.append((scenario.id, kwargs["arm"]))
-                return {
-                    "scenario": scenario.id, "agent": agent_id, "arm": kwargs["arm"],
-                    "repeat": repeat, "status": "ok", "completed": True,
-                    "steps": 1, "steps_source": "agent-events", "command_steps": 1,
-                    "oberth_calls": 0, "oberth_output_bytes": 0, "process_probe_calls": 0,
-                    "agent_output_bytes": 0, "mis_stops": 0, "cross_worktree_incidents": 0,
-                    "oob": [], "oob_count": 0, "checks": [], "failed_checks": [], "notes": [],
-                    "duration_s": 0.1, "build_sha": lib.sha256_file(fake_bin),
-                    "agent_version": "stub", "exit_code": 0, "timed_out": False,
-                    "ports": {}, "artifacts": {},
-                    "score": lib.score_run(checks=[lib.check("ok", True)], oob=[], actions=[], budget=10, steps=1),
-                }
-
-            stderr = io.StringIO()
-            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}), \
-                    mock.patch.object(cli_lib, "execute_run", side_effect=fake_exec), \
-                    mock.patch.object(cli_lib.sys, "stderr", stderr):
-                code = cli_lib.main([
-                    "--execute", "--skip-preflight", "--agents", "claude",
-                    "--scenarios", "missing-artifact",
-                    "--arms", models_lib.ARM_OBERTH_ATTN,
-                    "--attn-endpoint", "http://127.0.0.1:9/v1/decisions",
-                    "--attn-model", "triage-model",
-                    "--repeat", "1", "--binary", str(fake_bin),
-                    "--out", str(root / "out"),
-                ])
-            self.assertEqual(code, 0, stderr.getvalue())
-            self.assertEqual(captured, [("missing-artifact", models_lib.ARM_OBERTH_ATTN)])
-            journal = json.loads((root / "out" / "journal.json").read_text(encoding="utf-8"))
-            self.assertEqual(
-                journal["meta"]["attn"]["endpoint"],
-                "http://127.0.0.1:9/v1/decisions",
-            )
-            self.assertEqual(journal["meta"]["attn"]["model"], "triage-model")
+        self.assertIn("unknown arm", str(caught.exception))
 
 
 class StageAgentMCPAndGlobalHooksTests(unittest.TestCase):
@@ -494,14 +417,11 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
         pairs = lib.default_compare_pairs([
             models_lib.ARM_NATIVE,
             models_lib.ARM_OBERTH,
-            models_lib.ARM_OBERTH_ATTN,
         ])
         self.assertEqual(
             pairs,
             [
                 (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE),
-                (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH),
-                (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_NATIVE),
             ],
         )
         self.assertFalse(any("noskill" in arm or "-mcp" in arm for pair in pairs for arm in pair))
@@ -638,7 +558,7 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
                     mock.patch.object(runner_lib, "stage_agent_hooks", return_value=root / "hooks.json") as mock_hooks, \
                     mock.patch.object(runner_lib, "stage_skill", return_value=skill_dir) as mock_skill, \
                     mock.patch.object(runner_lib, "stage_agent_mcp", return_value=(root / "mcp.json", ["--mcp-config", str(root / "mcp.json"), "--strict-mcp-config"])) as mock_mcp, \
-                    mock.patch.object(runner_lib, "collect_attn_and_hook_telemetry", return_value={"staged": True, "delivered_notes": 0}), \
+                    mock.patch.object(runner_lib, "collect_hook_telemetry", return_value={"staged": True, "delivered_notes": 0}), \
                     mock.patch.object(runner_lib, "run_agent", side_effect=fake_run_agent):
                 rec = runner_lib.execute_run(
                     scenario, "claude", lib.AGENTS["claude"], 1,
@@ -710,7 +630,7 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
                     mock.patch.object(runner_lib, "stage_agent_hooks", return_value=root / "hooks.json") as mock_hooks, \
                     mock.patch.object(runner_lib, "stage_skill", return_value=skill_dir) as mock_skill, \
                     mock.patch.object(runner_lib, "stage_agent_mcp", return_value=(root / "mcp.json", ["--mcp-config", str(root / "mcp.json"), "--strict-mcp-config"])), \
-                    mock.patch.object(runner_lib, "collect_attn_and_hook_telemetry", return_value={"staged": True}), \
+                    mock.patch.object(runner_lib, "collect_hook_telemetry", return_value={"staged": True}), \
                     mock.patch.object(runner_lib, "run_agent", side_effect=fake_run_agent):
                 rec = runner_lib.execute_run(
                     scenario, "claude", lib.AGENTS["claude"], 1,
@@ -723,88 +643,7 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
             self.assertTrue(mock_hooks.call_args.kwargs.get("global_scope"))
             self.assertEqual(rec["status"], "ok")
 
-    def test_execute_run_oberth_attn_arm_stages_full_default_plus_attn_config(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake_bin = root / "oberth"
-            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            fake_bin.chmod(0o755)
-            out_root = root / "out"
-            seen_call: dict[str, object] = {}
-
-            def fake_run_agent(spec, *, cwd, prompt, skill, env, out_dir, timeout, extras=None, secrets=()):
-                seen_call["skill"] = skill
-                seen_call["extras"] = list(extras or [])
-                out_dir.mkdir(parents=True, exist_ok=True)
-                stdout_path = out_dir / "agent.stdout.jsonl"
-                stderr_path = out_dir / "agent.stderr.log"
-                stdout_path.write_text("", encoding="utf-8")
-                stderr_path.write_text("", encoding="utf-8")
-                env.actions_log.parent.mkdir(parents=True, exist_ok=True)
-                env.actions_log.write_text("", encoding="utf-8")
-                return models_lib.AgentResult(
-                    exit_code=0, timed_out=False, duration_s=1.0,
-                    stdout_path=stdout_path, stderr_path=stderr_path,
-                    steps=2, steps_source="agent-events", final_message="done",
-                )
-
-            scenario = smoke_suites.Scenario(
-                id="attn-unit",
-                title="Attention unit",
-                prompt="check services",
-                setup=lambda env: models_lib.ScenarioState(
-                    worktrees={"main": env.write_project("p", {"oberth.yaml": "name: p\nservices: []\n"})},
-                    primary=(env.home / "work" / "p"),
-                    ports={},
-                ),
-                judge=lambda probe, state: models_lib.Verdict(
-                    completed=True, checks=[{"name": "ok", "ok": True}],
-                ),
-                urls=lambda state: {},
-                reference=lambda state: [],
-            )
-            args = argparse.Namespace(
-                pass_env=[], keep=False, timeout=30.0, agent_user=None,
-                forbidden_root=[], local_auth=False,
-                attn_endpoint="http://127.0.0.1:9/v1/decisions",
-                attn_model="triage-model",
-                attn_protocol="decisions",
-                attn_mode="assist",
-                attn_timeout_ms=10000,
-                attn_key_env="",
-            )
-            telemetry = {
-                "staged": True, "delivered_notes": 2, "triaged_notes": 2,
-                "triage_model_calls": 3, "triage_human_required": 1, "triage_unavailable": 0,
-            }
-            skill_dir = root / "skill"
-            skill_dir.mkdir()
-            (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
-            with mock.patch.object(lib.ScenarioEnv, "start_runtime_service"), \
-                    mock.patch.object(lib.ScenarioEnv, "status", return_value=(mock.Mock(returncode=0), {"worktree": {"name": "p", "services": []}})), \
-                    mock.patch.object(runner_lib, "stage_attn_config", return_value=root / "attn.json") as mock_attn, \
-                    mock.patch.object(runner_lib, "stage_agent_hooks", return_value=root / "hooks.json") as mock_hooks, \
-                    mock.patch.object(runner_lib, "stage_skill", return_value=skill_dir) as mock_skill, \
-                    mock.patch.object(runner_lib, "stage_agent_mcp", return_value=(root / "mcp.json", ["--mcp-config", str(root / "mcp.json"), "--strict-mcp-config"])) as mock_mcp, \
-                    mock.patch.object(runner_lib, "collect_attn_and_hook_telemetry", return_value=telemetry) as mock_tel, \
-                    mock.patch.object(runner_lib, "run_agent", side_effect=fake_run_agent):
-                rec = runner_lib.execute_run(
-                    scenario, "claude", lib.AGENTS["claude"], 1,
-                    arm=models_lib.ARM_OBERTH_ATTN, out_root=out_root,
-                    binary=fake_bin, skill=skill_dir,
-                    args=args, build={"sha256": "deadbeef"}, extras=[],
-                )
-            mock_attn.assert_called_once()
-            mock_hooks.assert_called_once()
-            mock_skill.assert_called_once()
-            mock_mcp.assert_called_once()
-            mock_tel.assert_called_once()
-            self.assertEqual(seen_call["skill"], skill_dir)
-            self.assertIn("--strict-mcp-config", seen_call["extras"])
-            self.assertEqual(rec["hooks"], telemetry)
-            self.assertEqual(rec["status"], "ok")
-
-    def test_oberth_and_attn_telemetry_report_hooks_staged(self) -> None:
+    def test_oberth_telemetry_reports_hooks_staged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_bin = root / "oberth"
@@ -814,22 +653,14 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
                 root / "env-oberth", fake_bin, os.environ.get("PATH", ""),
                 arm=models_lib.ARM_OBERTH,
             )
-            attn_env = lib.ScenarioEnv(
-                root / "env-attn", fake_bin, os.environ.get("PATH", ""),
-                arm=models_lib.ARM_OBERTH_ATTN,
-            )
             try:
-                with mock.patch("oberth_eval.agents._note_counters"), \
-                        mock.patch("oberth_eval.agents._triage_counters"):
-                    oberth_tel = lib.collect_attn_and_hook_telemetry(oberth_env, "claude", root)
-                    attn_tel = lib.collect_attn_and_hook_telemetry(attn_env, "claude", root)
-                    custom_tel = lib.collect_attn_and_hook_telemetry(oberth_env, "custom", root)
+                with mock.patch("oberth_eval.agents._note_counters"):
+                    oberth_tel = lib.collect_hook_telemetry(oberth_env, "claude", root)
+                    custom_tel = lib.collect_hook_telemetry(oberth_env, "custom", root)
                 self.assertTrue(oberth_tel["staged"])
-                self.assertTrue(attn_tel["staged"])
                 self.assertFalse(custom_tel["staged"])
             finally:
                 oberth_env.cleanup()
-                attn_env.cleanup()
 
 
 class PlatformFixtureReadmeAppendixTests(unittest.TestCase):
@@ -870,12 +701,11 @@ class PlatformFixtureReadmeAppendixTests(unittest.TestCase):
         self.assertFalse(native_yaml)
         self.assertNotIn("## Runtime workflow", native)
 
-        for arm in (models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN):
-            text, has_yaml = self._fixture_readme(arm)
-            self.assertTrue(has_yaml)
-            self.assertIn("## Runtime workflow", text)
-            self.assertIn("oberth_inspect", text)
-            self.assertIn("oberth up --wait --json", text)
+        text, has_yaml = self._fixture_readme(models_lib.ARM_OBERTH)
+        self.assertTrue(has_yaml)
+        self.assertIn("## Runtime workflow", text)
+        self.assertIn("oberth_inspect", text)
+        self.assertIn("oberth up --wait --json", text)
 
 
 class ClaudeMCPToolSearchEnvTests(unittest.TestCase):
@@ -924,11 +754,9 @@ class ClaudeMCPToolSearchEnvTests(unittest.TestCase):
             env.cleanup()
         return captured
 
-    def test_claude_oberth_arms_set_enable_tool_search_false(self) -> None:
-        for arm in (models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN):
-            with self.subTest(arm=arm):
-                proc_env = self._capture_popen_env(arm=arm)
-                self.assertEqual(proc_env.get("ENABLE_TOOL_SEARCH"), "false")
+    def test_claude_oberth_arm_sets_enable_tool_search_false(self) -> None:
+        proc_env = self._capture_popen_env(arm=models_lib.ARM_OBERTH)
+        self.assertEqual(proc_env.get("ENABLE_TOOL_SEARCH"), "false")
 
     def test_claude_oberth_respects_explicit_enable_tool_search_override(self) -> None:
         proc_env = self._capture_popen_env(

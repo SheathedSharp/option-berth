@@ -27,11 +27,13 @@ if _EVAL_ROOT not in sys.path:
 from oberth_eval.reporting import REPORT_SCHEMA  # noqa: E402
 
 SCHEMA = "oberth.site-eval/v1"
-# The site contract requires the product row and its control. The attention
-# arm is optional: it is published when the report measured it, and its
-# absence must not make an otherwise publishable report unpublishable.
+# The site contract compares the default zero-key oberth install against the
+# native control.
 ARMS = ("oberth", "native")
-ATTENTION_ARM = "oberth+attn"
+_SUITE_PREFIXES = {
+    "platform": "plat-",
+    "wild": "wild-",
+}
 
 
 class ExportError(RuntimeError):
@@ -85,6 +87,21 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     if not runs:
         raise ExportError("the report has no runs")
 
+    # A merged `suite=all` report carries both `plat-*` and `wild-*` runs.
+    # When the caller promotes a single named suite (`platform` or `wild`),
+    # isolate that suite's runs instead of silently mixing two benchmarks.
+    suite_prefix = _SUITE_PREFIXES.get(suite)
+    if suite_prefix and any(
+        str(run.get("scenario") or "").startswith(tuple(_SUITE_PREFIXES.values()))
+        for run in runs
+    ):
+        runs = [
+            run for run in runs
+            if str(run.get("scenario") or "").startswith(suite_prefix)
+        ]
+        if not runs:
+            raise ExportError(f"the report has no runs for suite {suite!r}")
+
     agents = report.get("agents") or {}
     if agent_id is None:
         agent_id, agent_version = _one(agents, "agent")
@@ -106,7 +123,6 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         raise ExportError("the report has no valid runs (all runs hit harness_error)")
 
     by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
-    by_arm[ATTENTION_ARM] = []
     for run in valid_runs:
         arm = run.get("arm")
         if arm in by_arm:
@@ -114,11 +130,8 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     for arm in ARMS:
         if not by_arm[arm]:
             raise ExportError(f"no runs for arm {arm!r}")
-    # The attention arm publishes when the report measured it; its absence must
-    # not make an otherwise publishable report unpublishable.
     published_arms = list(ARMS)
-    if by_arm[ATTENTION_ARM]:
-        published_arms.append(ATTENTION_ARM)
+    published_runs = [run for arm in published_arms for run in by_arm[arm]]
 
     # The workflow records the model for every provider so that shards can be
     # merged without guessing; the snapshot needs the model of the one agent in
@@ -131,7 +144,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         )
     model = models[agent_id]
 
-    scenarios = sorted({run["scenario"] for run in valid_runs})
+    scenarios = sorted({run["scenario"] for run in published_runs})
     if not scenarios:
         raise ExportError("the report names no scenario")
 
@@ -207,7 +220,7 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         "agent": {"id": agent_id, "version": agent_version},
         "model": model,
         "repeat": repeat,
-        "runs": len(valid_runs),
+        "runs": len(published_runs),
         "scenarios": len(scenarios),
         "arms": published_arms,
         "metrics": metrics,
@@ -215,11 +228,17 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         "comparable_scenarios": comparable_scenarios,
     }
     scale = report.get("benchmark_scale")
-    if isinstance(scale, dict):
+    if isinstance(scale, dict) and suite != "wild":
         snapshot["benchmark_scale"] = scale
     matrix = report.get("capability_matrix")
     if isinstance(matrix, list):
-        snapshot["capability_matrix"] = matrix
+        scenario_set = set(scenarios)
+        filtered = [
+            item for item in matrix
+            if not isinstance(item, dict) or not item.get("id") or item["id"] in scenario_set
+        ]
+        if filtered:
+            snapshot["capability_matrix"] = filtered
     return snapshot
 
 

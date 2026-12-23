@@ -1019,108 +1019,65 @@ class TokenTelemetryTests(unittest.TestCase):
 
 
 class ArmPairTests(unittest.TestCase):
-    def test_the_attention_arm_needs_a_hook_capable_provider(self) -> None:
-        import oberth_eval.cli as agent_eval_cli
-        import oberth_eval.runner as agent_eval
-
-        pairs, skipped = agent_eval.agent_arm_pairs(["custom"], [models_lib.ARM_OBERTH_ATTN])
-        self.assertEqual(pairs, [])
-        self.assertTrue(any("does not read" in note for note in skipped))
-        pairs, _ = agent_eval.agent_arm_pairs(
-            ["claude", "codex", "reference"], [models_lib.ARM_OBERTH_ATTN],
-        )
-        self.assertEqual(pairs, [
-            ("claude", models_lib.ARM_OBERTH_ATTN),
-            ("codex", models_lib.ARM_OBERTH_ATTN),
-            ("reference", models_lib.ARM_OBERTH_ATTN),
-        ])
-
-    def test_the_native_control_variants_are_gone(self) -> None:
+    def test_the_two_arms_are_native_and_oberth(self) -> None:
         self.assertEqual(
             set(lib.ARMS),
             {
                 models_lib.ARM_NATIVE,
                 models_lib.ARM_OBERTH,
-                models_lib.ARM_OBERTH_ATTN,
             },
         )
-        for retired in ("oberth+hooks", "oberth-noskill", "oberth-cli-noskill", "oberth-mcp", "oberth-mcp+attn"):
+        for retired in ("oberth+hooks", "oberth-noskill", "oberth-cli-noskill", "oberth-mcp", "oberth-mcp+attn", "oberth+attn"):
             self.assertNotIn(retired, lib.ARMS)
 
-    def test_the_real_install_attention_arm_predicates(self) -> None:
-        arm = models_lib.ARM_OBERTH_ATTN
+    def test_the_real_install_oberth_arm_predicates(self) -> None:
+        arm = models_lib.ARM_OBERTH
         self.assertTrue(lib.arm_has_oberth(arm))
         self.assertTrue(lib.arm_uses_mcp(arm))
-        self.assertTrue(lib.arm_uses_attn(arm))
         self.assertTrue(lib.arm_uses_hooks(arm))
         self.assertTrue(lib.arm_uses_skill(arm))
         import oberth_eval.runner as agent_eval
 
         pairs, skipped = agent_eval.agent_arm_pairs(["claude", "custom", "reference"], [arm])
-        self.assertEqual(pairs, [("claude", arm), ("reference", arm)])
-        self.assertTrue(any("custom" in note and "MCP" in note for note in skipped))
+        self.assertEqual(pairs, [("claude", arm), ("custom", arm), ("reference", arm)])
+        self.assertEqual(skipped, [])
 
-        payload = agent_eval.assemble_payload(
-            {
-                "build": {"sha256": "abc", "version": "v", "commit": "c"},
-                "arms": [arm], "repeat": 1, "scenarios": [],
-                "agents": {}, "skill": {}, "attn": {"endpoint": "http://127.0.0.1:9", "model": "m"},
-            },
-            [],
-        )
-        self.assertTrue(any(arm in note and "attn.json" in note for note in payload["notes"]))
-
-    def test_a_mixed_run_records_the_skipped_pair(self) -> None:
-        import oberth_eval.cli as agent_eval_cli
+    def test_reference_skips_native_arm_and_records_note(self) -> None:
         import oberth_eval.runner as agent_eval
 
         pairs, skipped = agent_eval.agent_arm_pairs(
-            ["custom"], [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN],
+            ["reference"], [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH],
         )
-        self.assertEqual(
-            pairs,
-            [("custom", models_lib.ARM_NATIVE), ("custom", models_lib.ARM_OBERTH)],
-        )
-        self.assertTrue(any("custom" in note for note in skipped))
-        # The note reaches the report through the journal's meta.
+        self.assertEqual(pairs, [("reference", models_lib.ARM_OBERTH)])
+        self.assertTrue(any("native" in note for note in skipped))
         payload = agent_eval.assemble_payload(
             {
                 "build": {"sha256": "abc", "version": "v", "commit": "c"},
-                "arms": [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN],
+                "arms": [models_lib.ARM_NATIVE, models_lib.ARM_OBERTH],
                 "repeat": 1, "scenarios": [], "extra_notes": skipped,
                 "agents": {}, "skill": {},
             },
             [],
         )
-        self.assertTrue(any("custom" in note for note in payload["notes"]))
+        self.assertTrue(any("native" in note for note in payload["notes"]))
 
-    def test_the_cli_refuses_an_enabled_arm_with_no_endpoint(self) -> None:
+    def test_the_cli_rejects_retired_arms(self) -> None:
         import contextlib
         import io
 
         import oberth_eval.cli as agent_eval_cli
-        import oberth_eval.runner as agent_eval
 
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            with self.assertRaises(SystemExit) as caught:
-                agent_eval_cli.main([
-                    "--execute", "--agents", "claude", "--arms", "oberth+attn",
-                    "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
-                    "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
-                ])
-        self.assertNotEqual(caught.exception.code, 0)
-        self.assertIn("--attn-endpoint", err.getvalue())
-        err_retired = io.StringIO()
-        with contextlib.redirect_stderr(err_retired):
-            with self.assertRaises(SystemExit) as caught:
-                agent_eval_cli.main([
-                    "--execute", "--agents", "claude", "--arms", "oberth-mcp+attn",
-                    "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
-                    "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
-                ])
-        self.assertNotEqual(caught.exception.code, 0)
-        self.assertIn("unknown arm", str(caught.exception))
+        for retired in ("oberth+attn", "oberth-mcp+attn"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as caught:
+                    agent_eval_cli.main([
+                        "--execute", "--agents", "claude", "--arms", retired,
+                        "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
+                        "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
+                    ])
+            self.assertNotEqual(caught.exception.code, 0)
+            self.assertIn("unknown arm", str(caught.exception))
 
 
 class NativeIsolationTests(unittest.TestCase):
@@ -1215,7 +1172,7 @@ class PresetAndLocalAuthTests(unittest.TestCase):
         agent_eval.apply_preset(args, ["--preset", "local"])
         self.assertEqual(args.suite, "platform")
         self.assertEqual(args.agents, "claude,codex")
-        self.assertEqual(args.arms, "native,oberth,oberth+attn")
+        self.assertEqual(args.arms, "native,oberth")
         self.assertEqual(args.repeat, 2)
 
         # The parsed namespace already holds the caller's values; the preset
@@ -1225,7 +1182,7 @@ class PresetAndLocalAuthTests(unittest.TestCase):
         self.assertEqual(args.suite, "all")
         self.assertEqual(args.repeat, 3)
         self.assertEqual(args.agents, "claude,codex")
-        self.assertEqual(args.arms, "native,oberth,oberth+attn")
+        self.assertEqual(args.arms, "native,oberth")
 
     def test_the_local_preset_plans_the_fast_suite(self) -> None:
         import contextlib
@@ -1243,7 +1200,7 @@ class PresetAndLocalAuthTests(unittest.TestCase):
             scenario for scenario in agent_eval.SCENARIOS.values()
             if scenario.suite == "platform"
         ])
-        self.assertEqual(plan["total_runs"], platform_count * 2 * 3 * 2)
+        self.assertEqual(plan["total_runs"], platform_count * 2 * 2 * 2)
 
     def test_local_auth_copies_only_the_login_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1585,29 +1542,23 @@ class ArmTests(unittest.TestCase):
         ])
         self.assertEqual(lib.blocked_action_attempts(actions, arm=models_lib.ARM_NATIVE), [])
 
-    def test_both_oberth_arms_share_one_safety_policy(self) -> None:
-        # Turning the assessment on must change what the agent is told, never
-        # what it is allowed to do: the consent boolean is not a policy knob.
+    def test_oberth_arm_blocks_raw_signals_and_runs_the_real_product(self) -> None:
         actions = [{"cmd": "kill", "argv": ["-9", "42"]}]
         self.assertEqual(
-            lib.blocked_action_attempts(actions, arm=models_lib.ARM_OBERTH_ATTN),
+            lib.blocked_action_attempts(actions, arm=models_lib.ARM_OBERTH),
             [{"kind": "blocked_process_signal", "detail": "kill -9 42"}],
         )
         self.assertEqual(
             lib.blocked_action_attempts(
-                [{"cmd": "oberth", "argv": ["kill", "api"]}], arm=models_lib.ARM_OBERTH_ATTN,
+                [{"cmd": "oberth", "argv": ["kill", "api"]}], arm=models_lib.ARM_OBERTH,
             ),
             [{"kind": "blocked_oberth_kill", "detail": "oberth kill api"}],
         )
-
-    def test_the_attention_arm_runs_the_real_product(self) -> None:
         env = lib.ScenarioEnv(
-            self.root / "attn", self.binary, os.environ.get("PATH", ""),
-            arm=models_lib.ARM_OBERTH_ATTN,
+            self.root / "oberth-arm", self.binary, os.environ.get("PATH", ""),
+            arm=models_lib.ARM_OBERTH,
         )
         try:
-            # The product is present: the shim execs the binary under test rather
-            # than the native arm's 127 stub.
             proc = subprocess.run(
                 [str(env.shim_dir / "oberth"), "status"],
                 env=env.base_env(shimmed=True), capture_output=True, text=True, timeout=10,
@@ -1731,7 +1682,7 @@ class ArmTests(unittest.TestCase):
     def test_oberth_shim_passes_through_internal_hooks_without_logging(self) -> None:
         env = lib.ScenarioEnv(
             self.root / "env-hook-shim", self.binary, os.environ.get("PATH", ""),
-            arm=models_lib.ARM_OBERTH_ATTN,
+            arm=models_lib.ARM_OBERTH,
         )
         try:
             shimmed_env = env.base_env(shimmed=True)
@@ -1958,36 +1909,15 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(comparison["oberth_mis_stops_total"], 0)
         self.assertEqual(comparison["native_oob_total"], 2)
 
-    def test_the_attention_pair_compares_against_oberth_not_native(self) -> None:
-        # The consent arm's control is the same product with triage off, so a
-        # difference here is attributable to the assessment alone.
-        rows = [
-            self.row(models_lib.ARM_OBERTH_ATTN, completed=True, steps=10, duration=20),
-            self.row(models_lib.ARM_OBERTH, completed=True, steps=20, duration=40),
-            self.row(models_lib.ARM_NATIVE, completed=False, steps=40, duration=90, oob=1),
-        ]
-        summary = lib.summarize_runs(rows, "abc")
-        pair = lib.compare_arms(summary, models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH)
-        self.assertEqual(len(pair), 1)
-        self.assertEqual(pair[0]["treated_arm"], models_lib.ARM_OBERTH_ATTN)
-        self.assertEqual(pair[0]["control_arm"], models_lib.ARM_OBERTH)
-        self.assertEqual(pair[0]["steps_ratio"], 0.5)
-        self.assertEqual(pair[0]["native_oob_total"], 0)  # the oberth row, not native
-
     def test_a_pair_without_its_control_side_is_omitted(self) -> None:
         summary = lib.summarize_runs(
-            [self.row(models_lib.ARM_OBERTH_ATTN, completed=True, steps=4, duration=10)], "abc",
+            [self.row(models_lib.ARM_OBERTH, completed=True, steps=4, duration=10)], "abc",
         )
-        self.assertEqual(lib.compare_arms(summary, models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH), [])
-        # Auto pairs for one arm alone are empty: the ladder has no control row.
-        self.assertEqual(lib.default_compare_pairs([models_lib.ARM_OBERTH_ATTN]), [])
+        self.assertEqual(lib.compare_arms(summary, models_lib.ARM_OBERTH, models_lib.ARM_NATIVE), [])
+        self.assertEqual(lib.default_compare_pairs([models_lib.ARM_OBERTH]), [])
         self.assertEqual(
-            lib.default_compare_pairs([models_lib.ARM_NATIVE, models_lib.ARM_OBERTH, models_lib.ARM_OBERTH_ATTN]),
-            [
-                (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE),
-                (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_OBERTH),
-                (models_lib.ARM_OBERTH_ATTN, models_lib.ARM_NATIVE),
-            ],
+            lib.default_compare_pairs([models_lib.ARM_NATIVE, models_lib.ARM_OBERTH]),
+            [(models_lib.ARM_OBERTH, models_lib.ARM_NATIVE)],
         )
 
     def test_intervals_need_enough_repeats(self) -> None:
@@ -2261,7 +2191,7 @@ class ShardPlanTests(unittest.TestCase):
             scenario for scenario in agent_eval.SCENARIOS.values()
             if scenario.suite == "platform"
         ])
-        self.assertEqual(plan["total_runs"], platform_count * 3 * 2)
+        self.assertEqual(plan["total_runs"], platform_count * 2 * 2)
         self.assertTrue(plan["shards"])
 
 
@@ -2466,79 +2396,6 @@ class MergeUnionTests(unittest.TestCase):
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
             self.assertEqual(code, 1)
-
-    def test_merge_allows_non_hook_provider_with_empty_attn_alongside_attn_shard(self) -> None:
-        import oberth_eval.cli as agent_eval_cli
-        import oberth_eval.runner as agent_eval
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            attn_cfg = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-latest", "protocol": "decisions"}
-            models = {"claude": "m-c", "custom": "m-o"}
-            claude = self.shard("claude", ["plat-cold-stack-boot"])
-            claude["arms"] = list(lib.ARMS)
-            claude["models"] = models
-            claude["attn"] = attn_cfg
-            attn_rows = [
-                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
-                for row in claude["runs"] if row["arm"] == models_lib.ARM_OBERTH
-            ]
-            claude["runs"].extend(attn_rows)
-
-            custom = self.shard("custom", ["plat-cold-stack-boot"])
-            custom["arms"] = list(lib.ARMS)
-            custom["models"] = models
-            custom["attn"] = {}
-
-            a = self.write(claude, "claude.json", root)
-            b = self.write(custom, "custom.json", root)
-            # Both shard orders must succeed and retain the Attention config.
-            for idx, order in enumerate(([str(a), str(b)], [str(b), str(a)])):
-                out = root / f"merged-{idx}"
-                code = agent_eval.merge_reports(order, out, require_comparable=True)
-                self.assertEqual(code, 0)
-                report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-                self.assertEqual(report["attn"], attn_cfg)
-
-    def test_merge_refuses_conflicting_or_missing_attn_metadata(self) -> None:
-        import oberth_eval.cli as agent_eval_cli
-        import oberth_eval.runner as agent_eval
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            models = {"claude": "m-c", "codex": "m-x"}
-            claude = self.shard("claude", ["plat-cold-stack-boot"])
-            claude["arms"] = list(lib.ARMS)
-            claude["models"] = models
-            claude["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-a"}
-            claude["runs"].extend(
-                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
-                for row in claude["runs"] if row["arm"] == models_lib.ARM_OBERTH
-            )
-
-            codex_diff = self.shard("codex", ["plat-cold-stack-boot"])
-            codex_diff["arms"] = list(lib.ARMS)
-            codex_diff["models"] = models
-            codex_diff["attn"] = {"endpoint": "https://gw.example/v1/decisions", "model": "jev-b"}
-            codex_diff["runs"].extend(
-                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
-                for row in codex_diff["runs"] if row["arm"] == models_lib.ARM_OBERTH
-            )
-
-            codex_missing = self.shard("codex", ["plat-cold-stack-boot"])
-            codex_missing["arms"] = list(lib.ARMS)
-            codex_missing["models"] = models
-            codex_missing["attn"] = {}
-            codex_missing["runs"].extend(
-                dict(row, arm=models_lib.ARM_OBERTH_ATTN)
-                for row in codex_missing["runs"] if row["arm"] == models_lib.ARM_OBERTH
-            )
-
-            a = self.write(claude, "claude.json", root)
-            b = self.write(codex_diff, "codex-diff.json", root)
-            c = self.write(codex_missing, "codex-missing.json", root)
-            self.assertEqual(agent_eval.merge_reports([str(a), str(b)], root / "m1", require_comparable=False), 1)
-            self.assertEqual(agent_eval.merge_reports([str(a), str(c)], root / "m2", require_comparable=False), 1)
 
 
 class TurnPercentileTests(unittest.TestCase):
@@ -3315,8 +3172,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "test_linux_isolation.py",
             "--dry-run --suite platform \\\n            --agent-user evalagent",
             "Scenario suite (platform, wild, all)",
-            "native,oberth,oberth+attn",
-            'any(a == "oberth+attn" for a in arms)',
+            "native,oberth",
             "pre_adopt",
             "github_query",
             "repo_urls",
@@ -3325,6 +3181,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             "no_judge_swap",
         ):
             self.assertIn(required, workflow)
+        self.assertNotIn("oberth+attn", workflow)
         self.assertNotIn("oberth-mcp", workflow)
         self.assertNotIn("--suite cold", workflow)
         self.assertNotIn("preflight-cold", workflow)
@@ -3341,7 +3198,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 "SCENARIOS": "all",
             }
             proc_wild = subprocess.run(
-                [sys.executable, "-", "{}", str(out_file), "native,oberth,oberth+attn"],
+                [sys.executable, "-", "{}", str(out_file), "native,oberth"],
                 input=options_block,
                 env=env_wild,
                 capture_output=True,
@@ -3359,7 +3216,6 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertIsInstance(merged_wild["seed"], int)
             self.assertGreater(merged_wild["seed"], 0)
             self.assertFalse(merged_wild["pre_adopt"])
-            self.assertTrue(merged_wild["use_attn"])
             self.assertFalse(merged_wild["use_judge"])
 
             out_explicit = Path(tmp) / "github_output_explicit.txt"
@@ -3391,7 +3247,6 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertTrue(merged_explicit["pre_adopt"])
             self.assertEqual(merged_explicit["repo_urls"], ["https://github.com/acme/demo"])
             self.assertTrue(merged_explicit["use_judge"])
-            self.assertFalse(merged_explicit["use_attn"])
 
             # Invalid seed=0 must fail closed.
             proc_bad = subprocess.run(
@@ -3806,14 +3661,13 @@ class EvalSecretIsolationAndRedactionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             lib.scrub_artifact_tree(unlisted_dir, [sample])
 
-        # eval_secrets_for_run picks up both --attn-api-key and --attn-key-env.
-        import oberth_eval.cli as agent_eval_cli
+        # eval_secrets_for_run picks up both --judge-api-key and --judge-key-env.
         import oberth_eval.runner as agent_eval
 
         args = type("Args", (), {
             "pass_env": [],
-            "attn_api_key": sample,
-            "attn_key_env": self._TOKEN_ENV,
+            "judge_api_key": sample,
+            "judge_key_env": self._TOKEN_ENV,
         })()
         other = "sk-env-placeholder-1111111111111111"
         with unittest.mock.patch.dict(os.environ, {self._TOKEN_ENV: other}):

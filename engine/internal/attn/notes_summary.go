@@ -1,15 +1,9 @@
 package attn
 
-// `oberth status` is the entry point an agent runs before it knows whether
-// Attention is relevant at all, so it needs one line that says whether the
-// worktree has open notes. Reading that line must not pull the note store, the
-// Runtime World or the model client into the control path, so this file reads
-// the same owner-only document the Runtime Service writes and reduces it to
-// counts.
-//
-// It is stdlib only on purpose: status and the runtime pipeline already depend
-// on package attn, and `engine/internal/cmd/attention_boundary_test.go` pins
-// that they never reach the optional model client through it.
+// `oberth status` reads a worktree's open-note counts without importing the
+// full Runtime World or note-store writer. Keeping this reader stdlib-only
+// guarantees status stays cheap and never fails when a notes file is missing,
+// oversized, or hand-edited.
 
 import (
 	"crypto/sha256"
@@ -20,14 +14,15 @@ import (
 	"strings"
 )
 
+// AttentionDir is the directory under BERTH_HOME holding derived local notes.
+const AttentionDir = "attention"
+
 // maxNotesSummaryBytes bounds the document this reader will parse. A larger
 // file is not one this build wrote, and a status read must stay cheap.
 const maxNotesSummaryBytes = 1 << 20
 
 // WorktreeID is the stable, non-reversible identity a worktree's notes are
-// filed under. It must stay byte-identical to model.WorktreeID: the note
-// document is stored under that hash, and this reader cannot import the model
-// package to ask.
+// filed under.
 func WorktreeID(root string) string {
 	sum := sha256.Sum256([]byte(filepath.Clean(root)))
 	return hex.EncodeToString(sum[:])[:24]
@@ -63,9 +58,6 @@ func SummarizeNotes(home, root string) NotesSummary {
 	if err != nil {
 		return NotesSummary{}
 	}
-	// Only the two fields this reader needs are decoded: the rest of a note
-	// carries service names, an error line and a command, none of which
-	// belongs in a status summary.
 	var document struct {
 		Notes []struct {
 			Status   string `json:"status"`
@@ -109,7 +101,7 @@ func SummarizeNotes(home, root string) NotesSummary {
 // still open work: delivery says an agent saw it, not that it went away.
 func liveNoteStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "open", "triaged", "delivered":
+	case "open", "delivered":
 		return true
 	default:
 		return false

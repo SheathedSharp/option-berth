@@ -5,46 +5,41 @@ import (
 	"strings"
 )
 
-// DeliveryPolicy controls Runtime-intrinsic deterministic hygiene shared by
-// agent hooks (`oberth hook`) and MCP piggybacked alerts (`oberth mcp`),
-// combined with verdicts from the optional semantic `attn` decision model.
+// DeliveryPolicy controls built-in deterministic alert hygiene shared by
+// agent hooks (`oberth hook`) and MCP piggybacked alerts (`oberth mcp`).
 //
 // Design boundary:
-//   - Always-on Runtime hygiene handles what is 100% deterministic without
+//   - Always-on deterministic hygiene handles what is 100% decidable without
 //     guessing: causal collapse, safety floors (`human_decision`), explicit user
 //     rules (`mute_services` / `always_alert`), and mechanical staleness
 //     (`code_stale`, `binary_stale`, `manifest_stale`) on unfocused services.
 //   - Suppressing a *crashing* isolated leaf service solely because `depends_on`
 //     has no edge is OFF by default (`FocusFilter: false`), because real repos
-//     have implicit non-DAG coupling (event buses, queues, shared DBs). Semantic
-//     leaf triage belongs to the optional `attn` decision model (which sees task
-//     intent, touched files, changed symbols, and `first_error`), or an explicit
-//     user opt-in (`attention.focus_filter: true`).
+//     have implicit non-DAG coupling (event buses, queues, shared DBs). Users
+//     can opt in (`attention.focus_filter: true`) for strict closed-DAG repos.
 //
-// Every suppressed note remains stored locally and readable via `oberth attn notes`
-// and `oberth status`; filtering only governs whether an alert interrupts an
-// active agent turn.
+// Every suppressed note remains stored locally and visible in `oberth status`;
+// filtering only governs whether an alert interrupts an active agent turn.
 type DeliveryPolicy struct {
 	// FocusFilter suppresses isolated leaf findings outside the active worktree
 	// focus purely by static DAG topology (default false — opt-in for closed-DAG
-	// repos; semantic leaf suppression is handled by the optional decision model).
+	// repos).
 	FocusFilter bool
 	// SuppressStaleUnfocused suppresses mechanical staleness (code_stale,
 	// binary_stale, manifest_stale) for services outside the active focus
-	// (default true — safe Runtime-intrinsic hygiene).
+	// (default true — safe built-in hygiene).
 	SuppressStaleUnfocused bool
 	// MuteServices lists service names or filepath.Match globs to silence from
 	// mid-turn delivery (e.g. "*-telemetry", "storybook").
 	MuteServices []string
 	// AlwaysAlert lists service names or globs that never defer regardless of
-	// focus, mute patterns, or triage verdicts (e.g. "auth*", "payments").
+	// focus or mute patterns (e.g. "auth*", "payments").
 	AlwaysAlert []string
 }
 
-// DefaultDeliveryPolicy returns the safe Runtime-intrinsic defaults: unfocused
+// DefaultDeliveryPolicy returns the safe built-in defaults: unfocused
 // mechanical staleness is suppressed deterministically, while crashing leaf
-// services stay visible unless the semantic decision model (or explicit user
-// configuration) determines they are unrelated.
+// services stay visible unless muted or explicitly filtered by focus_filter.
 func DefaultDeliveryPolicy() DeliveryPolicy {
 	return DeliveryPolicy{
 		FocusFilter:            false,
@@ -52,21 +47,16 @@ func DefaultDeliveryPolicy() DeliveryPolicy {
 	}
 }
 
-// DeterministicInput is the minimal, model-agnostic view of one note evaluated
-// by ShouldDeferDeterministic so hooks (attnengine.Note) and MCP
-// (attn.LiveNote) share one single decision function.
+// DeterministicInput is the minimal view of one note evaluated by
+// ShouldDeferDeterministic so hooks (attnengine.Note) and MCP (attn.LiveNote)
+// share one single decision function.
 type DeterministicInput struct {
-	Service             string
-	Kind                string
-	Severity            string
-	Safety              string
-	ImpactedCount       int
-	FocusRelation       string // "", "direct", "impacted:...", or "unrelated"
-	TriageAvailable     bool
-	TriageTaskRelevant  *float64
-	TriageNeedsHuman    *float64
-	TriageAutoReconcile bool
-	TriageFocusDigest   string
+	Service       string
+	Kind          string
+	Severity      string
+	Safety        string
+	ImpactedCount int
+	FocusRelation string // "", "direct", "impacted:...", or "unrelated"
 }
 
 // ShouldDeferDeterministic decides whether a note should be suppressed from
@@ -76,13 +66,10 @@ type DeterministicInput struct {
 //  1. User AlwaysAlert rule -> never defer.
 //  2. Safety human_decision (e.g., foreign port holder) -> never defer.
 //  3. User MuteServices rule -> defer.
-//  4. Explicit triage escalation (needs_human >= 0.5 or auto_reconcile_eligible) -> never defer.
-//  5. Explicit triage low-relevance verdict (< 0.35) on non-cascading notes -> defer.
-//  6. Explicit triage high-relevance verdict (>= 0.35) -> never defer.
-//  7. Cascading faults (ImpactedCount > 0) -> never defer.
-//  8. Deterministic focus filtering (zero LLM): isolated leaf findings or
-//     mechanical staleness completely unrelated to the active worktree focus
-//     defer cleanly.
+//  4. Cascading faults (ImpactedCount > 0) -> never defer.
+//  5. Deterministic focus filtering (zero LLM): mechanical staleness or
+//     opt-in isolated leaf findings completely unrelated to the active
+//     worktree focus defer cleanly.
 func ShouldDeferDeterministic(in DeterministicInput, policy DeliveryPolicy) bool {
 	if matchesServicePattern(in.Service, policy.AlwaysAlert) {
 		return false
@@ -92,32 +79,6 @@ func ShouldDeferDeterministic(in DeterministicInput, policy DeliveryPolicy) bool
 	}
 	if matchesServicePattern(in.Service, policy.MuteServices) {
 		return true
-	}
-	if in.TriageAvailable {
-		if in.TriageNeedsHuman != nil && *in.TriageNeedsHuman >= 0.5 {
-			return false
-		}
-		if in.TriageAutoReconcile {
-			return false
-		}
-		if in.TriageTaskRelevant != nil {
-			if *in.TriageTaskRelevant >= 0.35 {
-				return false
-			}
-			// Explicit low-relevance semantic triage suppresses:
-			// - any non-critical (warning/high/info) noise, including optional
-			//   warnings inside `depends_on` / focused services;
-			// - isolated critical leaf crashes outside focus once focus exists.
-			// Cascading critical faults and critical faults before focus is
-			// established stay surfaced as a safety floor.
-			if in.Severity == "critical" {
-				if in.ImpactedCount > 0 {
-					return false
-				}
-				return in.FocusRelation == "unrelated" || in.TriageFocusDigest == "unrelated"
-			}
-			return true
-		}
 	}
 	if in.ImpactedCount > 0 {
 		return false

@@ -122,22 +122,12 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Attention is wired in exactly like a host plugin: the runtime service
-	// knows a world observer, and the optional model client is reached only
-	// from here. Neither runtimesvc nor runtimecore imports it, which is what
-	// keeps a missing key from being able to reach status, up, down, restart
-	// or logs.
+	// Attention is wired in as a deterministic world observer: it turns runtime
+	// facts into local worktree notes without any external model or network I/O.
 	attention := attnengine.New(attnengine.Options{
-		Home:                        paths.Dir(),
-		Logger:                      logger,
-		Resolve:                     attnResolvedConsent,
-		TransientTriageSettleWindow: 4 * time.Second,
-		TriageMinInterval:           12 * time.Second,
-		TriageCacheTTL:              5 * time.Minute,
-		TriagePendingGrace:          8 * time.Second,
+		Home:   paths.Dir(),
+		Logger: logger,
 	})
-	attention.Start(ctx)
-	defer attention.Stop()
 	srv.RegisterWorldObserver(attention.Observe)
 
 	serveErr := srv.Serve(ctx)

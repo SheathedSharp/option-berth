@@ -7,7 +7,7 @@ toy generators, and implicit answer encoding from `oberth-eval`:
    from GitHub's repository Search API using structural complexity queries
    (multi-service compose/monorepo signals across languages, rotated by seed),
    or supplied explicitly via `--repo-url` / `--repo-pool`.
-2. **Paired A/B reproducibility**: every arm (`native`, `oberth`, `oberth+attn`)
+2. **Paired A/B reproducibility**: every arm (`native`, `oberth`)
    within one `(scenario, repeat)` resolves
    the exact same seed -> exact same `(repo_url, commit_sha)`, cloned once into
    a harness-private mirror cache and materialized into isolated clean checkouts.
