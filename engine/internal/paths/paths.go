@@ -49,11 +49,6 @@ const (
 	LockFile   = "runtime-service.lock"
 	LogFile    = "runtime-service.log"
 	RunsFile   = "runs.json"
-	// AttnConfigFile is the owner-only local configuration of the optional
-	// model assessment. It is deliberately separate from config.yaml: that
-	// file is a general, human-readable settings map and must never become a
-	// place where an API key can be printed by config commands.
-	AttnConfigFile = "attn.json"
 
 	LogsDir     = "logs"
 	DraftsDir   = "drafts"
@@ -75,9 +70,9 @@ const (
 	// check is rendered as unknown, never as "current".
 	UpdateCheckFile = "update-check.json"
 	// FeedbackFile is the owner-only record of whether this installation agreed
-	// to send improvement reports. It is separate from config.yaml for the same
-	// reason attn.json is: a consent decision is not a general setting a config
-	// command should print or rewrite.
+	// to send improvement reports. It is kept separate from config.yaml because
+	// a consent decision is not a general setting a config command should print
+	// or rewrite.
 	FeedbackFile = "feedback.json"
 	// FeedbackDir holds the ledger of reports this installation produced. It is
 	// advisory — deleting it only makes a duplicate report possible again.
@@ -226,10 +221,6 @@ func DB() string {
 
 // ConfigPath is config.yaml inside Dir.
 func ConfigPath() string { return filepath.Join(Dir(), ConfigFile) }
-
-// AttnConfigPath is the local attention settings file. The file is owned by
-// the optional model assessment, not by the runtime.service.
-func AttnConfigPath() string { return filepath.Join(Dir(), AttnConfigFile) }
 
 // FeedbackPath is the consent record for optional improvement reports.
 func FeedbackPath() string { return filepath.Join(Dir(), FeedbackFile) }

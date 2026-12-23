@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
-	"github.com/sheathedsharp/option-berth/engine/internal/attn/model"
 )
 
 // notesPath is where the model-free reader and the note store must agree a
@@ -38,7 +37,7 @@ func TestSummarizeNotesCountsOnlyLiveNotes(t *testing.T) {
 		"worktree_id":"`+attn.WorktreeID(root)+`",
 		"notes":[
 			{"id":"cause:api","status":"open","severity":"critical"},
-			{"id":"drift:web","status":"triaged","severity":"high"},
+			{"id":"drift:web","status":"open","severity":"high"},
 			{"id":"drift:db","status":"delivered","severity":"warning"},
 			{"id":"cause:cache","status":"open","severity":"info"},
 			{"id":"cause:old","status":"resolved","severity":"critical"},
@@ -98,17 +97,10 @@ func TestSummarizeNotesTreatsUnreadableDocumentsAsEmpty(t *testing.T) {
 	})
 }
 
-// The reader in the control path and the writer in the Runtime Service must
-// agree on the file name, or `oberth status` silently reports zero notes for a
-// worktree that has some.
-func TestWorktreeIDMatchesTheModelIdentity(t *testing.T) {
-	for _, root := range []string{
-		"/Users/alice/work/repo",
-		"/tmp/oberth-notes-summary/worktree",
-		"/tmp/oberth-notes-summary/worktree/../worktree",
-	} {
-		if got, want := attn.WorktreeID(root), model.WorktreeID(root); got != want {
-			t.Errorf("WorktreeID(%q) = %q, model = %q", root, got, want)
-		}
+func TestWorktreeIDNormalizesCleanPaths(t *testing.T) {
+	a := attn.WorktreeID("/tmp/oberth-notes-summary/worktree")
+	b := attn.WorktreeID("/tmp/oberth-notes-summary/worktree/../worktree")
+	if len(a) != 24 || a != b {
+		t.Fatalf("WorktreeID = %q vs %q, want equal 24-hex ids", a, b)
 	}
 }

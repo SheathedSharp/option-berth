@@ -14,7 +14,6 @@ func TestMCPDependencyClosure(t *testing.T) {
 	}
 	prefix := strings.TrimSpace(string(modBytes)) + "/"
 	forbidden := []string{
-		"internal/attn/model",
 		"internal/attn/engine",
 		"internal/cmd",
 	}

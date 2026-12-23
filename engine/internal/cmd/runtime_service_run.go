@@ -128,8 +128,6 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 		Home:   paths.Dir(),
 		Logger: logger,
 	})
-	attention.Start(ctx)
-	defer attention.Stop()
 	srv.RegisterWorldObserver(attention.Observe)
 
 	serveErr := srv.Serve(ctx)
