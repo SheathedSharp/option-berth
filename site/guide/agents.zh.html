@@ -1,4 +1,4 @@
-<p class="chapter-intro">CLI（<code>--json</code>）与内置 <code>oberth mcp</code> 是对等接口。集成即在 setup、run、cleanup 槽位调用它们，或用 <code>oberth hooks</code> 注册 hooks、MCP 与内置 skill。Hooks 或 MCP 可附带 Attention 告警；二者都不替代 manifest 确认。</p>
+<p class="chapter-intro">CLI（<code>--json</code>）与内置 <code>oberth mcp</code> 是对等接口。集成即在 setup、run、cleanup 槽位调用它们，或用 <code>oberth hooks</code> 注册 hooks、MCP 与内置 skill。接入后的 hooks 会按确定性项目声明免审生成初始清单，在助手修改已有 <code>oberth.yaml</code> 前弹出统一 diff 请人确认，并与 MCP 共享去重投递 Attention 告警。</p>
 
 <h2 id="moments">三个生命周期调用</h2>
 <p>工具提供生命周期槽位时，用同样的三次调用：创建之后启动，运行期间读取，结束时停止。</p>
@@ -45,10 +45,10 @@ oberth status --json --brief</code></pre>
 oberth attn status --json
 oberth attn notes --json</code></pre>
 </figure>
-<p>三档分诊模式是 <code>strict</code>、<code>assist</code> 与 <code>reconcile</code>。原生 hooks（<code>PostToolUse</code>）与 MCP 随路 <code>alerts</code> 共享同一份落盘投递游标，同时启用绝不重复刷屏，且只读探索不会扰动工作树焦点。适配器支持 Decisions API、OpenAI 与 Anthropic。建议不授予权限；有副作用的动作仍由人决定。</p>
+<p>三档分诊模式是 <code>strict</code>、<code>assist</code> 与 <code>reconcile</code>。统一 hooks（<code>session-start</code>、<code>pre-tool</code>、<code>post-tool</code>、<code>stop</code>）按项目声明自动生成初始清单、在修改已有 <code>oberth.yaml</code> 前弹出统一 diff 确认，并与 MCP 随路 <code>alerts</code> 共享同一份落盘投递游标，绝不重复刷屏，且只读探索不会扰动工作树焦点。适配器支持 Decisions API、OpenAI 与 Anthropic。建议不授予权限；有副作用的动作仍由人决定。</p>
 
 <h2 id="mcp">内置 MCP 服务器</h2>
-<p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>
+<p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。在尚未存在 <code>oberth.yaml</code> 的工作树中，<code>oberth_inspect</code> 直接返回实时监听 <code>unowned_ports</code>、候选服务 <code>declared_candidates</code> 与接入指引 <code>guidance</code>，而不再报错 <code>not_found</code>。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>
 <figure class="fragment" data-ui>
   <figcaption class="fragment-label">接入或预览 MCP</figcaption>
   <pre><code>oberth hooks

@@ -6,7 +6,7 @@
   <caption class="sr-only">The four positions of a Runtime World</caption>
   <thead><tr><th scope="col">Position</th><th scope="col">It publishes</th><th scope="col">Its boundary</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Intent</th><td>Services, ports, <code>depends_on</code>, health checks and prepare steps.</td><td>A person confirms the manifest; a model may only draft it.</td></tr>
+    <tr><th scope="row">Intent</th><td>Services, ports, <code>depends_on</code>, health checks and prepare steps.</td><td>Hooks may auto-bootstrap a starter once from project declarations; edits to an existing manifest require human diff confirmation.</td></tr>
     <tr><th scope="row">Execution</th><td>Start order, actual address, exit code and log path for one run.</td><td>The run registry is the only writer.</td></tr>
     <tr><th scope="row">Observation</th><td>Process, listener, health and exit, read from the operating system.</td><td>An unread fact stays unknown.</td></tr>
     <tr><th scope="row">Causal diagnosis</th><td>Root causes, blocked services and a redacted <code>first_error</code>.</td><td>A downstream failure does not become an equal cause.</td></tr>

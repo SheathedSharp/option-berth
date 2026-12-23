@@ -1,4 +1,4 @@
-<p class="chapter-intro">Every fact starts with a declaration. <code>oberth.yaml</code> says what this checkout runs; a person confirms it, and the engine never infers a start command from a process it happened to see.</p>
+<p class="chapter-intro">Every fact starts with a declaration. <code>oberth.yaml</code> says what this checkout runs; wired hooks can auto-bootstrap a starter once from deterministic project files, while changes to an existing manifest always require human confirmation.</p>
 
 <h2 id="start">Start from the worktree</h2>
 <p><code>oberth init</code> generates a starter manifest from the current checkout, in a form you can review. Listening ports and declarations found in project files appear only as comments, for a person to decide on. A failed listener scan does not abort <code>init</code>: the comment says <code>listening unknown</code> with the observation code and the next step, because “could not look” is not “nothing is listening”.</p>
@@ -68,6 +68,6 @@ services:
     <li>One YAML document only. A second document, or the same service declaring <code>port</code> twice, is an error with a line number.</li>
     <li>A reference has one of five shapes: the service's own <code>${port}</code> or <code>${url}</code>, another service's address, a <code>machine:</code> or <code>workspace:</code> address, and <code>${worktree}</code>. Any other <code>${...}</code> stays text.</li>
     <li><code>machine:</code> and <code>workspace:</code> are read-only. <code>up</code>, <code>down</code> and <code>restart</code> never start or stop the other side.</li>
-    <li>An agent's draft never writes <code>oberth.yaml</code>. Only a person's <code>init adopt</code> does.</li>
+    <li><code>init draft</code> never writes <code>oberth.yaml</code> on its own (only <code>init adopt</code> does). When agent hooks are wired, opening a repo with <code>compose</code>, <code>package.json</code>, or <code>Procfile</code> declarations may auto-bootstrap a starter once with no prompt, and <code>oberth hook pre-tool</code> prompts with a unified diff whenever an agent tries to modify or delete an existing <code>oberth.yaml</code>.</li>
   </ul>
 </aside>

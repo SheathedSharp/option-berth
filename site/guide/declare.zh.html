@@ -1,4 +1,4 @@
-<p class="chapter-intro">每一条事实都从一份声明开始。<code>oberth.yaml</code> 说清这个 checkout 跑什么；清单由人确认，引擎不会从它碰巧看见的进程里推断启动命令。</p>
+<p class="chapter-intro">每一条事实都从一份声明开始。<code>oberth.yaml</code> 说清这个 checkout 跑什么；已接入 hooks 时可按确定性项目文件一次性自动生成初始清单，而修改已有清单始终需要人确认。</p>
 
 <h2 id="start">从 worktree 开始</h2>
 <p><code>oberth init</code> 从当前 checkout 生成一份可以逐行审阅的起步清单。它听见的端口和项目文件里的声明只以注释形式出现，留给人决定。监听扫描失败不会中断 <code>init</code>：注释写的是 <code>listening unknown</code>，带上观察错误码和下一步，因为“看不见”不是“没有东西在监听”。</p>
@@ -68,6 +68,6 @@ services:
     <li>只接受一个 YAML 文档。第二个文档，或同一个服务重复声明 <code>port</code>，都是带行号的错误。</li>
     <li>引用只有五种形状：服务自己的 <code>${port}</code> 或 <code>${url}</code>、另一个服务的地址、<code>machine:</code> 或 <code>workspace:</code> 的地址，以及 <code>${worktree}</code>。其他 <code>${...}</code> 按文本保留。</li>
     <li><code>machine:</code> 与 <code>workspace:</code> 都是只读的。<code>up</code>、<code>down</code> 和 <code>restart</code> 从不启动或停止对方。</li>
-    <li>agent 的草稿永远不会写 <code>oberth.yaml</code>。只有人的 <code>init adopt</code> 会。</li>
+    <li><code>init draft</code> 草稿本身不写 <code>oberth.yaml</code>（CLI 侧由 <code>init adopt</code> 落盘）。已接入助手 hooks 时，进入含 <code>compose</code>、<code>package.json</code> 或 <code>Procfile</code> 的无清单仓库可免审一次性生成初始清单；当助手尝试修改或删除已有 <code>oberth.yaml</code> 时，<code>oberth hook pre-tool</code> 会弹出统一 diff 请人确认。</li>
   </ul>
 </aside>

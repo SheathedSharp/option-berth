@@ -19,7 +19,7 @@
     <tr><th scope="row"><code>code_changed_since_start</code></th><td><code>oberth restart --only &lt;service&gt; --wait</code></td><td>进程跑的是比 checkout 更旧的代码。这是代码事实，不是运行失败。</td></tr>
     <tr><th scope="row">停止碰到了别的项目，或者直接拒绝</th><td><code>oberth down --worktree &lt;path&gt;</code></td><td>多个 checkout 用了同一个项目名。显式指明是哪个 checkout，不要把停止范围放大。</td></tr>
     <tr><th scope="row">checkout 已删除，服务还在跑</th><td><code>oberth worktrees --gone</code></td><td>身份账本记得那条路径。按 worktree 或 identity 停掉它们；删除数据仍然是你的事。</td></tr>
-    <tr><th scope="row">“manifest not found”，或者一份没被采纳的草稿</th><td><code>oberth init</code></td><td>agent 可以起草清单；只有 <code>oberth init adopt</code> 能让它成为任何事情的输入。</td></tr>
+    <tr><th scope="row">“manifest not found”，或者一份没被采纳的草稿</th><td><code>oberth init</code></td><td>运行 <code>oberth init</code>（或用 <code>oberth init adopt</code> 采纳草稿），临时进程用 <code>oberth start -d</code>；经 MCP 调用 <code>oberth_inspect</code> 会直接返回实时端口与候选服务。</td></tr>
     <tr><th scope="row">项目不在你的 HOME 目录下</th><td>审阅后用 <code>oberth up --allow-outside-home</code></td><td>HOME 边界是默认值，不是意外。传这个 flag 之前先读懂它。</td></tr>
   </tbody>
 </table>

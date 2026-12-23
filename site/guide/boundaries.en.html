@@ -12,7 +12,7 @@
   </details>
   <details class="faq-item">
     <summary>Does it write my Git or my manifest?</summary>
-    <p>Git is read-only: no commit, no stage, no branch switch. <code>oberth.yaml</code> is written only by a person's <code>oberth init adopt</code>, and an agent may draft it and do nothing more.</p>
+    <p>Git is read-only: no commit, no stage, no branch switch. In CLI flows, <code>oberth init adopt</code> writes <code>oberth.yaml</code>; with hooks wired, entering a repo with <code>compose</code>, <code>package.json</code>, or <code>Procfile</code> declarations auto-bootstraps a starter once (respecting deletion), and <code>PreToolUse</code> prompts you with a unified diff whenever a coding agent tries to modify or delete an existing <code>oberth.yaml</code>.</p>
   </details>
   <details class="faq-item">
     <summary>Is “no port” the same as “not running”?</summary>

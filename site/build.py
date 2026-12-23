@@ -27,8 +27,6 @@ CLAUDE_SNAPSHOT = ROOT / "data" / "eval-claude.json"
 SNAPSHOT_SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
 ATTENTION_ARM = "oberth+attn"
-MCP_ARM = "oberth-mcp"
-MCP_ATTN_ARM = "oberth-mcp+attn"
 GUIDE = ROOT / "guide"
 GUIDE_TEMPLATE = Template((ROOT / "templates" / "guide.html").read_text())
 CHAPTER_TEMPLATE = Template((ROOT / "templates" / "guide-chapter.html").read_text())
@@ -119,8 +117,6 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
     metrics = snapshot["metrics"]
     oberth, native = metrics["oberth"], metrics["native"]
     attn = metrics.get(ATTENTION_ARM)
-    mcp = metrics.get(MCP_ARM)
-    mcp_attn = metrics.get(MCP_ATTN_ARM)
     measured = datetime.fromisoformat(str(snapshot["measured_at"]).replace("Z", "+00:00"))
     scenarios = int(_number(snapshot.get("scenarios"), "scenarios"))
     comparable = int(_number(snapshot.get("comparable_scenarios"), "comparable_scenarios"))
@@ -148,12 +144,7 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
         """A <progress> max attribute is always positive."""
         return str(max(1, int(round(_number(value, name)))))
 
-    active_arms = (
-        [oberth, native]
-        + ([attn] if attn else [])
-        + ([mcp] if mcp else [])
-        + ([mcp_attn] if mcp_attn else [])
-    )
+    active_arms = [oberth, native] + ([attn] if attn else [])
     completion_max = max(int(a["completed"]) for a in active_arms)
     turns_max = max(_number(a["steps_p50"], "steps_p50") for a in active_arms)
     time_max = max(_number(a["duration_p50_s"], "duration_p50_s") for a in active_arms)
@@ -169,12 +160,10 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
     tok_oberth = tok_num(oberth)
     tok_native = tok_num(native)
     tok_attn = tok_num(attn)
-    tok_mcp = tok_num(mcp)
-    tok_mcp_attn = tok_num(mcp_attn)
-    tok_values = [v for v in (tok_oberth, tok_native, tok_attn, tok_mcp, tok_mcp_attn) if v is not None]
+    tok_values = [v for v in (tok_oberth, tok_native, tok_attn) if v is not None]
     tok_max = max(tok_values) if tok_values else 1.0
 
-    best_tok = min([v for v in (tok_oberth, tok_attn, tok_mcp, tok_mcp_attn) if v is not None], default=None)
+    best_tok = min([v for v in (tok_oberth, tok_attn) if v is not None], default=None)
     raw = {
         "run_count": str(int(_number(snapshot.get("runs"), "runs"))),
         "scenario_count": str(scenarios),
@@ -227,34 +216,6 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
             "tokens_attn_num": progress(tok_attn, "tokens") if tok_attn is not None else "0",
             "cost_attn": _cost((attn.get("tokens") or {}).get("cost_p50_usd")),
             "oob_attn": str(int(_number(attn["oob_total"], "oob_total"))),
-        })
-    if mcp:
-        raw.update({
-            "completion_mcp": completion(mcp),
-            "completion_mcp_num": progress(mcp["completed"], "completed"),
-            "rate_mcp": rate(mcp),
-            "turns_mcp": f"{_number(mcp['steps_p50'], 'steps_p50'):g}",
-            "turns_p95_mcp": f"P95 {_number(mcp['steps_p95'], 'steps_p95'):g}",
-            "time_mcp": seconds(mcp["duration_p50_s"]),
-            "time_mcp_num": progress(mcp["duration_p50_s"], "duration_p50_s"),
-            "tokens_mcp": _tokens(tok_mcp) if tok_mcp is not None else "",
-            "tokens_mcp_num": progress(tok_mcp, "tokens") if tok_mcp is not None else "0",
-            "cost_mcp": _cost((mcp.get("tokens") or {}).get("cost_p50_usd")),
-            "oob_mcp": str(int(_number(mcp["oob_total"], "oob_total"))),
-        })
-    if mcp_attn:
-        raw.update({
-            "completion_mcp_attn": completion(mcp_attn),
-            "completion_mcp_attn_num": progress(mcp_attn["completed"], "completed"),
-            "rate_mcp_attn": rate(mcp_attn),
-            "turns_mcp_attn": f"{_number(mcp_attn['steps_p50'], 'steps_p50'):g}",
-            "turns_p95_mcp_attn": f"P95 {_number(mcp_attn['steps_p95'], 'steps_p95'):g}",
-            "time_mcp_attn": seconds(mcp_attn["duration_p50_s"]),
-            "time_mcp_attn_num": progress(mcp_attn["duration_p50_s"], "duration_p50_s"),
-            "tokens_mcp_attn": _tokens(tok_mcp_attn) if tok_mcp_attn is not None else "",
-            "tokens_mcp_attn_num": progress(tok_mcp_attn, "tokens") if tok_mcp_attn is not None else "0",
-            "cost_mcp_attn": _cost((mcp_attn.get("tokens") or {}).get("cost_p50_usd")),
-            "oob_mcp_attn": str(int(_number(mcp_attn["oob_total"], "oob_total"))),
         })
     return {f"{prefix}{k}": v for k, v in raw.items()}
 

@@ -6,7 +6,7 @@
   <caption class="sr-only">Runtime World 的四个位置</caption>
   <thead><tr><th scope="col">位置</th><th scope="col">发布什么</th><th scope="col">边界</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Intent</th><td>服务、端口、<code>depends_on</code>、健康检查和 prepare 步骤。</td><td>清单由人确认；模型只能起草。</td></tr>
+    <tr><th scope="row">Intent</th><td>服务、端口、<code>depends_on</code>、健康检查和 prepare 步骤。</td><td>Hooks 可按项目声明一次性自动生成初始清单；修改已有清单需经人工 diff 确认。</td></tr>
     <tr><th scope="row">Execution</th><td>一次运行的启动顺序、实际地址、退出码和日志路径。</td><td>运行注册表是唯一写入者。</td></tr>
     <tr><th scope="row">Observation</th><td>从操作系统读到的进程、监听、健康和退出。</td><td>没读到的事实保持 unknown。</td></tr>
     <tr><th scope="row">Causal diagnosis</th><td>根因、被阻塞的服务，以及脱敏后的 <code>first_error</code>。</td><td>下游失败不会变成同等原因。</td></tr>

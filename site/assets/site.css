@@ -1072,16 +1072,6 @@ body.landing-page .band-tint summary:focus-visible {
   font-weight: 600;
 }
 
-.arm-name.is-mcp {
-  color: #5c6b7a;
-  font-weight: 600;
-}
-
-.arm-name.is-mcp-attn {
-  color: #2f6d63;
-  font-weight: 600;
-}
-
 .arm-value {
   font-family: var(--font-mono);
   font-weight: 600;
@@ -1120,14 +1110,6 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-bar.bar-attn {
   --progress-bar-fill: var(--light-ink);
-}
-
-.proof-bar.bar-mcp {
-  --progress-bar-fill: #5c6b7a;
-}
-
-.proof-bar.bar-mcp-attn {
-  --progress-bar-fill: #2f6d63;
 }
 
 .proof-bar.bar-slate {
@@ -1174,14 +1156,6 @@ body.landing-page .band-tint summary:focus-visible {
 
 .proof-table thead th.col-attn {
   color: var(--light-ink);
-}
-
-.proof-table thead th.col-mcp {
-  color: #5c6b7a;
-}
-
-.proof-table thead th.col-mcp-attn {
-  color: #2f6d63;
 }
 
 .proof-table .proof-group-row th {

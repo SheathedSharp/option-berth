@@ -12,7 +12,7 @@
   </details>
   <details class="faq-item">
     <summary>它会写我的 Git 或清单吗？</summary>
-    <p>Git 只读：不提交、不暂存、不切分支。<code>oberth.yaml</code> 只由人的 <code>oberth init adopt</code> 写入，agent 最多只能起草。</p>
+    <p>Git 只读：不提交、不暂存、不切分支。CLI 流程中由 <code>oberth init adopt</code> 写入 <code>oberth.yaml</code>；接入 hooks 后，进入含 <code>compose</code>、<code>package.json</code> 或 <code>Procfile</code> 的无清单仓库会一次性免审生成初始清单（删除后不再复活），仅当编程助手尝试修改或删除已有 <code>oberth.yaml</code> 时由 <code>PreToolUse</code> 弹出统一 diff 请你确认。</p>
   </details>
   <details class="faq-item">
     <summary>“没有端口”等于“没在运行”吗？</summary>

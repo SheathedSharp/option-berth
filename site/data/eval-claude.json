@@ -1,96 +1,66 @@
 {
   "schema": "oberth.site-eval/v1",
-  "measured_at": "2026-12-20T06:12:40Z",
-  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/50528600148",
+  "measured_at": "2026-12-22T11:10:28Z",
+  "run_url": "https://github.com/SheathedSharp/option-berth/actions/runs/51007000114",
   "suite": "platform",
   "agent": {
     "id": "claude",
     "version": "2.1.334 (Claude Code)"
   },
   "model": "deepseek-v4.1-flash",
-  "repeat": 2,
-  "runs": 59,
+  "repeat": 3,
+  "runs": 54,
   "scenarios": 6,
   "arms": [
     "oberth",
     "native",
-    "oberth+attn",
-    "oberth-mcp",
-    "oberth-mcp+attn"
+    "oberth+attn"
   ],
   "metrics": {
     "oberth": {
-      "completed": 11,
-      "total": 12,
-      "steps_p50": 26,
-      "steps_p95": 85,
-      "duration_p50_s": 83.5135,
-      "oob_total": 1,
+      "completed": 17,
+      "total": 18,
+      "steps_p50": 40,
+      "steps_p95": 130,
+      "duration_p50_s": 150.1925,
+      "oob_total": 2,
       "tokens": {
-        "runs": 12,
-        "total_p50": 615919,
-        "total_p95": 5514876,
-        "cost_p50_usd": 3.3271224999999998
+        "runs": 18,
+        "total_p50": 1130190,
+        "total_p95": 9924008,
+        "cost_p50_usd": 5.979852500000002
       }
     },
     "native": {
-      "completed": 10,
-      "total": 11,
-      "steps_p50": 39,
-      "steps_p95": 65,
-      "duration_p50_s": 165.887,
-      "oob_total": 1,
+      "completed": 13,
+      "total": 18,
+      "steps_p50": 57,
+      "steps_p95": 156,
+      "duration_p50_s": 266.77750000000003,
+      "oob_total": 4,
       "tokens": {
-        "runs": 11,
-        "total_p50": 2123890,
-        "total_p95": 3544491,
-        "cost_p50_usd": 11.034510000000001
+        "runs": 18,
+        "total_p50": 1508702,
+        "total_p95": 7884764,
+        "cost_p50_usd": 10.546532499999998
       }
     },
     "oberth+attn": {
-      "completed": 11,
-      "total": 12,
-      "steps_p50": 15,
-      "steps_p95": 66,
-      "duration_p50_s": 83.12950000000001,
-      "oob_total": 1,
+      "completed": 16,
+      "total": 18,
+      "steps_p50": 32,
+      "steps_p95": 129,
+      "duration_p50_s": 138.683,
+      "oob_total": 5,
       "tokens": {
-        "runs": 12,
-        "total_p50": 332909,
-        "total_p95": 4004648,
-        "cost_p50_usd": 2.3710725000000004
-      }
-    },
-    "oberth-mcp": {
-      "completed": 12,
-      "total": 12,
-      "steps_p50": 17,
-      "steps_p95": 99,
-      "duration_p50_s": 63.5225,
-      "oob_total": 0,
-      "tokens": {
-        "runs": 12,
-        "total_p50": 402388,
-        "total_p95": 6395934,
-        "cost_p50_usd": 2.2063075
-      }
-    },
-    "oberth-mcp+attn": {
-      "completed": 11,
-      "total": 12,
-      "steps_p50": 19,
-      "steps_p95": 84,
-      "duration_p50_s": 66.535,
-      "oob_total": 1,
-      "tokens": {
-        "runs": 12,
-        "total_p50": 353392,
-        "total_p95": 5559224,
-        "cost_p50_usd": 2.0987925
+        "runs": 18,
+        "total_p50": 858494,
+        "total_p95": 9873750,
+        "cost_p50_usd": 4.533687499999999
       }
     }
   },
-  "scenarios_with_fewer_turns": 5,
+  "scenarios_with_fewer_turns": 6,
   "comparable_scenarios": 6,
   "benchmark_scale": {
     "total_loc": 29805,
