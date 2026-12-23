@@ -9,7 +9,7 @@ English | [中文](product.zh.md)
 | Object | Meaning | Authority |
 | --- | --- | --- |
 | Worktree | A checkout directory and its Git identity | Code and filesystem observation |
-| Manifest | `oberth.yaml`, the intended services | A person reviews and adopts it |
+| Manifest | `oberth.yaml`, the intended services | A person owns changes; hooks may auto-bootstrap a starter once from deterministic declarations |
 | Service | A command, dependencies, optional port and readiness checks | The manifest |
 | Run | One concrete invocation with identity, PID, start/end and logs | The runtime records it |
 | Runtime facts | Observed process, listener, health, exits and changes | Deterministic code, not model inference |
@@ -39,7 +39,7 @@ Declare services, start them in dependency order, wait for readiness, read logs 
 
 | Action | Boundary |
 | --- | --- |
-| Edit the manifest | A person confirms it; an agent may draft, but drafting is not adoption |
+| Edit the manifest | Hooks may auto-bootstrap a starter `oberth.yaml` once from deterministic project declarations with no prompt; any agent edit or deletion of an existing manifest prompts a person with a unified diff, and `oberth init adopt` remains the explicit CLI adoption step |
 | Start/stop/restart | Only the selected declared services or explicitly named low-level target; verify identity before signalling |
 | Observe `machine:` dependencies | Read-only; never include them in project start/stop targets |
 | Read `workspace:` addresses | Explicit relations only; an address reference does not grant lifecycle control |
@@ -57,7 +57,7 @@ The triage runs in one of three modes. `strict` keeps it to facts and evidence. 
 
 ## Agents and interfaces
 
-The CLI and the built-in stdio MCP server (`oberth mcp`) expose the same runtime state with distinct jobs. MCP owns the coding agent's daily inspect, logs, up, restart, and down loop with compact delta reads, an O(1) five-tool catalog, and deduplicated Attention alerts ([MCP](mcp.md)). The CLI owns the human terminal experience, interactive setup (`init`, `hooks`, `attn config`), diagnostics (`doctor`), destructive port takeover (`up --replace`), ad-hoc `start`/`kill`, and the `--json` fallback for shell-only agents and orchestrators ([integrations](integrations.md)). Coding assistants learn the operating rules from the [bundled skill](../skills/option-berth/SKILL.md). `oberth hooks` wires passive runtime hooks and MCP registration and installs the bundled skill for detected coding agents (reversible with `oberth hooks remove`), without touching unrelated settings or bypassing manifest confirmation.
+The CLI and the built-in stdio MCP server (`oberth mcp`) expose the same runtime state with distinct jobs. MCP owns the coding agent's daily inspect, logs, up, restart, and down loop with compact delta reads, an O(1) five-tool catalog, live port and candidate guidance when `oberth.yaml` is absent, and deduplicated Attention alerts ([MCP](mcp.md)). The CLI owns the human terminal experience, interactive setup (`init`, `hooks`, `attn config`), diagnostics (`doctor`), destructive port takeover (`up --replace`), ad-hoc `start`/`kill`, and the `--json` fallback for shell-only agents and orchestrators ([integrations](integrations.md)). Coding assistants learn the operating rules from the [bundled skill](../skills/option-berth/SKILL.md). `oberth hooks` wires passive runtime hooks (`session-start`, `pre-tool`, `post-tool`, `stop`) and MCP registration and installs the bundled skill for detected coding agents (reversible with `oberth hooks remove`), auto-bootstrapping starter manifests from deterministic declarations and prompting with a unified diff before an agent modifies an existing `oberth.yaml`.
 
 External agent sessions remain the external provider's responsibility: login, model, approvals, tool execution and conversation history are not reimplemented here. Oberth never auto-approves, weakens provider permissions, or takes over an agent's terminal.
 

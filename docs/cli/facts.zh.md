@@ -260,7 +260,7 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 
 - `healthy` 与 `summary` 用一句话回答「到底有没有问题」。
 - `root_causes[]` 用 `id`、`service`、`kind` 和 `severity` 点名每个原因，并带上 `summary`、受影响的 `impacted` 服务、`evidence`、`first_error` 行与可执行 `command`。
-- 每个被未托管进程占去端口的服务都会独立列为根因（绑定失败为 `port_occupied`，未运行但端口仍在应答为 `unowned_listener`），给出 `safety: human_decision` 与 `command: oberth kill <port> && oberth up --only <service> --wait`（同一服务旧代际仍走 `oberth restart --only <service>`）。
+- 每个被外部监听占去端口的服务都会独立列为根因（绑定失败为 `port_occupied`，未运行但端口仍在应答为 `unowned_listener`），给出 `safety: human_decision`：孤立宿主机进程建议 `oberth kill <port> && oberth up --only <service> --wait`，而兄弟工作树（其他组的 `oberth_run`）或容器监听（`pid: 0`）绝不建议 `oberth kill`，改为建议使用 `port: auto` 或隔离端口（同一服务旧代际仍走 `oberth restart --only <service>`）。
 - `drifts[]` 与 `loops[]` 列出异常（`crash_loop` 统计 10 分钟窗口，`restart_thrash` 统计 5 分钟窗口）。
 - `next_actions[]` 按 `priority`、`safety`（`read_only`、`local_restart` 或 `human_decision`）、`service`、`summary` 和 `command` 给下一步排序。
 

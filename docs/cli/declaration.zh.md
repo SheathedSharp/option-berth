@@ -38,7 +38,7 @@ stderr 也说明一次。这与 `status` 的规则一致：看不见不是没在
 
 ## 清单和状态的边界
 
-- 清单由人写；agent 只能起草，`oberth init adopt` 才采纳。
+- 清单变更仍归人掌管：CLI 流程下 `oberth init draft` 只起草、`oberth init adopt` 才采纳。接入 `oberth hooks` 后，若工作树尚无 `oberth.yaml` 且存在确定性项目声明（`compose`、`package.json`、`Procfile`），`session-start` / `pre-tool` 会一次性静默生成初始 `oberth.yaml`（linked Git worktree 下非 compose 服务写 `port: auto`，用户删除后按 per-worktree 标记不再复活；设 `OBERTH_NO_AUTO_MANIFEST=1` 可关闭）。每当编程助手试图修改或删除**已存在**的 `oberth.yaml` 时，`oberth hook pre-tool` 会弹出统一 diff 请人确认。
 - 清单属于 worktree 目录，不属于分支、也不属于仓库：引擎按文件系统查找它，从不问 git 它是否被
   跟踪。项目是否提交这份清单由项目自己决定；唯一的差别是：在已声明的 `sources:` 路径下，被
   跟踪的清单进入指纹，被忽略的不会。

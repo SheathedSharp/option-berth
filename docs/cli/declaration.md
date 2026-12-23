@@ -42,7 +42,7 @@ the `diff` field), writing no manifest and moving no draft.
 
 ## Manifest and state boundaries
 
-- The manifest is written by humans; an agent may only draft, and only `oberth init adopt` adopts it.
+- Manifest changes stay under human control: in CLI workflows, `oberth init draft` only drafts and `oberth init adopt` adopts. When agent hooks are wired via `oberth hooks`, `session-start` / `pre-tool` may auto-bootstrap an initial `oberth.yaml` once from deterministic project declarations (`compose`, `package.json`, `Procfile`) with no prompt (using `port: auto` for non-compose services in linked Git worktrees, and respecting deletion via a per-worktree marker; set `OBERTH_NO_AUTO_MANIFEST=1` to disable). Whenever a coding agent attempts to modify or delete an **existing** `oberth.yaml`, `oberth hook pre-tool` prompts the user with a unified diff.
 - The manifest belongs to the worktree directory, not to the branch and not to the repository: the
   engine finds it by walking the filesystem and never asks git whether it is tracked. Whether a
   project commits it is the project's decision; the one behavior that follows from it: a tracked

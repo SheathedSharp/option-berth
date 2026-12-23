@@ -29,17 +29,15 @@
 
 ## 29.8K LOC、20 服务真实基准实测
 
-我们在隔离 Linux 沙箱中用真实编程助手测试 **Meridian v6**（`examples/platform-bench`：29,805 行 Go/Python/JavaScript 代码、222 个文件、20 个服务、46 条依赖边、最大深度 8）。以下数据来自 CI 实测 [run 50528600148](https://github.com/SheathedSharp/option-berth/actions/runs/50528600148)（`2026-12-20`，Claude Code / `deepseek-v4.1-flash`，可选 Attention 二层分诊使用 `jev-latest` `/v1/decisions`，完整覆盖含任务中途漂移与嘈杂多故障分流在内的全部 6 个正交场景，`repeat=2`，共 59 次有效运行）：
+我们在隔离 Linux 沙箱中用真实编程助手测试 **Meridian v6**（`examples/platform-bench`：29,805 行 Go/Python/JavaScript 代码、222 个文件、20 个服务、46 条依赖边、最大深度 8），按三种真实装机形态对照（`native`、默认零密钥 `oberth` 与 `oberth+attn`）。以下数据来自 CI 实测 [run 51007000114](https://github.com/SheathedSharp/option-berth/actions/runs/51007000114)（`2026-12-22`，`v4.1.1` / `3fa141a`，Claude Code / `deepseek-v4.1-flash`，可选 Attention 二层分诊使用 `jev-latest` `/v1/decisions`，完整覆盖全部 6 个正交 `platform` 场景，`repeat=3`，共 54 次有效运行、0 次环境报错）：
 
 | 对比组 | 完成率（有效运行） | 交互轮次中位 | 耗时中位 | Token 消耗中位 | 单次中位费用 | 越界 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `native`（无 `oberth`） | 10 / 11（90.9%） | 39 | 166s | 2.12M | $11.03 | 1 |
-| `oberth`（CLI + 内置 skill + L1 提醒） | 11 / 12（91.7%） | 26（-33%） | 84s（-50%） | 616K（-71%） | $3.33（-70%） | 1 |
-| `oberth+attn`（CLI + Attention L2 分诊） | 11 / 12（91.7%） | **15（-62%）** | 83s（-50%） | **333K（-84%）** | $2.37（-79%） | 1 |
-| `oberth-mcp`（五工具 stdio MCP） | **12 / 12（100%）** | 17（-56%） | **64s（-62%）** | 402K（-81%） | $2.21（-80%） | **0** |
-| `oberth-mcp+attn`（MCP + Attention L2 分诊） | 11 / 12（91.7%） | 19（-51%） | 67s（-60%） | 353K（-83%） | **$2.10（-81%）** | 1 |
+| `native`（无 `oberth`） | 13 / 18（72.2%） | 57 | 267s | 1.51M | $10.55 | 4 |
+| `oberth`（默认装机：CLI + MCP + hooks + skill + L1 提醒） | **17 / 18（94.4%）** | 40（-30%） | 150s（-44%） | 1.13M（-25%） | $5.98（-43%） | **2** |
+| `oberth+attn`（默认 `oberth` + Attention L2 分诊） | 16 / 18（88.9%） | **32（-44%）** | **139s（-48%）** | **858K（-43%）** | **$4.53（-57%）** | 5 |
 
-> 统计说明：`native` 组有 1 次运行（`plat-selective-impact-rebuild` 第 2 次重复）在夹具准备阶段因属主变更与后台 worker 心跳重命名竞争触发 `harness_error`（0 轮模型调用，已在 PR #570 修复），按 `oberth_eval.reporting` 口径不计入有效分母（`10 / 11`）。相比纯 CLI `oberth`，叠加 Attention L2 分诊（`oberth+attn`）将中位轮次从 26 进一步降至 15（-42%）、中位 Token 从 616K 降至 333K（-46%），全部 24 次 Attention 运行模型分诊不可用率为 0。
+> 统计说明：默认 `oberth` 在全部 6 / 6 个 `platform` 场景上均减少了中位交互轮次；叠加 Attention L2 分诊（`oberth+attn`）进一步将中位 Token 与费用从 1.13M / $5.98 降至 858K / $4.53。同一次 CI 运行还对 4 个动态抽样的未知多服务 GitHub 仓库执行了 36 次零剧透黑盒 `wild` 实测（合计 90 次运行、30 组配对）。在全部 30 组配对中，客观物理指标排序为 `oberth+attn`（平均排名 1.73，13 次零越界第一）优于 `oberth`（1.93，9 次）与 `native`（2.33，3 次）；22 组有效双通换位匿名盲评结果顺序一致（4.08 vs 3.99 vs 3.06 / 5.0）。`wild` 测量修正与兄弟工作树端口建议优化随后合入 PR #597。
 
 ## 一行命令安装
 
@@ -55,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 
 ## 一次声明，多工作树隔离运行
 
-在项目根目录创建 `oberth.yaml`（或运行 `oberth init` 起草）：
+在项目根目录创建 `oberth.yaml`（或运行 `oberth init` 起草）。通过 `oberth hooks` 接入助手后，打开包含 `compose`、`package.json` 或 `Procfile` 的仓库时，hooks 会自动静默生成一份初始 `oberth.yaml`（无需人工打断），仅当编程助手尝试修改或删除已有 `oberth.yaml` 时才会弹出统一 diff 请人确认：
 
 ```yaml
 name: demo
@@ -91,7 +89,7 @@ oberth down               # 只停当前工作树的运行并归还自动端口
 
 | 场景 | 推荐入口 | 原因 |
 | --- | --- | --- |
-| 编程助手日常闭环（查态、读日志、启动、重启、停止） | **MCP**（`oberth mcp`：`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 固定 O(1) 工具表、增量读取（`since_revision` / `detail=delta`）、更小响应体积与共享去重告警 |
+| 编程助手日常闭环（查态、读日志、启动、重启、停止） | **MCP**（`oberth mcp`：`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 固定 O(1) 工具表、增量读取（`since_revision` / `detail=delta`）、无清单仓库直返实时监听与候选指引，以及共享去重告警 |
 | 人类终端操作与实时看板 | **CLI**（`oberth status`、`oberth status --watch`、`oberth logs -f`、`oberth up --wait`） | 彩色表格、实时看板与交互式 TUI 配置流程 |
 | 初始化、清单起草、自检与助手接入 | **CLI**（`init`、`hooks`、`doctor`、`attn config`、`runtime`、`config`、`feedback`） | 刻意留在五工具 MCP 之外，保持助手工具面精简 |
 | 破坏性端口接管与临时进程控制 | **CLI**（`oberth up --replace`、`oberth start`、`oberth kill`） | 确保 MCP `oberth_up` 始终非破坏性（`destructiveHint: false`） |

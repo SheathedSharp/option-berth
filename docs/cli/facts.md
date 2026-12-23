@@ -309,7 +309,7 @@ Each row in `services[]` carries `state` (`ready`, `starting`, `degraded`, `cras
 
 - `healthy` and `summary` answer "is anything wrong" in one line.
 - `root_causes[]` names each cause by `id`, `service`, `kind`, and `severity`, with `summary`, `impacted` services, `evidence`, `first_error`, and executable `command`.
-- Each service blocked by an unmanaged port holder gets its own root cause (`port_occupied` after a failed bind, `unowned_listener` when stopped while its port answers), with `safety: human_decision` and `command: oberth kill <port> && oberth up --only <service> --wait` (a previous generation of the same service keeps `oberth restart --only <service>`).
+- Each service blocked by an unmanaged port holder gets its own root cause (`port_occupied` after a failed bind, `unowned_listener` when stopped while its port answers), with `safety: human_decision`: an isolated host process suggests `oberth kill <port> && oberth up --only <service> --wait`, whereas a sibling worktree (`oberth_run` in another group) or container listener (`pid: 0`) never suggests `oberth kill` and instead recommends `port: auto` or an isolated port (a previous generation of the same service keeps `oberth restart --only <service>`).
 - `drifts[]` and `loops[]` record anomalies (`crash_loop` over a 10-minute window; `restart_thrash` over a 5-minute window).
 - `next_actions[]` ranks next steps with `priority`, `safety` (`read_only`, `local_restart`, or `human_decision`), `service`, `summary`, and `command`.
 

@@ -78,14 +78,15 @@ oberth attn on
 
 ## Agent hooks 与共享 MCP 投递
 
-用 `oberth hooks` 接入支持的编程助手（在终端无参数运行打开交互勾选卡片，或传 `--agent`、`--mcp-only` 用于脚本化配置）。宿主只调用 `oberth hook post-tool` 与 `oberth hook stop`。
+用 `oberth hooks` 接入支持的编程助手（在终端无参数运行打开交互勾选卡片，或传 `--agent`、`--mcp-only` 用于脚本化配置）。宿主调用最多四条统一子命令：`oberth hook session-start`、`oberth hook pre-tool`、`oberth hook post-tool` 与 `oberth hook stop`（Cursor、Grok 与 Agy 接入 `pre-tool`、`post-tool` 与 `stop`）。
 
+- **自动生成清单与变更 diff 守卫（`oberth hook session-start`、`oberth hook pre-tool`）：** 工作树尚未存在 `oberth.yaml` 且包含确定性项目声明（`compose`、`package.json` 或 `Procfile`）时，`session-start`（以及懒触发的 `pre-tool` / `post-tool`）会静默生成一份初始 `oberth.yaml`，默认无需人工审批（linked Git worktree 下非 compose 服务自动写 `port: auto`，compose 服务省略主仓固定端口）。每 worktree 标记确保用户事后删除该文件后绝不反复复活；无服务声明的仓库零改动；设置 `OBERTH_NO_AUTO_MANIFEST=1` 可关闭自动生成。新建或读取 `oberth.yaml` 直接放行；仅当编程助手尝试修改、覆写或删除**已存在**的 `oberth.yaml` 时，`pre-tool` 会计算统一 diff 并触发宿主原生确认提示。
 - **去重的中途投递（`oberth hook post-tool`）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名与真实分诊升级（`needs_human >= 0.5`、`auto_reconcile_eligible` 或动作升级）各交付一次；重复确认和纯文案改写不会重复推送。
 - **与 MCP 共享游标：** `oberth mcp` 随路 `alerts` 在文件锁下读写同一份落盘投递游标，因此同时启用 hooks 与 MCP 绝不会把同一条提示推送两次。
 - **焦点感知分诊与降噪：** 文件写入、定向测试/构建命令以及带服务范围的 MCP 调用会更新短时工作树焦点（仅记录声明服务名；`Read`、`Grep`、`cat`、`ps` 等只读探索不会扰动焦点）。焦点摘要按单条提示相关性计算（`direct`、`impacted` 或 `unrelated`），无关焦点变化不会导致未受影响的提示反复重分诊。
 - **Runtime 内生卫生治理与语义决策模型边界：** 级联严重故障（存在受影响下游）、聚焦服务故障、安全类 `human_decision` 与用户声明的 `attention.always_alert` 服务始终立即交付。无外部模型时，Runtime 内生卫生规则默认在零密钥下抑制非聚焦服务的机械过时（`code_stale`、`binary_stale`、`manifest_stale`）与显式 `attention.mute_services` 规则，但默认**不**吞掉崩溃中的孤立叶子服务（`attention.focus_filter` 默认 `false`），避免漏报通过队列/数据库/Webhook 隐式耦合的消费者。封闭静态 DAG 项目可显式开启 `attention.focus_filter: true`；启用可选语义 `attn` 决策模型后，模型可结合脱敏任务意图、相对触达文件、diff 变更符号与 `first_error`，既把隐式耦合的叶子崩溃浮出，也把 `depends_on` 内部与当前任务无关的非阻断告警压制。所有被抑制提示仍完整保留在 `oberth attn notes` 与 `oberth status` 中。
 - **退出守卫（`oberth hook stop`）：** 仅当严重/高危、`human_decision`、可 `reconcile` 或 `needs_human >= 0.5` 的提示尚未交付且通过同一确定性焦点/DIY 过滤策略时阻止退出。
-- **静默边界：** 在 `OBERTH_HOOK_MODE=edit`、被调用工具本身是 Oberth、或工作树既无清单也无 notes 文件时，两条 hook 命令都保持静默。
+- **静默边界：** 在 `OBERTH_HOOK_MODE=edit`、被调用工具本身是 Oberth、或工作树既无清单、无确定性服务声明也无 notes 文件时，hooks 保持静默。
 
 工作树有清单但 notes 文件尚无 `world_revision` 时，首次 hook 事件可能向已在运行的 Runtime Service 登记清单（绝不 autostart）。`oberth attn status` 从项目与用户级 hook 配置读取接线状态，并直接从 notes 存储统计已交付条数。完整合同见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。
 

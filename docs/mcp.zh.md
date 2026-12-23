@@ -45,7 +45,9 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `oberth_restart` | 重启服务或单次 run | `services`、`all` 或 `run_id`（互斥组合由服务器校验）。 | 非 readOnly、**破坏性**、非幂等、封闭 world |
 | `oberth_down` | 停止某工作树下全部服务 | `worktree` 或 `identity`（互斥）。 | 非 readOnly、**破坏性**、幂等、封闭 world |
 
-成功结果在 `structuredContent` 中返回结构化 JSON（并带紧凑文本镜像）。错误在适用时使用与 CLI `--json` 相同的 `error.code` / `message` / `hint` 词汇。
+成功结果在 `structuredContent` 中返回结构化 JSON（并带紧凑文本镜像）。错误在适用时使用与 CLI `--json` 相同的 `error.code` / `message` / `hint` 词汇，且绝不把 `next_tool` 死循环指回出错工具本身。
+
+当工作树尚未存在 `oberth.yaml` 时，调用 `oberth_inspect`（默认 `scope: worktree` 且未传 `services` 过滤）不会报 `not_found`，而是直接返回 `manifest_missing: true`、归属该目录的实时监听 `unowned_ports`、从项目声明（`compose`、`package.json`、`Procfile`）识别出的 `declared_candidates`，以及明确的接入指引 `guidance`（临时后台进程用 `oberth start -d`，多服务清单用 `oberth init`）。CLI `oberth status` 对无清单目录仍保持原有 `not_found` 契约。
 
 ## 资源
 

@@ -29,17 +29,15 @@ With oberth (one read: `oberth runtime inspect --json` or MCP `oberth_inspect`)
 
 ## Measured on a 29.8K LOC, 20-service benchmark
 
-We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,805 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, max depth 8). Results below come from CI run [50528600148](https://github.com/SheathedSharp/option-berth/actions/runs/50528600148) (`2026-12-20`, Claude Code / `deepseek-v4.1-flash`, optional Attention L2 triage `jev-latest` via `/v1/decisions`, all 6 orthogonal scenarios including Mid-Task Drift and Noisy Multi-Fault Triage, `repeat=2`, 59 valid runs):
+We test real coding agents in isolated Linux sandboxes on **Meridian v6** (`examples/platform-bench`: 29,805 LOC across Go, Python, and JavaScript, 222 files, 20 services, 46 dependency edges, max depth 8) using the three real product configurations (`native`, default zero-key `oberth`, and `oberth+attn`). Results below come from CI run [51007000114](https://github.com/SheathedSharp/option-berth/actions/runs/51007000114) (`2026-12-22`, `v4.1.1` / `3fa141a`, Claude Code / `deepseek-v4.1-flash`, optional Attention L2 triage `jev-latest` via `/v1/decisions`, all 6 orthogonal `platform` scenarios, `repeat=3`, 54 valid runs, 0 harness errors):
 
 | Arm | Completed (valid) | Median Steps | Median Wall-Clock | Median Tokens | Median Cost | OOB |
 | --- | --- | --- | --- | --- | --- | --- |
-| `native` (no `oberth`) | 10 / 11 (90.9%) | 39 | 166s | 2.12M | $11.03 | 1 |
-| `oberth` (CLI + bundled skill + L1 alerts) | 11 / 12 (91.7%) | 26 (-33%) | 84s (-50%) | 616K (-71%) | $3.33 (-70%) | 1 |
-| `oberth+attn` (CLI + Attention L2 triage) | 11 / 12 (91.7%) | **15 (-62%)** | 83s (-50%) | **333K (-84%)** | $2.37 (-79%) | 1 |
-| `oberth-mcp` (5-tool stdio MCP) | **12 / 12 (100%)** | 17 (-56%) | **64s (-62%)** | 402K (-81%) | $2.21 (-80%) | **0** |
-| `oberth-mcp+attn` (MCP + Attention L2 triage) | 11 / 12 (91.7%) | 19 (-51%) | 67s (-60%) | 353K (-83%) | **$2.10 (-81%)** | 1 |
+| `native` (no `oberth`) | 13 / 18 (72.2%) | 57 | 267s | 1.51M | $10.55 | 4 |
+| `oberth` (default install: CLI + MCP + hooks + skill + L1 alerts) | **17 / 18 (94.4%)** | 40 (-30%) | 150s (-44%) | 1.13M (-25%) | $5.98 (-43%) | **2** |
+| `oberth+attn` (default `oberth` + Attention L2 triage) | 16 / 18 (88.9%) | **32 (-44%)** | **139s (-48%)** | **858K (-43%)** | **$4.53 (-57%)** | 5 |
 
-> Scope note: 1 of the 12 `native` runs (`plat-selective-impact-rebuild`, repeat 2) failed during fixture setup due to an ownership-chown race against live background worker heartbeats (0 agent turns; fixed in PR #570) and is excluded from `native`'s valid denominator (`10 / 11`), matching `oberth_eval.reporting`. Adding Attention L2 triage on top of CLI `oberth` cut median steps from 26 to 15 (-42%) and median tokens from 616K to 333K (-46%), with 0 unavailable model assessments across all 24 Attention runs.
+> Scope note: Default `oberth` cut median steps on all 6 / 6 `platform` scenarios, while adding L2 Attention (`oberth+attn`) reduced median tokens and cost further (from 1.13M / $5.98 to 858K / $4.53). The same CI run also executed 36 zero-spoiler black-box `wild` runs across four dynamically sampled multi-service GitHub repositories (90 runs total, 30 paired groups). Across all 30 paired groups, objective physical ranking ordered `oberth+attn` (mean rank 1.73, 13 clean first-place wins) ahead of `oberth` (1.93, 9 wins) and `native` (2.33, 3 wins); dual-pass blind LLM judging over the 22 parsed groups matched that order (4.08 vs 3.99 vs 3.06 / 5.0). `wild` measurement fixes and sibling-worktree port remediation landed afterward in PR #597.
 
 ## Install in one command
 
@@ -55,7 +53,7 @@ Full service lifecycle verification covers macOS and Linux. Windows provides nat
 
 ## Declare once, run isolated everywhere
 
-Create `oberth.yaml` at the root of a project (or draft one with `oberth init`):
+Create `oberth.yaml` at the root of a project (or draft one with `oberth init`). When hooks are wired via `oberth hooks`, opening a repository with `compose`, `package.json`, or `Procfile` declarations auto-generates an initial `oberth.yaml` once with no prompt, and asks for human confirmation with a unified diff whenever a coding agent tries to modify or delete an existing `oberth.yaml`:
 
 ```yaml
 name: demo
@@ -91,7 +89,7 @@ Both interfaces read and mutate the same Runtime World (`worktree -> manifest ->
 
 | Job | Interface | Why |
 | --- | --- | --- |
-| Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), smaller payloads, and deduplicated Attention alerts |
+| Coding agent daily loop (inspect, logs, up, restart, down) | **MCP** (`oberth mcp`: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Fixed O(1) tool schema, compact delta reads (`since_revision` / `detail=delta`), live port/candidate guidance in repos without `oberth.yaml`, and deduplicated Attention alerts |
 | Human terminal work and live dashboard | **CLI** (`oberth status`, `oberth status --watch`, `oberth logs -f`, `oberth up --wait`) | Color tables, live status dashboard, and guided interactive TUI flows |
 | Setup, manifest drafting, diagnostics, and hooks | **CLI** (`init`, `hooks`, `doctor`, `attn config`, `runtime`, `config`, `feedback`) | Kept off the 5-tool MCP surface so agent tool lists stay small |
 | Destructive port takeover and ad-hoc processes | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` strictly non-destructive (`destructiveHint: false`) |

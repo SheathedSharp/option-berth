@@ -45,7 +45,9 @@ To install hooks, MCP registration, and the bundled skill for supported agents i
 | `oberth_restart` | Restart services or one run | `services`, `all`, or `run_id` (mutually exclusive combinations enforced). | not readOnly, **destructive**, not idempotent, closed world |
 | `oberth_down` | Stop all services for a worktree | `worktree` or `identity` (mutually exclusive). | not readOnly, **destructive**, idempotent, closed world |
 
-Successful tool results use structured JSON in `structuredContent` (and a compact text mirror). Errors use the same `error.code` / `message` / `hint` vocabulary as CLI `--json` where applicable.
+Successful tool results use structured JSON in `structuredContent` (and a compact text mirror). Errors use the same `error.code` / `message` / `hint` vocabulary as CLI `--json` where applicable, and never set `next_tool` back to the failing tool itself.
+
+When a worktree has no `oberth.yaml`, calling `oberth_inspect` (default `scope: worktree`, without a `services` filter) does not fail with `not_found`. Instead it returns `manifest_missing: true`, live `unowned_ports` attributed to that directory, `declared_candidates` detected from project files (`compose`, `package.json`, `Procfile`), and concrete `guidance` (`oberth start -d` for ad-hoc background processes or `oberth init` for multi-service manifests). CLI `oberth status` keeps its `not_found` contract for unconfigured directories.
 
 ## Resources
 

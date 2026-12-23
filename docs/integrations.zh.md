@@ -8,10 +8,10 @@
 
 编排工具负责创建工作目录和调度会话，有时也会分配端口；`oberth` 负责记录各工作目录的服务归属、报告状态和失败原因，并按请求停止这些服务。两者配合使用，不要让两个工具分别启动同一个服务。
 
-接入分三层协同。面向编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`），`oberth hooks`（`oberth hooks install`）可一步幂等接入全局（或 `--dir` 仓库级）被动 hooks、`oberth mcp` 注册并安装内置 option-berth skill，随时可用 `oberth hooks remove` 干净移除、不动无关配置，且在没有 `oberth.yaml` 的无关仓库保持静默。面向 worktree 编排工具，在 setup / run / cleanup 槽位调用下方显式 CLI 命令，或用外层 wrapper 与 `AGENTS.md` 说明；所有入口共用同一套 CLI、`--json` 与 MCP 事实链。stdio MCP 的工具、资源与客户端边界见 [MCP](mcp.zh.md)。在 Codex 上可用 `oberth hooks install --agent codex --mcp-only` 只注册 MCP、不装 Attention hooks。
+接入分三层协同。面向编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`），`oberth hooks`（`oberth hooks install`）可一步幂等接入全局（或 `--dir` 仓库级）被动 hooks、`oberth mcp` 注册并安装内置 option-berth skill，随时可用 `oberth hooks remove` 干净移除、不动无关配置；首次进入含确定性服务声明的仓库时静默生成初始 `oberth.yaml`，仅在助手修改已有清单时弹出统一 diff 请人确认，在无服务声明的仓库保持静默。面向 worktree 编排工具，在 setup / run / cleanup 槽位调用下方显式 CLI 命令，或用外层 wrapper 与 `AGENTS.md` 说明；所有入口共用同一套 CLI、`--json` 与 MCP 事实链。stdio MCP 的工具、资源与客户端边界见 [MCP](mcp.zh.md)。在 Codex 上可用 `oberth hooks install --agent codex --mcp-only` 只注册 MCP、不装 Attention hooks。
 
 
-Claude Code 与 Codex 通过 `oberth hooks` 接入被动 hooks（`oberth hook post-tool` 与 `oberth hook stop`），原生终端、权限和答复仍由助手负责。见[Agent attention hooks 合同](cli/handoff.zh.md#agent-attention-hooks)；它与下方服务销毁流程不同，不会在任务结束时停共享服务。Codex 在 linked git worktree 上请把 hooks 安装在主 checkout，并保留空的 `<linked worktree>/.codex/` 目录以便 Codex 发现它们。
+Claude Code 与 Codex 通过 `oberth hooks` 接入统一被动 hooks（`oberth hook session-start`、`oberth hook pre-tool`、`oberth hook post-tool` 与 `oberth hook stop`），原生终端、权限和答复仍由助手负责。见[Agent attention hooks 合同](cli/handoff.zh.md#agent-attention-hooks)；它与下方服务销毁流程不同，不会在任务结束时停共享服务。Codex 在 linked git worktree 上请把 hooks 安装在主 checkout，并保留空的 `<linked worktree>/.codex/` 目录以便 Codex 发现它们。
 
 ## 版本前提
 

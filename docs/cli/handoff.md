@@ -146,13 +146,35 @@ Task-context JSON accepts `services` and `run_ids` evaluation filters. A service
 
 ## Agent attention hooks
 
-Supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`) wire Oberth through `oberth hooks`, which idempotently writes `oberth hook post-tool` and `oberth hook stop` into the agent hook configuration, registers the stdio MCP server, and syncs the bundled `option-berth` skill. Running bare `oberth hooks` on an interactive terminal opens a multi-select TUI checklist; scripts use explicit subcommands (`install`, `status`, `remove`, with `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`). Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` removes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact. Use `timeout: 5` on each hook entry; do not pass `--lease`.
+Supported coding agents (`claude`, `codex`, `cursor`, `grok`, `pi`, `omp`, `agy`) wire Oberth through `oberth hooks`, which idempotently writes Oberth's unified hook entries (`oberth hook session-start`, `oberth hook pre-tool`, `oberth hook post-tool`, and `oberth hook stop` for Claude/Codex; `pre-tool`, `post-tool`, and `stop` for Cursor/Grok/Agy; or the bundled extension for Pi/OMP), registers the stdio MCP server, and syncs the bundled `option-berth` skill. Running bare `oberth hooks` on an interactive terminal opens a multi-select TUI checklist; scripts use explicit subcommands (`install`, `status`, `remove`, with `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`). Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` removes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact. Use `timeout: 5` on each hook entry; do not pass `--lease`.
 
 The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settings.json`) and `.codex/hooks.json` (or `~/.codex/hooks.json`) follow the same structure:
 
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "oberth hook session-start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "oberth hook pre-tool",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [
@@ -187,11 +209,13 @@ oberth hooks status
 oberth hooks remove --agent claude --global
 ```
 
+`oberth hook session-start` checks the worktree when a session opens: when no `oberth.yaml` exists and deterministic project declarations (`compose`, `package.json`, or `Procfile`) are found, it writes a starter `oberth.yaml` once with no prompt (non-compose services in linked Git worktrees use `port: auto`; linked compose services omit the main checkout's fixed port) and records a per-worktree marker so deleting the file later is respected. `oberth hook pre-tool` allows reads and creating a new `oberth.yaml`, lazily auto-bootstraps when `session-start` did not run, and prompts the human with a unified diff (`permissionDecision: "ask"`, `permission: "ask"`, or `decision: "ask"` / `ctx.ui.confirm`) whenever an agent tries to modify or delete an **existing** `oberth.yaml`. Set `OBERTH_NO_AUTO_MANIFEST=1` to disable hook auto-generation.
+
 `oberth hook post-tool` reads the host PostToolUse JSON from stdin, resolves the worktree from `--project` or the event cwd, and may inject mid-turn Attention context. `oberth hook stop` reads the Stop JSON; it stays silent when `stop_hook_active` is true or `loop_count > 0`, and may return `decision: "block"` with a bounded reason when critical or high-severity notes, or notes with `needs_human >= 0.5`, remain undelivered.
 
-Set `OBERTH_HOOK_MODE=edit` (or the legacy per-host edit env vars) for pure-edit sessions. Neither hook autostarts the Runtime Service. The first hook event for a worktree that has a manifest but no notes file may register the manifest with an already-running service within a 200ms dial.
+Set `OBERTH_HOOK_MODE=edit` (or the legacy per-host edit env vars) for pure-edit sessions. None of the hooks autostart the Runtime Service. The first hook event for a worktree that has a manifest but no notes file may register the manifest with an already-running service within a 200ms dial.
 
-`oberth doctor --only claude_hooks` and `codex_hooks` check committed project hook files (and global `~/.claude/settings.json` / `~/.codex/hooks.json`) for both `oberth hook post-tool` and `oberth hook stop`. Remediation always points to `oberth hooks install`.
+`oberth doctor --only claude_hooks` and `codex_hooks` check committed project hook files (and global `~/.claude/settings.json` / `~/.codex/hooks.json`) for the core `oberth hook post-tool` and `oberth hook stop` delivery entries. Remediation always points to `oberth hooks install`.
 
 For Codex linked git worktrees, run `oberth hooks install` on the primary checkout and keep an empty `<linked>/.codex/` directory so Codex discovers primary hooks. `oberth attn status` reports hook wiring and note delivery counts, not lease sessions.
 

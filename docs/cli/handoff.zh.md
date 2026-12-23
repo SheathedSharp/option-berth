@@ -86,13 +86,35 @@ worktree 的规范路径、脱敏任务摘要和固定评估选项后，接入�
 
 ## Agent attention hooks
 
-支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）通过 `oberth hooks` 幂等接线：在 agent 的 hook 配置中写入 `oberth hook post-tool` 与 `oberth hook stop`，注册 stdio MCP 服务器并同步内置 `option-berth` skill。在交互终端直接运行 `oberth hooks` 会打开多选 TUI；脚本请使用显式子命令（`install`、`status`、`remove`，支持 `--dir <repo>`、`--global`、`--no-mcp`、`--mcp-only`、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`）。技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，并完整保留用户无关字段、其他 hooks 与 TOML 注释。每条 hook 使用 `timeout: 5`；不要传 `--lease`。
+支持的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）通过 `oberth hooks` 幂等接线：在 agent 的 hook 配置中写入统一的 hook 入口（Claude/Codex 为 `oberth hook session-start`、`oberth hook pre-tool`、`oberth hook post-tool` 与 `oberth hook stop`；Cursor/Grok/Agy 为 `pre-tool`、`post-tool` 与 `stop`；Pi/OMP 为内置扩展）、注册 stdio MCP 服务器并同步内置 `option-berth` skill。在交互终端直接运行 `oberth hooks` 会打开多选 TUI；脚本请使用显式子命令（`install`、`status`、`remove`，支持 `--dir <repo>`、`--global`、`--no-mcp`、`--mcp-only`、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`）。技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，并完整保留用户无关字段、其他 hooks 与 TOML 注释。每条 hook 使用 `timeout: 5`；不要传 `--lease`。
 
 写入 `.claude/settings.json`（或 `~/.claude/settings.json`）与 `.codex/hooks.json`（或 `~/.codex/hooks.json`）的 JSON 结构一致：
 
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "oberth hook session-start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "oberth hook pre-tool",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [
@@ -127,11 +149,13 @@ oberth hooks status
 oberth hooks remove --agent claude --global
 ```
 
+`oberth hook session-start` 在会话启动时检查工作树：若尚无 `oberth.yaml` 且存在确定性项目声明（`compose`、`package.json` 或 `Procfile`），则默认免审静默生成一份初始 `oberth.yaml`（linked Git worktree 下非 compose 服务写 `port: auto`，compose 服务省略主仓固定端口），并写入 per-worktree 标记确保用户删除后不再复活。`oberth hook pre-tool` 放行只读操作与新建 `oberth.yaml`，在未触发 `session-start` 时懒执行上述自动生成，并在助手试图修改或删除**已存在**的 `oberth.yaml` 时计算统一 diff、返回宿主原生人工确认（`permissionDecision: "ask"`、`permission: "ask"` 或 `decision: "ask"` / `ctx.ui.confirm`）。设置 `OBERTH_NO_AUTO_MANIFEST=1` 可关闭 hooks 自动生成清单。
+
 `oberth hook post-tool` 从 stdin 读取宿主 PostToolUse JSON，用 `--project` 或事件 cwd 解析工作树，并可注入中途 Attention 上下文。`oberth hook stop` 读取 Stop JSON；当 `stop_hook_active` 为 true 或 `loop_count > 0` 时保持沉默；当 critical/high 级 notes，或 `needs_human >= 0.5` 的 notes 仍未交付时，可返回带有限原因的 `decision: "block"`。
 
-纯编辑会话设置 `OBERTH_HOOK_MODE=edit`（或各宿主遗留的 edit 环境变量）。两条 hook 都不会 autostart Runtime Service。对工作树已有 manifest 但尚无 notes 文件的首次 hook 事件，可在 200ms 拨号内向**已在运行**的服务登记 manifest。
+纯编辑会话设置 `OBERTH_HOOK_MODE=edit`（或各宿主遗留的 edit 环境变量）。所有 hook 都不会 autostart Runtime Service。对工作树已有 manifest 但尚无 notes 文件的首次 hook 事件，可在 200ms 拨号内向**已在运行**的服务登记 manifest。
 
-`oberth doctor --only claude_hooks` 与 `codex_hooks` 检查可提交的项目 hook 文件（以及全局 `~/.claude/settings.json` / `~/.codex/hooks.json`）是否同时包含 `oberth hook post-tool` 与 `oberth hook stop`。修复指引一律指向 `oberth hooks install`。
+`oberth doctor --only claude_hooks` 与 `codex_hooks` 检查可提交的项目 hook 文件（以及全局 `~/.claude/settings.json` / `~/.codex/hooks.json`）是否包含核心投递入口 `oberth hook post-tool` 与 `oberth hook stop`。修复指引一律指向 `oberth hooks install`。
 
 Codex 的 linked git worktree 请在主 checkout 上运行 `oberth hooks install`，并保留空的 `<linked>/.codex/` 目录以便 Codex 发现主 checkout 的 hooks。`oberth attn status` 报告 hook 接线与 notes 交付计数，不再汇总 lease 会话。
 

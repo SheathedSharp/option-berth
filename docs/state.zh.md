@@ -73,8 +73,8 @@ services:
 | 驱动 | `compute: shared` | `compute: dedicated` | 说明 |
 |---|---|---|---|
 | `fs` | — | —（`compute: none`） | CoW 目录克隆 + 可选配置增量叠加（`kv`、`dotenv`、`redis`、`postgres`、`json`），适合 SQLite、RocksDB、本地对象存储与数据夹 |
-| `redis` | 在主实例 URL 上分配确定性逻辑库编号（`1..15`）；销毁时仅对分支库执行 `FLUSHDB`（绝不碰 DB 0 或 `FLUSHALL`） | 安全 RDB 快照 → 黄金基线池 → CoW 数据目录 + 最小 `redis.override.conf` + 独立子 `redis-server` | 直接使用标准库 RESP2 协议执行 `BGSAVE` / `LASTSAVE` / `FLUSHDB` |
-| `postgres` | 逻辑模板库分支（`CREATE DATABASE "<base>_<wt>" TEMPLATE "<tpl>"`）；销毁时仅删除该分支库 | 拒绝热 `PGDATA`（`postmaster.pid`）直接拷贝；经 `snapshot_dir`、`snapshot_cmd` 或 `pg_basebackup` → 黄金基线池 → CoW `PGDATA` + 经 `postgresql.auto.conf` 挂载最小 `oberth.override.conf` + 独立 `pg_ctl` | 绝不改写主 `postgresql.conf` 或主库数据 |
+| `redis` | 在主实例 URL 上分配确定性逻辑库编号（`1..15`）；销毁时仅对分支库执行 `FLUSHDB`（绝不碰 DB 0 或 `FLUSHALL`） | 安全 RDB 快照 → 黄金基线池 → CoW 数据目录 + 最小 `redis.override.conf` + 独立脱离会话的子 `redis-server` | 直接使用标准库 RESP2 协议执行 `BGSAVE` / `INFO persistence`（`rdb_bgsave_in_progress`、`rdb_last_bgsave_status`）/ `FLUSHDB` |
+| `postgres` | 逻辑模板库分支（`CREATE DATABASE "<base>_<wt>" TEMPLATE "<tpl>"`，超长时优先截断前缀以在 60 字符内保留 `_wt_<id>`）；销毁时仅删除该分支库 | 拒绝热 `PGDATA`（`postmaster.pid`）直接拷贝；经 `snapshot_dir`、`snapshot_cmd` 或 `pg_basebackup` → 黄金基线池 → CoW `PGDATA` + 经 `postgresql.auto.conf` 挂载最小 `oberth.override.conf` + 独立 `pg_ctl` | 默认禁用 `unix_socket_directories`（仅回环 TCP `127.0.0.1:<port>`，可在 `config_delta` 显式覆写）、保留 `source.url` 凭据并以 `postmaster.pid` 追踪实时 PID，绝不改写主库；Linux CI 实跑真实 PostgreSQL 与 Redis 容器/进程集成测试 |
 | `command` | 由 Provider 决定 | 由 Provider 决定 | 调用外部可执行程序实现开放 5 原语 JSON 协议 |
 
 ## 日常命令与生命周期
