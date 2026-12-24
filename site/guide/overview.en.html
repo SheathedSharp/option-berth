@@ -6,7 +6,7 @@
   <caption class="sr-only">The four positions of a Runtime World</caption>
   <thead><tr><th scope="col">Position</th><th scope="col">It publishes</th><th scope="col">Its boundary</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Intent</th><td>Services, ports, <code>depends_on</code>, health checks and prepare steps.</td><td>A person confirms the manifest; a model may only draft it.</td></tr>
+    <tr><th scope="row">Intent</th><td>Services, ports, <code>depends_on</code>, health checks and prepare steps.</td><td>Hooks may bootstrap an initial manifest from project files; edits to an existing manifest require human confirmation.</td></tr>
     <tr><th scope="row">Execution</th><td>Start order, actual address, exit code and log path for one run.</td><td>The run registry is the only writer.</td></tr>
     <tr><th scope="row">Observation</th><td>Process, listener, health and exit, read from the operating system.</td><td>An unread fact stays unknown.</td></tr>
     <tr><th scope="row">Causal diagnosis</th><td>Root causes, blocked services and a redacted <code>first_error</code>.</td><td>A downstream failure does not become an equal cause.</td></tr>
@@ -39,18 +39,18 @@ web       running        :21731      health 200
 
 diagnosis  1 root cause · 2 impacted (api, gateway)
            first_error: connection refused: postgres:5432 (redacted)
-attention  urgency 0.92 · inspect_logs(auth)</code></pre>
+attention  critical · oberth logs auth --once --first-error</code></pre>
 </figure>
 <p>A restart or crash loop is treated as evidence, not as a healthy service that happens to be young. Start time, exit code and log fingerprint are compared across generations.</p>
 
-<h2 id="attention">Native Attention</h2>
-<p>Attention is the deterministic observation layer inside the engine. It produces reviewable notes from runtime facts; enabling triage is a separate decision, and a note never grants permission to kill foreign processes or edit manifests.</p>
+<h2 id="attention">Built-in Attention</h2>
+<p>Attention is built into the engine with zero API keys and zero external model calls. Every Runtime World reduction writes deterministic local notes on this machine, and a note never grants permission to kill foreign processes or bypass manifest review.</p>
 <ul>
-  <li><strong>strict</strong> reports read-only facts and evidence without recommending mutations.</li>
-  <li><strong>assist</strong> gives the exact next command when the evidence supports it; the person or agent still decides whether to run it.</li>
-  <li><strong>reconcile</strong> opts into bounded recovery for declared services owned by this worktree, never touching foreign processes, <code>machine:</code> dependencies, or <code>oberth.yaml</code>.</li>
+  <li><strong>Local notes</strong> track crashes, port conflicts, stale code or binaries, and automatic recovery in owner-only files under <code>BERTH_HOME</code>.</li>
+  <li><strong>Focus filtering</strong> suppresses unfocused mechanical staleness and <code>attention.mute_services</code> while keeping cascading faults, focused faults, and <code>human_decision</code> notes visible.</li>
+  <li><strong>Shared delivery</strong> keeps one file-locked cursor across <code>oberth hooks</code> (<code>SessionStart</code>, <code>PreToolUse</code>, <code>PostToolUse</code>, <code>Stop</code>) and <code>oberth mcp</code> piggybacked <code>alerts</code>.</li>
 </ul>
-<p>With an agent hook enabled, Attention delivers a note on <code>PostToolUse</code>, when the tool call returns, so the agent does not spend another turn debugging a stale binary or a crashed upstream. The adapter supports the Decisions API, OpenAI and Anthropic. <code>oberth attn</code> shows the current mode, consent state and quality ledger.</p>
+<p>With <code>oberth hooks</code> wired, hooks silently bootstrap an initial <code>oberth.yaml</code> from deterministic project files, show a unified diff for human confirmation before any agent edit or deletion on an existing manifest, and deliver deduplicated alerts on <code>PostToolUse</code> without repeating what MCP already delivered.</p>
 
 <h2 id="loop">The commands you use every day</h2>
 <p>Five commands cover a working day. Each one replaces a shell pipeline that has to be rebuilt for every checkout.</p>

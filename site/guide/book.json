@@ -112,13 +112,13 @@
           "nav": "Overview",
           "title": "The option-berth guide",
           "lede": "A Runtime World records what a checkout should run, what was started, what the OS observes, and the one root cause behind a cascade.",
-          "summary": "Runtime World, the chain of facts, native Attention, the core loop, and how to read the rest of the guide."
+          "summary": "Runtime World, the chain of facts, built-in Attention, the core loop, and how to read the rest of the guide."
         },
         "zh": {
           "nav": "总览",
           "title": "option-berth 指南",
           "lede": "Runtime World 记录一个 checkout 该跑什么、启动了什么、系统观察到什么，以及一次级联背后的那个根因。",
-          "summary": "Runtime World、事实链、原生 Attention、核心循环，以及这本指南怎么读。"
+          "summary": "Runtime World、事实链、内置 Attention、核心循环，以及这本指南怎么读。"
         }
       },
       "refs": [
@@ -218,13 +218,13 @@
         "en": {
           "nav": "Declare",
           "title": "Declare what should run",
-          "lede": "oberth.yaml is the input to every fact. A person confirms it; an agent may draft it, but only a person adopts it.",
+          "lede": "oberth.yaml is the input to every fact. Hooks may bootstrap an initial manifest from deterministic project files, and any edit to an existing manifest requires human confirmation.",
           "summary": "init, init draft and init adopt, the smallest manifest, and the fields that change behavior."
         },
         "zh": {
           "nav": "声明",
           "title": "声明该跑什么",
-          "lede": "oberth.yaml 是每一条事实的输入。清单由人确认；agent 可以起草，但只有人能采纳。",
+          "lede": "oberth.yaml 是每一条事实的输入。hooks 可从项目确定性文件自动生成初始清单，对已有清单的任何修改都由人确认。",
           "summary": "init、init draft、init adopt，最小清单，以及会改变行为的字段。"
         }
       },

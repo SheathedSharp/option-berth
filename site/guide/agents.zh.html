@@ -37,15 +37,15 @@ oberth status --json --brief</code></pre>
 </figure>
 <p>把两次读取分开用。<code>runtime inspect</code> 是诊断用的完整记录；<code>status --brief</code> 是 agent 可以反复读、不会挤爆上下文的短读。</p>
 
-<h2 id="attention">一轮工作里的 Native Attention</h2>
-<p>Attention 需显式启用。确定性提示（<code>oberth attn notes</code>）纯本地运行、无需密钥。在终端运行 <code>oberth attn config</code> 可进入五步交互 TUI（服务商、模型、自治模式、密钥、实时探活）并直接决定是否启用，也可通过 <code>oberth attn status</code> 与 <code>oberth attn on</code> 管理状态。</p>
+<h2 id="attention">内置 Attention 与 hooks</h2>
+<p>Attention 默认在本地运行，零密钥且无外部模型调用。用 <code>oberth hooks</code> 一步接入受支持的编程助手（也可用 <code>oberth hooks status</code> 查看接线状态、用 <code>oberth status</code> 查看运行状态与本地提醒）。</p>
 <figure class="fragment" data-ui>
-  <figcaption class="fragment-label">配置、查看与本地提示</figcaption>
-  <pre><code>oberth attn config
-oberth attn status --json
-oberth attn notes --json</code></pre>
+  <figcaption class="fragment-label">接入 hooks 与查看状态</figcaption>
+  <pre><code>oberth hooks
+oberth hooks status
+oberth status --json --brief</code></pre>
 </figure>
-<p>三档分诊模式是 <code>strict</code>、<code>assist</code> 与 <code>reconcile</code>。原生 hooks（<code>PostToolUse</code>）与 MCP 随路 <code>alerts</code> 共享同一份落盘投递游标，同时启用绝不重复刷屏，且只读探索不会扰动工作树焦点。适配器支持 Decisions API、OpenAI 与 Anthropic。建议不授予权限；有副作用的动作仍由人决定。</p>
+<p><code>oberth hooks</code> 注册四类统一事件（<code>SessionStart</code>、<code>PreToolUse</code>、<code>PostToolUse</code> 与 <code>Stop</code>）：根据项目确定性文件静默生成初始 <code>oberth.yaml</code>，仅在编程助手试图修改或删除已有清单时弹出统一 diff 请人确认，并与 <code>oberth mcp</code> 随路 <code>alerts</code> 共享同一份落盘投递游标避免重复刷屏。只读探索不会扰动工作树焦点，任何告警也绝不授予副作用权限。</p>
 
 <h2 id="mcp">内置 MCP 服务器</h2>
 <p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>

@@ -219,9 +219,13 @@ oberth init adopt --replace
 oberth init adopt --merge
 ```
 
-Use `--replace` or `--merge` only after the person chooses that write. Do not
-edit `oberth.yaml`, invent a service command, install hooks/MCP, or adopt a
-draft on the agent's own authority.
+Use `--replace` or `--merge` only after the person chooses that write. When
+`oberth hooks` is active, `session-start` / `pre-tool` may silently bootstrap an
+initial `oberth.yaml` from deterministic project files (`docker-compose`,
+`package.json`, `Procfile`); once an `oberth.yaml` exists, `oberth hook
+pre-tool` prompts the human with the unified diff before any agent edit or
+deletion. Do not invent service commands, install hooks/MCP, or bypass manifest
+diff confirmation on the agent's own authority.
 
 A worktree created with `git worktree add` starts without a manifest, whatever a
 sibling worktree declares: the file belongs to that directory, not to the
@@ -291,7 +295,7 @@ It is generated from the Go declaration types; do not edit it by hand.
 - **Unreferenced `machine:` entry.** Its `listening` value is the whole story
   when `machine[].listening_known` is `true`. `false` means the collector cannot
   see that port's owner (the macOS 27 `lsof` fallback); report unknown, not down.
-  It has no start or stop operation and does not need a handoff.
+  It has no start or stop operation and requires no lifecycle action.
 - **An `observation_*` error, not a manifest problem.** The manifest was read
   successfully; this process cannot see listeners. Do not change the manifest
   or restart services. See [operations.md](operations.md).

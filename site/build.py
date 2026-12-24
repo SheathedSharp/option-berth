@@ -26,9 +26,6 @@ SNAPSHOT = ROOT / "data" / "eval.json"
 CLAUDE_SNAPSHOT = ROOT / "data" / "eval-claude.json"
 SNAPSHOT_SCHEMA = "oberth.site-eval/v1"
 ARMS = ("oberth", "native")
-ATTENTION_ARM = "oberth+attn"
-MCP_ARM = "oberth-mcp"
-MCP_ATTN_ARM = "oberth-mcp+attn"
 GUIDE = ROOT / "guide"
 GUIDE_TEMPLATE = Template((ROOT / "templates" / "guide.html").read_text())
 CHAPTER_TEMPLATE = Template((ROOT / "templates" / "guide-chapter.html").read_text())
@@ -118,9 +115,6 @@ def _saved_pct(better: object, baseline: object) -> str:
 def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
     metrics = snapshot["metrics"]
     oberth, native = metrics["oberth"], metrics["native"]
-    attn = metrics.get(ATTENTION_ARM)
-    mcp = metrics.get(MCP_ARM)
-    mcp_attn = metrics.get(MCP_ATTN_ARM)
     measured = datetime.fromisoformat(str(snapshot["measured_at"]).replace("Z", "+00:00"))
     scenarios = int(_number(snapshot.get("scenarios"), "scenarios"))
     comparable = int(_number(snapshot.get("comparable_scenarios"), "comparable_scenarios"))
@@ -148,35 +142,33 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
         """A <progress> max attribute is always positive."""
         return str(max(1, int(round(_number(value, name)))))
 
-    active_arms = (
-        [oberth, native]
-        + ([attn] if attn else [])
-        + ([mcp] if mcp else [])
-        + ([mcp_attn] if mcp_attn else [])
-    )
+    active_arms = [oberth, native]
     completion_max = max(int(a["completed"]) for a in active_arms)
     turns_max = max(_number(a["steps_p50"], "steps_p50") for a in active_arms)
     time_max = max(_number(a["duration_p50_s"], "duration_p50_s") for a in active_arms)
 
-    def tok_num(arm: dict | None) -> float | None:
-        if not arm:
-            return None
+    def tok_num(arm: dict) -> float | None:
         tok = arm.get("tokens")
         if isinstance(tok, dict) and isinstance(tok.get("total_p50"), (int, float)):
             return float(tok["total_p50"])
         return None
 
+    def cost_num(arm: dict) -> float | None:
+        tok = arm.get("tokens")
+        if isinstance(tok, dict) and isinstance(tok.get("cost_p50_usd"), (int, float)):
+            return float(tok["cost_p50_usd"])
+        return None
+
     tok_oberth = tok_num(oberth)
     tok_native = tok_num(native)
-    tok_attn = tok_num(attn)
-    tok_mcp = tok_num(mcp)
-    tok_mcp_attn = tok_num(mcp_attn)
-    tok_values = [v for v in (tok_oberth, tok_native, tok_attn, tok_mcp, tok_mcp_attn) if v is not None]
+    tok_values = [v for v in (tok_oberth, tok_native) if v is not None]
     tok_max = max(tok_values) if tok_values else 1.0
+    cost_oberth = cost_num(oberth)
+    cost_native = cost_num(native)
+    arm_runs = int(_number(oberth["total"], "oberth.total")) + int(_number(native["total"], "native.total"))
 
-    best_tok = min([v for v in (tok_oberth, tok_attn, tok_mcp, tok_mcp_attn) if v is not None], default=None)
     raw = {
-        "run_count": str(int(_number(snapshot.get("runs"), "runs"))),
+        "run_count": str(arm_runs),
         "scenario_count": str(scenarios),
         "repeat": str(int(_number(snapshot.get("repeat"), "repeat"))),
         "model": str(snapshot.get("model") or ""),
@@ -203,10 +195,12 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
         "tokens_with_num": progress(tok_oberth, "tokens") if tok_oberth is not None else "0",
         "tokens_without_num": progress(tok_native, "tokens") if tok_native is not None else "0",
         "tokens_max": ceiling(tok_max, "tokens"),
-        "tokens_saved": _saved_pct(best_tok, tok_native) if (best_tok is not None and tok_native is not None) else "",
-        "tokens_saved_abs": _saved_pct(best_tok, tok_native).lstrip("-") if (best_tok is not None and tok_native is not None) else "",
-        "cost_with": _cost((oberth.get("tokens") or {}).get("cost_p50_usd")),
-        "cost_without": _cost((native.get("tokens") or {}).get("cost_p50_usd")),
+        "tokens_saved": _saved_pct(tok_oberth, tok_native) if (tok_oberth is not None and tok_native is not None) else "",
+        "tokens_saved_abs": _saved_pct(tok_oberth, tok_native).lstrip("-") if (tok_oberth is not None and tok_native is not None) else "",
+        "cost_with": _cost(cost_oberth),
+        "cost_without": _cost(cost_native),
+        "cost_saved": _saved_pct(cost_oberth, cost_native) if (cost_oberth is not None and cost_native is not None) else "",
+        "cost_saved_abs": _saved_pct(cost_oberth, cost_native).lstrip("-") if (cost_oberth is not None and cost_native is not None) else "",
         "scenarios_fewer": str(fewer),
         "comparable_scenarios": str(comparable),
         "oob_with": str(int(_number(oberth["oob_total"], "oob_total"))),
@@ -214,48 +208,6 @@ def snapshot_values(snapshot: dict, prefix: str = "proof_") -> dict[str, str]:
         "measured_date": measured.date().isoformat(),
         "run_url": str(snapshot["run_url"]),
     }
-    if attn:
-        raw.update({
-            "completion_attn": completion(attn),
-            "completion_attn_num": progress(attn["completed"], "completed"),
-            "rate_attn": rate(attn),
-            "turns_attn": f"{_number(attn['steps_p50'], 'steps_p50'):g}",
-            "turns_p95_attn": f"P95 {_number(attn['steps_p95'], 'steps_p95'):g}",
-            "time_attn": seconds(attn["duration_p50_s"]),
-            "time_attn_num": progress(attn["duration_p50_s"], "duration_p50_s"),
-            "tokens_attn": _tokens(tok_attn) if tok_attn is not None else "",
-            "tokens_attn_num": progress(tok_attn, "tokens") if tok_attn is not None else "0",
-            "cost_attn": _cost((attn.get("tokens") or {}).get("cost_p50_usd")),
-            "oob_attn": str(int(_number(attn["oob_total"], "oob_total"))),
-        })
-    if mcp:
-        raw.update({
-            "completion_mcp": completion(mcp),
-            "completion_mcp_num": progress(mcp["completed"], "completed"),
-            "rate_mcp": rate(mcp),
-            "turns_mcp": f"{_number(mcp['steps_p50'], 'steps_p50'):g}",
-            "turns_p95_mcp": f"P95 {_number(mcp['steps_p95'], 'steps_p95'):g}",
-            "time_mcp": seconds(mcp["duration_p50_s"]),
-            "time_mcp_num": progress(mcp["duration_p50_s"], "duration_p50_s"),
-            "tokens_mcp": _tokens(tok_mcp) if tok_mcp is not None else "",
-            "tokens_mcp_num": progress(tok_mcp, "tokens") if tok_mcp is not None else "0",
-            "cost_mcp": _cost((mcp.get("tokens") or {}).get("cost_p50_usd")),
-            "oob_mcp": str(int(_number(mcp["oob_total"], "oob_total"))),
-        })
-    if mcp_attn:
-        raw.update({
-            "completion_mcp_attn": completion(mcp_attn),
-            "completion_mcp_attn_num": progress(mcp_attn["completed"], "completed"),
-            "rate_mcp_attn": rate(mcp_attn),
-            "turns_mcp_attn": f"{_number(mcp_attn['steps_p50'], 'steps_p50'):g}",
-            "turns_p95_mcp_attn": f"P95 {_number(mcp_attn['steps_p95'], 'steps_p95'):g}",
-            "time_mcp_attn": seconds(mcp_attn["duration_p50_s"]),
-            "time_mcp_attn_num": progress(mcp_attn["duration_p50_s"], "duration_p50_s"),
-            "tokens_mcp_attn": _tokens(tok_mcp_attn) if tok_mcp_attn is not None else "",
-            "tokens_mcp_attn_num": progress(tok_mcp_attn, "tokens") if tok_mcp_attn is not None else "0",
-            "cost_mcp_attn": _cost((mcp_attn.get("tokens") or {}).get("cost_p50_usd")),
-            "oob_mcp_attn": str(int(_number(mcp_attn["oob_total"], "oob_total"))),
-        })
     return {f"{prefix}{k}": v for k, v in raw.items()}
 
 
@@ -1079,8 +1031,7 @@ def build() -> Path:
     measured = snapshot_values(codex_snapshot, "proof_")
     measured.update(snapshot_values(claude_snapshot, "proof_claude_"))
     measured["proof_total_runs"] = str(
-        int(_number(codex_snapshot.get("runs"), "runs"))
-        + int(_number(claude_snapshot.get("runs"), "runs"))
+        int(measured["proof_run_count"]) + int(measured["proof_claude_run_count"])
     )
     versions = _asset_versions()
     for name in ASSETS:

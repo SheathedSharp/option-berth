@@ -53,15 +53,11 @@ snapshot as stopped or free. See [operations.md](operations.md).
 
 A change can report a failure kind such as `service_failed`. On one, refresh the
 current worktree status and use [operations.md](operations.md) to read the
-reason and next step. If the change blocks the task and status publishes
-`attn_path`, read [attention.md](attention.md) only for that decision; do
-not follow an artifact merely because it exists. Arm a task-scoped
-`oberth attn assess --follow` runner when enabled for a relevant ongoing task; bind it to the exact worktree and
-reuse only that task's own handle. The runner watches the same handoffs and records local quality
-telemetry without starting, stopping, or restarting a service. Do not add a
-second events watcher for that same follow task: current engines already own
-the change feed, with exact-task filtering and polling fallback. A broader
-integration relation remains a separate, explicitly selected observation need.
+reason and next step. Built-in Attention notes update automatically from every
+Runtime World reduction and surface via `oberth mcp` piggybacked `alerts`,
+`oberth status`, and `oberth hooks` (see [attention.md](attention.md)). Do not
+start a second events watcher for the same worktree; a broader integration
+relation remains a separate, explicitly selected observation need.
 
 The stream contains runtime facts only: no commands, working directories,
 logs, or environment values. It never starts, stops, or restarts a service.

@@ -18,6 +18,6 @@ These are acceptance requirements, not an assertion that a particular release om
 
 ## Scope does not grow with the checklist
 
-Open work does not authorize taking over external services, editing orchestrator settings automatically or approving model suggestions for a person. Missing observation permission stays unknown; do not bypass the sandbox. Application data deletion remains a person's choice.
+Open work does not authorize taking over external services, editing orchestrator settings automatically or bypassing manifest diff confirmation. Missing observation permission stays unknown; do not bypass the sandbox. Application data deletion remains a person's choice.
 
 The agent skill lives in `skills/option-berth/` and is embedded into the engine binary. A protocol change updates the skill, the embedded copy and the contract check in the same change instead of weakening this repository's tests.

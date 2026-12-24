@@ -12,7 +12,7 @@
   </details>
   <details class="faq-item">
     <summary>它会写我的 Git 或清单吗？</summary>
-    <p>Git 只读：不提交、不暂存、不切分支。<code>oberth.yaml</code> 只由人的 <code>oberth init adopt</code> 写入，agent 最多只能起草。</p>
+    <p>Git 只读：不提交、不暂存、不切分支。启用 <code>oberth hooks</code> 后，hooks 会按项目确定性声明自动静默生成初始 <code>oberth.yaml</code>（删除后不反复复活）；一旦清单已存在，只要编程助手试图修改或删除它，<code>PreToolUse</code> 就会展示完整 diff 请人确认。</p>
   </details>
   <details class="faq-item">
     <summary>“没有端口”等于“没在运行”吗？</summary>
@@ -24,7 +24,7 @@
   </details>
   <details class="faq-item">
     <summary>需要模型账号或云端吗？</summary>
-    <p>不需要。引擎本地运行，没有内置模型推理，也没有云端同步。可选的模型评估（<code>oberth attn</code>）默认关闭，除非人主动启用，而且永远不进入控制路径。</p>
+    <p>不需要。引擎与内置确定性 Attention 全部在本地运行，零 API key、零外部模型调用，也没有云端同步。</p>
   </details>
   <details class="faq-item">
     <summary>它会装 hooks、MCP server 或 agent skill 吗？</summary>

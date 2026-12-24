@@ -6,7 +6,7 @@ This is the lookup contract for commands, JSON, RPC and manifest fields. Start w
 
 A worktree is a checkout directory; its manifest is `oberth.yaml`; a service is a declared command; a run is one concrete invocation. Runtime Service is the local background owner of observation, run registration and storage. A process, listener and health verdict are distinct; unknown is not absence.
 
-Use the [documentation index](index.md) to select a task. Below are the rules every command follows, the layer table, and the page that owns each layer's commands. For optional model consent, start with [Attention](attention.md).
+Use the [documentation index](index.md) to select a task. Below are the rules every command follows, the layer table, and the page that owns each layer's commands. For built-in Attention notes and coding-agent hooks, start with [Attention and hooks](attention.md).
 
 ## Reference pages
 
@@ -16,7 +16,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 | [Operations](cli/operations.md) | `up`, `restart`, `down`, `state`, `start`, `kill` |
 | [Declaration and manifest](cli/declaration.md) | `init`, the manifest boundaries and references |
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
-| [Agents and Attention](cli/handoff.md) | `attn`, `hooks`, `mcp` pointer, native Claude/Codex hooks |
+| [Attention and hooks](attention.md) | Built-in deterministic Attention notes, focus filtering, `oberth hooks`, and native agent hooks |
 | [Infrastructure](cli/infrastructure.md) | `doctor`, `runtime service`, `config`, `version`, `completion`, `feedback`, protocol 4, the first screen |
 | [Agent-facing JSON fields](cli/json.md) | The fields an agent branches on in `status`, `up` and `restart` output |
 
@@ -105,7 +105,7 @@ and may not stuff one action into another command's options.
 |---|---|---|
 | Observe | `status` · `logs` · `events` · `worktrees` · `stats` | The current project's declarations, runtime facts, checkout identities, and local agent-assistance impact |
 | Operate | `init` · `up` · `restart` · `down` · `state` · `start` · `kill` | Declare a manifest, start and stop by manifest, manage per-worktree state branches, or explicitly name a low-level process entry point |
-| Agents | `mcp` · `attn` · `hooks` | Built-in stdio MCP server, deterministic attention notes with optional model triage, and coding-agent hooks/MCP/skill wiring |
+| Agents | `mcp` · `hooks` | Built-in stdio MCP server and coding-agent hooks, MCP config, and bundled skill wiring |
 | System | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | Self-check, background collector, engine configuration, optional improvement reports, build identity and shell completion |
 
 `oberth --help` ends with a **For agents** section that points MCP-capable assistants to

@@ -15,7 +15,7 @@
 | 了解后台宿主 | [Runtime Service 后台服务](runtime-service.zh.md) |
 | 看整体运行画面、弄明白某个服务为什么坏 | [运行事实](cli/facts.zh.md#oberth-runtime-inspect-path---json) |
 | 一步步排查启动或运行故障 | [常见问题](troubleshooting.zh.md) |
-| 读 Attention 提示，或开启模型建议 | [Attention 辅助判断](attention.zh.md) |
+| 了解内置 Attention 提示与编程助手 hooks | [Attention 与 hooks](attention.zh.md) |
 | 让编程助手学会操作 | [工具接入](integrations.zh.md) |
 | 经 MCP 从编程助手读取运行事实 | [MCP](mcp.zh.md) |
 

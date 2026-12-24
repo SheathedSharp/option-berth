@@ -4,7 +4,7 @@ English | [中文](mcp.zh.md)
 
 `oberth mcp` is the Model Context Protocol entry point for coding agents. It exposes the same **worktree → manifest → service → run → runtime facts** chain as `oberth --json` and the CLI facts commands: one reduced world, one revision, no second cache of runtime state. The server keeps a fixed **five-tool** surface (`tools/list` is O(1)); it does not grow tool catalogs, prompts, or ad-hoc shells.
 
-Operating rules for agents (when to inspect before mutating, manifest boundaries, Attention consent) stay in the [bundled skill](../skills/option-berth/SKILL.md) and [manifest contract](cli/declaration.md); MCP carries facts and bounded mutations only. For passive Attention delivery in the host session, use [agent attention hooks](cli/handoff.md#agent-attention-hooks). Tool names, input shapes, and annotation hints are also summarized in the generated schema at [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json).
+Operating rules for agents (when to inspect before mutating, manifest boundaries, and built-in Attention behavior) stay in the [bundled skill](../skills/option-berth/SKILL.md) and [manifest contract](cli/declaration.md); MCP carries facts and bounded mutations only. For passive Attention delivery and automatic manifest hooks in the host session, use [agent hooks](attention.md#agent-hooks). Tool names, input shapes, and annotation hints are also summarized in the generated schema at [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json).
 
 ## MCP vs CLI: when to use each
 
@@ -13,8 +13,8 @@ Both surfaces read and mutate the same Runtime World. Pick the surface by task, 
 | Task | Interface | Reason |
 | --- | --- | --- |
 | Coding agent daily loop: inspect state, read first error, start/restart/stop services | **MCP** (`oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, `oberth_down`) | Compact delta projections (`detail=delta`, `since_revision`), O(1) tool schema, no shell quoting, and shared Attention alerts |
-| Human terminal workflows, color tables, live log/event following, interactive TUI setup | **CLI** (`oberth status`, `oberth logs -f`, `oberth attn config`, `oberth hooks`) | Built for terminal reading and guided interactive confirmation |
-| Manifest drafting, diagnostics, hooks, Attention config, runtime host control | **CLI** (`init`, `doctor`, `hooks`, `attn`, `runtime`, `config`, `feedback`) | Intentionally kept off the 5-tool MCP surface so the tool catalog stays fixed |
+| Human terminal workflows, color tables, live log/event following, interactive TUI setup | **CLI** (`oberth status`, `oberth logs -f`, `oberth hooks`) | Built for terminal reading and guided interactive confirmation |
+| Manifest drafting, state branches, diagnostics, hooks, runtime host control | **CLI** (`init`, `state`, `doctor`, `hooks`, `runtime`, `config`, `feedback`) | Intentionally kept off the 5-tool MCP surface so the tool catalog stays fixed |
 | Unmanaged port takeover (`--replace`) and ad-hoc process control (`start`, `kill`) | **CLI** (`oberth up --replace`, `oberth start`, `oberth kill`) | Keeps MCP `oberth_up` non-destructive (`destructiveHint: false`) |
 | Agents running without MCP enabled, or CI/orchestrator shell hooks | **CLI `--json`** (`oberth status --json --brief`, `oberth up --wait --json`) | Identical Runtime World facts and error codes over plain stdout |
 
@@ -33,13 +33,13 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | Registers only `oberth_inspect` and `oberth_logs`; mutation tools are not listed and calls are refused. |
 | `--print-config` | Prints a reviewable client snippet and exits. Targets: `generic`, `claude`, `codex`, `cursor` (default `generic` when the flag is present with no value). Does not modify disk. |
 
-To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth hooks` ([agent attention hooks](cli/handoff.md#agent-attention-hooks)). To register MCP without Attention hooks on Codex, use `oberth hooks install --agent codex --mcp-only`.
+To install hooks, MCP registration, and the bundled skill for supported agents in one step, use `oberth hooks` ([agent hooks](attention.md#agent-hooks)). To register MCP without hooks on Codex, use `oberth hooks install --agent codex --mcp-only`.
 
 ## Tools
 
 | Tool | Role | `detail` / `since_revision` | Annotation hints |
 | --- | --- | --- | --- |
-| `oberth_inspect` | Runtime world, diagnosis, worktree list | `scope`: `worktree` (default) or `worktrees`. `detail`: `compact` (default), `delta`, or `full`. `since_revision`: skip payload when world revision unchanged; with `detail=delta`, defaults to the session baseline for `changed_services`. | readOnly, idempotent, not destructive, closed world |
+| `oberth_inspect` | Runtime world, diagnosis, worktree list, or manifestless live facts | `scope`: `worktree` (default) or `worktrees`. `detail`: `compact` (default), `delta`, or `full`. `since_revision`: skip payload when world revision unchanged; with `detail=delta`, defaults to the session baseline for `changed_services`. When a directory has no `oberth.yaml`, returns live `unowned_ports`, detected `declared_candidates`, and onboarding `guidance` instead of failing with `not_found`. | readOnly, idempotent, not destructive, closed world |
 | `oberth_logs` | Bounded log read for one service | `mode`: `first_error` (default) or `tail`; `run`: `current`, `previous`, or a `run_id`. | readOnly, idempotent, not destructive, closed world |
 | `oberth_up` | Start declared services | Same semantics as `oberth up` (`wait` default true, `wait_timeout`, `no_deps`, `allow_outside_home`). Intentionally omits `--replace` so `oberth_up` stays non-destructive; use CLI `oberth up --replace` after inspecting `port_holder`. | not readOnly, not destructive, idempotent, closed world |
 | `oberth_restart` | Restart services or one run | `services`, `all`, or `run_id` (mutually exclusive combinations enforced). | not readOnly, **destructive**, not idempotent, closed world |
@@ -62,7 +62,7 @@ There is no MCP resource for Attention notes; open-note counts and piggybacked a
 
 When the client supplies a `progressToken` on `tools/call`, `oberth_up` and `oberth_restart` emit `notifications/progress` ticks for long readiness waits. Without a token, no progress notifications are sent.
 
-After each successful `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, or `oberth_down`, the result may include an `alerts` array: compact Attention rows piggybacked from the same live notes chain as `oberth attn notes`. Alerts are deduplicated by finding content and triage escalation signature (not world revision) and share their delivery cursor on disk with `PostToolUse` hooks, so enabling both hooks and MCP does not double-deliver the same note. Isolated non-focus leaf faults and low-relevance triaged notes can wait for or be suppressed by triage; cascading critical faults, focused faults, and safety `human_decision` notes deliver immediately. Alerts inform the model; they do not approve mutations or bypass manifest confirmation.
+After each successful `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, or `oberth_down`, the result may include an `alerts` array: compact built-in Attention rows piggybacked from the same live local notes file that `oberth status` and hooks read. Alerts are deduplicated by finding signature (not world revision) and share their delivery cursor on disk with `PostToolUse` hooks, so enabling both hooks and MCP does not double-deliver the same note. Unfocused mechanical staleness and `attention.mute_services` patterns stay quiet mid-turn, while cascading critical faults, focused faults, `attention.always_alert` services, and safety `human_decision` notes deliver immediately. Alerts inform the agent; they do not approve mutations or bypass manifest diff confirmation.
 
 ## Worktree resolution (fail-closed)
 

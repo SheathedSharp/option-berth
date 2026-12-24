@@ -4,7 +4,7 @@
 
 `oberth mcp` 是面向编程助手的 Model Context Protocol 入口。它与 `oberth --json` 及 CLI 事实命令共用同一条 **worktree → manifest → service → run → runtime facts** 链：一份归约后的 world、一个 revision，不另建运行态缓存。服务器只暴露固定的 **五个工具**（`tools/list` 为 O(1)），不扩展工具目录、prompt 或临时 shell。
 
-助手的操作规则（何时先 inspect 再改动、清单边界、Attention 授权）仍在[内置 skill](../skills/option-berth/SKILL.md)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention，请用 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
+助手的操作规则（何时先 inspect 再改动、清单边界与内置 Attention 行为）仍在[内置 skill](../skills/option-berth/SKILL.md)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention 并启用清单 hooks，请用 [Agent hooks](attention.zh.md#agent-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
 
 ## MCP 与 CLI 的职责分工
 
@@ -13,8 +13,8 @@
 | 任务场景 | 推荐入口 | 原因 |
 | --- | --- | --- |
 | 编程助手日常闭环：查运行态、读首错日志、启动/重启/停止服务 | **MCP**（`oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart`、`oberth_down`） | 支持增量投影（`detail=delta`、`since_revision`）、O(1) 工具表、无 shell 转义开销，并自带共享去重的 Attention 告警 |
-| 人类终端操作：彩色表格、实时跟随日志/事件、交互式 TUI 配置 | **CLI**（`oberth status`、`oberth logs -f`、`oberth attn config`、`oberth hooks`） | 面向终端阅读与交互式确认设计 |
-| 清单起草、自检、钩子接入、Attention 配置、后台宿主运维 | **CLI**（`init`、`doctor`、`hooks`、`attn`、`runtime`、`config`、`feedback`） | 刻意留在五工具 MCP 目录之外，保持助手工具面固定精简 |
+| 人类终端操作：彩色表格、实时跟随日志/事件、交互式 TUI 配置 | **CLI**（`oberth status`、`oberth logs -f`、`oberth hooks`） | 面向终端阅读与交互式确认设计 |
+| 清单起草、状态分支、自检、钩子接入、后台宿主运维 | **CLI**（`init`、`state`、`doctor`、`hooks`、`runtime`、`config`、`feedback`） | 刻意留在五工具 MCP 目录之外，保持助手工具面固定精简 |
 | 接管未托管端口占用（`--replace`）与临时进程控制（`start`、`kill`） | **CLI**（`oberth up --replace`、`oberth start`、`oberth kill`） | 保证 MCP 的 `oberth_up` 始终非破坏性（`destructiveHint: false`） |
 | 未注册 MCP 的助手，或 CI 与编排器 shell 钩子 | **CLI `--json`**（`oberth status --json --brief`、`oberth up --wait --json`） | 通过标准输出 JSON 提供完全一致的 Runtime World 事实与错误码 |
 
@@ -33,13 +33,13 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | `--read-only` | 只注册 `oberth_inspect` 与 `oberth_logs`；变更类工具不列出且调用会被拒绝。 |
 | `--print-config` | 打印供审阅的客户端片段后退出。目标：`generic`、`claude`、`codex`、`cursor`（仅写 `--print-config` 时默认为 `generic`）。不改写磁盘。 |
 
-一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth hooks`（见 [Agent attention hooks](cli/handoff.zh.md#agent-attention-hooks)）。仅在 Codex 上注册 MCP、不装 Attention hooks：`oberth hooks install --agent codex --mcp-only`。
+一步安装支持的编程助手的 hooks、MCP 注册与内置 skill：`oberth hooks`（见 [Agent hooks](attention.zh.md#agent-hooks)）。仅在 Codex 上注册 MCP、不装 hooks：`oberth hooks install --agent codex --mcp-only`。
 
 ## 工具
 
 | 工具 | 作用 | `detail` / `since_revision` | Annotation 提示 |
 | --- | --- | --- | --- |
-| `oberth_inspect` | 运行 world、诊断、工作树列表 | `scope`：`worktree`（默认）或 `worktrees`。`detail`：`compact`（默认）、`delta` 或 `full`。`since_revision`：revision 未变时可省略正文；配合 `detail=delta` 时默认相对本会话基线输出 `changed_services`。 | readOnly、幂等、非破坏性、封闭 world |
+| `oberth_inspect` | 运行 world、诊断、工作树列表，或无清单目录实时事实 | `scope`：`worktree`（默认）或 `worktrees`。`detail`：`compact`（默认）、`delta` 或 `full`。`since_revision`：revision 未变时可省略正文；配合 `detail=delta` 时默认相对本会话基线输出 `changed_services`。目录尚无 `oberth.yaml` 时不再报 `not_found`，而是返回实时 `unowned_ports`、已识别的 `declared_candidates` 与接入 `guidance`。 | readOnly、幂等、非破坏性、封闭 world |
 | `oberth_logs` | 读取有界的服务日志 | `mode`：`first_error`（默认）或 `tail`；`run`：`current`、`previous` 或 `run_id`。 | readOnly、幂等、非破坏性、封闭 world |
 | `oberth_up` | 启动声明的服务 | 与 `oberth up` 相同（默认 `wait=true`，以及 `wait_timeout`、`no_deps`、`allow_outside_home`）。刻意不包含 `--replace` 以保持 `oberth_up` 非破坏性；确认 `port_holder` 后如需接管端口，改用 CLI `oberth up --replace`。 | 非 readOnly、非破坏性、幂等、封闭 world |
 | `oberth_restart` | 重启服务或单次 run | `services`、`all` 或 `run_id`（互斥组合由服务器校验）。 | 非 readOnly、**破坏性**、非幂等、封闭 world |
@@ -62,7 +62,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 
 客户端在 `tools/call` 上提供 `progressToken` 时，`oberth_up` 与 `oberth_restart` 在等待就绪过程中发送 `notifications/progress`。无 token 则不发送进度通知。
 
-每次成功的 `oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart` 或 `oberth_down` 之后，结果可带 `alerts` 数组：与 `oberth attn notes` 同源 live notes 链上的紧凑 Attention 行。告警按发现内容与分诊升级签名去重（而非按 world revision 重复推送），并在磁盘上与 `PostToolUse` hooks 共享投递游标，因此同时启用 hooks 与 MCP 不会把同一条告警推送两次。与当前焦点无关的孤立叶子故障和低相关性已分诊 note 可等待或由分诊抑制；级联严重故障、焦点服务故障与安全类 `human_decision` 仍立即投递。告警仅供模型感知，不批准变更，也不绕过清单确认。
+每次成功的 `oberth_inspect`、`oberth_logs`、`oberth_up`、`oberth_restart` 或 `oberth_down` 之后，结果可带 `alerts` 数组：与 `oberth status` 及 hooks 同源的内置本地 Attention 紧凑告警行。告警按发现签名去重（而非按 world revision 重复推送），并在磁盘上与 `PostToolUse` hooks 共享投递游标，因此同时启用 hooks 与 MCP 不会把同一条告警推送两次。非聚焦机械过时与 `attention.mute_services` 匹配项在中途保持安静，级联严重故障、焦点服务故障、`attention.always_alert` 服务与安全类 `human_decision` 仍立即投递。告警仅供助手感知，不批准变更，也不绕过清单变更的 diff 确认。
 
 ## 工作树解析（fail-closed）
 

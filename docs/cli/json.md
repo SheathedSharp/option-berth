@@ -25,8 +25,6 @@ or renaming one.
 | `observation.recovered_at` | `status` | When the current healthy run began after a degradation; empty when nothing was degraded. |
 | `ports[].source` | `status` | The collector that produced this row; present only for a merged read, where each rung contributed some of the rows. |
 | `machine[].listening_known` | `status` | Whether `listening` was observed; false means the table cannot see that port's owner. |
-| `attn_path` | `status` | The derived handoff file for the current abnormality; absent when there is none. |
-| `attn` | `status` | Whether that handoff can be assessed now: `enabled`, fixed `reason`, `assessment` (`assessed`, `pending` or `unavailable`). |
 | `services[].starting` | `status` | Instantaneous facts of an in-progress start; not a run and not the same as `running`. |
 | `starting.phase` | `status` | `waiting_dependency`, `prepare` or `spawning`. |
 | `starting.waiting_on` | `status` | Dependencies still being waited on; keeps the last known set when observation fails. |

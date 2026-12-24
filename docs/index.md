@@ -15,7 +15,7 @@ Pick the task you have; the protocol can wait. `oberth` runs the services a loca
 | Understand the background host | [Runtime Service](runtime-service.md) |
 | See the whole runtime picture and why a service failed | [Runtime facts](cli/facts.md#oberth-runtime-inspect-path---json) |
 | Diagnose a failure step by step | [Troubleshooting](troubleshooting.md) |
-| Read attention notes, or turn on model advice | [Attention](attention.md) |
+| Understand built-in Attention notes and wire agent hooks | [Attention and hooks](attention.md) |
 | Give an agent the operating instructions | [Integrations](integrations.md) |
 | Call runtime facts from a coding agent over MCP | [MCP](mcp.md) |
 

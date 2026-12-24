@@ -20,7 +20,7 @@ Runtime Service、这份安装、自检与可选的改进报告，以及首屏�
   或传入 `--project`，而不会建议在这里执行 `oberth init`。
   `--only claude_hooks` 与 `--only codex_hooks` 同时识别项目级 hook 文件与 `oberth hooks` 安装的用户全局 hooks（仍不读取 `.claude/settings.local.json`），缺失时指向 `oberth hooks install`。
   `--only mcp_config` 校验项目与用户 MCP 启动配置中的 `oberth mcp`（JSON `mcpServers`、Codex `[mcp_servers.option_berth]` 及所需 `env_vars`）；见 [MCP](../mcp.zh.md#doctor-mcp_config)。
-- `oberth hooks`（`install` / `remove` / `status`）：幂等安装、查询或干净移除 Attention hooks、`oberth mcp` 注册与内置 skill；完整参数与规则见 [Agent attention hooks](handoff.zh.md#agent-attention-hooks)。
+- `oberth hooks`（`install` / `remove` / `status`）：幂等安装、查询或干净移除编程助手 hooks（`session-start`、`pre-tool`、`post-tool`、`stop`）、`oberth mcp` 注册与内置 skill；完整参数与规则见 [Agent hooks](../attention.zh.md#agent-hooks)。
 - oberth runtime service run|status|path|stop|restart|log|schema：管理或查看后台采集器。`runtime service status --json`
   带 `observation`（`state`、`code`、`detail`、`hint`、`checked_at`），表示 runtime service 自己能否看见监听；
   `runtime.service.hello` 也带同一份结果，客户端不能把失明 runtime service 的空端口表当成事实。

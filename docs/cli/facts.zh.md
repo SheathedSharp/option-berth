@@ -21,8 +21,7 @@
 `--brief` 只保留运行时事实：服务与依赖的状态、运行中服务的 `pid` 与 `run_id`、声明/实际端口、健康结果、当前退出原因和
 下一步、代码变更（`code_changed_since_start`、`code_changed_files`、`code_hint`）、可执行文件
 事实（`executable_path`、`executable_modified_at`、`executable_changed_since_start`），以及
-监听端口与 `observation`。它不输出 `git`、`drafts`、`changed`、attention 交接或每个服务
-一份的清单字段；需要这些时用完整 `status`。
+监听端口与 `observation`。它不输出 `git`、`drafts`、`changed` 或每个服务一份的清单字段；需要这些时用完整 `status`。
 
 每服务的事实只在确实存在时出现：观察到健康结论时才有 `health`，已知监听者时才有
 `port_actual`，运行有可读的启动快照时才有 `code_changed_since_start`。缺席表示未知或不适用
@@ -58,7 +57,7 @@ service 下次启动时会将其持久化并清理 mirror 条目。
 仅完整人读视图在标题行下方展示两行摘要：`link` 绘制 `Worktree ──●──▶ Runtime (...) ──●──▶ Agent (...)`
 （展示 runtime 扫描状态与 agent hook 交付数，离线时附 `oberth runtime service run -d`，未接线
 时附 `oberth hooks install --agent detected --global`）；`help` 汇总运行/声明服务数、失败数、
-根因数、未解决/已解决提示数、hook 交付数与分诊状态。`--brief`、`--json` 与 `oberth runtime inspect`
+根因数、未解决/已解决提示数与 hook 交付数。`--brief`、`--json` 与 `oberth runtime inspect`
 不执行这层桥接读取。
 
 每个声明服务占一行，依次给出状态符号（`●` 正常、`▲` 启动中/陈旧/端口被占、`✗` 失败、`○` 空闲）、
@@ -210,23 +209,6 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 （`healthy`、`summary`、`root_causes[]`、`drifts[]`、`loops[]`、`next_actions[]`），并随
 `--only` 收窄范围。
 
-出现确定异常事件时，无论是否开启可选评估，JSON 都会附上事实型交接文件。`attn_path` 指向
-`BERTH_HOME/attention/` 下可重算、可过期的 `oberth.attn/v1` 文件（健康时缺省）。**它出现表示
-「有异常」，不表示「用户已同意」**，因为写本地事实不向外部发送任何数据。
-
-相邻的 `attn` 块报告当前能否评估：`enabled` 是同意位，`reason` 为不可用时的固定原因码，
-`assessment` 为 `assessed`、`pending` 或 `unavailable`。agent 无需配置模型即可读取事实型交接，
-但运行 `oberth attn assess` 前必须先检查 `attn.enabled`。`attn_revision` 须与文件中的
-`state_revision` 一致以确认新鲜度；未声明监听不被视作异常。
-
-`oberth.attn/v1` 包含 `event_id`、`state_revision`、`worktree_root`、可选 `branch`、
-`generated_at`、`fresh_until`、`first_seen`、`last_seen`、可选 `recovered_at`、兼容字段 `event`、
-权威 `events`、`evidence` 与固定 `options`（不含 shell 命令或模型调用）。若 adapter 补充了
-`assessment`，agent 在向人提出选择前仍须重读 `status --json` 并核对 worktree、
-`attn_revision == state_revision` 与 `fresh_until`。`assessment.context_id` 仅为缓存键，不授
-予权限。确定性逻辑在 `internal/attn`，模型客户端在 `internal/attn/model`，依赖边界由
-`internal/cmd/attention_boundary_test.go` 守卫。
-
 ### `--watch`（`-w`）与 `--interval <duration>`
 
 `oberth status --watch`（`-w`）以 `--interval <duration>`（默认 `1s`，最小 `250ms`）运行实时刷新的人读看板，
@@ -260,7 +242,7 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 
 - `healthy` 与 `summary` 用一句话回答「到底有没有问题」。
 - `root_causes[]` 用 `id`、`service`、`kind` 和 `severity` 点名每个原因，并带上 `summary`、受影响的 `impacted` 服务、`evidence`、`first_error` 行与可执行 `command`。
-- 每个被未托管进程占去端口的服务都会独立列为根因（绑定失败为 `port_occupied`，未运行但端口仍在应答为 `unowned_listener`），给出 `safety: human_decision` 与 `command: oberth kill <port> && oberth up --only <service> --wait`（同一服务旧代际仍走 `oberth restart --only <service>`）。
+- 每个被端口占用阻断的服务都会独立列为根因（绑定失败为 `port_occupied`，未运行但端口仍在应答为 `unowned_listener`）。同一服务旧代际仍建议 `oberth restart --only <service>`；占用者是兄弟工作树或容器监听（`pid <= 0`）时保持 `safety: human_decision`，但不再建议 `oberth kill`，改为提示使用 `port: auto` 或隔离端口；仅无归属的外部宿主机进程保留 `command: oberth kill <port> && oberth up --only <service> --wait`。
 - `drifts[]` 与 `loops[]` 列出异常（`crash_loop` 统计 10 分钟窗口，`restart_thrash` 统计 5 分钟窗口）。
 - `next_actions[]` 按 `priority`、`safety`（`read_only`、`local_restart` 或 `human_decision`）、`service`、`summary` 和 `command` 给下一步排序。
 
@@ -402,7 +384,7 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 实时 `/` 过滤、底部详情检视区以及按 `Enter` 钻取服务/告警/状态分支详情（全程只读且不移动 status 锚点）。传入
 `--no-tui`（或管道输出）时退回按终端宽度自适应对齐与路径中部截断的静态表格；`--all`（`-a`）在静态输出中包含无残留已删目录或在
 TUI 中默认打开 `All` 标签页；`--gone` 聚焦已删目录。当已删目录仍有运行进程、孤儿状态分支或存在未关闭告警时，底部会给出可直接执行的
-`oberth down --identity`、`oberth state prune` 或 `oberth attn notes` 下一步命令。
+`oberth down --identity`、`oberth state prune` 或 `oberth status` 下一步命令。
 
 ~~~json
 {"worktrees":[
