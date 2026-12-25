@@ -51,12 +51,12 @@ update the same on-disk delivery cursor under the notes file lock:
 ## Native agent hooks (`oberth hooks`)
 
 Wiring hooks is explicit and user-initiated: `oberth hooks` (`oberth hooks
-install`) idempotently wires unified `oberth hook` entries (`session-start`,
-`pre-tool`, `post-tool`, `stop`), registers `oberth mcp`, and syncs the bundled
-`option-berth` skill across supported coding agents (`claude`, `codex`,
-`cursor`, `grok`, `pi`, `omp`, `agy`). `oberth hooks remove` removes only
-Oberth's own entries. Never install hooks or edit agent settings on the user's
-behalf.
+install`) idempotently wires host `oberth hook` entries (`session-start`,
+`pre-tool`, `post-tool`, `stop` on `claude`/`codex`; `pre-tool`, `post-tool`,
+`stop` with lazy `pre-tool` manifest bootstrap on `cursor`/`grok`/`pi`/`omp`/`agy`),
+registers `oberth mcp`, and syncs the bundled `option-berth` skill across
+supported coding agents. `oberth hooks remove` removes only Oberth's own
+entries. Never install hooks or edit agent settings on the user's behalf.
 
 - **`oberth hook session-start`:** when a worktree has no `oberth.yaml` and
   contains deterministic project files (`docker-compose`, `package.json`,

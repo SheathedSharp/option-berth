@@ -229,6 +229,7 @@ func ServiceRow(s Service) state.Service {
 		Sources:       cloneStrings(s.Sources),
 		ReadyTimeout:  s.EffectiveReadyTimeout().String(),
 		DependsOn:     nonNilStrings(s.DependsOn),
+		StateRefs:     s.StateRefs(),
 		PortAuto:      s.PortAuto,
 		Health:        optional(s.Health),
 		Description:   optional(s.Description),

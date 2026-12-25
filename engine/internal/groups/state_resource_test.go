@@ -186,3 +186,30 @@ func TestStateResourceValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceStateRefsExtraction(t *testing.T) {
+	svc := Service{
+		Name:    "api",
+		Prepare: "migrate --dir ${state.blobs.dir}",
+		Cmd:     "./api --db ${state.pg.url}",
+		Env: map[string]string{
+			"REDIS_URL": "${state.cache.url}",
+			"DB_BACKUP": "${state.pg.dsn}",
+		},
+	}
+	want := []string{"blobs", "cache", "pg"}
+	row := ServiceRow(svc)
+	if len(row.StateRefs) != len(want) {
+		t.Fatalf("StateRefs = %v, want %v", row.StateRefs, want)
+	}
+	for i := range want {
+		if row.StateRefs[i] != want[i] {
+			t.Fatalf("StateRefs[%d] = %q, want %q", i, row.StateRefs[i], want[i])
+		}
+	}
+
+	plain := ServiceRow(Service{Name: "web", Cmd: "npm run dev"})
+	if plain.StateRefs != nil {
+		t.Fatalf("plain service StateRefs = %v, want nil", plain.StateRefs)
+	}
+}

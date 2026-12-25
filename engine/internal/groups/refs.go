@@ -97,6 +97,34 @@ func parseStateReference(inner string) (stateReference, bool) {
 	return stateReference{name: name, field: field}, true
 }
 
+// StateRefs returns the sorted, deduplicated names of `state:` resources
+// referenced via `${state.<name>.<field>}` in this service's prepare, cmd, or
+// env fields. Returns nil when no state references are present.
+func (s Service) StateRefs() []string {
+	var out []string
+	seen := map[string]bool{}
+	collect := func(text string) {
+		for _, match := range refPattern.FindAllStringSubmatch(text, -1) {
+			sref, ok := parseStateReference(match[1])
+			if !ok || seen[sref.name] {
+				continue
+			}
+			seen[sref.name] = true
+			out = append(out, sref.name)
+		}
+	}
+	collect(s.Prepare)
+	collect(s.Cmd)
+	for _, key := range slices.Sorted(maps.Keys(s.Env)) {
+		collect(s.Env[key])
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Values are what the references in one service's text expand to.
 type Values struct {
 	// Self is the service the text belongs to: a bare ${port} and ${url} mean it.

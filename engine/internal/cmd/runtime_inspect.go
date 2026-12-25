@@ -92,13 +92,14 @@ func runtimeInspectWorld(ctx context.Context, dir string) (runtimecore.World, er
 func runtimeInspectWorldFromDoc(ctx context.Context, doc statusDocument, noRuntimeService bool) (runtimecore.World, error) {
 	firstErrors := runtimeInspectFirstErrors(doc)
 	return runtimecore.ReduceWorld(runtimecore.WorldInput{
-		ObservedAt:  time.Now().UTC().Format(time.RFC3339),
-		Group:       doc.Worktree,
-		Ports:       doc.worldPorts(),
-		Observation: doc.Observation,
-		Exits:       inspectExitEvidence(doc),
-		FirstErrors: firstErrors,
-		Loops:       runtimeInspectLoopsWith(ctx, doc.Worktree.Name, doc.Scope.Root, noRuntimeService),
+		ObservedAt:    time.Now().UTC().Format(time.RFC3339),
+		Group:         doc.Worktree,
+		Ports:         doc.worldPorts(),
+		Observation:   doc.Observation,
+		Exits:         inspectExitEvidence(doc),
+		FirstErrors:   firstErrors,
+		Loops:         runtimeInspectLoopsWith(ctx, doc.Worktree.Name, doc.Scope.Root, noRuntimeService),
+		StateBranches: doc.stateBranches,
 	}), nil
 }
 
@@ -200,6 +201,7 @@ func printRuntimeInspect(world runtimecore.World) {
 	}
 
 	printRuntimeInspectServices(world)
+	printRuntimeInspectStateBranches(world)
 	printRuntimeInspectRootCauses(world)
 	printRuntimeInspectLoops(world)
 	printRuntimeInspectActions(world)
@@ -240,6 +242,38 @@ func printRuntimeInspectServices(world runtimecore.World) {
 			display.PadDisplay(portCell(service), 12),
 			display.PadDisplay(healthCell(service), 10),
 			driftText)
+	}
+}
+
+func printRuntimeInspectStateBranches(world runtimecore.World) {
+	if len(world.StateBranches) == 0 {
+		return
+	}
+	inspectSection("state branches")
+	fmt.Printf("  %s %s %s %s %s\n",
+		display.PadDisplay(display.Dim("resource"), 16),
+		display.PadDisplay(display.Dim("driver"), 12),
+		display.PadDisplay(display.Dim("state"), 14),
+		display.PadDisplay(display.Dim("port"), 10),
+		display.Dim("detail"))
+	for _, sb := range world.StateBranches {
+		portText := "-"
+		if sb.Port > 0 {
+			portText = fmt.Sprint(sb.Port)
+		}
+		detail := sb.Detail
+		if detail == "" && sb.BudgetStatus == "exceeded" {
+			detail = "budget exceeded"
+		}
+		if detail == "" {
+			detail = "-"
+		}
+		fmt.Printf("  %s %s %s %s %s\n",
+			display.PadDisplay(sb.Name, 16),
+			display.PadDisplay(sb.Driver, 12),
+			display.PadDisplay(sb.State, 14),
+			display.PadDisplay(portText, 10),
+			detail)
 	}
 }
 
