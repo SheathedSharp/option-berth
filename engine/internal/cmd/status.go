@@ -17,6 +17,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/impact"
+	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runs"
@@ -142,6 +143,12 @@ type statusDocument struct {
 	// worth taking. It is omitted when the world is clean or idle, so a healthy
 	// status document keeps its existing shape.
 	Diagnosis *runtimecore.CausalDiagnosis `json:"diagnosis,omitempty"`
+	// ExternalContainers lists running Docker Compose containers attributed to
+	// this worktree or a sibling worktree that are not managed by oberth.
+	ExternalContainers []mcp.ExternalContainer `json:"external_containers,omitempty"`
+	// ComposeHazards lists static collision hazards (hardcoded container_name,
+	// linked-worktree fixed host ports) found in the repository's Compose file.
+	ComposeHazards []groups.ComposeHazard `json:"compose_hazards,omitempty"`
 	// bridge is this worktree's link to the runtime service and the coding
 	// agent, read from facts that already exist. It is the human screen's
 	// explanation of "is this wired, and what is oberth doing"; it stays off the
@@ -473,6 +480,13 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	// belong to another worktree.
 	applyExitPortHolders(doc.Exits, pp)
 	doc.stateBranches = statebranch.ObserveGroupFacts(ctx, statebranch.DefaultManager(), doc.Worktree)
+	claimedPorts := make(map[int]struct{}, len(doc.Worktree.Services))
+	for _, svc := range doc.Worktree.Services {
+		if svc.PortActual != nil && *svc.PortActual > 0 {
+			claimedPorts[*svc.PortActual] = struct{}{}
+		}
+	}
+	doc.ExternalContainers, doc.ComposeHazards = observeWorktreeComposeFacts(ctx, root, claimedPorts)
 	doc.Diagnosis = statusDiagnosis(doc)
 	if pending, ok := draft.PendingFor(name); ok {
 		doc.Drafts = append(doc.Drafts, pending)

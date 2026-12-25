@@ -234,6 +234,12 @@ func detectCompose(root string) []Declared {
 	return out
 }
 
+// HasComposeFile reports whether root contains a standard Docker Compose file.
+func HasComposeFile(root string) bool {
+	_, _, ok := readComposeFile(root)
+	return ok
+}
+
 // readComposeFile is the first compose file the project has, with its bytes.
 func readComposeFile(root string) (string, []byte, bool) {
 	for _, name := range composeFiles {

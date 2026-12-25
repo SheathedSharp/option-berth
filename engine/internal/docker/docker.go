@@ -524,6 +524,68 @@ func formatContainerDuration(age time.Duration) string {
 	}
 }
 
+// ObservedContainer is a read-only summary of one running Docker container
+// reported by `docker ps`, including its Compose project labels and published
+// host ports.
+type ObservedContainer struct {
+	Name              string `json:"name"`
+	Image             string `json:"image,omitempty"`
+	Ports             []int  `json:"ports,omitempty"`
+	ComposeService    string `json:"compose_service,omitempty"`
+	ComposeProject    string `json:"compose_project,omitempty"`
+	ComposeWorkingDir string `json:"compose_working_dir,omitempty"`
+}
+
+// ListContainers returns all currently running containers observed via
+// `docker ps`, bounded by ctx (or CLITimeout when ctx carries no deadline).
+// A missing or unreachable Docker Engine returns an error rather than
+// pretending zero containers exist.
+func ListContainers(ctx context.Context) ([]ObservedContainer, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, CLITimeout)
+		defer cancel()
+	}
+	listed, err := listContainersCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toObservedContainers(listed), nil
+}
+
+func toObservedContainers(listed []container) []ObservedContainer {
+	if len(listed) == 0 {
+		return nil
+	}
+	out := make([]ObservedContainer, 0, len(listed))
+	for _, c := range listed {
+		seen := make(map[int]struct{}, len(c.portMappings))
+		var hostPorts []int
+		for _, m := range c.portMappings {
+			if m.hostPort <= 0 {
+				continue
+			}
+			if _, ok := seen[m.hostPort]; ok {
+				continue
+			}
+			seen[m.hostPort] = struct{}{}
+			hostPorts = append(hostPorts, m.hostPort)
+		}
+		out = append(out, ObservedContainer{
+			Name:              strings.TrimPrefix(strings.TrimSpace(c.name), "/"),
+			Image:             strings.TrimSpace(c.image),
+			Ports:             hostPorts,
+			ComposeService:    strings.TrimSpace(c.composeService),
+			ComposeProject:    strings.TrimSpace(c.composeProject),
+			ComposeWorkingDir: strings.TrimSpace(c.composeWorkingDir),
+		})
+	}
+	return out
+}
+
 // StopContainer stops a container by name through `docker stop`.
 func StopContainer(name string) error {
 	stop, release := timedCommand("stop", name)

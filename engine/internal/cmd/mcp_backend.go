@@ -107,20 +107,25 @@ func (b *cmdMCPBackend) Inspect(ctx context.Context, req mcp.InspectRequest) (mc
 		})
 	}
 
+	extContainers, hazards := observeWorktreeComposeFacts(ctx, root, claimedPorts)
+
 	snap := mcp.InspectSnapshot{
-		World:           res.World,
-		Observation:     res.Status.Observation,
-		AdHocRuns:       adHoc,
-		UnownedPorts:    unowned,
-		ManifestMissing: res.Status.manifestMissing,
-		WorktreeRoot:    root,
-		Identity:        res.Status.Worktree.Identity,
-		Branch:          res.Status.Worktree.Branch,
-		Group:           res.Status.Worktree.Name,
+		World:              res.World,
+		Observation:        res.Status.Observation,
+		AdHocRuns:          adHoc,
+		UnownedPorts:       unowned,
+		ExternalContainers: extContainers,
+		ComposeHazards:     hazards,
+		ManifestMissing:    res.Status.manifestMissing,
+		WorktreeRoot:       root,
+		Identity:           res.Status.Worktree.Identity,
+		Branch:             res.Status.Worktree.Branch,
+		Group:              res.Status.Worktree.Name,
 	}
 	if snap.ManifestMissing && root != "" {
-		snap.DeclaredCandidates, snap.Guidance = manifestlessExtras(root)
+		snap.DeclaredCandidates = detectedCandidates(root)
 	}
+	snap.Guidance = composeObservationGuidance(snap.ManifestMissing, snap.DeclaredCandidates, extContainers, hazards)
 	return snap, nil
 }
 
@@ -198,11 +203,15 @@ func (b *cmdMCPBackend) inspectManifestless(ctx context.Context, dir string) (mc
 		Ports:       wtPorts,
 		Observation: pubObs,
 	})
-	candidates, guidance := manifestlessExtras(root)
+	candidates := detectedCandidates(root)
+	extContainers, hazards := observeWorktreeComposeFacts(ctx, root, nil)
+	guidance := composeObservationGuidance(true, candidates, extContainers, hazards)
 	return mcp.InspectSnapshot{
 		World:              world,
 		Observation:        pubObs,
 		UnownedPorts:       unowned,
+		ExternalContainers: extContainers,
+		ComposeHazards:     hazards,
 		DeclaredCandidates: candidates,
 		Guidance:           guidance,
 		ManifestMissing:    true,
@@ -238,8 +247,11 @@ func portBelongsToWorktree(p state.Port, groupName, root, resolvedRoot string) b
 	return false
 }
 
-func manifestlessExtras(root string) ([]mcp.DeclaredCandidate, string) {
+func detectedCandidates(root string) []mcp.DeclaredCandidate {
 	detected := groups.Detect(root)
+	if len(detected) == 0 {
+		return nil
+	}
 	candidates := make([]mcp.DeclaredCandidate, 0, len(detected))
 	for _, d := range detected {
 		candidates = append(candidates, mcp.DeclaredCandidate{
@@ -249,10 +261,7 @@ func manifestlessExtras(root string) ([]mcp.DeclaredCandidate, string) {
 			Source: d.Source,
 		})
 	}
-	if len(candidates) > 0 {
-		return candidates, "No oberth.yaml yet, though runnable declarations were detected (see declared_candidates). Run `oberth init` to adopt a manifest, or start a one-off background service with `oberth start -d --name <service> -- <cmd>`."
-	}
-	return nil, "No oberth.yaml in this worktree. Start ad-hoc background services with `oberth start -d --name <service> -- <cmd>`, or create an oberth.yaml for multi-service orchestration."
+	return candidates
 }
 
 func (b *cmdMCPBackend) Worktrees(ctx context.Context, req mcp.WorktreesRequest) (mcp.WorktreesSnapshot, error) {

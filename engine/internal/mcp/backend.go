@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -54,6 +55,8 @@ type InspectSnapshot struct {
 	Observation        *rpc.ObservationStatus
 	AdHocRuns          []AdHocRun
 	UnownedPorts       []UnownedPort
+	ExternalContainers []ExternalContainer
+	ComposeHazards     []groups.ComposeHazard
 	DeclaredCandidates []DeclaredCandidate
 	Guidance           string
 	ManifestMissing    bool
@@ -61,6 +64,19 @@ type InspectSnapshot struct {
 	Identity           string
 	Branch             string
 	Group              string
+}
+
+// ExternalContainer is a running Docker Compose container attributed to this
+// worktree or a sibling worktree of the same repository that is not owned by a
+// managed oberth service run.
+type ExternalContainer struct {
+	Name           string `json:"name"`
+	Image          string `json:"image,omitempty"`
+	Ports          []int  `json:"ports,omitempty"`
+	ComposeService string `json:"compose_service,omitempty"`
+	ComposeProject string `json:"compose_project,omitempty"`
+	Scope          string `json:"scope"`
+	WorkingDir     string `json:"working_dir,omitempty"`
 }
 
 // DeclaredCandidate is a runnable service declared in compose, package.json, or
