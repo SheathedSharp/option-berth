@@ -9,7 +9,7 @@ only this file and its test change; the site contract stays put.
     PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
       --out site/data/eval.json \
       --run-url https://github.com/SheathedSharp/option-berth/actions/runs/123 \
-      --suite platform
+      --suite wild
 """
 from __future__ import annotations
 

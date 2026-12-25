@@ -9,10 +9,9 @@
 | `engine/` | Go 引擎与 `oberth` CLI 主体 | [engine/AGENTS.md](../../engine/AGENTS.md) |
 | `docs/` | 面向用户的中英双语产品文档与外部合同 | 见 [human-read.md](human-read.md) |
 | `skills/option-berth/` | 随二进制分发的 coding-agent skill 权威源 | 由 `engine/internal/skill/bundle/` 内嵌 |
-| `eval/` | Agent 基准评估套件（`platform` / `wild` / `smoke`，`oberth` vs `native` 双臂） | [eval/AGENTS.md](../../eval/AGENTS.md) |
+| `eval/` | Agent 基准评估套件（`wild` 两阶段真实工程套件与 `smoke`，`oberth` vs `native` 双臂） | [eval/AGENTS.md](../../eval/AGENTS.md) |
 | `site/` | 官网静态站生成与数据 | [site/AGENTS.md](../../site/AGENTS.md) |
 | `scripts/` | 文档/技能/命名校验、发版与 feedback triage 脚本 | [scripts/AGENTS.md](../../scripts/AGENTS.md) |
-| `examples/` | 示例项目与基准栈（含 `platform-bench`） | — |
 | `third_party/` | 第三方固定版本源码与许可归档 | — |
 
 ## `engine/internal/` 核心模块索引
