@@ -10,6 +10,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
 )
 
@@ -98,15 +99,17 @@ func (s *Server) publishWorlds(next state.Snapshot) {
 		key := worktreeKey(group)
 		s.recordGroupLoops(group, key, at, prevFacts, facts)
 		exits, firstErrors := groupExitEvidence(group, nextExitErrors)
+		stateBranches := statebranch.ObserveGroupFacts(context.Background(), s.opts.StateBranchManager, group)
 		world := runtimecore.ReduceWorld(runtimecore.WorldInput{
-			Seq:         next.Seq,
-			ObservedAt:  next.At,
-			Group:       group,
-			Ports:       next.Ports,
-			Observation: next.Observation,
-			Exits:       exits,
-			FirstErrors: firstErrors,
-			Loops:       s.loops.Signals(key, at),
+			Seq:           next.Seq,
+			ObservedAt:    next.At,
+			Group:         group,
+			Ports:         next.Ports,
+			Observation:   next.Observation,
+			Exits:         exits,
+			FirstErrors:   firstErrors,
+			Loops:         s.loops.Signals(key, at),
+			StateBranches: stateBranches,
 		})
 		worlds = append(worlds, world)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/servicefacts"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 	"github.com/spf13/cobra"
 )
 
@@ -107,6 +108,7 @@ type statusDocument struct {
 	// printed as the same answer. It stays off the wire: the full document
 	// already publishes a null `worktree.config_path` for this state.
 	manifestMissing bool
+	stateBranches   []state.StateBranchFact
 	Scope           display.Scope `json:"scope"`
 	Worktree        state.Group   `json:"worktree"`
 	Ports           []state.Port  `json:"ports"`
@@ -470,6 +472,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	// missing, from the full scan rather than doc.Ports: the occupier may
 	// belong to another worktree.
 	applyExitPortHolders(doc.Exits, pp)
+	doc.stateBranches = statebranch.ObserveGroupFacts(ctx, statebranch.DefaultManager(), doc.Worktree)
 	doc.Diagnosis = statusDiagnosis(doc)
 	if pending, ok := draft.PendingFor(name); ok {
 		doc.Drafts = append(doc.Drafts, pending)
@@ -511,12 +514,13 @@ func (d statusDocument) worldPorts() []state.Port {
 // a diagnosis object.
 func statusDiagnosis(doc statusDocument) *runtimecore.CausalDiagnosis {
 	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
-		ObservedAt:  time.Now().UTC().Format(time.RFC3339),
-		Group:       doc.Worktree,
-		Ports:       doc.worldPorts(),
-		Observation: doc.Observation,
-		Exits:       statusExitEvidence(doc),
-		FirstErrors: runtimeInspectFirstErrors(doc),
+		ObservedAt:    time.Now().UTC().Format(time.RFC3339),
+		Group:         doc.Worktree,
+		Ports:         doc.worldPorts(),
+		Observation:   doc.Observation,
+		Exits:         statusExitEvidence(doc),
+		FirstErrors:   runtimeInspectFirstErrors(doc),
+		StateBranches: doc.stateBranches,
 	})
 	diagnosis := world.Diagnosis
 	if diagnosis.Healthy && len(diagnosis.RootCauses) == 0 &&

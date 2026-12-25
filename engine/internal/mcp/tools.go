@@ -231,6 +231,9 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	if len(world.Machine) > 0 {
 		body["machine"] = world.Machine
 	}
+	if len(world.StateBranches) > 0 {
+		body["state_branches"] = world.StateBranches
+	}
 	if hasDiagnosis(world) {
 		body["diagnosis"] = world.Diagnosis
 	}
