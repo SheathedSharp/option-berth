@@ -95,12 +95,12 @@ const (
 // reducer never observes the OS: a caller that has scanned already hands the
 // facts over here.
 type WorldInput struct {
-	Seq         uint64             `json:"seq"`
-	ObservedAt  string             `json:"observed_at,omitempty"`
-	Group       state.Group        `json:"group"`
-	Ports       []state.Port       `json:"ports,omitempty"`
-	Observation *state.Observation `json:"observation,omitempty"`
-	ActiveRuns  []state.ServiceRun `json:"active_runs,omitempty"`
+	Seq           uint64                  `json:"seq"`
+	ObservedAt    string                  `json:"observed_at,omitempty"`
+	Group         state.Group             `json:"group"`
+	Ports         []state.Port            `json:"ports,omitempty"`
+	Observation   *state.Observation      `json:"observation,omitempty"`
+	ActiveRuns    []state.ServiceRun      `json:"active_runs,omitempty"`
 	Exits         []ExitEvidence          `json:"exits,omitempty"`
 	FirstErrors   map[string]string       `json:"first_errors,omitempty"`
 	Loops         []LoopSignal            `json:"loops,omitempty"`
@@ -134,13 +134,13 @@ type WorldIdentity struct {
 // what the runs are doing, what the listener table shows, and what follows
 // from the three together.
 type World struct {
-	Schema     string             `json:"schema"`
-	Seq        uint64             `json:"seq"`
-	ObservedAt string             `json:"observed_at,omitempty"`
-	Revision   string             `json:"revision"`
-	Worktree   WorldIdentity      `json:"worktree"`
-	Coverage   string             `json:"coverage"`
-	Health     WorldHealth        `json:"health"`
+	Schema        string                  `json:"schema"`
+	Seq           uint64                  `json:"seq"`
+	ObservedAt    string                  `json:"observed_at,omitempty"`
+	Revision      string                  `json:"revision"`
+	Worktree      WorldIdentity           `json:"worktree"`
+	Coverage      string                  `json:"coverage"`
+	Health        WorldHealth             `json:"health"`
 	Services      []ServiceRuntime        `json:"services"`
 	StateBranches []state.StateBranchFact `json:"state_branches,omitempty"`
 	Machine       []state.MachineRef      `json:"machine,omitempty"`
