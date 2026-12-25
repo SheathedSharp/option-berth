@@ -37,7 +37,7 @@ oberth hooks remove --agent claude --global
 
 Supported flags include `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`. Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` deletes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact.
 
-The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settings.json`) and `.codex/hooks.json` (or `~/.codex/hooks.json`) follow the same structure (use `timeout: 5` on each hook entry; do not pass `--lease`):
+The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settings.json`) and `.codex/hooks.json` (or `~/.codex/hooks.json`) wire all four events (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) using `timeout: 5` on each entry (do not pass `--lease`). Hosts whose hook protocol does not expose `SessionStart` (`cursor`, `grok`, `pi`, `omp`, and `agy`) wire `PreToolUse`, `PostToolUse`, and `Stop` and perform the same silent manifest bootstrap lazily on the first `PreToolUse`:
 
 ```json
 {

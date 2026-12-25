@@ -99,7 +99,7 @@ oberth down               # 只停当前工作树的运行并归还自动端口
 
 每一次 Runtime World 收敛都会以仅本人可读权限（`0600`）在 `BERTH_HOME` 下生成本地 Attention Notes，全程零密钥、无外部模型调用。它自动追踪崩溃、端口冲突、代码或二进制陈旧与自动恢复，并与 `oberth mcp` 随路告警和被动 hooks 共享同一份落盘投递游标，避免重复刷屏。
 
-运行 `oberth hooks` 可一步为检测到的编程助手（`claude`、`codex`、`cursor`、`grok`、`pi`、`omp`、`agy`）接入全部四类 hook 事件（`SessionStart`、`PreToolUse`、`PostToolUse`、`Stop`）、注册 `oberth mcp` 并同步内置 skill。在尚无 `oberth.yaml` 的项目中，hooks 会按项目声明文件自动静默生成清单（linked worktree 自动隔离端口，且尊重用户后续删除）；仅当编程助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 才会弹出完整统一 diff 请人确认。
+运行 `oberth hooks` 可一步为检测到的编程助手接入对应 hook 事件（`claude`、`codex` 接入 `SessionStart`、`PreToolUse`、`PostToolUse`、`Stop` 四类事件；`cursor`、`grok`、`pi`、`omp`、`agy` 接入 `PreToolUse`、`PostToolUse`、`Stop` 三类事件）、注册 `oberth mcp` 并同步内置 skill。在尚无 `oberth.yaml` 的项目中，`SessionStart`（或无该事件的宿主在首次 `PreToolUse`）会按项目声明文件自动静默生成清单（linked worktree 自动隔离端口，且尊重用户后续删除）；仅当编程助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 才会弹出完整统一 diff 请人确认。
 
 详见 [Attention 与 hooks 说明](docs/attention.zh.md)。
 

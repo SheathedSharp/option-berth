@@ -37,7 +37,7 @@ oberth hooks remove --agent claude --global
 
 常用参数包括 `--dir <repo>`、`--global`、`--no-mcp`、`--mcp-only`、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`。技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，并完整保留用户的无关配置键、其他 hooks 与 TOML 注释。
 
-写入 `.claude/settings.json`（或 `~/.claude/settings.json`）与 `.codex/hooks.json`（或 `~/.codex/hooks.json`）的 JSON 结构一致（每条 hook 使用 `timeout: 5`，不要传 `--lease`）：
+写入 `.claude/settings.json`（或 `~/.claude/settings.json`）与 `.codex/hooks.json`（或 `~/.codex/hooks.json`）的 JSON 接入全部四类事件（`SessionStart`、`PreToolUse`、`PostToolUse`、`Stop`），每条 hook 使用 `timeout: 5`（不要传 `--lease`）；宿主协议未提供 `SessionStart` 的助手（`cursor`、`grok`、`pi`、`omp`、`agy`）接入 `PreToolUse`、`PostToolUse` 与 `Stop`，并在首次 `PreToolUse` 自动兜底完成相同的静默清单生成：
 
 ```json
 {
