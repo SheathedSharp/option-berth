@@ -440,6 +440,29 @@ def main(argv: list[str] | None = None) -> int:
         print("preflight: ok", file=sys.stderr)
 
     explicit_seed = args.seed
+    wild_manifest_doc: dict[str, Any] | None = None
+    wild_manifest_path: Path | None = None
+    wild_manifest_digest: str | None = None
+    if args.wild_manifest.strip():
+        wild_manifest_path = Path(args.wild_manifest).expanduser().resolve()
+        try:
+            wild_manifest_doc = load_wild_manifest(wild_manifest_path)
+            wild_manifest_digest = manifest_sha256(wild_manifest_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.error(f"--wild-manifest: {exc}")
+        manifest_seed = wild_manifest_doc.get("seed")
+        if args.seed is None and manifest_seed is not None:
+            args.seed = int(manifest_seed)
+        elif args.seed is not None and manifest_seed is not None and int(args.seed) != int(manifest_seed):
+            parser.error(
+                f"--seed ({args.seed}) does not match frozen --wild-manifest seed ({manifest_seed})"
+            )
+        print(
+            f"wild manifest: {wild_manifest_path.name} (sha256={wild_manifest_digest[:12]}, "
+            f"slots={len(wild_manifest_doc.get('entries') or {})})",
+            file=sys.stderr,
+        )
+
     if any(ALL_KNOWN_SCENARIOS[scenario_id].suite == WILD_SUITE for scenario_id in scenario_ids):
         args.seed = resolve_seed(args.seed)
         if judge_config is not None:
@@ -463,7 +486,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"github query: {args.github_query.strip()}", file=sys.stderr)
 
     if args.dry_run:
-        return dry_run(scenario_ids, out_root=out_root, binary=binary, args=args)
+        return dry_run(
+            scenario_ids,
+            out_root=out_root,
+            binary=binary,
+            args=args,
+            wild_manifest=wild_manifest_doc,
+        )
 
     if args.smoke:
         return smoke(
@@ -493,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "benchmark_scale": benchmark_scale_for(scenario_ids),
         "seed": args.seed,
+        "wild_manifest_sha256": wild_manifest_digest,
         "github_query": args.github_query.strip() or None,
         "repo_urls": list(parse_repo_urls(args.repo_url)),
         "repo_pool": [str(p) for p in parse_repo_pool(args.repo_pool)],
@@ -585,6 +615,8 @@ def main(argv: list[str] | None = None) -> int:
                     out_root=out_root, binary=binary, skill=skill, args=args,
                     build=build, extras=extras.get(agent_id, []),
                     secrets=run_secrets,
+                    wild_manifest=wild_manifest_doc,
+                    wild_manifest_path=wild_manifest_path,
                 )
                 runs.append(record)
                 # The journal is the evidence a cancelled job leaves behind:

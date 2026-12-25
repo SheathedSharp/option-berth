@@ -85,6 +85,7 @@ from oberth_eval.judge import (
     summarize_judge_groups,
 )
 from oberth_eval.wild_repos import effective_repeat_seed, resolve_seed
+from oberth_eval.wild_curator import manifest_entry_for
 from oberth_eval.suites.wild import WILD_CAPABILITY_MATRIX
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 
@@ -631,6 +632,8 @@ def execute_run(
     build: dict[str, Any],
     extras: list[str],
     secrets: list[str] | None = None,
+    wild_manifest: dict[str, Any] | None = None,
+    wild_manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     run_dir = out_root / "artifacts" / f"{scenario.id}__{agent_id}__{arm}__r{repeat}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -638,10 +641,21 @@ def execute_run(
     env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
     raw_seed = getattr(args, "seed", None)
     is_wild = getattr(scenario, "suite", "") == WILD_SUITE
+    manifest_entry: dict[str, Any] | None = None
+    if is_wild and wild_manifest is not None:
+        manifest_entry = manifest_entry_for(wild_manifest, scenario.id, repeat)
+        if manifest_entry is None:
+            raise ValueError(
+                f"frozen wild-manifest is missing curated slot {scenario.id}::r{repeat}"
+            )
     run_seed = (
-        effective_repeat_seed(resolve_seed(raw_seed), repeat)
-        if (raw_seed is not None or is_wild)
-        else None
+        int(manifest_entry["slot_seed"])
+        if manifest_entry is not None and manifest_entry.get("slot_seed") is not None
+        else (
+            effective_repeat_seed(resolve_seed(raw_seed), repeat)
+            if (raw_seed is not None or is_wild)
+            else None
+        )
     )
     repo_urls = parse_repo_urls(getattr(args, "repo_url", None))
     repo_pool = parse_repo_pool(getattr(args, "repo_pool", None))
@@ -651,6 +665,8 @@ def execute_run(
     base_forbidden = _scenario_forbidden_roots(skill, args)
     if cache_dir is not None:
         base_forbidden = tuple(dict.fromkeys((*base_forbidden, cache_dir)))
+    if wild_manifest_path is not None:
+        base_forbidden = tuple(dict.fromkeys((*base_forbidden, wild_manifest_path.resolve())))
     env_kwargs: dict[str, Any] = {
         "pass_env": args.pass_env,
         "keep": args.keep,
@@ -670,6 +686,8 @@ def execute_run(
         env_kwargs["pre_adopt"] = True
     if cache_dir is not None:
         env_kwargs["repo_cache_dir"] = cache_dir
+    if manifest_entry is not None:
+        env_kwargs["wild_manifest_entry"] = manifest_entry
     env = ScenarioEnv(
         env_root, binary, os.environ.get("PATH", ""),
         **env_kwargs,
@@ -952,7 +970,14 @@ def execute_run(
     return record
 
 
-def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argparse.Namespace) -> int:
+def dry_run(
+    scenario_ids: list[str],
+    *,
+    out_root: Path,
+    binary: Path,
+    args: argparse.Namespace,
+    wild_manifest: dict[str, Any] | None = None,
+) -> int:
     failures = 0
     targets: list[tuple[str, str]] = [(scenario_id, ARM_OBERTH) for scenario_id in scenario_ids]
     for scenario_id, arm in targets:
@@ -961,10 +986,15 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
         env_root = Path(tempfile.mkdtemp(prefix="ws-", dir=shared_temp_dir(agent_user)))
         raw_seed = getattr(args, "seed", None)
         is_wild = getattr(scenario, "suite", "") == WILD_SUITE
+        manifest_entry = manifest_entry_for(wild_manifest, scenario_id, 1) if (is_wild and wild_manifest is not None) else None
         run_seed = (
-            resolve_seed(raw_seed)
-            if (raw_seed is not None or is_wild)
-            else None
+            int(manifest_entry["slot_seed"])
+            if manifest_entry is not None and manifest_entry.get("slot_seed") is not None
+            else (
+                resolve_seed(raw_seed)
+                if (raw_seed is not None or is_wild)
+                else None
+            )
         )
         repo_urls = parse_repo_urls(getattr(args, "repo_url", None))
         repo_pool = parse_repo_pool(getattr(args, "repo_pool", None))
@@ -990,6 +1020,8 @@ def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argp
             env_kwargs["pre_adopt"] = True
         if cache_dir is not None:
             env_kwargs["repo_cache_dir"] = cache_dir
+        if manifest_entry is not None:
+            env_kwargs["wild_manifest_entry"] = manifest_entry
         env = ScenarioEnv(
             env_root, binary, os.environ.get("PATH", ""),
             **env_kwargs,
@@ -1221,6 +1253,12 @@ def merge_reports(
                     file=sys.stderr,
                 )
                 return 1
+        if (doc.get("wild_manifest_sha256") or None) != (base.get("wild_manifest_sha256") or None):
+            print(
+                f"merge: shard {path} differs on wild_manifest_sha256; refusing to combine incomparable rows",
+                file=sys.stderr,
+            )
+            return 1
         if bool(doc.get("pre_adopt", False)) != bool(base.get("pre_adopt", False)):
             print(
                 f"merge: shard {path} differs on pre_adopt; refusing to combine incomparable rows",
@@ -1362,6 +1400,7 @@ def merge_reports(
             [sid for sid in all_matrix_order if sid in set(scenarios)]
         ),
         "seed": base.get("seed"),
+        "wild_manifest_sha256": base.get("wild_manifest_sha256"),
         "github_query": base.get("github_query"),
         "repo_urls": base.get("repo_urls") or [],
         "repo_pool": base.get("repo_pool") or [],
@@ -1500,6 +1539,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "benchmark_scale": scale,
         "capability_matrix": benchmark_capability_matrix(scenarios),
         "seed": meta.get("seed"),
+        "wild_manifest_sha256": meta.get("wild_manifest_sha256"),
         "github_query": meta.get("github_query"),
         "repo_urls": meta.get("repo_urls") or [],
         "repo_pool": meta.get("repo_pool") or [],

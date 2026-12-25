@@ -129,6 +129,7 @@ class ScenarioEnv:
         github_query: str | None = None,
         pre_adopt: bool = False,
         repo_cache_dir: Path | None = None,
+        wild_manifest_entry: dict[str, Any] | None = None,
     ):
         self.run_root = Path(run_root).resolve()
         self.binary = Path(binary).resolve()
@@ -143,6 +144,7 @@ class ScenarioEnv:
         self.github_query = (github_query or "").strip() or None
         self.pre_adopt = bool(pre_adopt)
         self.repo_cache_dir = Path(repo_cache_dir).resolve() if repo_cache_dir is not None else None
+        self.wild_manifest_entry = dict(wild_manifest_entry) if isinstance(wild_manifest_entry, dict) else None
         self.sandbox: LinuxNamespaceSandbox | None = None
         self.host_shim_dir: Path | None = None
         if self.agent_user:
