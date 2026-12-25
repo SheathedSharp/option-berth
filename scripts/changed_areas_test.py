@@ -157,9 +157,29 @@ class AreasTests(unittest.TestCase):
     def test_file_rules_match_exactly_not_by_prefix(self):
         self.assertEqual(needed(areas.areas_for(["install.sh.bak", "engine_darwin.go"])), set())
 
-    def test_output_names_match_the_area_names(self):
+    def test_output_names_match_ci_workflow_changes_outputs(self):
         result = areas.areas_for([])
         self.assertEqual(set(result), set(areas.AREAS))
+
+        lines = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8").splitlines()
+        in_changes = False
+        in_outputs = False
+        declared = set()
+        for line in lines:
+            if line == "  changes:":
+                in_changes = True
+                continue
+            if in_changes and line.startswith("  ") and not line.startswith("   ") and line.strip():
+                break
+            if in_changes and line == "    outputs:":
+                in_outputs = True
+                continue
+            if in_outputs:
+                if line.startswith("      ") and ":" in line:
+                    declared.add(line.strip().split(":", 1)[0])
+                elif line.strip():
+                    break
+        self.assertEqual(declared, set(areas.AREAS))
 
 
 if __name__ == "__main__":
