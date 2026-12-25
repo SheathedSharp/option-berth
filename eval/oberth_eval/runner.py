@@ -74,6 +74,8 @@ from oberth_eval.suites import (
     PLATFORM_SUITE,
     SCENARIOS,
     SMOKE_SCENARIO,
+    STATE_SCENARIOS,
+    STATE_SUITE,
     SUITES,
     WILD_SCENARIOS,
     WILD_SUITE,
@@ -93,6 +95,7 @@ from oberth_eval.suites.platform import (
     ensure_platform_images,
 )
 from oberth_eval.suites.platform_scale import measure_benchmark_scale
+from oberth_eval.suites.state import STATE_CAPABILITY_MATRIX
 from oberth_eval.suites.wild import WILD_CAPABILITY_MATRIX
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 
@@ -100,13 +103,17 @@ from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 def benchmark_capability_matrix(
     scenario_ids: list[str] | tuple[str, ...] | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Structured capability rows across both platform and wild suites."""
+    """Structured capability rows across platform, wild, and state suites."""
     if scenario_ids is None:
         return _platform_capability_matrix(None)
     ids = [scenario_ids] if isinstance(scenario_ids, str) else list(scenario_ids)
     rows: list[dict[str, Any]] = []
     for scenario_id in ids:
-        entry = CAPABILITY_MATRIX.get(scenario_id) or WILD_CAPABILITY_MATRIX.get(scenario_id)
+        entry = (
+            CAPABILITY_MATRIX.get(scenario_id)
+            or WILD_CAPABILITY_MATRIX.get(scenario_id)
+            or STATE_CAPABILITY_MATRIX.get(scenario_id)
+        )
         if entry is not None:
             rows.append(dict(entry))
     return rows
@@ -1343,7 +1350,7 @@ def merge_reports(
     comparable = bool(summary) and all(row["comparable"] for row in summary)
     arm_list = base.get("arms") or [ARM_OBERTH]
     pairs = compare if compare is not None else default_compare_pairs(arm_list)
-    all_matrix_order = [*CAPABILITY_MATRIX, *WILD_CAPABILITY_MATRIX]
+    all_matrix_order = [*CAPABILITY_MATRIX, *WILD_CAPABILITY_MATRIX, *STATE_CAPABILITY_MATRIX]
     merged_judge_groups: list[dict[str, Any]] = []
     merged_judge_cfg: dict[str, Any] | None = None
     for _, doc in shards:
