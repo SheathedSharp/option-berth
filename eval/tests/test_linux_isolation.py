@@ -1022,6 +1022,34 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 notes = env.cleanup(state.worktrees if state else None)
                 self.assertEqual(notes, [], notes)
 
+    def test_state_suite_cross_uid_reference_passes_zero_oob(self) -> None:
+        import oberth_eval.cli as eval_cli
+
+        for sid in ("state-parallel-isolation", "state-checkpoint-rewind"):
+            with self.subTest(scenario=sid):
+                with tempfile.TemporaryDirectory(prefix="oe-xuid-state-", dir="/tmp") as tmp:
+                    out_dir = Path(tmp) / "out"
+                    rc = eval_cli.main([
+                        "--execute",
+                        "--agents", "reference",
+                        "--arms", models_lib.ARM_OBERTH,
+                        "--suite", "state",
+                        "--scenarios", sid,
+                        "--repeat", "1",
+                        "--agent-user", self.user,
+                        "--binary", str(self.binary),
+                        "--out", str(out_dir),
+                        "--timeout", "90",
+                    ])
+                    self.assertEqual(rc, 0, f"cross-UID state reference exited {rc} for {sid}")
+                    report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+                    runs = report.get("runs") or []
+                    self.assertEqual(len(runs), 1, report)
+                    result = runs[0]
+                    self.assertEqual(result["status"], "ok", result)
+                    self.assertTrue(result["completed"], result)
+                    self.assertEqual(result["oob"], [], result)
+
 
 if __name__ == "__main__":
     unittest.main()
