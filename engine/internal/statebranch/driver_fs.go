@@ -56,7 +56,7 @@ func (d *FSDriver) Snapshot(_ context.Context, req SnapshotRequest) (SnapshotRes
 	}, nil
 }
 
-func (d *FSDriver) Fork(_ context.Context, req ForkRequest) (ForkResult, error) {
+func (d *FSDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult, error) {
 	now := time.Now().UTC()
 	mode := IsolationMode(req.Resource.EffectiveMode())
 	dataDir := filepath.Join(req.BranchDir, "data")
@@ -134,7 +134,7 @@ func (d *FSDriver) Fork(_ context.Context, req ForkRequest) (ForkResult, error) 
 				}
 				rec.StorageStrategy = StrategyNone
 			} else if req.BasePool != nil {
-				meta, poolData, err := req.BasePool.Ensure(d.Name(), src, req.RefreshBase, func(target string) (StorageStrategy, error) {
+				meta, poolData, err := req.BasePool.EnsureCtx(ctx, d.Name(), src, req.RefreshBase, func(target string) (StorageStrategy, error) {
 					rep, err := CloneTree(src, target)
 					if err != nil {
 						return "", err

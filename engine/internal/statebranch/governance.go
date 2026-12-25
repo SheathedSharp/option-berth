@@ -1,6 +1,7 @@
 package statebranch
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -45,13 +46,29 @@ func ComputeBaseID(driver, sourceKey string) string {
 	return "base_" + hex.EncodeToString(h[:])[:16]
 }
 
+func (p *BasePool) lockPool(ctx context.Context) (*fileLock, error) {
+	return acquireFileLock(ctx, filepath.Join(p.Root, ".locks", "pool.lock"))
+}
+
 // Ensure returns an existing golden base matching id, or invokes populate(dataDir)
 // atomically into a staging directory and renames it into place so partial
 // snapshots are never visible to other worktrees.
 func (p *BasePool) Ensure(driver, sourceKey string, refresh bool, populate func(dataDir string) (StorageStrategy, error)) (GoldenBaseMeta, string, error) {
+	return p.EnsureCtx(context.Background(), driver, sourceKey, refresh, populate)
+}
+
+// EnsureCtx behaves like Ensure while serializing pool mutations across
+// goroutines and processes and honoring ctx cancellation.
+func (p *BasePool) EnsureCtx(ctx context.Context, driver, sourceKey string, refresh bool, populate func(dataDir string) (StorageStrategy, error)) (GoldenBaseMeta, string, error) {
 	if err := os.MkdirAll(p.Root, 0o700); err != nil {
 		return GoldenBaseMeta{}, "", fmt.Errorf("create state-bases root: %w", err)
 	}
+	lk, err := p.lockPool(ctx)
+	if err != nil {
+		return GoldenBaseMeta{}, "", fmt.Errorf("lock state-bases pool: %w", err)
+	}
+	defer lk.Release()
+
 	id := ComputeBaseID(driver, sourceKey)
 	baseDir := filepath.Join(p.Root, id)
 	dataDir := filepath.Join(baseDir, "data")
@@ -149,6 +166,22 @@ func (p *BasePool) List() ([]GoldenBaseMeta, error) {
 // PruneUnreferenced removes golden bases whose IDs are not referenced by any
 // active branch record.
 func (p *BasePool) PruneUnreferenced(referenced map[string]bool, dryRun bool) ([]PruneItem, error) {
+	return p.PruneUnreferencedCtx(context.Background(), referenced, dryRun)
+}
+
+// PruneUnreferencedCtx behaves like PruneUnreferenced while holding the pool
+// lock for non-dry-run deletions and honoring ctx cancellation.
+func (p *BasePool) PruneUnreferencedCtx(ctx context.Context, referenced map[string]bool, dryRun bool) ([]PruneItem, error) {
+	if _, err := os.Stat(p.Root); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if !dryRun {
+		lk, err := p.lockPool(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("lock state-bases pool: %w", err)
+		}
+		defer lk.Release()
+	}
 	bases, err := p.List()
 	if err != nil {
 		return nil, err
@@ -195,7 +228,27 @@ func (p *BasePool) writeMeta(path string, meta GoldenBaseMeta) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o600)
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, baseMetaFile+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	payload := append(data, '\n')
+	if _, err := f.Write(payload); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // EvaluateBudget compares deltaBytes against maxDeltaBytes (0 = unlimited).
