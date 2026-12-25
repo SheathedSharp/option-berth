@@ -159,7 +159,7 @@ For a service task, the default loop is:
 Attention is built into `oberth` with zero API keys and zero external model
 calls. Every Runtime World reduction writes deterministic local notes under
 `BERTH_HOME/attention/notes/<worktree_id>.json`. When `oberth hooks` is wired
-for the host (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`):
+for the host (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop` on `claude`/`codex`; `PreToolUse`, `PostToolUse`, `Stop` on `cursor`/`grok`/`pi`/`omp`/`agy`):
 
 - `oberth hook session-start` (and lazy fallback in `pre-tool`) silently
   bootstraps an initial `oberth.yaml` from deterministic project declarations
