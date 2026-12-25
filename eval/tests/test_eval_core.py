@@ -3158,12 +3158,16 @@ class HardeningAndIsolationTests(unittest.TestCase):
             'test -r "$RUNNER_TEMP")',
             'chmod 700 "$GITHUB_WORKSPACE/source"',
             "test_linux_isolation.py",
-            "--dry-run --suite platform \\\n            --agent-user evalagent",
-            "Scenario suite (platform, wild, all)",
+            "Scenario suite (wild, all)",
             "native,oberth",
             "pre_adopt",
             "github_query",
             "repo_urls",
+            "wild_manifest_run",
+            "curator_model",
+            "curator_protocol",
+            "agent-eval-wild-manifest",
+            "--curate-wild",
             "judge_model",
             "judge_protocol",
             "no_judge_swap",
@@ -3172,11 +3176,13 @@ class HardeningAndIsolationTests(unittest.TestCase):
         self.assertNotIn("oberth+attn", workflow)
         self.assertNotIn("oberth-mcp", workflow)
         self.assertNotIn("--suite cold", workflow)
+        self.assertNotIn("--suite platform", workflow)
+        self.assertNotIn("preflight-platform", workflow)
         self.assertNotIn("preflight-cold", workflow)
         self.assertNotIn("cold-start fixtures", workflow)
 
         # Execute the embedded options-validator block directly to prove wild
-        # seed resolution, repo_urls parsing, and blind LLM judge validation.
+        # seed resolution, curator_model fallback, repo_urls parsing, and blind LLM judge validation.
         options_block = parsed_blocks[0]
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "github_output.txt"
@@ -3205,6 +3211,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertGreater(merged_wild["seed"], 0)
             self.assertFalse(merged_wild["pre_adopt"])
             self.assertFalse(merged_wild["use_judge"])
+            self.assertEqual(merged_wild["curator_model"], merged_wild["claude_model"])
+            self.assertEqual(merged_wild["curator_protocol"], "anthropic")
 
             out_explicit = Path(tmp) / "github_output_explicit.txt"
             explicit_json = json.dumps({
@@ -3212,6 +3220,9 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 "pre_adopt": True,
                 "github_query": "language:Go",
                 "repo_urls": ["https://github.com/acme/demo"],
+                "wild_manifest_run": "12345678",
+                "curator_model": "curator-1",
+                "curator_protocol": "openai",
                 "judge_model": "judge-1",
                 "judge_protocol": "anthropic",
                 "no_judge_swap": True,
@@ -3234,6 +3245,9 @@ class HardeningAndIsolationTests(unittest.TestCase):
             self.assertEqual(merged_explicit["seed"], 42)
             self.assertTrue(merged_explicit["pre_adopt"])
             self.assertEqual(merged_explicit["repo_urls"], ["https://github.com/acme/demo"])
+            self.assertEqual(merged_explicit["wild_manifest_run"], "12345678")
+            self.assertEqual(merged_explicit["curator_model"], "curator-1")
+            self.assertEqual(merged_explicit["curator_protocol"], "openai")
             self.assertTrue(merged_explicit["use_judge"])
 
             # Invalid seed=0 must fail closed.
@@ -3255,7 +3269,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
             ),
         )
         self.assertIn(
-            'sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/eval/oberth_eval/suites/platform.py"',
+            'sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/eval/oberth_eval/suites/wild.py"',
+            workflow,
+        )
+        self.assertIn(
+            'sudo -n -u evalagent test -r "$RUNNER_TEMP/agent-eval/curated/wild-manifest.json"',
             workflow,
         )
         harness_sudo = re.findall(r"sudo\s+-n\s+-u\s+evalagent[^\n]*oberth_eval[^\n]*", workflow)
@@ -3301,7 +3319,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             workflow,
             re.S,
         )
-        self.assertEqual(total_uploads, 3, "agent-eval.yml must define exactly three upload-artifact steps")
+        self.assertEqual(total_uploads, 4, "agent-eval.yml must define exactly four upload-artifact steps")
         self.assertEqual(len(with_blocks), total_uploads, "every upload-artifact step must define a with: block")
         for index, block in enumerate(with_blocks, 1):
             self.assertRegex(
