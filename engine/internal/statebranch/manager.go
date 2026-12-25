@@ -63,6 +63,17 @@ func (m *Manager) UnitDir(worktreeID string) string {
 	return filepath.Join(m.BranchesRoot, worktreeID)
 }
 
+// unitLockPath returns the advisory lock path for worktreeID. It lives under a
+// sibling `.locks/` directory outside UnitDir so DestroyUnit can safely remove
+// UnitDir without unlinking or conflicting with the open lock handle.
+func (m *Manager) unitLockPath(worktreeID string) string {
+	return filepath.Join(m.BranchesRoot, ".locks", worktreeID+".lock")
+}
+
+func (m *Manager) lockUnit(ctx context.Context, worktreeID string) (*fileLock, error) {
+	return acquireFileLock(ctx, m.unitLockPath(worktreeID))
+}
+
 // ForkUnit ensures or forks the coordinated Worktree State Unit declared by
 // cfg for worktreeRoot. All resources in `cfg.State` (or opts.Only) are
 // coordinated together under one worktree identity and returned as a single
@@ -72,6 +83,31 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 		return UnitRecord{}, errors.New("manifest config is nil")
 	}
 	wtID, canonicalRoot := worktreeIdentity(worktreeRoot, cfg.Dir)
+
+	// Resolve any sibling fork source before acquiring our own unit lock so
+	// concurrent sibling forks cannot deadlock across two worktree locks.
+	var siblingUnit *UnitRecord
+	siblingCheckpoint := ""
+	if strings.TrimSpace(opts.From) != "" {
+		su, cpName, err := m.resolveSiblingSource(opts.From)
+		if err != nil {
+			return UnitRecord{}, err
+		}
+		siblingUnit = &su
+		siblingCheckpoint = cpName
+	}
+
+	selected, err := selectResources(cfg.State, opts.Only)
+	if err != nil {
+		return UnitRecord{}, err
+	}
+
+	lk, err := m.lockUnit(ctx, wtID)
+	if err != nil {
+		return UnitRecord{}, fmt.Errorf("lock state unit %s: %w", wtID, err)
+	}
+	defer lk.Release()
+
 	unitDir := m.UnitDir(wtID)
 	if err := os.MkdirAll(unitDir, 0o700); err != nil {
 		return UnitRecord{}, fmt.Errorf("create unit dir %s: %w", unitDir, err)
@@ -103,23 +139,6 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	unit.WorktreeRoot = canonicalRoot
 	unit.ProjectName = cfg.Name
 	unit.Exists = pathExists(canonicalRoot)
-
-	// Optional sibling worktree / checkpoint fork source.
-	var siblingUnit *UnitRecord
-	siblingCheckpoint := ""
-	if strings.TrimSpace(opts.From) != "" {
-		su, cpName, err := m.resolveSiblingSource(opts.From)
-		if err != nil {
-			return UnitRecord{}, err
-		}
-		siblingUnit = &su
-		siblingCheckpoint = cpName
-	}
-
-	selected, err := selectResources(cfg.State, opts.Only)
-	if err != nil {
-		return UnitRecord{}, err
-	}
 
 	for _, res := range selected {
 		prov, err := m.Registry.Resolve(res, cfg.Dir)
@@ -284,6 +303,12 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 	}
 	label = sanitizeCheckpointLabel(label)
 	wtID, _ := worktreeIdentity(worktreeRoot, cfg.Dir)
+	lk, err := m.lockUnit(ctx, wtID)
+	if err != nil {
+		return UnitRecord{}, "", fmt.Errorf("lock state unit %s: %w", wtID, err)
+	}
+	defer lk.Release()
+
 	unit, err := m.loadUnit(wtID)
 	if err != nil {
 		return UnitRecord{}, "", fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
@@ -347,6 +372,12 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 		return UnitRecord{}, errors.New("manifest config is nil")
 	}
 	wtID, _ := worktreeIdentity(worktreeRoot, cfg.Dir)
+	lk, err := m.lockUnit(ctx, wtID)
+	if err != nil {
+		return UnitRecord{}, fmt.Errorf("lock state unit %s: %w", wtID, err)
+	}
+	defer lk.Release()
+
 	unit, err := m.loadUnit(wtID)
 	if err != nil {
 		return UnitRecord{}, fmt.Errorf("no state branch exists for worktree %s", wtID)
@@ -443,16 +474,32 @@ func (m *Manager) DiffUnit(ctx context.Context, worktreeRoot string, cfg *groups
 }
 
 // SuspendUnit pauses all dedicated child engines in the worktree state unit
-// while preserving CoW disk state and config deltas intact.
-func (m *Manager) SuspendUnit(ctx context.Context, worktreeRoot string, cfg *groups.Config) (UnitRecord, error) {
+// while preserving CoW disk state and config deltas intact. worktreeIDOrRoot
+// accepts either a checkout path or a `wt_...` worktree identity.
+func (m *Manager) SuspendUnit(ctx context.Context, worktreeIDOrRoot string, cfg *groups.Config) (UnitRecord, error) {
 	manifestDir := ""
 	if cfg != nil {
 		manifestDir = cfg.Dir
 	}
-	wtID, _ := worktreeIdentity(worktreeRoot, manifestDir)
+	wtID, _ := resolveUnitID(worktreeIDOrRoot, manifestDir)
+	if wtID == "" {
+		return UnitRecord{}, nil
+	}
+	if _, err := os.Stat(m.UnitDir(wtID)); errors.Is(err, os.ErrNotExist) {
+		return UnitRecord{}, nil
+	}
+	lk, err := m.lockUnit(ctx, wtID)
+	if err != nil {
+		return UnitRecord{}, fmt.Errorf("lock state unit %s: %w", wtID, err)
+	}
+	defer lk.Release()
+
 	unit, err := m.loadUnit(wtID)
 	if err != nil {
-		return UnitRecord{}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return UnitRecord{}, nil
+		}
+		return UnitRecord{}, err
 	}
 	for name, rec := range unit.Branches {
 		res, ok := resourceFromConfig(cfg, name, rec)
@@ -488,6 +535,12 @@ func (m *Manager) WakeUnit(ctx context.Context, worktreeRoot string, cfg *groups
 		return UnitRecord{}, errors.New("manifest config is nil")
 	}
 	wtID, _ := worktreeIdentity(worktreeRoot, cfg.Dir)
+	lk, err := m.lockUnit(ctx, wtID)
+	if err != nil {
+		return UnitRecord{}, fmt.Errorf("lock state unit %s: %w", wtID, err)
+	}
+	defer lk.Release()
+
 	unit, err := m.loadUnit(wtID)
 	if err != nil {
 		return UnitRecord{}, fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
@@ -556,14 +609,23 @@ func (m *Manager) PromoteUnit(ctx context.Context, worktreeRoot string, cfg *gro
 // dedicated child engines, drops logical branch DBs, and removes ONLY the
 // verified owned unit workspace under BranchesRoot.
 func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg *groups.Config) (int64, error) {
-	wtID := strings.TrimSpace(worktreeIDOrRoot)
 	manifestDir := ""
 	if cfg != nil {
 		manifestDir = cfg.Dir
 	}
-	if !strings.HasPrefix(wtID, "wt_") {
-		wtID, _ = worktreeIdentity(wtID, manifestDir)
+	wtID, _ := resolveUnitID(worktreeIDOrRoot, manifestDir)
+	if wtID == "" {
+		return 0, nil
 	}
+	if _, err := os.Stat(m.UnitDir(wtID)); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	lk, err := m.lockUnit(ctx, wtID)
+	if err != nil {
+		return 0, fmt.Errorf("lock state unit %s: %w", wtID, err)
+	}
+	defer lk.Release()
+
 	unit, err := m.loadUnit(wtID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -665,7 +727,7 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 	}
 
 	if m.BasePool != nil {
-		baseItems, err := m.BasePool.PruneUnreferenced(referencedBases, dryRun)
+		baseItems, err := m.BasePool.PruneUnreferencedCtx(ctx, referencedBases, dryRun)
 		if err == nil {
 			for _, bi := range baseItems {
 				rep.Items = append(rep.Items, bi)
@@ -694,64 +756,120 @@ func (m *Manager) SuspendIdle(ctx context.Context, now time.Time, globalFallback
 	}
 	var rep SuspendIdleReport
 	for _, unit := range units {
-		changed := false
-		for name, rec := range unit.Branches {
-			if rec.State != StateRunning || rec.PID <= 0 || !IsProcessAlive(rec.PID) {
-				continue
-			}
-			limit := globalFallback
-			if rec.IdleSuspend != "" {
-				if d, err := time.ParseDuration(rec.IdleSuspend); err == nil && d > 0 {
-					limit = d
-				}
-			}
-			if limit <= 0 {
-				continue
-			}
-			refTime := rec.LastActiveAt
-			if refTime.IsZero() {
-				refTime = rec.UpdatedAt
-			}
-			idleFor := now.Sub(refTime)
-			if idleFor < limit {
-				continue
-			}
-			item := SuspendIdleItem{
-				WorktreeID: unit.WorktreeID,
-				Resource:   name,
-				IdleFor:    idleFor.Round(time.Second).String(),
-			}
-			res, _ := resourceFromConfig(nil, name, rec)
-			prov, err := m.Registry.Resolve(res, "")
-			if err == nil {
-				if susp, ok := prov.(Suspender); ok {
-					updated, sErr := susp.Suspend(ctx, SuspendRequest{Resource: res, Record: rec})
-					if sErr != nil {
-						item.Error = sErr.Error()
-					} else {
-						unit.Branches[name] = updated
-						item.Suspended = true
-						changed = true
-					}
-					rep.Items = append(rep.Items, item)
-					continue
-				}
-			}
-			_ = StopManagedProcess(rec.PID, 3*time.Second)
-			rec.PID = 0
-			rec.State = StateSuspended
-			rec.UpdatedAt = now
-			unit.Branches[name] = rec
-			item.Suspended = true
-			changed = true
-			rep.Items = append(rep.Items, item)
+		if !unitHasIdleCandidate(unit, now, globalFallback) {
+			continue
 		}
-		if changed {
-			recomputeUnitTotals(&unit)
-			_ = m.saveUnit(unit)
+		items, err := m.suspendIdleUnit(ctx, unit.WorktreeID, now, globalFallback)
+		if err != nil {
+			return rep, err
 		}
+		rep.Items = append(rep.Items, items...)
 	}
 	return rep, nil
+}
+
+func unitHasIdleCandidate(unit UnitRecord, now time.Time, globalFallback time.Duration) bool {
+	for _, rec := range unit.Branches {
+		if rec.State != StateRunning || rec.PID <= 0 {
+			continue
+		}
+		limit := globalFallback
+		if rec.IdleSuspend != "" {
+			if d, err := time.ParseDuration(rec.IdleSuspend); err == nil && d > 0 {
+				limit = d
+			}
+		}
+		if limit <= 0 {
+			continue
+		}
+		refTime := rec.LastActiveAt
+		if refTime.IsZero() {
+			refTime = rec.UpdatedAt
+		}
+		if now.Sub(refTime) >= limit {
+			return true
+		}
+	}
+	return false
+}
+
+// suspendIdleUnit acquires the unit's exclusive lock and re-reads unit.json
+// before deciding to suspend, preventing concurrent Fork/Checkpoint updates
+// from being clobbered by a stale snapshot.
+func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now time.Time, globalFallback time.Duration) ([]SuspendIdleItem, error) {
+	lk, err := m.lockUnit(ctx, worktreeID)
+	if err != nil {
+		return nil, err
+	}
+	defer lk.Release()
+
+	unit, err := m.loadUnit(worktreeID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var items []SuspendIdleItem
+	changed := false
+	for name, rec := range unit.Branches {
+		if rec.State != StateRunning || rec.PID <= 0 || !IsProcessAlive(rec.PID) {
+			continue
+		}
+		limit := globalFallback
+		if rec.IdleSuspend != "" {
+			if d, err := time.ParseDuration(rec.IdleSuspend); err == nil && d > 0 {
+				limit = d
+			}
+		}
+		if limit <= 0 {
+			continue
+		}
+		refTime := rec.LastActiveAt
+		if refTime.IsZero() {
+			refTime = rec.UpdatedAt
+		}
+		idleFor := now.Sub(refTime)
+		if idleFor < limit {
+			continue
+		}
+		item := SuspendIdleItem{
+			WorktreeID: unit.WorktreeID,
+			Resource:   name,
+			IdleFor:    idleFor.Round(time.Second).String(),
+		}
+		res, _ := resourceFromConfig(nil, name, rec)
+		prov, err := m.Registry.Resolve(res, "")
+		if err == nil {
+			if susp, ok := prov.(Suspender); ok {
+				updated, sErr := susp.Suspend(ctx, SuspendRequest{Resource: res, Record: rec})
+				if sErr != nil {
+					item.Error = sErr.Error()
+				} else {
+					unit.Branches[name] = updated
+					item.Suspended = true
+					changed = true
+				}
+				items = append(items, item)
+				continue
+			}
+		}
+		_ = StopManagedProcess(rec.PID, 3*time.Second)
+		rec.PID = 0
+		rec.State = StateSuspended
+		rec.UpdatedAt = now
+		unit.Branches[name] = rec
+		item.Suspended = true
+		changed = true
+		items = append(items, item)
+	}
+	if changed {
+		recomputeUnitTotals(&unit)
+		if err := m.saveUnit(unit); err != nil {
+			return items, err
+		}
+	}
+	return items, nil
 }
 
 // ListAllUnits lists every recorded Worktree State Unit on disk, refreshing
@@ -822,11 +940,25 @@ func (m *Manager) saveUnit(unit UnitRecord) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, unitMetaFile+".tmp")
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+	f, err := os.CreateTemp(dir, unitMetaFile+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, unitMetaFile))
+	tmpPath := f.Name()
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(dir, unitMetaFile)); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) resolveSiblingSource(from string) (UnitRecord, string, error) {
@@ -859,6 +991,19 @@ func worktreeIdentity(worktreeRoot, manifestDir string) (id, canonicalRoot strin
 		target = strings.TrimSpace(manifestDir)
 	}
 	return groups.WorktreeIdentityFor(target)
+}
+
+// resolveUnitID accepts either an explicit `wt_...` worktree identity or a
+// checkout filesystem path (falling back to manifestDir).
+func resolveUnitID(worktreeIDOrRoot, manifestDir string) (id, canonicalRoot string) {
+	raw := strings.TrimSpace(worktreeIDOrRoot)
+	if strings.HasPrefix(raw, "wt_") {
+		return raw, ""
+	}
+	if raw == "" && strings.TrimSpace(manifestDir) == "" {
+		return "", ""
+	}
+	return worktreeIdentity(raw, manifestDir)
 }
 
 func selectResources(all []groups.StateResource, only []string) ([]groups.StateResource, error) {

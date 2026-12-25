@@ -11,7 +11,6 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
-	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 	"github.com/spf13/cobra"
 )
 
@@ -75,29 +74,11 @@ func downRun(cmd *cobra.Command, args []string) error {
 		Project:         project,
 		ManifestDir:     manifestDir,
 		Force:           downForceFlag,
+		DestroyState:    downDestroyStateFlag,
 		CaptureSnapshot: !downJSONFlag,
 	})
 	if err != nil {
 		return err
-	}
-	// Coordinate worktree state branch lifecycle on down: destroy when
-	// --destroy-state is requested, otherwise suspend any dedicated child
-	// engines so CoW data stays intact without burning RAM.
-	stateTarget := strings.TrimSpace(downIdentityFlag)
-	if stateTarget == "" {
-		stateTarget = strings.TrimSpace(downWorktreeFlag)
-	}
-	if stateTarget == "" {
-		stateTarget = manifestDir
-	}
-	var stateDestroyedBytes int64
-	if stateTarget != "" {
-		mgr := statebranch.DefaultManager()
-		if downDestroyStateFlag {
-			stateDestroyedBytes, _ = mgr.DestroyUnit(cmd.Context(), stateTarget, nil)
-		} else {
-			_, _ = mgr.SuspendUnit(cmd.Context(), stateTarget, nil)
-		}
 	}
 	ch := impact.ChannelCLIHuman
 	if downJSONFlag {
@@ -129,8 +110,8 @@ func downRun(cmd *cobra.Command, args []string) error {
 	if err := reportDown(envelope, res.Snapshot); err != nil {
 		return err
 	}
-	if downDestroyStateFlag && stateDestroyedBytes > 0 {
-		fmt.Println(display.Dim(fmt.Sprintf("destroyed worktree state branches (%s reclaimed; master untouched)", formatByteSize(stateDestroyedBytes))))
+	if downDestroyStateFlag && res.StateDestroyedBytes > 0 {
+		fmt.Println(display.Dim(fmt.Sprintf("destroyed worktree state branches (%s reclaimed; master untouched)", formatByteSize(res.StateDestroyedBytes))))
 	}
 	return nil
 }

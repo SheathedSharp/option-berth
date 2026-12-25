@@ -549,12 +549,14 @@ type downExecOpts struct {
 	Project         string
 	ManifestDir     string
 	Force           bool
+	DestroyState    bool
 	CaptureSnapshot bool
 }
 
 type downExecResult struct {
-	Envelope rpc.KillEnvelope
-	Snapshot []ports.ListeningPort
+	Envelope            rpc.KillEnvelope
+	Snapshot            []ports.ListeningPort
+	StateDestroyedBytes int64
 }
 
 func execDown(ctx context.Context, opts downExecOpts) (downExecResult, error) {
@@ -585,7 +587,82 @@ func execDown(ctx context.Context, opts downExecOpts) (downExecResult, error) {
 	if err := c.Call(ctx, "groups.kill", params, &envelope); err != nil {
 		return downExecResult{}, cliError(err)
 	}
-	return downExecResult{Envelope: envelope, Snapshot: rows}, nil
+
+	// Coordinate worktree state branch lifecycle on down for BOTH CLI
+	// `oberth down` and MCP `oberth_down`: destroy when DestroyState is true,
+	// otherwise suspend any dedicated child engines while keeping CoW data.
+	var stateDestroyedBytes int64
+	if stateTarget, stateCfg := resolveDownStateTarget(ctx, opts, local); stateTarget != "" {
+		mgr := statebranch.DefaultManager()
+		if opts.DestroyState {
+			stateDestroyedBytes, _ = mgr.DestroyUnit(ctx, stateTarget, stateCfg)
+		} else {
+			_, _ = mgr.SuspendUnit(ctx, stateTarget, stateCfg)
+		}
+	}
+
+	return downExecResult{
+		Envelope:            envelope,
+		Snapshot:            rows,
+		StateDestroyedBytes: stateDestroyedBytes,
+	}, nil
+}
+
+// resolveDownStateTarget maps any down selector (--identity, --worktree,
+// manifest dir, or uniquely matching project name) to its statebranch unit
+// selector and optional manifest config without widening worktree boundaries.
+func resolveDownStateTarget(ctx context.Context, opts downExecOpts, local *groups.Config) (string, *groups.Config) {
+	if id := strings.TrimSpace(opts.Identity); id != "" {
+		var cfg *groups.Config
+		if identities, err := storedWorktreesWith(ctx, false); err == nil {
+			for _, rec := range identities {
+				if rec.Identity == id && rec.Root != "" {
+					if loaded, loadErr := nearestConfig(rec.Root); loadErr == nil {
+						cfg = loaded
+					}
+					break
+				}
+			}
+		}
+		return id, cfg
+	}
+	if wt := strings.TrimSpace(opts.WorktreeDir); wt != "" {
+		var cfg *groups.Config
+		if loaded, err := nearestConfig(wt); err == nil {
+			cfg = loaded
+		}
+		return wt, cfg
+	}
+	if local != nil && strings.TrimSpace(local.Dir) != "" {
+		return local.Dir, local
+	}
+	if dir := strings.TrimSpace(opts.ManifestDir); dir != "" {
+		return dir, local
+	}
+	if project := strings.TrimSpace(opts.Project); project != "" {
+		if identities, err := storedWorktreesWith(ctx, false); err == nil {
+			var matchedID, matchedRoot string
+			matchedCount := 0
+			for _, rec := range identities {
+				if rec.Group == project {
+					matchedID = rec.Identity
+					matchedRoot = rec.Root
+					matchedCount++
+				}
+			}
+			// Fail closed when multiple checkouts share one project name.
+			if matchedCount == 1 {
+				var cfg *groups.Config
+				if matchedRoot != "" {
+					if loaded, loadErr := nearestConfig(matchedRoot); loadErr == nil {
+						cfg = loaded
+					}
+				}
+				return matchedID, cfg
+			}
+		}
+	}
+	return "", nil
 }
 
 func downParamsFromExec(opts downExecOpts) (rpc.GroupsKillParams, *groups.Config, error) {

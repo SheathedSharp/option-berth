@@ -173,7 +173,7 @@ func (d *RedisDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult, er
 					}
 				}
 				if req.BasePool != nil {
-					meta, poolData, err := req.BasePool.Ensure(d.Name(), srcDir, req.RefreshBase, func(target string) (StorageStrategy, error) {
+					meta, poolData, err := req.BasePool.EnsureCtx(ctx, d.Name(), srcDir, req.RefreshBase, func(target string) (StorageStrategy, error) {
 						rep, err := CloneTree(srcDir, target)
 						if err != nil {
 							return "", err

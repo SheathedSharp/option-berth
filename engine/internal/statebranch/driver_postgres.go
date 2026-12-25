@@ -207,7 +207,7 @@ func (d *PostgresDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult,
 				return ForkResult{}, fmt.Errorf("postgres state %q (mode=branch, compute=dedicated) requires source.snapshot_dir, source.snapshot_cmd, source.url, or a stopped source.data_dir", req.Resource.Name)
 			}
 			if req.BasePool != nil {
-				meta, poolData, err := req.BasePool.Ensure(d.Name(), sourceKey, req.RefreshBase, func(target string) (StorageStrategy, error) {
+				meta, poolData, err := req.BasePool.EnsureCtx(ctx, d.Name(), sourceKey, req.RefreshBase, func(target string) (StorageStrategy, error) {
 					return d.populateCleanPGData(ctx, req.Resource, req.ManifestDir, target)
 				})
 				if err != nil {
