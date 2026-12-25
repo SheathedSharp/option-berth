@@ -228,6 +228,7 @@ func ServiceRow(s Service) state.Service {
 		Cwd:           s.Cwd,
 		Sources:       cloneStrings(s.Sources),
 		ReadyTimeout:  s.EffectiveReadyTimeout().String(),
+		Optional:      s.Optional,
 		DependsOn:     nonNilStrings(s.DependsOn),
 		StateRefs:     s.StateRefs(),
 		PortAuto:      s.PortAuto,

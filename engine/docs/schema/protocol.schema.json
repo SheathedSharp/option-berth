@@ -1659,6 +1659,18 @@
         "summary": {
           "type": "string"
         },
+        "optional": {
+          "type": "boolean"
+        },
+        "dependents": {
+          "type": "integer"
+        },
+        "isolated_leaf": {
+          "type": "boolean"
+        },
+        "focus_relation": {
+          "type": "string"
+        },
         "impacted": {
           "items": {
             "type": "string"
@@ -2623,6 +2635,9 @@
               "type": "null"
             }
           ]
+        },
+        "optional": {
+          "type": "boolean"
         },
         "depends_on": {
           "items": {

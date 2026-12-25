@@ -70,6 +70,7 @@ type Service struct {
 	Color       *string `json:"color,omitempty" jsonschema:"nullable"`
 
 	// What the declaration says and what the runtime answered.
+	Optional  bool     `json:"optional,omitempty"`
 	DependsOn []string `json:"depends_on"`
 	// StateRefs names the manifest `state:` resources referenced via
 	// `${state.<name>.<field>}` in prepare, cmd, or env. Omitted when empty so

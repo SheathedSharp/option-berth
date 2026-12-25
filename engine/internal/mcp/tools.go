@@ -166,6 +166,9 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		effective = baselineRev
 	}
 	notesDoc := s.opts.Backend.LiveNotes(root)
+	if notesDoc.Focus != nil && len(notesDoc.Focus.Services) > 0 {
+		runtimecore.AnnotateDiagnosisFocus(&world.Diagnosis, notesDoc.Focus.Services)
+	}
 	openNotes := len(notesDoc.Notes)
 	alerts := s.collectAlerts(root, notesDoc)
 

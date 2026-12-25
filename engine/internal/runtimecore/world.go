@@ -105,6 +105,7 @@ type WorldInput struct {
 	FirstErrors   map[string]string       `json:"first_errors,omitempty"`
 	Loops         []LoopSignal            `json:"loops,omitempty"`
 	StateBranches []state.StateBranchFact `json:"state_branches,omitempty"`
+	FocusServices []string                `json:"focus_services,omitempty"`
 }
 
 // ExitEvidence is one ended run as a reader can still see it. FirstError is
@@ -182,15 +183,19 @@ type Drift struct {
 // downstream services whose failure is explained by it; those services do not
 // get a duplicate root cause of their own.
 type RootCause struct {
-	ID         string    `json:"id"`
-	Service    string    `json:"service"`
-	Kind       DriftKind `json:"kind"`
-	Severity   Severity  `json:"severity"`
-	Summary    string    `json:"summary"`
-	Impacted   []string  `json:"impacted,omitempty"`
-	Evidence   []string  `json:"evidence,omitempty"`
-	FirstError string    `json:"first_error,omitempty"`
-	Command    string    `json:"command,omitempty"`
+	ID            string    `json:"id"`
+	Service       string    `json:"service"`
+	Kind          DriftKind `json:"kind"`
+	Severity      Severity  `json:"severity"`
+	Summary       string    `json:"summary"`
+	Optional      bool      `json:"optional,omitempty"`
+	Dependents    int       `json:"dependents,omitempty"`
+	IsolatedLeaf  bool      `json:"isolated_leaf,omitempty"`
+	FocusRelation string    `json:"focus_relation,omitempty"`
+	Impacted      []string  `json:"impacted,omitempty"`
+	Evidence      []string  `json:"evidence,omitempty"`
+	FirstError    string    `json:"first_error,omitempty"`
+	Command       string    `json:"command,omitempty"`
 }
 
 // NextAction is one ordered step a reader may take.
@@ -604,13 +609,23 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime, stateBranches []s
 			roots = append(roots, dependencyBlockedRootCause(sr, in.Group, services, index))
 		}
 	}
+	dependentsCount := countDirectDependents(in.Group.Services)
 	for i := range roots {
 		roots[i].Impacted = impacted[roots[i].Service]
 		sort.Strings(roots[i].Impacted)
 		if roots[i].Kind == DriftDependencyBlocked && strings.HasPrefix(roots[i].Command, "oberth up --only ") {
 			roots[i].Command = upOnlyCommand(roots[i].Service, roots[i].Impacted)
 		}
+		if svc := Service(in.Group, roots[i].Service); svc != nil {
+			roots[i].Optional = svc.Optional
+			roots[i].Dependents = dependentsCount[roots[i].Service]
+			if sr, ok := serviceAt(roots[i].Service, index, services); ok && isIsolatedLeafFault(sr, *svc, roots[i], services) {
+				roots[i].IsolatedLeaf = true
+				roots[i].Severity = SeverityWarning
+			}
+		}
 	}
+	AnnotateDiagnosisFocus(&CausalDiagnosis{RootCauses: roots}, in.FocusServices)
 	sortRootCauses(roots)
 
 	drifts := aggregateDrifts(services)
@@ -1211,10 +1226,120 @@ func stableCauseID(service string, kind DriftKind, reason, runID string) string 
 	return hex.EncodeToString(sum[:8])
 }
 
+func countDirectDependents(services []state.Service) map[string]int {
+	counts := make(map[string]int, len(services))
+	for _, svc := range services {
+		seen := make(map[string]bool, len(svc.DependsOn))
+		for _, dep := range svc.DependsOn {
+			if dep == "" || dep == svc.Name || seen[dep] {
+				continue
+			}
+			seen[dep] = true
+			counts[dep]++
+		}
+	}
+	return counts
+}
+
+// isIsolatedLeafFault reports whether a service fault is confined to an
+// optional or portless leaf background service with zero dependents while core
+// services are already running. Such faults degrade rather than break the whole
+// worktree so agents working on core services are not hijacked by background
+// noise.
+func isIsolatedLeafFault(sr ServiceRuntime, svc state.Service, root RootCause, services []ServiceRuntime) bool {
+	if len(root.Impacted) > 0 {
+		return false
+	}
+	switch root.Kind {
+	case DriftPortOccupied, DriftUnownedListener, DriftStateBranchBroken, DriftDependencyBlocked:
+		return false
+	}
+	if svc.Optional {
+		return true
+	}
+	if len(services) < 3 || root.Dependents > 0 {
+		return false
+	}
+	if sr.PortDeclared != nil || sr.PortActual != nil || svc.PortAuto {
+		return false
+	}
+	return hasReadyOtherService(sr.Name, services)
+}
+
+func hasReadyOtherService(exclude string, services []ServiceRuntime) bool {
+	for _, sr := range services {
+		if sr.Name != exclude && sr.State == ServiceReady {
+			return true
+		}
+	}
+	return false
+}
+
+// AnnotateDiagnosisFocus stamps FocusRelation ("direct", "impacted", or
+// "unrelated") onto every RootCause in diagnosis and re-sorts root causes so
+// focused faults surface ahead of unrelated faults of the same severity.
+func AnnotateDiagnosisFocus(diagnosis *CausalDiagnosis, focusServices []string) {
+	if diagnosis == nil || len(diagnosis.RootCauses) == 0 {
+		return
+	}
+	focused := make(map[string]bool, len(focusServices))
+	for _, svc := range focusServices {
+		svc = strings.TrimSpace(svc)
+		if svc != "" {
+			focused[svc] = true
+		}
+	}
+	if len(focused) == 0 {
+		return
+	}
+	for i := range diagnosis.RootCauses {
+		root := &diagnosis.RootCauses[i]
+		if focused[root.Service] {
+			root.FocusRelation = "direct"
+			continue
+		}
+		related := false
+		for _, imp := range root.Impacted {
+			if focused[imp] {
+				related = true
+				break
+			}
+		}
+		if related {
+			root.FocusRelation = "impacted"
+		} else {
+			root.FocusRelation = "unrelated"
+		}
+	}
+	sortRootCauses(diagnosis.RootCauses)
+}
+
 func sortRootCauses(roots []RootCause) {
 	sort.SliceStable(roots, func(i, j int) bool {
-		return severityRank(roots[i].Severity) < severityRank(roots[j].Severity)
+		if ri, rj := severityRank(roots[i].Severity), severityRank(roots[j].Severity); ri != rj {
+			return ri < rj
+		}
+		if fi, fj := focusRank(roots[i].FocusRelation), focusRank(roots[j].FocusRelation); fi != fj {
+			return fi < fj
+		}
+		if len(roots[i].Impacted) != len(roots[j].Impacted) {
+			return len(roots[i].Impacted) > len(roots[j].Impacted)
+		}
+		return roots[i].Dependents > roots[j].Dependents
 	})
+}
+
+func focusRank(relation string) int {
+	switch relation {
+	case "direct":
+		return 0
+	case "impacted":
+		return 1
+	case "":
+		return 2
+	default:
+		return 3
+	}
 }
 
 func severityRank(severity Severity) int {
@@ -1398,19 +1523,21 @@ func cloneLoops(loops []LoopSignal) []LoopSignal {
 }
 
 func worldHealth(services []ServiceRuntime, diagnosis CausalDiagnosis, coverage string) WorldHealth {
-	critical, high := false, false
+	critical, high, warning := false, false, false
 	for _, root := range diagnosis.RootCauses {
 		switch root.Severity {
 		case SeverityCritical:
 			critical = true
 		case SeverityHigh:
 			high = true
+		case SeverityWarning:
+			warning = true
 		}
 	}
 	if critical {
 		return WorldBroken
 	}
-	if high {
+	if high || warning {
 		return WorldDegraded
 	}
 	if coverage == CoverageBlind || hasUnknownAbsence(services) {
@@ -1445,8 +1572,15 @@ func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []
 	switch {
 	case len(diagnosis.RootCauses) > 0:
 		impacted := 0
+		allIsolated := true
 		for _, root := range diagnosis.RootCauses {
 			impacted += len(root.Impacted)
+			if !root.IsolatedLeaf {
+				allIsolated = false
+			}
+		}
+		if allIsolated {
+			return fmt.Sprintf("%d isolated background fault(s) (0 dependents); core services unaffected", len(diagnosis.RootCauses))
 		}
 		return fmt.Sprintf("%d root cause(s), %d impacted service(s)", len(diagnosis.RootCauses), impacted)
 	case len(diagnosis.Drifts) > 0:

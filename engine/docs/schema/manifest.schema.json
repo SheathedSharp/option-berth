@@ -122,6 +122,10 @@
           "type": "string",
           "description": "How long this service may take to become ready: dependency waits and up --wait use it. A Go duration such as 90s; defaults to 30s."
         },
+        "optional": {
+          "type": "boolean",
+          "description": "Mark this service as auxiliary/optional so an isolated failure degrades rather than breaks the worktree."
+        },
         "depends_on": {
           "items": {
             "type": "string"
