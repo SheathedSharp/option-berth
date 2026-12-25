@@ -45,7 +45,7 @@ oberth status --json --brief</code></pre>
 oberth hooks status
 oberth status --json --brief</code></pre>
 </figure>
-<p><code>oberth hooks</code> 按宿主能力注册统一 hook 事件（<code>claude</code>/<code>codex</code> 接入 <code>SessionStart</code>、<code>PreToolUse</code>、<code>PostToolUse</code> 与 <code>Stop</code>；<code>cursor</code>/<code>grok</code>/<code>pi</code>/<code>omp</code>/<code>agy</code> 接入 <code>PreToolUse</code>、<code>PostToolUse</code> 与 <code>Stop</code>）：在 <code>SessionStart</code>（或无该事件的宿主于首次 <code>PreToolUse</code>）按项目确定性文件静默生成初始 <code>oberth.yaml</code>，仅在编程助手试图修改或删除已有清单时弹出统一 diff 请人确认，并与 <code>oberth mcp</code> 随路 <code>alerts</code> 共享同一份落盘投递游标避免重复刷屏。只读探索不会扰动工作树焦点，任何告警也绝不授予副作用权限。</p>
+<p><code>oberth hooks</code> 按宿主能力注册统一 hook 事件（<code>claude</code>/<code>codex</code> 接入 <code>SessionStart</code>、<code>PreToolUse</code>、<code>PostToolUse</code> 与 <code>Stop</code>；<code>cursor</code>/<code>grok</code>/<code>pi</code>/<code>omp</code>/<code>agy</code> 接入 <code>PreToolUse</code>、<code>PostToolUse</code> 与 <code>Stop</code>）：hooks 绝不静默代写 <code>oberth.yaml</code>，<code>SessionStart</code> 在无清单时仅给只读引导，<code>PreToolUse</code> 仅在编程助手试图修改或删除已有清单时弹出统一 diff 请人确认，<code>PostToolUse</code> 与 <code>oberth mcp</code> 随路 <code>alerts</code> 共享同一份落盘投递游标避免重复刷屏。只读探索不会扰动工作树焦点，任何告警也绝不授予副作用权限。</p>
 
 <h2 id="mcp">内置 MCP 服务器</h2>
 <p><code>oberth mcp</code> 承担编程助手的日常查态、日志与启停闭环，提供固定五工具（<code>oberth_inspect</code>、<code>oberth_logs</code>、<code>oberth_up</code>、<code>oberth_restart</code>、<code>oberth_down</code>）与共享去重告警。<code>oberth_up</code> 刻意不包含 <code>--replace</code> 以维持非破坏性注解；初始化、诊断与破坏性端口接管留在 CLI。在终端无参数运行 <code>oberth hooks</code> 可打开多选 TUI 卡片，也可仅打印供审阅的配置片段而不改动磁盘。</p>

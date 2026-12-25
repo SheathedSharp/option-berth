@@ -218,13 +218,13 @@
         "en": {
           "nav": "Declare",
           "title": "Declare what should run",
-          "lede": "oberth.yaml is the input to every fact. Hooks may bootstrap an initial manifest from deterministic project files, and any edit to an existing manifest requires human confirmation.",
+          "lede": "oberth.yaml is the input to every fact. Hooks stay strictly read-only when no manifest exists, and any edit to an existing manifest requires human confirmation.",
           "summary": "init, init draft and init adopt, the smallest manifest, and the fields that change behavior."
         },
         "zh": {
           "nav": "声明",
           "title": "声明该跑什么",
-          "lede": "oberth.yaml 是每一条事实的输入。hooks 可从项目确定性文件自动生成初始清单，对已有清单的任何修改都由人确认。",
+          "lede": "oberth.yaml 是每一条事实的输入。缺少清单时 hooks 仅给只读引导，对已有清单的任何修改都由人确认。",
           "summary": "init、init draft、init adopt，最小清单，以及会改变行为的字段。"
         }
       },

@@ -6,7 +6,7 @@
   <caption class="sr-only">The four positions of a Runtime World</caption>
   <thead><tr><th scope="col">Position</th><th scope="col">It publishes</th><th scope="col">Its boundary</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Intent</th><td>Services, ports, <code>depends_on</code>, health checks and prepare steps.</td><td>Hooks may bootstrap an initial manifest from project files; edits to an existing manifest require human confirmation.</td></tr>
+    <tr><th scope="row">Intent</th><td>Services, ports, <code>depends_on</code>, health checks and prepare steps.</td><td>Hooks never write <code>oberth.yaml</code> silently; edits to an existing manifest require human confirmation.</td></tr>
     <tr><th scope="row">Execution</th><td>Start order, actual address, exit code and log path for one run.</td><td>The run registry is the only writer.</td></tr>
     <tr><th scope="row">Observation</th><td>Process, listener, health and exit, read from the operating system.</td><td>An unread fact stays unknown.</td></tr>
     <tr><th scope="row">Causal diagnosis</th><td>Root causes, blocked services and a redacted <code>first_error</code>.</td><td>A downstream failure does not become an equal cause.</td></tr>
@@ -50,7 +50,7 @@ attention  critical · oberth logs auth --once --first-error</code></pre>
   <li><strong>Focus filtering</strong> suppresses unfocused mechanical staleness and <code>attention.mute_services</code> while keeping cascading faults, focused faults, and <code>human_decision</code> notes visible.</li>
   <li><strong>Shared delivery</strong> keeps one file-locked cursor across <code>oberth hooks</code> (<code>SessionStart</code>, <code>PreToolUse</code>, <code>PostToolUse</code>, <code>Stop</code>) and <code>oberth mcp</code> piggybacked <code>alerts</code>.</li>
 </ul>
-<p>With <code>oberth hooks</code> wired, hooks silently bootstrap an initial <code>oberth.yaml</code> from deterministic project files, show a unified diff for human confirmation before any agent edit or deletion on an existing manifest, and deliver deduplicated alerts on <code>PostToolUse</code> without repeating what MCP already delivered.</p>
+<p>With <code>oberth hooks</code> wired, hooks stay read-only when no <code>oberth.yaml</code> exists (offering onboarding advice on <code>SessionStart</code>), show a unified diff for human confirmation before any agent edit or deletion on an existing manifest, and deliver deduplicated alerts on <code>PostToolUse</code> without repeating what MCP already delivered.</p>
 
 <h2 id="loop">The commands you use every day</h2>
 <p>Five commands cover a working day. Each one replaces a shell pipeline that has to be rebuilt for every checkout.</p>

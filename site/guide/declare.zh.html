@@ -68,6 +68,6 @@ services:
     <li>只接受一个 YAML 文档。第二个文档，或同一个服务重复声明 <code>port</code>，都是带行号的错误。</li>
     <li>引用只有五种形状：服务自己的 <code>${port}</code> 或 <code>${url}</code>、另一个服务的地址、<code>machine:</code> 或 <code>workspace:</code> 的地址，以及 <code>${worktree}</code>。其他 <code>${...}</code> 按文本保留。</li>
     <li><code>machine:</code> 与 <code>workspace:</code> 都是只读的。<code>up</code>、<code>down</code> 和 <code>restart</code> 从不启动或停止对方。</li>
-    <li><code>oberth init draft</code> 永远不会写 <code>oberth.yaml</code>，只有 <code>oberth init adopt</code> 会。接入 <code>oberth hooks</code> 后，hooks 会从项目确定性文件静默生成初始清单，并在编程助手修改或删除已有清单时展示完整 diff 请人确认。</li>
+    <li><code>oberth init draft</code> 永远不会写 <code>oberth.yaml</code>，只有 <code>oberth init adopt</code> 会。接入 <code>oberth hooks</code> 后，hooks 绝不静默代写 <code>oberth.yaml</code>（<code>SessionStart</code> 仅给只读引导），并在编程助手修改或删除已有清单时展示完整 diff 请人确认。</li>
   </ul>
 </aside>
