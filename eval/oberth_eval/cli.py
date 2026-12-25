@@ -114,7 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
     parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
                         help="scenario suite: platform (fixed twenty-service benchmark), "
-                             "wild (dynamically sampled complex GitHub repos, black-box & zero-spoiler), or all")
+                             "wild (dynamically sampled complex GitHub repos, black-box & zero-spoiler), "
+                             "state (worktree state-branch isolation and checkpoint/rewind), or all")
     parser.add_argument("--seed", type=int, default=None,
                         help="random seed for the wild suite (default: fresh random seed per run, "
                              "shared across all arms within each repeat and recorded in report.json)")

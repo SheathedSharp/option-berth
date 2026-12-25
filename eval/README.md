@@ -5,7 +5,7 @@ commands: [eval/AGENTS.md](AGENTS.md).
 
 ## Suites and scenarios
 
-Two measured suites are available:
+Three measured suites are available:
 
 ### `platform` (fixed 20-service fixture)
 
@@ -38,6 +38,16 @@ for `oberth` arms only.
 | `wild-parallel-worktree` | Wild Worktree Isolation | boot a linked peer Git worktree on disjoint ports while preserving 100% of primary checkout PIDs |
 | `wild-live-fault-triage` | Wild Live Fault Triage (Black-Box) | diagnose live degradation under an external port holder (`HUMAN_DECISION`) and service stop without touching external/healthy processes |
 | `wild-commit-replay` | Wild Real Commit Replay | replay a real historical commit (`C~1` -> `C`) from a scrubbed zero-spoiler task statement while preserving unaffected live services |
+
+### `state` (worktree state-branch isolation & recovery, zero-Docker)
+
+Two deterministic scenarios judged purely by physical SQLite data, master file
+SHA-256 integrity, live OS PIDs, and live HTTP responses:
+
+| scenario | category | what it isolates |
+|---|---|---|
+| `state-parallel-isolation` | State Branch Isolation | migrate SQLite schema and config overlay (`max_batch=250`) in a linked worktree on a disjoint port while a live primary checkout keeps serving v1 against byte-identical master files |
+| `state-checkpoint-rewind` | State Checkpoint & Rewind | checkpoint worktree DB state before testing a destructive pricing patch, rewind on corruption, fix the script, and serve verified balances while keeping master untouched |
 
 `missing-artifact` (`suite="smoke"`) is a zero-Docker single-service fixture
 used only for `--smoke` and listener preflight.
