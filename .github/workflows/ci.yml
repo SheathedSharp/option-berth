@@ -1,10 +1,20 @@
 name: CI
 
-# One entry point for every automatic check. The path routing lives in
-# scripts/changed_areas.py; a job that is skipped reports no check of its own,
-# so `gate` is the required check and it fails only when a job that had to run
-# did not pass. `main` accepts pull requests only, so the merge commit carries
-# the tree that just passed here and nothing runs a second time after merge.
+# Three-tier verification pipeline with one routing source in
+# scripts/changed_areas.py. A skipped job reports no check of its own, so `gate`
+# is the required check and fails only when a job that had to run failed or was
+# cancelled.
+#
+# - Tier 1 (fast Linux per-PR): docs-skill, engine (with Darwin/Windows
+#   cross-compile), statebranch integration (when statebranch changes), git
+#   race, examples/readiness smoke, eval (+ Linux cross-UID), scripts (+ rpm/
+#   nfpm only when packaging changes), and site Playwright.
+# - Tier 2 (targeted cross-OS): macOS and Windows native jobs run on PRs only
+#   when OS-specific code/scripts change or when opted in via PR labels
+#   (`ci:macos`, `ci:windows`, `ci:full`).
+# - Tier 3 (milestone): manual `workflow_dispatch` (`--all`) runs every OS plus
+#   core concurrency `-race` and real service scenarios; annotated `v*` release
+#   tags run the full release matrix in `.github/workflows/release.yml`.
 on:
   pull_request:
   workflow_dispatch:
@@ -22,11 +32,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      docs_skill: ${{ steps.areas.outputs.docs_skill }}
       engine: ${{ steps.areas.outputs.engine }}
-      windows: ${{ steps.areas.outputs.windows }}
+      statebranch: ${{ steps.areas.outputs.statebranch }}
       git: ${{ steps.areas.outputs.git }}
       examples: ${{ steps.areas.outputs.examples }}
       readiness: ${{ steps.areas.outputs.readiness }}
+      eval: ${{ steps.areas.outputs.eval }}
+      scripts: ${{ steps.areas.outputs.scripts }}
+      packaging: ${{ steps.areas.outputs.packaging }}
+      macos: ${{ steps.areas.outputs.macos }}
+      windows: ${{ steps.areas.outputs.windows }}
       site: ${{ steps.areas.outputs.site }}
       ci: ${{ steps.areas.outputs.ci }}
     steps:
@@ -41,13 +57,14 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = "workflow_dispatch" ]; then
             python3 scripts/changed_areas.py --all
           else
             git fetch --no-tags --quiet origin "$BASE"
-            python3 scripts/changed_areas.py --base "$BASE" --head "$HEAD"
+            python3 scripts/changed_areas.py --base "$BASE" --head "$HEAD" --labels "$LABELS"
           fi
 
   ci-config:
@@ -83,36 +100,61 @@ jobs:
         run: ruby -ryaml -e 'ARGV.each { |path| YAML.safe_load(File.read(path)) }' .github/actions/*/action.yml
       - name: Check required checks against workflow jobs
         run: python3 scripts/check_ci_gate.py
-      - name: Run gate checker tests
-        run: python3 -m unittest discover -s scripts -p 'check_ci_gate_test.py'
+      - name: Run CI gate and routing tests
+        run: python3 -m unittest scripts/check_ci_gate_test.py scripts/changed_areas_test.py -v
 
-  engine:
-    name: Engine / ${{ matrix.os }}
+  docs-skill:
+    name: Docs & skill contract
     needs: changes
-    if: >-
-      needs.changes.outputs.engine == 'true'
-      || needs.changes.outputs.git == 'true'
-      || needs.changes.outputs.examples == 'true'
-      || needs.changes.outputs.readiness == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
+    if: needs.changes.outputs.docs_skill == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       GOMAXPROCS: '4'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Skill covers the agent contract
-        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true'
-        shell: bash
+      - name: Check bilingual docs and links
+        run: python3 scripts/check_docs.py
+      - name: Check skill covers the agent contract
         run: python3 scripts/check_skill_contract.py
+      - name: Check runtime naming audit
+        run: python3 scripts/check_runtime_naming.py
+      - name: Run docs and skill contract unit tests
+        run: python3 -m unittest scripts/check_docs_test.py scripts/readme_test.py scripts/check_skill_contract_test.py -v
+      - uses: ./.github/actions/setup-engine
+      - name: Verify embedded skill, README manifests, and CLI error contract
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 ./internal/skill
+          go test -count=1 ./internal/groups -run '^TestReadmeManifestExamplesParse$'
+          go test -count=1 ./internal/runtimesvc/rpc -run '^Test(TheContractNamesNoCode|TheUndocumentedGap|EveryFailure|ObservationFailures|TheRetiredShareNumbers|TheVocabulary)'
+
+  engine:
+    name: Engine / ubuntu-24.04
+    needs: changes
+    if: >-
+      needs.changes.outputs.engine == 'true'
+      || needs.changes.outputs.statebranch == 'true'
+      || needs.changes.outputs.git == 'true'
+      || needs.changes.outputs.examples == 'true'
+      || needs.changes.outputs.readiness == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check runtime naming audit
+        if: needs.changes.outputs.engine == 'true'
+        run: python3 scripts/check_runtime_naming.py
       - uses: ./.github/actions/setup-engine
         with:
-          install-packaging-tools: ${{ runner.os == 'Linux' && needs.changes.outputs.engine == 'true' }}
           record-verification: 'true'
       - name: Native build
         if: needs.changes.outputs.engine == 'true'
@@ -120,7 +162,6 @@ jobs:
         run: go build ./...
       - name: Build the CLI once
         id: build-cli
-        # One binary serves example smoke, readiness, platform-bench, and eval tests.
         if: needs.changes.outputs.engine == 'true' || needs.changes.outputs.examples == 'true' || needs.changes.outputs.readiness == 'true'
         shell: bash
         run: |
@@ -130,15 +171,21 @@ jobs:
             go build -o "$RUNNER_TEMP/oberth" ./cmd/oberth
           )
           echo "OBERTH_BIN=$RUNNER_TEMP/oberth" >> "$GITHUB_ENV"
-      - name: Cross-build release targets
-        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true'
+      - name: Cross-build platform targets
+        if: needs.changes.outputs.engine == 'true'
         working-directory: engine
         shell: bash
         env:
           CGO_ENABLED: '0'
+          FULL_MATRIX: ${{ needs.changes.outputs.packaging == 'true' || github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+          if [ "$FULL_MATRIX" = "true" ]; then
+            targets="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
+          else
+            targets="darwin/arm64 windows/amd64 windows/arm64"
+          fi
+          for target in $targets; do
             GOOS=${target%/*} GOARCH=${target#*/} go build ./...
           done
       - name: Vet
@@ -157,7 +204,7 @@ jobs:
           set -o pipefail
           go test -count=1 -timeout=8m ./... 2>&1 | tee ../verification/unit.log
       - name: Statebranch real PostgreSQL and Redis integration tests
-        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true' && (success() || failure())
+        if: needs.changes.outputs.statebranch == 'true' && (success() || failure())
         shell: bash
         run: |
           set -euo pipefail
@@ -199,43 +246,71 @@ jobs:
         if: needs.changes.outputs.readiness == 'true' && steps.build-cli.outcome == 'success' && (success() || failure())
         shell: bash
         run: python3 scripts/verify-reused-readiness.py --binary "$OBERTH_BIN"
-      - name: Mage workflow regression tests
-        if: needs.changes.outputs.engine == 'true' && (success() || failure())
-        shell: bash
-        run: go test -race -count=1 magefiles/build.go magefiles/workflow.go magefiles/workflow_test.go
-      - name: Measurement helper tests
-        if: needs.changes.outputs.engine == 'true' && (success() || failure())
-        timeout-minutes: 8
-        shell: bash
-        run: python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'scripts', '-p', '*_test.py', '-v'])"
-      - name: Agent eval unit tests
-        if: needs.changes.outputs.engine == 'true' && (success() || failure())
-        timeout-minutes: 8
-        shell: bash
-        run: PYTHONPATH="eval" python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'eval/tests', '-p', 'test_*.py', '-v'])"
-      - name: Agent eval Linux cross-UID isolation tests
-        if: runner.os == 'Linux' && needs.changes.outputs.engine == 'true' && (success() || failure())
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "${OBERTH_BIN:-}" ] || [ ! -x "${OBERTH_BIN:-}" ]; then
-            (cd engine && go build -o "$RUNNER_TEMP/oberth" ./cmd/oberth)
-            OBERTH_BIN="$RUNNER_TEMP/oberth"
-          fi
-          if ! id -u evalagent >/dev/null 2>&1; then
-            sudo useradd -m -s /bin/bash evalagent
-          fi
-          printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
-          sudo chmod 0440 /etc/sudoers.d/evalagent
-          sudo visudo -cf /etc/sudoers.d/evalagent
-          sudo install -d -o root -g root -m 0711 /usr/local/libexec/rt-bin
-          sudo install -o root -g root -m 0555 "$OBERTH_BIN" /usr/local/libexec/rt-bin/oberth
-          AGENT_EVAL_ISOLATION_USER=evalagent \
-            OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
-            PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
       - name: Core concurrency tests
         # The release-sized checks stay on manual dispatch, where spending
         # 10 more minutes is the point.
+        if: github.event_name == 'workflow_dispatch' && (success() || failure())
+        working-directory: engine
+        shell: bash
+        run: |
+          set -o pipefail
+          race_packages=()
+          while IFS= read -r package; do
+            race_packages+=("$package")
+          done < <(grep -vE '^[[:space:]]*(#|$)' ../scripts/race-packages.txt)
+          go test -race -count=1 -timeout=10m "${race_packages[@]}" 2>&1 | tee ../verification/race.log
+      - name: Real service scenarios
+        if: github.event_name == 'workflow_dispatch' && (success() || failure())
+        working-directory: engine
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -tags integration -v -count=1 -timeout=8m ./internal/scenario/... 2>&1 | tee ../verification/scenario.log
+      - name: Retain verification logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: engine-verification-ubuntu-24.04-${{ github.run_id }}
+          path: verification/
+          retention-days: 7
+
+  engine-macos:
+    name: Engine / macos-15
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-engine
+        with:
+          record-verification: 'true'
+      - name: Native macOS build, vet, and tests
+        if: needs.changes.outputs.engine == 'true' || needs.changes.outputs.scripts != 'true' || github.event_name == 'workflow_dispatch'
+        working-directory: engine
+        shell: bash
+        run: |
+          set -o pipefail
+          go version | tee ../verification/go-version.txt
+          go build ./...
+          go vet ./... 2>&1 | tee ../verification/vet.log
+          go test -count=1 -timeout=8m ./... 2>&1 | tee ../verification/unit.log
+      - name: Native macOS Git, worktree, and observation race tests
+        if: needs.changes.outputs.git == 'true' && (success() || failure())
+        working-directory: engine
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race -count=3 -timeout=5m ./internal/git ./internal/groups ./internal/scanner 2>&1 | tee ../verification/git-race.log
+      - name: Native macOS install and uninstall tests
+        if: needs.changes.outputs.scripts == 'true' && (success() || failure())
+        shell: bash
+        run: python3 -m unittest scripts/install_test.py scripts/install_path_test.py scripts/uninstall_test.py -v
+      - name: Core concurrency tests
         if: github.event_name == 'workflow_dispatch' && (success() || failure())
         working-directory: engine
         shell: bash
@@ -258,9 +333,86 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: engine-verification-${{ matrix.os }}-${{ github.run_id }}
+          name: engine-verification-macos-15-${{ github.run_id }}
           path: verification/
           retention-days: 7
+
+  eval:
+    name: Agent eval
+    needs: changes
+    if: needs.changes.outputs.eval == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-engine
+      - name: Build the CLI once
+        id: build-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd engine
+            go build -o "$RUNNER_TEMP/oberth" ./cmd/oberth
+          )
+          echo "OBERTH_BIN=$RUNNER_TEMP/oberth" >> "$GITHUB_ENV"
+      - name: Agent eval unit tests
+        timeout-minutes: 8
+        shell: bash
+        run: PYTHONPATH="eval" python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'eval/tests', '-p', 'test_*.py', '-v'])"
+      - name: Agent eval Linux cross-UID isolation tests
+        if: steps.build-cli.outcome == 'success' && (success() || failure())
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! id -u evalagent >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash evalagent
+          fi
+          printf 'runner ALL=(evalagent) NOPASSWD: SETENV: ALL\n' | sudo tee /etc/sudoers.d/evalagent >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/evalagent
+          sudo visudo -cf /etc/sudoers.d/evalagent
+          sudo install -d -o root -g root -m 0711 /usr/local/libexec/rt-bin
+          sudo install -o root -g root -m 0555 "$OBERTH_BIN" /usr/local/libexec/rt-bin/oberth
+          AGENT_EVAL_ISOLATION_USER=evalagent \
+            OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
+            PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
+
+  scripts:
+    name: Scripts & tooling
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true' || needs.changes.outputs.packaging == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-engine
+        with:
+          install-packaging-tools: ${{ needs.changes.outputs.packaging == 'true' }}
+      - name: Build the CLI for manifest checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd engine
+            go build -o "$RUNNER_TEMP/oberth" ./cmd/oberth
+          )
+          echo "OBERTH_BIN=$RUNNER_TEMP/oberth" >> "$GITHUB_ENV"
+      - name: Mage workflow regression tests
+        shell: bash
+        run: go test -race -count=1 magefiles/build.go magefiles/workflow.go magefiles/workflow_test.go
+      - name: Repository helper and packaging tests
+        if: success() || failure()
+        timeout-minutes: 8
+        shell: bash
+        run: python3 -u -c "import faulthandler, unittest; faulthandler.dump_traceback_later(360, exit=True); unittest.main(module=None, argv=['unittest', 'discover', '-s', 'scripts', '-p', '*_test.py', '-v'])"
 
   windows:
     name: Windows
@@ -295,7 +447,7 @@ jobs:
 
   gate:
     name: Gate / required checks
-    needs: [changes, ci-config, engine, windows, site]
+    needs: [changes, ci-config, docs-skill, engine, engine-macos, eval, scripts, windows, site]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -315,7 +467,11 @@ jobs:
           areas = (
               ("changes", "Detect changed areas"),
               ("ci-config", "CI configuration"),
-              ("engine", "Engine"),
+              ("docs-skill", "Docs & skill contract"),
+              ("engine", "Engine / ubuntu-24.04"),
+              ("engine-macos", "Engine / macos-15"),
+              ("eval", "Agent eval"),
+              ("scripts", "Scripts & tooling"),
               ("windows", "Windows"),
               ("site", "Site"),
           )

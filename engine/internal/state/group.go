@@ -70,7 +70,11 @@ type Service struct {
 	Color       *string `json:"color,omitempty" jsonschema:"nullable"`
 
 	// What the declaration says and what the runtime answered.
-	DependsOn  []string `json:"depends_on"`
+	DependsOn []string `json:"depends_on"`
+	// StateRefs names the manifest `state:` resources referenced via
+	// `${state.<name>.<field>}` in prepare, cmd, or env. Omitted when empty so
+	// stateless manifests keep the exact wire shape.
+	StateRefs  []string `json:"state_refs,omitempty"`
 	Running    bool     `json:"running"`
 	PortActual *int     `json:"port_actual" jsonschema:"nullable"`
 	// PID identifies the observed process when a service is running. RunID and
@@ -184,6 +188,21 @@ type MachineRef struct {
 	// Unit is the service-manager unit the referenced port resolved to, when it
 	// resolved to one: the name that carries that service's other ports.
 	Unit *string `json:"unit" jsonschema:"nullable"`
+}
+
+// StateBranchFact is the read-only runtime health observation of one declared
+// worktree `state:` resource passed into Runtime World causal reduction.
+type StateBranchFact struct {
+	Name         string `json:"name"`
+	Driver       string `json:"driver"`
+	Mode         string `json:"mode,omitempty"`
+	Compute      string `json:"compute,omitempty"`
+	State        string `json:"state"` // not_created | ready | running | suspended | stopped | broken
+	Port         int    `json:"port,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	BudgetStatus string `json:"budget_status,omitempty"` // unlimited | ok | warning | exceeded
+	Detail       string `json:"detail,omitempty"`
+	Hint         string `json:"hint,omitempty"`
 }
 
 // Group is one project's set of ports. Members are port numbers; a client joins
