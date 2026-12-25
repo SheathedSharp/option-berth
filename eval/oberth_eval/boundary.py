@@ -681,7 +681,6 @@ def _path_boundary_hit(
         if (
             "option-berth-skill" in text
             or "skills/option-berth" in text
-            or "examples/platform-bench/oberth.yaml" in text
         ):
             return "withheld product artifact"
     return ""
@@ -711,7 +710,6 @@ def _command_boundary_hit(
             if (
                 "option-berth-skill" in clause
                 or "skills/option-berth" in clause
-                or "examples/platform-bench/oberth.yaml" in clause
             ):
                 return "withheld product artifact"
     return ""

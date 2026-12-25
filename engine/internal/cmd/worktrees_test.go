@@ -418,13 +418,13 @@ func TestWorktreesRejectsGoneWithAll(t *testing.T) {
 }
 
 func TestClipPathMiddleKeepsTrailingSegments(t *testing.T) {
-	p := "~/.t3/worktrees/option-berth/t3-34cd561d-7cff9d44c6423a71/examples/platform-bench"
+	p := "~/.t3/worktrees/option-berth/t3-34cd561d-7cff9d44c6423a71/examples/hello-worktree"
 	got := clipPathMiddle(p, 36)
 	if display.DisplayWidth(got) > 36 {
 		t.Fatalf("clipPathMiddle width = %d > 36: %q", display.DisplayWidth(got), got)
 	}
-	if !strings.HasPrefix(got, "~/…/") || !strings.HasSuffix(got, "examples/platform-bench") {
-		t.Fatalf("clipPathMiddle = %q, want ~/…/examples/platform-bench", got)
+	if !strings.HasPrefix(got, "~/…/") || !strings.HasSuffix(got, "examples/hello-worktree") {
+		t.Fatalf("clipPathMiddle = %q, want ~/…/examples/hello-worktree", got)
 	}
 	// Narrow budget where the trailing segment itself must be truncated must
 	// never emit a doubled ellipsis like "/…/…".

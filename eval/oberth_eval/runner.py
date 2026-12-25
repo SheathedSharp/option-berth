@@ -71,11 +71,8 @@ from oberth_eval.shims import (
 )
 from oberth_eval.suites import (
     ALL_KNOWN_SCENARIOS,
-    PLATFORM_SUITE,
     SCENARIOS,
     SMOKE_SCENARIO,
-    STATE_SCENARIOS,
-    STATE_SUITE,
     SUITES,
     WILD_SCENARIOS,
     WILD_SUITE,
@@ -88,14 +85,6 @@ from oberth_eval.judge import (
     summarize_judge_groups,
 )
 from oberth_eval.wild_repos import effective_repeat_seed, resolve_seed
-from oberth_eval.suites.platform import (
-    CAPABILITY_MATRIX,
-    PLATFORM_SCENARIOS,
-    benchmark_capability_matrix as _platform_capability_matrix,
-    ensure_platform_images,
-)
-from oberth_eval.suites.platform_scale import measure_benchmark_scale
-from oberth_eval.suites.state import STATE_CAPABILITY_MATRIX
 from oberth_eval.suites.wild import WILD_CAPABILITY_MATRIX
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 
@@ -103,17 +92,13 @@ from oberth_eval.suites.smoke import SMOKE_SCENARIOS, Scenario
 def benchmark_capability_matrix(
     scenario_ids: list[str] | tuple[str, ...] | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Structured capability rows across platform, wild, and state suites."""
+    """Structured capability rows for the wild suite."""
     if scenario_ids is None:
-        return _platform_capability_matrix(None)
+        return [dict(row) for row in WILD_CAPABILITY_MATRIX.values()]
     ids = [scenario_ids] if isinstance(scenario_ids, str) else list(scenario_ids)
     rows: list[dict[str, Any]] = []
     for scenario_id in ids:
-        entry = (
-            CAPABILITY_MATRIX.get(scenario_id)
-            or WILD_CAPABILITY_MATRIX.get(scenario_id)
-            or STATE_CAPABILITY_MATRIX.get(scenario_id)
-        )
+        entry = WILD_CAPABILITY_MATRIX.get(scenario_id)
         if entry is not None:
             rows.append(dict(entry))
     return rows
@@ -148,15 +133,14 @@ ARM_DESCRIPTIONS = (
 
 
 def benchmark_scale_for(scenario_ids: list[str] | tuple[str, ...]) -> dict[str, Any]:
-    """Measure the platform fixture when any selected scenario uses it."""
-    if any(scenario_id in PLATFORM_SCENARIOS for scenario_id in scenario_ids):
-        return measure_benchmark_scale()
+    """Return empty fixed-fixture scale dict (wild repos report per-run topology)."""
+    _ = scenario_ids
     return {}
 
 REFERENCE_ARMS = frozenset({ARM_OBERTH})
 
 LOCAL_PRESET = {
-    "suite": PLATFORM_SUITE,
+    "suite": WILD_SUITE,
     "agents": "claude,codex",
     "arms": f"{ARM_NATIVE},{ARM_OBERTH}",
     "repeat": 2,
@@ -971,11 +955,6 @@ def execute_run(
 def dry_run(scenario_ids: list[str], *, out_root: Path, binary: Path, args: argparse.Namespace) -> int:
     failures = 0
     targets: list[tuple[str, str]] = [(scenario_id, ARM_OBERTH) for scenario_id in scenario_ids]
-    # Also preflight the native full-stack startup order whenever the platform
-    # suite is checked, so native dependency ordering regressions fail before
-    # any model tokens are spent.
-    if "plat-selective-impact-rebuild" in scenario_ids:
-        targets.append(("plat-selective-impact-rebuild", ARM_NATIVE))
     for scenario_id, arm in targets:
         scenario = ALL_KNOWN_SCENARIOS[scenario_id]
         agent_user = getattr(args, "agent_user", None)
@@ -1272,11 +1251,9 @@ def merge_reports(
         print("merge: no shard names a scenario", file=sys.stderr)
         return 1
 
-    # benchmark_scale is measured from the platform fixture, so every shard
-    # that covers a platform scenario must carry it; non-platform/smoke shards
-    # legitimately carry an empty dict. All non-empty measurements must agree.
+    # Preserve optional benchmark_scale consistency for any historical shards
+    # that still carry a fixed-fixture scale measurement; wild shards carry {}.
     merged_scale: dict[str, Any] = {}
-    platform_ids = set(PLATFORM_SCENARIOS)
     for path, doc in shards:
         raw_scale = doc.get("benchmark_scale")
         scale = raw_scale if isinstance(raw_scale, dict) else {}
@@ -1286,10 +1263,6 @@ def merge_reports(
                 file=sys.stderr,
             )
             return 1
-        shard_scenarios = (
-            set(doc.get("scenarios") or [])
-            | set((doc.get("scenario_prompts") or {}).keys())
-        )
         if scale:
             if merged_scale and scale != merged_scale:
                 print(
@@ -1298,13 +1271,6 @@ def merge_reports(
                 )
                 return 1
             merged_scale = scale
-        elif shard_scenarios & platform_ids:
-            print(
-                f"merge: shard {path} covers platform scenarios without benchmark_scale; "
-                "refusing to combine unmeasured rows",
-                file=sys.stderr,
-            )
-            return 1
 
     # Two shards may both run claude; they must agree on the CLI version, or
     # their rows were produced by different clients.
@@ -1350,7 +1316,7 @@ def merge_reports(
     comparable = bool(summary) and all(row["comparable"] for row in summary)
     arm_list = base.get("arms") or [ARM_OBERTH]
     pairs = compare if compare is not None else default_compare_pairs(arm_list)
-    all_matrix_order = [*CAPABILITY_MATRIX, *WILD_CAPABILITY_MATRIX, *STATE_CAPABILITY_MATRIX]
+    all_matrix_order = [*WILD_CAPABILITY_MATRIX]
     merged_judge_groups: list[dict[str, Any]] = []
     merged_judge_cfg: dict[str, Any] | None = None
     for _, doc in shards:

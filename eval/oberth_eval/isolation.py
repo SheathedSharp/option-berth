@@ -825,6 +825,41 @@ def process_cwd(pid: int, *, agent_user: str | None = None, sandbox: Any = None)
         if line.startswith("n"):
             return line[1:]
     return None
+
+
+def process_cwds(
+    pids: list[int] | set[int],
+    *,
+    agent_user: str | None = None,
+    sandbox: Any = None,
+) -> dict[int, str]:
+    """Batch-resolve process working directories without spawning one lsof per PID on macOS."""
+    unique = sorted({int(p) for p in pids if isinstance(p, int) and p > 0})
+    if not unique:
+        return {}
+    if sandbox is not None or Path("/proc").is_dir():
+        out_map: dict[int, str] = {}
+        for pid in unique:
+            cwd = process_cwd(pid, agent_user=agent_user, sandbox=sandbox)
+            if cwd:
+                out_map[pid] = cwd
+        return out_map
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    try:
+        out = subprocess.run(
+            [lsof, "-a", "-p", ",".join(str(p) for p in unique), "-d", "cwd", "-Fn"],
+            capture_output=True, text=True, errors="replace", timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    resolved: dict[int, str] = {}
+    cur_pid: int | None = None
+    for line in out.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            cur_pid = int(line[1:])
+        elif line.startswith("n") and cur_pid is not None:
+            resolved[cur_pid] = line[1:]
+    return resolved
 def under(path: str | Path | None, root: Path) -> bool:
     if not path:
         return False

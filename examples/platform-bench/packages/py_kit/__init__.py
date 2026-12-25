@@ -1,1 +1,0 @@
-"""Meridian platform-bench Python kit (stdlib only)."""

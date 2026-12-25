@@ -27,9 +27,8 @@ import lib_compat as lib  # noqa: E402
 import oberth_eval.agents  # noqa: E402
 import oberth_eval.env  # noqa: E402
 import oberth_eval.models as models_lib
-import oberth_eval.suites.platform as platform  # noqa: E402
 import oberth_eval.suites.smoke as scenarios  # noqa: E402
-from oberth_eval.suites.platform_scale import measure_benchmark_scale  # noqa: E402
+import oberth_eval.suites.wild as wild_suite  # noqa: E402
 
 
 def free_port() -> int:
@@ -1073,7 +1072,7 @@ class ArmPairTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as caught:
                     agent_eval_cli.main([
                         "--execute", "--agents", "claude", "--arms", retired,
-                        "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
+                        "--scenarios", "wild-cold-boot", "--skip-preflight",
                         "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                     ])
             self.assertNotEqual(caught.exception.code, 0)
@@ -1170,7 +1169,7 @@ class PresetAndLocalAuthTests(unittest.TestCase):
 
         args = argparse.Namespace(suite="all", agents="", arms=models_lib.ARM_OBERTH, repeat=1, preset="local")
         agent_eval.apply_preset(args, ["--preset", "local"])
-        self.assertEqual(args.suite, "platform")
+        self.assertEqual(args.suite, "wild")
         self.assertEqual(args.agents, "claude,codex")
         self.assertEqual(args.arms, "native,oberth")
         self.assertEqual(args.repeat, 2)
@@ -1196,11 +1195,11 @@ class PresetAndLocalAuthTests(unittest.TestCase):
             code = agent_eval_cli.main(["--preset", "local", "--plan", "--budget-minutes", "0"])
         self.assertEqual(code, 0)
         plan = json.loads(out.getvalue())
-        platform_count = len([
+        wild_count = len([
             scenario for scenario in agent_eval.SCENARIOS.values()
-            if scenario.suite == "platform"
+            if scenario.suite == "wild"
         ])
-        self.assertEqual(plan["total_runs"], platform_count * 2 * 2 * 2)
+        self.assertEqual(plan["total_runs"], wild_count * 2 * 2 * 2)
 
     def test_local_auth_copies_only_the_login_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1398,12 +1397,11 @@ class SmokeModeTests(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("without taking a single action", err)
 
-    def test_smoke_skips_docker_preflight_even_with_default_platform_suite(self) -> None:
+    def test_smoke_skips_docker_preflight(self) -> None:
         import contextlib
         import io
 
         import oberth_eval.cli as agent_eval_cli
-        import oberth_eval.runner as agent_eval
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1413,7 +1411,6 @@ class SmokeModeTests(unittest.TestCase):
             stderr = io.StringIO()
             with (
                 mock.patch.object(agent_eval_cli, "require_docker", side_effect=AssertionError("docker should not be checked for --smoke")),
-                mock.patch.object(agent_eval_cli, "ensure_platform_images", side_effect=AssertionError("images should not be pulled for --smoke")),
                 mock.patch.object(agent_eval_cli, "preflight") as mock_preflight,
                 mock.patch.object(agent_eval_cli, "smoke", return_value=0) as mock_smoke,
                 contextlib.redirect_stderr(stderr),
@@ -2070,7 +2067,7 @@ class MergeTests(unittest.TestCase):
         for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
             for index in (1, repeat):
                 rows.append({
-                    "scenario": "plat-cold-stack-boot", "agent": agent, "arm": arm, "repeat": index,
+                    "scenario": "wild-cold-boot", "agent": agent, "arm": arm, "repeat": index,
                     "status": "ok", "completed": True, "steps": 10, "steps_source": "agent-events",
                     "command_steps": 10, "oberth_calls": 1, "oberth_output_bytes": 0,
                     "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -2084,8 +2081,8 @@ class MergeTests(unittest.TestCase):
         return {
             "schema": lib.REPORT_SCHEMA, "build": {"sha256": sha}, "skill": {"version": "1"},
             "agents": {agent: "1"}, "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE], "repeat": repeat,
-            "scenarios": ["plat-cold-stack-boot"], "runs": rows,
-            "benchmark_scale": measure_benchmark_scale(),
+            "scenarios": ["wild-cold-boot"], "runs": rows,
+            "benchmark_scale": {},
         }
 
     def write(self, payload: dict, name: str) -> Path:
@@ -2167,7 +2164,7 @@ class ShardPlanTests(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = agent_eval_cli.main([
-                "--plan", "--agents", "claude", "--suite", "platform", "--repeat", "5",
+                "--plan", "--agents", "claude", "--suite", "wild", "--repeat", "5",
                 "--per-run-seconds", "300", "--budget-minutes", "1",
             ])
         self.assertEqual(code, 1)
@@ -2182,16 +2179,16 @@ class ShardPlanTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = agent_eval_cli.main([
-                "--plan", "--agents", "claude", "--suite", "platform", "--repeat", "2",
+                "--plan", "--agents", "claude", "--suite", "wild", "--repeat", "2",
                 "--budget-minutes", "0",
             ])
         self.assertEqual(code, 0)
         plan = json.loads(out.getvalue())
-        platform_count = len([
+        wild_count = len([
             scenario for scenario in agent_eval.SCENARIOS.values()
-            if scenario.suite == "platform"
+            if scenario.suite == "wild"
         ])
-        self.assertEqual(plan["total_runs"], platform_count * 2 * 2)
+        self.assertEqual(plan["total_runs"], wild_count * 2 * 2)
         self.assertTrue(plan["shards"])
 
 
@@ -2202,15 +2199,15 @@ class JournalTests(unittest.TestCase):
             "skill": {}, "agents": {"claude": "1"},
             "arms": [models_lib.ARM_OBERTH], "passed_env": [], "agent_args": {},
             "models": {"claude": "model-a"},
-            "repeat": 2, "scenarios": ["plat-cold-stack-boot"],
-            "scenario_prompts": {"plat-cold-stack-boot": "do it"},
+            "repeat": 2, "scenarios": ["wild-cold-boot"],
+            "scenario_prompts": {"wild-cold-boot": "do it"},
             "compare_arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE],
             "require_complete": False, "skill_present": False, "extra_notes": [],
         }
 
     def run_record(self) -> dict:
         return {
-            "scenario": "plat-cold-stack-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
+            "scenario": "wild-cold-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH, "repeat": 1,
             "status": "ok", "completed": True, "steps": 7, "steps_source": "agent-events",
             "command_steps": 7, "oberth_calls": 1, "oberth_output_bytes": 0,
             "process_probe_calls": 1, "agent_output_bytes": 100, "mis_stops": 0,
@@ -2236,18 +2233,17 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(len(report["runs"]), 1)
             self.assertTrue(report["summary"])
             self.assertEqual(report["models"], {"claude": "model-a"})
-            # A platform scenario brings the measured scale and capability row.
-            self.assertGreater(report["benchmark_scale"]["total_loc"], 20_000)
+            self.assertEqual(report["benchmark_scale"], {})
             self.assertEqual(
                 [row["id"] for row in report["capability_matrix"]],
-                ["plat-cold-stack-boot"],
+                ["wild-cold-boot"],
             )
             self.assertNotIn("cold_start", report)
 
 
 class MergeUnionTests(unittest.TestCase):
     def shard(self, agent: str, scenario_ids: list[str], *, version: str = "1",
-              model: str = "model-a") -> dict:
+              model: str = "model-a", scale: dict | None = None) -> dict:
         rows = []
         for scenario in scenario_ids:
             for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
@@ -2268,9 +2264,7 @@ class MergeUnionTests(unittest.TestCase):
             "agents": {agent: version}, "arms": [models_lib.ARM_OBERTH, models_lib.ARM_NATIVE], "repeat": 2,
             "scenarios": scenario_ids,
             "scenario_prompts": {sid: f"prompt {sid}" for sid in scenario_ids},
-            "benchmark_scale": measure_benchmark_scale() if any(
-                sid in platform.PLATFORM_SCENARIOS for sid in scenario_ids
-            ) else {},
+            "benchmark_scale": {} if scale is None else scale,
             "passed_env": [], "agent_args": {}, "models": {agent: model}, "runs": rows,
         }
 
@@ -2285,18 +2279,18 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-cold-stack-boot"]), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"]), "b.json", root)
+            a = self.write(self.shard("claude", ["wild-cold-boot"]), "a.json", root)
+            b = self.write(self.shard("claude", ["wild-parallel-worktree"]), "b.json", root)
             out = root / "merged"
             code = agent_eval.merge_reports([str(a), str(b)], out, require_comparable=True)
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["scenarios"], ["plat-cold-stack-boot", "plat-deep-cascade-diagnosis"])
-            self.assertEqual({row["scenario"] for row in report["summary"]}, {"plat-cold-stack-boot", "plat-deep-cascade-diagnosis"})
-            self.assertEqual(report["benchmark_scale"], measure_benchmark_scale())
+            self.assertEqual(report["scenarios"], ["wild-cold-boot", "wild-parallel-worktree"])
+            self.assertEqual({row["scenario"] for row in report["summary"]}, {"wild-cold-boot", "wild-parallel-worktree"})
+            self.assertEqual(report["benchmark_scale"], {})
             self.assertEqual(
                 [row["id"] for row in report["capability_matrix"]],
-                ["plat-cold-stack-boot", "plat-deep-cascade-diagnosis"],
+                ["wild-cold-boot", "wild-parallel-worktree"],
             )
 
     def test_merge_validates_benchmark_scale_consistency(self) -> None:
@@ -2304,33 +2298,23 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            good = self.shard("claude", ["plat-cold-stack-boot"])
-            other = self.shard("claude", ["plat-deep-cascade-diagnosis"])
+            good = self.shard("claude", ["wild-cold-boot"], scale={"total_loc": 100})
+            other = self.shard("claude", ["wild-parallel-worktree"], scale={"total_loc": 100})
             a = self.write(good, "a.json", root)
             b = self.write(other, "b.json", root)
             self.assertEqual(
                 agent_eval.merge_reports([str(a), str(b)], root / "ok", require_comparable=False), 0,
             )
 
-            mismatched = self.shard("claude", ["plat-deep-cascade-diagnosis"])
-            mismatched["benchmark_scale"] = {**mismatched["benchmark_scale"], "total_loc": 1}
+            mismatched = self.shard("claude", ["wild-parallel-worktree"], scale={"total_loc": 1})
             c = self.write(mismatched, "c.json", root)
             self.assertEqual(
                 agent_eval.merge_reports([str(a), str(c)], root / "bad-scale", require_comparable=False), 1,
             )
 
-            missing = self.shard("claude", ["plat-deep-cascade-diagnosis"])
-            missing["benchmark_scale"] = {}
-            d = self.write(missing, "d.json", root)
-            self.assertEqual(
-                agent_eval.merge_reports([str(a), str(d)], root / "missing-scale", require_comparable=False), 1,
-            )
-
-            # Non-platform/smoke shards may carry an empty dict and still merge.
+            # Wild/smoke shards carry an empty dict and merge cleanly.
             smoke_a = self.shard("claude", ["missing-artifact"])
             smoke_b = self.shard("claude", ["missing-artifact"])
-            smoke_a["runs"] = [row for row in smoke_a["runs"] if row["scenario"] == "missing-artifact"]
-            smoke_b["runs"] = [row for row in smoke_b["runs"] if row["scenario"] == "missing-artifact"]
             e = self.write(smoke_a, "e.json", root)
             f = self.write(smoke_b, "f.json", root)
             code = agent_eval.merge_reports([str(e), str(f)], root / "smoke", require_comparable=False)
@@ -2345,11 +2329,11 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-cold-stack-boot"]), "a.json", root)
+            a = self.write(self.shard("claude", ["wild-cold-boot"]), "a.json", root)
             out = root / "merged"
             code = agent_eval.merge_reports(
                 [str(a)], out, require_comparable=False,
-                expect_scenarios=["plat-deep-cascade-diagnosis", "plat-cold-stack-boot"], require_coverage=True,
+                expect_scenarios=["wild-parallel-worktree", "wild-cold-boot"], require_coverage=True,
             )
             self.assertEqual(code, 1)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
@@ -2361,8 +2345,8 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-cold-stack-boot"], model="model-a"), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"], model="model-b"), "b.json", root)
+            a = self.write(self.shard("claude", ["wild-cold-boot"], model="model-a"), "a.json", root)
+            b = self.write(self.shard("claude", ["wild-parallel-worktree"], model="model-b"), "b.json", root)
             code = agent_eval.merge_reports(
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
@@ -2376,13 +2360,13 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-cold-stack-boot"]), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"]), "b.json", root)
+            a = self.write(self.shard("claude", ["wild-cold-boot"]), "a.json", root)
+            b = self.write(self.shard("claude", ["wild-parallel-worktree"]), "b.json", root)
             out = root / "merged"
             code = agent_eval_cli.main(["--merge", str(a), "--merge", str(b), "--out", str(out)])
             self.assertEqual(code, 0)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["scenarios"], ["plat-cold-stack-boot", "plat-deep-cascade-diagnosis"])
+            self.assertEqual(report["scenarios"], ["wild-cold-boot", "wild-parallel-worktree"])
 
     def test_two_cli_versions_for_one_agent_are_refused(self) -> None:
         import oberth_eval.cli as agent_eval_cli
@@ -2390,8 +2374,8 @@ class MergeUnionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a = self.write(self.shard("claude", ["plat-cold-stack-boot"], version="1"), "a.json", root)
-            b = self.write(self.shard("claude", ["plat-deep-cascade-diagnosis"], version="2"), "b.json", root)
+            a = self.write(self.shard("claude", ["wild-cold-boot"], version="1"), "a.json", root)
+            b = self.write(self.shard("claude", ["wild-parallel-worktree"], version="2"), "b.json", root)
             code = agent_eval.merge_reports(
                 [str(a), str(b)], root / "merged", require_comparable=False,
             )
@@ -2402,7 +2386,7 @@ class TurnPercentileTests(unittest.TestCase):
     def rows(self, count: int) -> list[dict]:
         return [
             {
-                "scenario": "plat-cold-stack-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH,
+                "scenario": "wild-cold-boot", "agent": "claude", "arm": models_lib.ARM_OBERTH,
                 "repeat": index + 1, "status": "ok", "completed": True, "steps": 5 + index,
                 "steps_source": "agent-events", "command_steps": 5 + index,
                 "oberth_calls": 1, "oberth_output_bytes": 0, "process_probe_calls": 0,
@@ -3098,8 +3082,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
         blocked = lib.blocked_action_attempts(blocked_actions, arm=models_lib.ARM_OBERTH, protected=protected)
         self.assertEqual(len(blocked), len(blocked_actions))
 
-    def test_dry_run_platform_preflights_native_full_stack_order(self) -> None:
-        import oberth_eval.cli as agent_eval_cli
+    def test_dry_run_exercises_requested_scenarios(self) -> None:
         import oberth_eval.runner as agent_eval
 
         seen: list[tuple[str, str]] = []
@@ -3109,7 +3092,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             def __init__(
                 self, run_root, binary, path, *,
                 pass_env=None, keep=False, arm=models_lib.ARM_OBERTH, agent_user=None,
-                forbidden_roots=(),
+                forbidden_roots=(), **kwargs,
             ):
                 self.arm = arm
                 self.agent_user = agent_user
@@ -3126,22 +3109,27 @@ class HardeningAndIsolationTests(unittest.TestCase):
             def setup(env):
                 seen.append((sid, env.arm))
                 return lib.ScenarioState(worktrees={}, primary=Path("/tmp"), ports={})
-            return type("Sc", (), {"id": sid, "setup": staticmethod(setup)})()
+            return type("Sc", (), {"id": sid, "suite": "wild", "setup": staticmethod(setup)})()
 
         fake_scenarios = {
-            "plat-cold-stack-boot": make_scenario("plat-cold-stack-boot"),
-            "plat-selective-impact-rebuild": make_scenario("plat-selective-impact-rebuild"),
+            "wild-cold-boot": make_scenario("wild-cold-boot"),
+            "wild-parallel-worktree": make_scenario("wild-parallel-worktree"),
         }
         args = type("Args", (), {"pass_env": [], "keep": False, "agent_user": None})()
         with unittest.mock.patch.object(agent_eval, "ALL_KNOWN_SCENARIOS", fake_scenarios), \
                 unittest.mock.patch.object(agent_eval, "ScenarioEnv", DummyEnv):
             rc = agent_eval.dry_run(
-                ["plat-cold-stack-boot", "plat-selective-impact-rebuild"],
+                ["wild-cold-boot", "wild-parallel-worktree"],
                 out_root=Path("/tmp"), binary=Path("/bin/true"), args=args,
             )
         self.assertEqual(rc, 0)
-        self.assertIn(("plat-selective-impact-rebuild", models_lib.ARM_OBERTH), seen)
-        self.assertIn(("plat-selective-impact-rebuild", models_lib.ARM_NATIVE), seen)
+        self.assertEqual(
+            seen,
+            [
+                ("wild-cold-boot", models_lib.ARM_OBERTH),
+                ("wild-parallel-worktree", models_lib.ARM_OBERTH),
+            ],
+        )
         self.assertEqual(started_runtime_for, [models_lib.ARM_OBERTH, models_lib.ARM_OBERTH])
 
     def test_agent_eval_workflow_embedded_python_and_isolation_contract(self) -> None:
@@ -3301,7 +3289,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
                     timeout=30,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertIn("platform scenarios:", proc.stdout)
+                self.assertIn("wild scenarios:", proc.stdout)
 
     def test_agent_eval_workflow_upload_artifact_overwrite(self) -> None:
         workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "agent-eval.yml").read_text(
@@ -3331,7 +3319,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
             cfg = root / "shard.json"
             cfg.write_text(
                 json.dumps({
-                    "scenarios": "plat-cold-stack-boot",
+                    "scenarios": "wild-cold-boot",
                     "arms": "native,oberth",
                     "retry_agent_errors": True,
                     "pass_env": ["FOO", "BAR"],
@@ -3346,10 +3334,10 @@ class HardeningAndIsolationTests(unittest.TestCase):
             # Stdin config (`--config -`) keeps host config paths out of `ps`.
             import io
             with unittest.mock.patch.object(
-                agent_eval.sys, "stdin", io.StringIO(json.dumps({"scenarios": "plat-deep-cascade-diagnosis", "repeat": 2})),
+                agent_eval.sys, "stdin", io.StringIO(json.dumps({"scenarios": "wild-parallel-worktree", "repeat": 2})),
             ):
                 stdin_expanded = agent_eval._expand_config_argv(["--execute", "--config", "-"])
-            self.assertEqual(stdin_expanded, ["--scenarios", "plat-deep-cascade-diagnosis", "--repeat", "2", "--execute"])
+            self.assertEqual(stdin_expanded, ["--scenarios", "wild-parallel-worktree", "--repeat", "2", "--execute"])
 
             # Verify full 4-status resume matrix (ok, not_completed, agent_error, harness_error)
             # both with and without --retry-agent-errors, plus build_sha mismatch refusal.

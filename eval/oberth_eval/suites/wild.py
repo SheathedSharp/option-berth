@@ -37,6 +37,7 @@ from oberth_eval.isolation import (
     pid_alive,
     pids_under,
     process_cwd,
+    process_cwds,
     shared_temp_dir,
     under,
 )
@@ -194,10 +195,18 @@ def discover_worktree_listeners(
     discovered: dict[int, int] = {}
     resolved_root = Path(root).resolve()
 
-    for pid, port in listening_pid_ports(agent_user=agent_user, sandbox=sandbox):
-        if not pid_alive(pid, sandbox=sandbox):
-            continue
-        cwd = process_cwd(pid, agent_user=agent_user, sandbox=sandbox)
+    live_pairs = [
+        (pid, port)
+        for pid, port in listening_pid_ports(agent_user=agent_user, sandbox=sandbox)
+        if pid_alive(pid, sandbox=sandbox)
+    ]
+    cwds = process_cwds(
+        [pid for pid, _ in live_pairs],
+        agent_user=agent_user,
+        sandbox=sandbox,
+    )
+    for pid, port in live_pairs:
+        cwd = cwds.get(pid)
         if cwd and under(cwd, resolved_root):
             discovered[port] = pid
 
@@ -506,11 +515,14 @@ def _preboot_primary(
 
         deadline = time.monotonic() + max(2.0, pass_timeout)
         first_listener_at: float | None = None
+        first_crash_at: float | None = None
         observed: dict[int, int] = {}
         while time.monotonic() < deadline:
             alive = [(svc, proc, allocated) for svc, proc, allocated in launched if proc.poll() is None]
             if not alive:
                 break
+            if any(proc.poll() not in (None, 0) for _, proc, _ in launched) and first_crash_at is None:
+                first_crash_at = time.monotonic()
             observed = discover_worktree_listeners(
                 root, agent_user=env.agent_user, sandbox=env.sandbox,
             )
@@ -525,6 +537,10 @@ def _preboot_primary(
                 all_allocated_bound = bool(allocated_targets) and all(a in observed for a in allocated_targets)
                 if all_allocated_bound or (now - first_listener_at) >= 1.0:
                     break
+            elif first_crash_at is not None and (time.monotonic() - first_crash_at) >= 2.0:
+                # A service crashed (e.g. default port already in use) while only
+                # portless worker(s) remain alive; fail fast into the fallback pass.
+                break
             time.sleep(0.25)
 
         observed = discover_worktree_listeners(

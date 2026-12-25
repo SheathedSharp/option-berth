@@ -28,7 +28,6 @@ from oberth_eval.runner import (
     ARM_DESCRIPTIONS,
     HOOK_CAPABLE_AGENTS,
     LOCAL_PRESET,
-    PLATFORM_SUITE,
     WILD_SUITE,
     PreflightError,
     ROOT,
@@ -41,7 +40,6 @@ from oberth_eval.runner import (
     benchmark_scale_for,
     build_identity,
     dry_run,
-    ensure_platform_images,
     eval_secrets_for_run,
     execute_run,
     find_skill_dir,
@@ -112,10 +110,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="abort an agent/arm pair after this many consecutive agent/harness failures (0 disables; default: 3)")
     parser.add_argument("--agents", default="", help="comma list of agents, or all (claude,codex)")
     parser.add_argument("--scenarios", default="all", help="comma list of scenario ids, or all")
-    parser.add_argument("--suite", default=PLATFORM_SUITE, choices=["all", *SUITES],
-                        help="scenario suite: platform (fixed twenty-service benchmark), "
-                             "wild (dynamically sampled complex GitHub repos, black-box & zero-spoiler), "
-                             "state (worktree state-branch isolation and checkpoint/rewind), or all")
+    parser.add_argument("--suite", default=WILD_SUITE, choices=["all", *SUITES],
+                        help="scenario suite: wild (dynamically curated real GitHub repos, black-box & zero-spoiler), or all")
     parser.add_argument("--seed", type=int, default=None,
                         help="random seed for the wild suite (default: fresh random seed per run, "
                              "shared across all arms within each repeat and recorded in report.json)")
@@ -142,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="disable dual-pass position-swap bias verification for pairwise LLM judging")
     parser.add_argument("--preset", choices=["local"], default=None,
                         help="apply local-first defaults for flags the caller did not pass: "
-                             f"suite={PLATFORM_SUITE}, agents=claude,codex, "
+                             f"suite={WILD_SUITE}, agents=claude,codex, "
                              f"arms={ARM_NATIVE},{ARM_OBERTH}, repeat=2")
     parser.add_argument("--arms", default=f"{ARM_NATIVE},{ARM_OBERTH}",
                         help="comma list of comparison arms: "
@@ -352,14 +348,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"skill: {skill_info['path']} ({skill_info['version']} @ {skill_info['commit']})", file=sys.stderr)
 
     if not args.skip_preflight:
-        if not args.smoke and any(ALL_KNOWN_SCENARIOS[scenario_id].suite == PLATFORM_SUITE for scenario_id in scenario_ids):
-            print("preflight: checking Docker and the three platform images...", file=sys.stderr)
-            try:
-                require_docker()
-                ensure_platform_images()
-            except (PreflightError, RuntimeError) as exc:
-                print(f"preflight failed:\n{exc}", file=sys.stderr)
-                return 2
         print("preflight: verifying that oberth can observe listeners...", file=sys.stderr)
         try:
             preflight(binary, out_root, args.pass_env, agent_user=args.agent_user)

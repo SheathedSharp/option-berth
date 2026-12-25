@@ -72,12 +72,10 @@ AREAS: dict[str, tuple[str, ...]] = {
     ),
     "eval": (
         "eval/",
-        "examples/platform-bench/",
     ),
     "scripts": (
         "scripts/",
         "magefiles/",
-        "examples/platform-bench/",
         "install.sh",
         "install.ps1",
         "uninstall.sh",

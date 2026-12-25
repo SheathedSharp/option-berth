@@ -1,6 +1,0 @@
-{
-  "schema_version": 2,
-  "enable_promo_codes": true,
-  "enable_express_shipping": true,
-  "catalog_cache_ttl_s": 30
-}
