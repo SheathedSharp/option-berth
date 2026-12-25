@@ -21,9 +21,13 @@ shows the same four-layer grouping.
 It serves one stdio Model Context Protocol server over the same worktree ->
 manifest -> service -> run -> runtime facts chain with a fixed, O(1) five-tool
 surface: `oberth_inspect`, `oberth_logs`, `oberth_up`, `oberth_restart`, and
-`oberth_down`. When a directory has no `oberth.yaml`, `oberth_inspect` returns
-live `unowned_ports`, detected `declared_candidates`, and onboarding `guidance`
-instead of failing with `not_found`. Successful tool results may piggyback
+`oberth_down`. When a Compose project is present, `oberth_inspect` (and
+`oberth status --json`) also reports read-only `external_containers` (for this
+worktree and sibling worktrees) and `compose_hazards` (fixed `container_name`
+or fixed host port collisions in linked worktrees). When a directory has no
+`oberth.yaml`, `oberth_inspect` returns live `unowned_ports`,
+`external_containers`, `compose_hazards`, detected `declared_candidates`, and
+onboarding `guidance` instead of failing with `not_found`. Successful tool results may piggyback
 compact built-in Attention `alerts` from the same live local notes file that
 `oberth status` and hooks read, deduplicated by finding signature and
 synchronized with hook delivery cursors on disk so enabling both hooks and MCP
@@ -74,9 +78,12 @@ oberth runtime inspect --json
 
 `oberth runtime inspect --json` returns the Runtime World
 (`oberth.runtime.world/v1`), collapsing failure cascades into `root_causes[]`
-(with `impacted`, `first_error`, `command`), `loops[]` (`crash_loop` /
-`restart_thrash`), and ranked `next_actions[]` (`safety`: `read_only` /
-`local_restart` / `human_decision`). `status --json --brief` and full
+(with `impacted`, `first_error`, `command`, and blast-radius/focus metadata:
+`optional`, `dependents`, `isolated_leaf`, `focus_relation`), `loops[]`
+(`crash_loop` / `restart_thrash`), and ranked `next_actions[]` (`safety`:
+`read_only` / `local_restart` / `human_decision`). Isolated portless or
+`optional: true` leaf crashes degrade (`severity: warning`, `health: degraded`)
+instead of breaking the whole worktree (`critical` / `broken`). `status --json --brief` and full
 `status --json` carry the same `diagnosis` object additively when faults or
 drifts exist.
 
@@ -161,13 +168,14 @@ calls. Every Runtime World reduction writes deterministic local notes under
 `BERTH_HOME/attention/notes/<worktree_id>.json`. When `oberth hooks` is wired
 for the host (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop` on `claude`/`codex`; `PreToolUse`, `PostToolUse`, `Stop` on `cursor`/`grok`/`pi`/`omp`/`agy`):
 
-- `oberth hook session-start` (and lazy fallback in `pre-tool`) silently
-  bootstraps an initial `oberth.yaml` from deterministic project declarations
-  (`docker-compose`, `package.json`, `Procfile`) when none exists, isolating
-  linked-worktree ports and respecting later user deletion.
-- `oberth hook pre-tool` allows creating a new `oberth.yaml` and prompts the
-  human with a unified diff whenever a coding agent tries to edit or delete an
-  existing `oberth.yaml`.
+- `oberth hook session-start` is strictly read-only: when a worktree has no
+  `oberth.yaml` and contains recognizable project files, it injects compact
+  onboarding advice (pointing at `oberth_inspect`, `oberth start -d`, or
+  drafting `oberth.yaml` yourself after reading the repo) without ever writing
+  files on disk.
+- `oberth hook pre-tool` never writes `oberth.yaml`; it allows creating a new
+  `oberth.yaml` and prompts the human with a unified diff whenever a coding
+  agent tries to edit or delete an existing `oberth.yaml`.
 - `oberth hook post-tool` and `oberth hook stop` deliver deduplicated local
   Attention alerts using the same on-disk cursor as `oberth mcp` piggybacked
   `alerts`, staying silent for pure-edit sessions (`OBERTH_HOOK_MODE=edit`) or
@@ -231,10 +239,10 @@ the exact steps are in [references/feedback.md](references/feedback.md).
   directory is gone, use `oberth down --identity <wt_…>`.
 - Never kill a sibling worktree's listener or a container listener (`pid <= 0`)
   on a port conflict; use `port: auto` or an isolated port instead.
-- A person owns existing `oberth.yaml` files. Hooks may auto-bootstrap an
-  initial manifest from deterministic project declarations, but editing or
-  deleting an existing `oberth.yaml` requires human diff confirmation. Do not
-  edit a manifest to hide a failure.
+- A person owns existing `oberth.yaml` files. Hooks never write `oberth.yaml`
+  silently; creating a new `oberth.yaml` after inspecting the repository is
+  allowed, and editing or deleting an existing `oberth.yaml` requires human
+  diff confirmation. Do not edit a manifest to hide a failure.
 - Do not run `oberth hooks` or edit agent settings (hooks, MCP registrations,
   or skill files) without explicit user confirmation, and never create a second
   product model. Do not answer the whole-machine port-radar question.

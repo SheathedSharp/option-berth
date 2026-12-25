@@ -52,7 +52,7 @@ Full service lifecycle verification covers macOS and Linux (including real Postg
 
 ## Declare once, run isolated everywhere
 
-Create `oberth.yaml` at the root of a project, draft one with `oberth init`, or let `oberth hooks` bootstrap one automatically from existing `docker-compose`, `package.json`, or `Procfile` files:
+Create `oberth.yaml` at the root of a project, draft one with `oberth init` (or let a coding agent draft one from the real repo), or run a detached ad-hoc server with `oberth start -d`:
 
 ```yaml
 name: demo
@@ -99,7 +99,7 @@ Agents running without MCP fall back to `oberth status --json --brief`, `oberth 
 
 Every Runtime World reduction produces local Attention Notes stored owner-only (`0600`) in `BERTH_HOME`, with zero API keys and zero external model calls. Notes track crashes, port conflicts, stale code or binaries, and automatic recovery, and share one on-disk delivery cursor between `oberth mcp` alerts and passive agent hooks so alerts never double-deliver.
 
-Running `oberth hooks` wires host hook events (`SessionStart`, `PreToolUse`, `PostToolUse`, and `Stop` for `claude` and `codex`; `PreToolUse`, `PostToolUse`, and `Stop` for `cursor`, `grok`, `pi`, `omp`, and `agy`), registers `oberth mcp`, and installs the bundled skill for detected agents. In a repo without `oberth.yaml`, `SessionStart` (or the first `PreToolUse` on hosts without `SessionStart`) silently bootstraps a manifest from deterministic project declarations (using `port: auto` in linked worktrees and honoring later deletion); when an agent tries to modify or delete an existing `oberth.yaml`, `PreToolUse` shows the exact unified diff for human confirmation.
+Running `oberth hooks` wires host hook events (`SessionStart`, `PreToolUse`, `PostToolUse`, and `Stop` for `claude` and `codex`; `PreToolUse`, `PostToolUse`, and `Stop` for `cursor`, `grok`, `pi`, `omp`, and `agy`), registers `oberth mcp`, and installs the bundled skill for detected agents. Hooks never write `oberth.yaml` silently: in a repo without `oberth.yaml`, `SessionStart` injects read-only onboarding advice (pointing the agent at `oberth_inspect`, `oberth start -d`, or drafting `oberth.yaml` itself), and when an agent tries to modify or delete an existing `oberth.yaml`, `PreToolUse` shows the exact unified diff for human confirmation.
 
 See [Attention and hooks](docs/attention.md).
 

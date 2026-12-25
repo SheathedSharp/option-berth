@@ -2,7 +2,7 @@
 
 English | [中文](attention.zh.md)
 
-Attention is built into `oberth` with zero API keys, zero network calls, and zero external model configuration. Every Runtime World reduction writes deterministic local notes on this machine, and passive coding-agent hooks deliver those notes and manage `oberth.yaml` lifecycle automatically. Attention never establishes process truth, runs a service command, fixes a service, or widens permissions.
+Attention is built into `oberth` with zero API keys, zero network calls, and zero external model configuration. Every Runtime World reduction writes deterministic local notes on this machine, and passive coding-agent hooks deliver those notes, surface read-only onboarding advice when no `oberth.yaml` exists, and guard edits to existing `oberth.yaml` files with unified-diff confirmation. Attention never establishes process truth, runs a service command, fixes a service, or widens permissions.
 
 ## Deterministic local notes
 
@@ -37,7 +37,7 @@ oberth hooks remove --agent claude --global
 
 Supported flags include `--dir <repo>`, `--global`, `--no-mcp`, `--mcp-only`, `--no-skill`, `--dry-run`, `--binary <cmd>`, and `--json`. Live symlinks at a skill directory are preserved, dangling symlinks are replaced, `hooks remove` deletes only directories carrying its managed marker, and unrelated user keys, hooks, and TOML comments stay intact.
 
-The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settings.json`) and `.codex/hooks.json` (or `~/.codex/hooks.json`) wire all four events (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) using `timeout: 5` on each entry (do not pass `--lease`). Hosts whose hook protocol does not expose `SessionStart` (`cursor`, `grok`, `pi`, `omp`, and `agy`) wire `PreToolUse`, `PostToolUse`, and `Stop` and perform the same silent manifest bootstrap lazily on the first `PreToolUse`:
+The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settings.json`) and `.codex/hooks.json` (or `~/.codex/hooks.json`) wire all four events (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) using `timeout: 5` on each entry (do not pass `--lease`). Hosts whose hook protocol does not expose `SessionStart` (`cursor`, `grok`, `pi`, `omp`, and `agy`) wire `PreToolUse`, `PostToolUse`, and `Stop`:
 
 ```json
 {
@@ -92,8 +92,8 @@ The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settin
 
 ### What each hook event does
 
-- **`oberth hook session-start` (automatic manifest bootstrap):** when a worktree has no `oberth.yaml` and contains deterministic project declarations (`docker-compose`, `package.json`, or `Procfile`), it generates `oberth.yaml` silently with no human approval prompt. In linked Git worktrees, non-compose fixed ports convert to `port: auto` and compose host ports are omitted to avoid colliding with the primary checkout. If a person later deletes that generated `oberth.yaml`, a per-worktree marker stops hooks from recreating it. Repositories without service declarations stay untouched.
-- **`oberth hook pre-tool` (manifest diff confirmation):** allows creating a brand-new `oberth.yaml` and allows all read-only reads. When a coding agent attempts to edit, overwrite, or delete an existing `oberth.yaml`, it computes the unified diff and triggers the host's native confirmation prompt so a human reviews the exact change before disk writes happen. If the worktree still has no manifest and the tool is not writing one, it runs the same silent bootstrap check as `session-start`.
+- **`oberth hook session-start` (read-only onboarding advice):** when a worktree has no `oberth.yaml` and contains recognizable project files (`docker-compose`, `package.json`, `Procfile`, `go.mod`, `pyproject.toml`, etc.), it injects compact read-only session context without writing any file—pointing the agent at `oberth_inspect` (or `oberth status --json --brief`), `oberth start -d`, or drafting `oberth.yaml` itself after inspecting the repository. When a Compose file contains worktree collision hazards (such as fixed `container_name` or fixed host ports in a linked worktree), the advice notes them up front. Repositories with an existing `oberth.yaml` or no recognizable project files stay silent.
+- **`oberth hook pre-tool` (manifest diff confirmation):** strictly read-only—it never writes `oberth.yaml` on disk. It allows creating a brand-new `oberth.yaml` and allows all read-only reads. When a coding agent attempts to edit, overwrite, or delete an existing `oberth.yaml`, it computes the unified diff and triggers the host's native confirmation prompt so a human reviews the exact change before disk writes happen.
 - **`oberth hook post-tool` (deduplicated mid-turn alerts):** reads this worktree's notes file and emits host-formatted context (at most 500 runes for Claude `additionalContext`). Each note delivers once per finding signature under a file lock shared with `oberth mcp` piggybacked `alerts`, so enabling both hooks and MCP never double-delivers the same alert.
 - **`oberth hook stop` (exit guard):** reads Stop JSON from stdin, stays silent when `stop_hook_active` is true or `loop_count > 0`, and returns `decision: "block"` with a bounded reason only when critical or high-severity notes or `human_decision` notes remain undelivered and pass the focus filter.
 

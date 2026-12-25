@@ -38,7 +38,8 @@ stderr 也说明一次。这与 `status` 的规则一致：看不见不是没在
 
 ## 清单和状态的边界
 
-- 初始清单可由 `oberth init` 生成，也可由 `oberth hooks`（`session-start` / `pre-tool`）根据项目中的确定性声明（`docker-compose`、`package.json`、`Procfile`）自动静默生成，默认无需人工审批；linked Git worktree 会将非 compose 端口隔离为 `port: auto`，且删除自动生成的清单后会按工作树记录标记避免复活。一旦 `oberth.yaml` 已存在，只要编程助手试图修改或删除它，`oberth hook pre-tool` 就会展示统一 diff 请人确认；`oberth init draft` 与 `oberth init adopt` 仍可用于显式起草与采纳流程。
+- 初始清单可由 `oberth init` 生成、通过 `oberth init draft` / `oberth init adopt` 显式起草与采纳，或由编程助手读懂仓库后自行拟写；`oberth hooks` 绝不静默代写 `oberth.yaml`（`session-start` 在缺少清单时仅提供只读引导）。一旦 `oberth.yaml` 已存在，只要编程助手试图修改或删除它，`oberth hook pre-tool` 就会展示统一 diff 请人确认。
+- 当某个服务不属于主链路且不应因单点崩溃将整个工作树标为 `broken`（`critical`）时，可声明 `optional: true`；只要没有其他已声明服务依赖它，其故障会降级为 `degraded`（`warning`）。
 - 清单属于 worktree 目录，不属于分支、也不属于仓库：引擎按文件系统查找它，从不问 git 它是否被
   跟踪。项目是否提交这份清单由项目自己决定；唯一的差别是：在已声明的 `sources:` 路径下，被
   跟踪的清单进入指纹，被忽略的不会。

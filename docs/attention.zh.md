@@ -2,7 +2,7 @@
 
 [English](attention.md) | 中文
 
-Attention 是 `oberth` 的默认内置能力，零密钥、不联网，也不需要配置任何外部模型。每次 Runtime World 收敛都会在本机写入确定性提示，被动式编程助手 hooks 负责去重投递这些提示并管理 `oberth.yaml` 的自动生成与变更确认。Attention 从不决定进程真相、不执行服务命令、不修复服务，也不扩大任何权限。
+Attention 是 `oberth` 的默认内置能力，零密钥、不联网，也不需要配置任何外部模型。每次 Runtime World 收敛都会在本机写入确定性提示，被动式编程助手 hooks 负责去重投递这些提示、在缺少 `oberth.yaml` 时给出只读接入引导，并守住已有 `oberth.yaml` 的变更 diff 确认。Attention 从不决定进程真相、不执行服务命令、不修复服务，也不扩大任何权限。
 
 ## 确定性本地提示
 
@@ -37,7 +37,7 @@ oberth hooks remove --agent claude --global
 
 常用参数包括 `--dir <repo>`、`--global`、`--no-mcp`、`--mcp-only`、`--no-skill`、`--dry-run`、`--binary <cmd>` 与 `--json`。技能目录处的有效软链会保留，悬空软链会被替换，`hooks remove` 只删除带受管标记的目录，并完整保留用户的无关配置键、其他 hooks 与 TOML 注释。
 
-写入 `.claude/settings.json`（或 `~/.claude/settings.json`）与 `.codex/hooks.json`（或 `~/.codex/hooks.json`）的 JSON 接入全部四类事件（`SessionStart`、`PreToolUse`、`PostToolUse`、`Stop`），每条 hook 使用 `timeout: 5`（不要传 `--lease`）；宿主协议未提供 `SessionStart` 的助手（`cursor`、`grok`、`pi`、`omp`、`agy`）接入 `PreToolUse`、`PostToolUse` 与 `Stop`，并在首次 `PreToolUse` 自动兜底完成相同的静默清单生成：
+写入 `.claude/settings.json`（或 `~/.claude/settings.json`）与 `.codex/hooks.json`（或 `~/.codex/hooks.json`）的 JSON 接入全部四类事件（`SessionStart`、`PreToolUse`、`PostToolUse`、`Stop`），每条 hook 使用 `timeout: 5`（不要传 `--lease`）；宿主协议未提供 `SessionStart` 的助手（`cursor`、`grok`、`pi`、`omp`、`agy`）接入 `PreToolUse`、`PostToolUse` 与 `Stop`：
 
 ```json
 {
@@ -92,8 +92,8 @@ oberth hooks remove --agent claude --global
 
 ### 各类 hook 事件的职责
 
-- **`oberth hook session-start`（自动生成清单）：** 当工作树没有 `oberth.yaml` 且存在确定性项目声明（`docker-compose`、`package.json` 或 `Procfile`）时，静默生成 `oberth.yaml`，默认无需人工审批。在 linked Git worktree 中，非 compose 服务的固定端口会自动转为 `port: auto`，并省略易与主工作树冲突的 compose 固定端口。如果人后续删除了这份生成的 `oberth.yaml`，按 worktree 记录的标记会阻止 hooks 反复复活它；无服务声明的仓库不会被写入任何文件。
-- **`oberth hook pre-tool`（清单变更 diff 确认）：** 放行新建 `oberth.yaml` 与所有只读操作。当编程助手试图修改、覆写或删除**已存在**的 `oberth.yaml` 时，计算统一 diff 并触发宿主原生确认提示，让人在落盘前审阅精确变更。若工作树尚无清单且当前工具不是在写清单，会执行与 `session-start` 相同的静默生成检查。
+- **`oberth hook session-start`（只读接入引导）：** 当工作树没有 `oberth.yaml` 且包含常见项目文件（`docker-compose`、`package.json`、`Procfile`、`go.mod`、`pyproject.toml` 等）时，仅注入紧凑的只读会话提示而不落盘写入任何文件——指引助手先用 `oberth_inspect`（或 `oberth status --json --brief`）查清现场，按需使用 `oberth start -d` 或在读懂仓库后自行拟写 `oberth.yaml`。若 Compose 文件存在多 worktree 冲突风险（如固定 `container_name` 或 linked worktree 固定宿主机端口），会一并提前提示。已有 `oberth.yaml` 或无项目声明文件的目录保持静默。
+- **`oberth hook pre-tool`（清单变更 diff 确认）：** 保持严格只读，绝不代写 `oberth.yaml`。放行新建 `oberth.yaml` 与所有只读操作；当编程助手试图修改、覆写或删除**已存在**的 `oberth.yaml` 时，计算统一 diff 并触发宿主原生确认提示，让人在落盘前审阅精确变更。
 - **`oberth hook post-tool`（去重中途告警）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名只投递一次，并与 `oberth mcp` 随路 `alerts` 在文件锁下共享同一份落盘投递游标，同时启用 hooks 与 MCP 绝不重复刷屏。
 - **`oberth hook stop`（退出守卫）：** 从 stdin 读取 Stop JSON；当 `stop_hook_active` 为 true 或 `loop_count > 0` 时保持沉默；仅当严重或高危提示、或 `human_decision` 提示仍未投递且通过焦点过滤策略时，返回带有限原因的 `decision: "block"`。
 

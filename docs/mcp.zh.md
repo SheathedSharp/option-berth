@@ -4,7 +4,7 @@
 
 `oberth mcp` 是面向编程助手的 Model Context Protocol 入口。它与 `oberth --json` 及 CLI 事实命令共用同一条 **worktree → manifest → service → run → runtime facts** 链：一份归约后的 world、一个 revision，不另建运行态缓存。服务器只暴露固定的 **五个工具**（`tools/list` 为 O(1)），不扩展工具目录、prompt 或临时 shell。
 
-助手的操作规则（何时先 inspect 再改动、清单边界与内置 Attention 行为）仍在[内置 skill](../skills/option-berth/SKILL.md)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention 并启用清单 hooks，请用 [Agent hooks](attention.zh.md#agent-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
+助手的操作规则（何时先 inspect 再改动、清单边界与内置 Attention 行为）仍在[内置 skill](../skills/option-berth/SKILL.md)与[清单合同](cli/declaration.zh.md)；MCP 只承载事实与有界变更。若要在宿主会话里被动投递 Attention、获取无清单只读引导并守住清单变更 diff 确认，请用 [Agent hooks](attention.zh.md#agent-hooks)。工具名、入参形状与 annotation 提示亦见于生成 schema [engine/docs/schema/mcp.schema.json](../engine/docs/schema/mcp.schema.json)。
 
 ## MCP 与 CLI 的职责分工
 
@@ -39,7 +39,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 
 | 工具 | 作用 | `detail` / `since_revision` | Annotation 提示 |
 | --- | --- | --- | --- |
-| `oberth_inspect` | 运行 world、诊断、工作树列表，或无清单目录实时事实 | `scope`：`worktree`（默认）或 `worktrees`。`detail`：`compact`（默认）、`delta` 或 `full`。`since_revision`：revision 未变时可省略正文；配合 `detail=delta` 时默认相对本会话基线输出 `changed_services`。目录尚无 `oberth.yaml` 时不再报 `not_found`，而是返回实时 `unowned_ports`、已识别的 `declared_candidates` 与接入 `guidance`。 | readOnly、幂等、非破坏性、封闭 world |
+| `oberth_inspect` | 运行 world、诊断、工作树列表，或无清单目录实时事实 | `scope`：`worktree`（默认）或 `worktrees`。`detail`：`compact`（默认）、`delta` 或 `full`。`since_revision`：revision 未变时可省略正文；配合 `detail=delta` 时默认相对本会话基线输出 `changed_services`。检测到 Compose 项目时始终附加只读 `external_containers` 与 `compose_hazards`；目录尚无 `oberth.yaml` 时不再报 `not_found`，而是返回实时 `unowned_ports`、`external_containers`、`compose_hazards`、已识别的 `declared_candidates` 与接入 `guidance`。 | readOnly、幂等、非破坏性、封闭 world |
 | `oberth_logs` | 读取有界的服务日志 | `mode`：`first_error`（默认）或 `tail`；`run`：`current`、`previous` 或 `run_id`。 | readOnly、幂等、非破坏性、封闭 world |
 | `oberth_up` | 启动声明的服务 | 与 `oberth up` 相同（默认 `wait=true`，以及 `wait_timeout`、`no_deps`、`allow_outside_home`）。刻意不包含 `--replace` 以保持 `oberth_up` 非破坏性；确认 `port_holder` 后如需接管端口，改用 CLI `oberth up --replace`。 | 非 readOnly、非破坏性、幂等、封闭 world |
 | `oberth_restart` | 重启服务或单次 run | `services`、`all` 或 `run_id`（互斥组合由服务器校验）。 | 非 readOnly、**破坏性**、非幂等、封闭 world |
