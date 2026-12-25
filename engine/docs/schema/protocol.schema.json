@@ -2630,6 +2630,12 @@
           },
           "type": "array"
         },
+        "state_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "running": {
           "type": "boolean"
         },
@@ -3290,6 +3296,46 @@
         "sessions"
       ]
     },
+    "StateBranchFact": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "driver": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "compute": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "budget_status": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "name",
+        "driver",
+        "state"
+      ]
+    },
     "StateChanged": {
       "properties": {
         "type": {
@@ -3710,6 +3756,12 @@
         "services": {
           "items": {
             "$ref": "#/definitions/ServiceRuntime"
+          },
+          "type": "array"
+        },
+        "state_branches": {
+          "items": {
+            "$ref": "#/definitions/StateBranchFact"
           },
           "type": "array"
         },

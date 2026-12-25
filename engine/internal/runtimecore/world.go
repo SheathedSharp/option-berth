@@ -70,6 +70,8 @@ const (
 	DriftStartFailed       DriftKind = "start_failed"
 	DriftRepeatedCrash     DriftKind = "repeated_crash"
 	DriftDependencyBlocked DriftKind = "dependency_blocked"
+	DriftStateBranchBroken DriftKind = "state_branch_broken"
+	DriftStateBranchBudget DriftKind = "state_branch_budget"
 )
 
 // Severity ranks what a reader should do about a fact.
@@ -99,9 +101,10 @@ type WorldInput struct {
 	Ports       []state.Port       `json:"ports,omitempty"`
 	Observation *state.Observation `json:"observation,omitempty"`
 	ActiveRuns  []state.ServiceRun `json:"active_runs,omitempty"`
-	Exits       []ExitEvidence     `json:"exits,omitempty"`
-	FirstErrors map[string]string  `json:"first_errors,omitempty"`
-	Loops       []LoopSignal       `json:"loops,omitempty"`
+	Exits         []ExitEvidence          `json:"exits,omitempty"`
+	FirstErrors   map[string]string       `json:"first_errors,omitempty"`
+	Loops         []LoopSignal            `json:"loops,omitempty"`
+	StateBranches []state.StateBranchFact `json:"state_branches,omitempty"`
 }
 
 // ExitEvidence is one ended run as a reader can still see it. FirstError is
@@ -137,9 +140,10 @@ type World struct {
 	Worktree   WorldIdentity      `json:"worktree"`
 	Coverage   string             `json:"coverage"`
 	Health     WorldHealth        `json:"health"`
-	Services   []ServiceRuntime   `json:"services"`
-	Machine    []state.MachineRef `json:"machine,omitempty"`
-	Diagnosis  CausalDiagnosis    `json:"diagnosis"`
+	Services      []ServiceRuntime        `json:"services"`
+	StateBranches []state.StateBranchFact `json:"state_branches,omitempty"`
+	Machine       []state.MachineRef      `json:"machine,omitempty"`
+	Diagnosis     CausalDiagnosis         `json:"diagnosis"`
 }
 
 // ServiceRuntime is one declared service, its observed state, and the
@@ -220,13 +224,14 @@ func ReduceWorld(in WorldInput) World {
 		Coverage:   coverageOf(in.Observation),
 	}
 	world.Machine = cloneMachine(in.Group.Machine)
+	world.StateBranches = cloneStateBranches(in.StateBranches)
 
 	services := make([]ServiceRuntime, 0, len(in.Group.Services))
 	for _, svc := range in.Group.Services {
 		services = append(services, reduceService(in, svc, world.Coverage))
 	}
 	world.Services = services
-	world.Diagnosis = reduceDiagnosis(in, services)
+	world.Diagnosis = reduceDiagnosis(in, services, world.StateBranches)
 	world.Health = worldHealth(services, world.Diagnosis, world.Coverage)
 	world.Diagnosis.Healthy = diagnosisHealthy(world.Health, world.Diagnosis, services, world.Coverage)
 	if world.Diagnosis.Summary == "" {
@@ -533,17 +538,18 @@ func healthReasonText(health *state.Health) string {
 // reduceDiagnosis collapses dependency cascades into the fault that started
 // them, then ranks what remains into root causes, non-fatal drifts and next
 // actions.
-func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
+func reduceDiagnosis(in WorldInput, services []ServiceRuntime, stateBranches []state.StateBranchFact) CausalDiagnosis {
 	index := make(map[string]int, len(services))
 	for i := range services {
 		index[services[i].Name] = i
 	}
+	faultedState, stateRoots, stateDrifts := diagnoseStateBranches(in.Group, services, index, stateBranches)
 	for i := range services {
 		// BlockedBy is a claim about this service, not about the worktree:
 		// a ready service whose dependency happens to be down is not blocked,
 		// it is serving. A start in flight only names a dependency it is
 		// actually waiting on.
-		ancestors := faultedAncestors(services[i].Name, in.Group, services, index)
+		ancestors := faultedAncestors(services[i].Name, in.Group, services, index, faultedState)
 		if dependencyExplains(services[i], ancestors) {
 			sort.Strings(ancestors)
 			services[i].BlockedBy = ancestors
@@ -581,7 +587,7 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 	}
 
 	impacted := make(map[string][]string)
-	var roots []RootCause
+	roots := append([]RootCause(nil), stateRoots...)
 	for i := range services {
 		sr := services[i]
 		if len(sr.BlockedBy) > 0 {
@@ -607,13 +613,139 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime) CausalDiagnosis {
 	}
 	sortRootCauses(roots)
 
+	drifts := aggregateDrifts(services)
+	drifts = append(drifts, stateDrifts...)
+
 	diagnosis := CausalDiagnosis{
 		RootCauses: roots,
-		Drifts:     aggregateDrifts(services),
+		Drifts:     drifts,
 		Loops:      activeLoops(in.Loops, services),
 	}
 	diagnosis.NextActions = nextActions(diagnosis, services, in.Group.Name)
 	return diagnosis
+}
+
+func stateBranchCauseNode(name string) string {
+	return "state:" + name
+}
+
+func serviceNeedsState(sr ServiceRuntime) bool {
+	if sr.Running || sr.Starting != nil {
+		return true
+	}
+	switch sr.State {
+	case ServiceDegraded, ServiceCrashed, ServiceCrashLoop, ServiceBlockedByDep:
+		return true
+	default:
+		return false
+	}
+}
+
+func serviceDependsOnState(name, sbName string, group state.Group, path map[string]bool) bool {
+	if path[name] {
+		return false
+	}
+	path[name] = true
+	defer delete(path, name)
+	svc := Service(group, name)
+	if svc == nil {
+		return false
+	}
+	for _, ref := range svc.StateRefs {
+		if ref == sbName {
+			return true
+		}
+	}
+	for _, dep := range svc.DependsOn {
+		if serviceDependsOnState(dep, sbName, group, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func stateBranchHasActiveDependent(sbName string, group state.Group, services []ServiceRuntime) bool {
+	for _, sr := range services {
+		if !serviceNeedsState(sr) {
+			continue
+		}
+		if serviceDependsOnState(sr.Name, sbName, group, map[string]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
+func diagnoseStateBranches(group state.Group, services []ServiceRuntime, _ map[string]int, stateBranches []state.StateBranchFact) (map[string]state.StateBranchFact, []RootCause, []Drift) {
+	if len(stateBranches) == 0 {
+		return nil, nil, nil
+	}
+	faulted := map[string]state.StateBranchFact{}
+	var roots []RootCause
+	var drifts []Drift
+	for _, sb := range stateBranches {
+		if sb.BudgetStatus == "exceeded" {
+			drifts = append(drifts, Drift{
+				Kind:     DriftStateBranchBudget,
+				Severity: SeverityWarning,
+				Summary:  fmt.Sprintf("state:%s: delta budget exceeded (%s)", sb.Name, sb.Driver),
+				Command:  "oberth state status --json",
+			})
+		}
+		activeDep := stateBranchHasActiveDependent(sb.Name, group, services)
+		var isFault bool
+		severity := SeverityCritical
+		switch sb.State {
+		case "broken":
+			isFault = true
+			if !activeDep {
+				severity = SeverityHigh
+			}
+		case "stopped", "suspended", "not_created":
+			if activeDep {
+				isFault = true
+			}
+		}
+		if !isFault {
+			continue
+		}
+		faulted[sb.Name] = sb
+		node := stateBranchCauseNode(sb.Name)
+		summary := fmt.Sprintf("state branch %s (%s) is %s", sb.Name, sb.Driver, sb.State)
+		if sb.Detail != "" {
+			summary += ": " + sb.Detail
+		}
+		command := "oberth up --wait"
+		switch sb.State {
+		case "suspended":
+			command = "oberth state wake"
+		case "broken":
+			command = "oberth state status --json"
+		}
+		evidence := []string{
+			"state_branch:" + sb.Name + ":" + sb.State,
+		}
+		if sb.Driver != "" {
+			evidence = append(evidence, "driver:"+sb.Driver)
+		}
+		if sb.Port > 0 {
+			evidence = append(evidence, "port:"+fmt.Sprint(sb.Port))
+		}
+		if sb.Detail != "" {
+			evidence = append(evidence, "detail:"+sb.Detail)
+		}
+		roots = append(roots, RootCause{
+			ID:         stableCauseID(node, DriftStateBranchBroken, sb.State, sb.Driver),
+			Service:    node,
+			Kind:       DriftStateBranchBroken,
+			Severity:   severity,
+			Summary:    summary,
+			Evidence:   evidence,
+			FirstError: sanitizeFirstError(sb.Detail),
+			Command:    command,
+		})
+	}
+	return faulted, roots, drifts
 }
 
 // dependencyExplains limits collapsing to the states a faulted dependency
@@ -656,9 +788,9 @@ func isHealthOnlyDegraded(sr ServiceRuntime) bool {
 	return hasHealth
 }
 
-func faultedAncestors(name string, group state.Group, services []ServiceRuntime, index map[string]int) []string {
+func faultedAncestors(name string, group state.Group, services []ServiceRuntime, index map[string]int, faultedState map[string]state.StateBranchFact) []string {
 	path := map[string]bool{name: true}
-	return faultedAncestorsFrom(name, group, services, index, path)
+	return faultedAncestorsFrom(name, group, services, index, faultedState, path)
 }
 
 func blockedByReaches(start, target string, blockedMap map[string][]string) bool {
@@ -679,11 +811,16 @@ func blockedByReaches(start, target string, blockedMap map[string][]string) bool
 	return false
 }
 
-func faultedAncestorsFrom(name string, group state.Group, services []ServiceRuntime, index map[string]int, path map[string]bool) []string {
+func faultedAncestorsFrom(name string, group state.Group, services []ServiceRuntime, index map[string]int, faultedState map[string]state.StateBranchFact, path map[string]bool) []string {
 	var out []string
 	svc := Service(group, name)
 	if svc == nil {
 		return nil
+	}
+	for _, ref := range svc.StateRefs {
+		if _, broken := faultedState[ref]; broken {
+			out = appendUnique(out, stateBranchCauseNode(ref))
+		}
 	}
 	for _, dep := range svc.DependsOn {
 		if path[dep] {
@@ -697,7 +834,7 @@ func faultedAncestorsFrom(name string, group state.Group, services []ServiceRunt
 		}
 		sr := services[i]
 		if isHealthOnlyDegraded(sr) {
-			deeper := faultedAncestorsFrom(dep, group, services, index, path)
+			deeper := faultedAncestorsFrom(dep, group, services, index, faultedState, path)
 			if len(deeper) > 0 {
 				for _, ancestor := range deeper {
 					out = appendUnique(out, ancestor)
@@ -708,7 +845,7 @@ func faultedAncestorsFrom(name string, group state.Group, services []ServiceRunt
 		} else if isFaulted(sr) {
 			out = appendUnique(out, dep)
 		} else {
-			for _, ancestor := range faultedAncestorsFrom(dep, group, services, index, path) {
+			for _, ancestor := range faultedAncestorsFrom(dep, group, services, index, faultedState, path) {
 				out = appendUnique(out, ancestor)
 			}
 		}
@@ -1138,6 +1275,18 @@ func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime, currentGr
 
 	// Root-cause evidence and remediation come first.
 	for _, root := range diagnosis.RootCauses {
+		if root.Kind == DriftStateBranchBroken {
+			switch root.Command {
+			case "oberth state wake":
+				add(SafetyLocalRestart, root.Service, "wake "+root.Service+": "+root.Summary, root.Command)
+			case "oberth up --wait":
+				add(SafetyLocalRestart, root.Service, "recover "+root.Service+": "+root.Summary, root.Command)
+			default:
+				add(SafetyReadOnly, root.Service, "diagnose "+root.Service+": "+root.Summary, root.Command)
+				add(SafetyLocalRestart, root.Service, "recover "+root.Service+" and dependent services once the cause is fixed", "oberth up --wait")
+			}
+			continue
+		}
 		sr := byName[root.Service]
 		command, safety := remediation(sr, Drift{Kind: root.Kind}, currentGroup)
 		if root.Command != "" {
@@ -1165,8 +1314,13 @@ func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime, currentGr
 				"oberth restart --only "+root.Service)
 		}
 	}
-	// Then the declared restart for stale code, binary or manifest.
+	// Then the declared restart for stale code, binary or manifest, or
+	// read-only state branch budget checks.
 	for _, drift := range diagnosis.Drifts {
+		if drift.Kind == DriftStateBranchBudget {
+			add(SafetyReadOnly, "", drift.Summary, drift.Command)
+			continue
+		}
 		service := restartServiceOf(drift.Command, services)
 		add(SafetyLocalRestart, service, drift.Summary, drift.Command)
 	}
@@ -1429,13 +1583,26 @@ func sanitizeFirstError(text string) string {
 // the same intent, execution and observation facts hash to the same revision
 // even when the read happened at a different moment.
 type revisionInput struct {
-	Worktree WorldIdentity     `json:"worktree"`
-	Coverage string            `json:"coverage"`
-	Services []revisionService `json:"services"`
-	Machine  []revisionMachine `json:"machine,omitempty"`
-	Ports    []revisionPort    `json:"ports,omitempty"`
-	Exits    []revisionExit    `json:"exits,omitempty"`
-	Loops    []revisionLoop    `json:"loops,omitempty"`
+	Worktree      WorldIdentity         `json:"worktree"`
+	Coverage      string                `json:"coverage"`
+	Services      []revisionService     `json:"services"`
+	StateBranches []revisionStateBranch `json:"state_branches,omitempty"`
+	Machine       []revisionMachine     `json:"machine,omitempty"`
+	Ports         []revisionPort        `json:"ports,omitempty"`
+	Exits         []revisionExit        `json:"exits,omitempty"`
+	Loops         []revisionLoop        `json:"loops,omitempty"`
+}
+
+type revisionStateBranch struct {
+	Name         string `json:"name"`
+	Driver       string `json:"driver"`
+	Mode         string `json:"mode,omitempty"`
+	Compute      string `json:"compute,omitempty"`
+	State        string `json:"state"`
+	Port         int    `json:"port,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	BudgetStatus string `json:"budget_status,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 type revisionMachine struct {
@@ -1454,6 +1621,7 @@ type revisionService struct {
 	PortAuto          bool     `json:"port_auto,omitempty"`
 	HealthDeclared    string   `json:"health_declared,omitempty"`
 	DependsOn         []string `json:"depends_on,omitempty"`
+	StateRefs         []string `json:"state_refs,omitempty"`
 	ReadyTimeout      string   `json:"ready_timeout,omitempty"`
 	Running           bool     `json:"running"`
 	RunID             string   `json:"run_id,omitempty"`
@@ -1517,6 +1685,7 @@ func revisionOf(in WorldInput, loops []LoopSignal) string {
 			PortDeclared:      cloneInt(svc.Port),
 			PortAuto:          svc.PortAuto,
 			DependsOn:         cloneStrings(svc.DependsOn),
+			StateRefs:         cloneStrings(svc.StateRefs),
 			ReadyTimeout:      svc.ReadyTimeout,
 			Running:           svc.Running,
 			LastExitCode:      lastExitCode(svc.LastExit),
@@ -1558,6 +1727,19 @@ func revisionOf(in WorldInput, loops []LoopSignal) string {
 			row.StartingWaitingOn = cloneStrings(svc.Starting.WaitingOn)
 		}
 		canonical.Services = append(canonical.Services, row)
+	}
+	for _, sb := range cloneStateBranches(in.StateBranches) {
+		canonical.StateBranches = append(canonical.StateBranches, revisionStateBranch{
+			Name:         sb.Name,
+			Driver:       sb.Driver,
+			Mode:         sb.Mode,
+			Compute:      sb.Compute,
+			State:        sb.State,
+			Port:         sb.Port,
+			PID:          sb.PID,
+			BudgetStatus: sb.BudgetStatus,
+			Detail:       sb.Detail,
+		})
 	}
 	for _, ref := range in.Group.Machine {
 		row := revisionMachine{
@@ -1728,6 +1910,17 @@ func cloneHolder(holder *state.PortHolder) *state.PortHolder {
 	}
 	copied := *holder
 	return &copied
+}
+
+func cloneStateBranches(branches []state.StateBranchFact) []state.StateBranchFact {
+	if len(branches) == 0 {
+		return nil
+	}
+	out := append([]state.StateBranchFact(nil), branches...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 func cloneMachine(machine []state.MachineRef) []state.MachineRef {

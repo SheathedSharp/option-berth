@@ -281,13 +281,14 @@ Each row in `services[]` carries `state` (`ready`, `starting`, `degraded`, `cras
 `port_conflict`, `blocked_by_dep`, `stopped`, `unobserved`), `blocked_by`, `drifts`, and
 `first_error`. Drift kinds are `code_stale`, `binary_stale`, `manifest_stale`, `port_occupied`,
 `unowned_listener`, `health_failing`, `ready_timeout`, `service_crashed`, `start_failed`,
-`repeated_crash`, and `dependency_blocked`.
+`repeated_crash`, `dependency_blocked`, `state_branch_broken`, and `state_branch_budget`.
 
 `diagnosis` turns those observations into causes:
 
 - `healthy` and `summary` answer "is anything wrong" in one line.
 - `root_causes[]` names each cause by `id`, `service`, `kind`, and `severity`, with `summary`, `impacted` services, `evidence`, `first_error`, and executable `command`.
 - Each service blocked by a port holder gets its own root cause (`port_occupied` after a failed bind, `unowned_listener` when stopped while its port answers). A previous generation of the same service recommends `oberth restart --only <service>`. A sibling worktree or a container listener (`pid <= 0`) keeps `safety: human_decision` and recommends `port: auto` or an isolated port instead of `oberth kill`. Only an unowned external host process keeps `command: oberth kill <port> && oberth up --only <service> --wait`.
+- When the manifest declares `state:` resources (or a worktree state unit exists on disk), `state_branches[]` carries their read-only runtime observations (`state`, `driver`, `mode`, `compute`, `port`, `pid`, `budget_status`, `detail`). A broken or unexpectedly stopped state branch required by active or failing services becomes the root cause (`service: "state:<name>"`, `kind: state_branch_broken`) with affected downstream services collapsed into `impacted`; suspended/stopped branches on a quiet idle worktree emit no fault, and `budget_status: exceeded` surfaces as a non-fatal `state_branch_budget` warning drift.
 - `drifts[]` and `loops[]` record anomalies (`crash_loop` over a 10-minute window; `restart_thrash` over a 5-minute window).
 - `next_actions[]` ranks next steps with `priority`, `safety` (`read_only`, `local_restart`, or `human_decision`), `service`, `summary`, and `command`.
 
