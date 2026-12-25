@@ -23,6 +23,13 @@ from oberth_eval.models import (
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS
 from oberth_eval.reporting import default_compare_pairs, write_report
 from oberth_eval.judge import JUDGE_PROTOCOLS, JudgeConfig, judge_experiment_runs
+from oberth_eval.wild_curator import (
+    CuratorConfig,
+    CuratorError,
+    curate_wild_manifest,
+    load_wild_manifest,
+    manifest_sha256,
+)
 from oberth_eval.runner import (
     ALL_KNOWN_SCENARIOS,
     ARM_DESCRIPTIONS,
@@ -86,6 +93,24 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --merge: exit 1 when a requested scenario is missing")
     parser.add_argument("--plan", action="store_true",
                         help="print the shard matrix and wall-clock estimate; run no agent")
+    parser.add_argument("--curate-wild", action="store_true",
+                        help="Stage 1: curate and physically verify real wild repos in disposable sandboxes, "
+                             "emitting a frozen 0600 wild-manifest.json without running Stage 2 agents")
+    parser.add_argument("--wild-manifest", default="", metavar="JSON_FILE",
+                        help="path to a frozen wild-manifest.json (input for --execute/--dry-run; "
+                             "output path override for --curate-wild)")
+    parser.add_argument("--curator-endpoint", default="",
+                        help="product-blind LLM Curator endpoint for --curate-wild")
+    parser.add_argument("--curator-model", default="",
+                        help="model name for the product-blind LLM Curator (omit for offline deterministic fallback)")
+    parser.add_argument("--curator-protocol", default="anthropic", choices=list(JUDGE_PROTOCOLS),
+                        help="wire protocol for the LLM Curator endpoint: openai, openai-responses, or anthropic")
+    parser.add_argument("--curator-key-env", default="",
+                        help="environment variable holding the LLM Curator API key")
+    parser.add_argument("--curator-timeout-s", type=float, default=90.0,
+                        help="per-request timeout in seconds for the LLM Curator (default: 90)")
+    parser.add_argument("--curator-max-candidates", type=int, default=24,
+                        help="max discovered candidates sent to LLM Curator screening (default: 24)")
     parser.add_argument("--shard-minutes", type=float, default=60.0,
                         help="target wall-clock minutes per shard for --plan (default: 60)")
     parser.add_argument("--per-run-seconds", type=float, default=240.0,
@@ -214,9 +239,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {agent_id:28} {spec.label} ({available}, skill={spec.skill_injection})")
         return 0
 
-    modes = sum(bool(value) for value in (args.dry_run, args.execute, args.smoke, args.plan))
+    modes = sum(bool(value) for value in (args.dry_run, args.execute, args.smoke, args.plan, args.curate_wild))
     if modes != 1:
-        parser.error("choose exactly one of --dry-run, --smoke, --plan or --execute (or use --list)")
+        parser.error("choose exactly one of --dry-run, --smoke, --plan, --curate-wild or --execute (or use --list)")
     if args.smoke and not args.agents.strip():
         parser.error("--smoke needs --agents: the point is to prove the agents you are about to run")
     if args.plan and not args.agents.strip():
@@ -255,6 +280,64 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "the selected agents and arms produce no runs: " + "; ".join(skipped_pairs)
         )
+
+    curator_config: CuratorConfig | None = None
+    if args.curate_wild and args.curator_model.strip():
+        if not args.curator_endpoint.strip():
+            parser.error("--curator-model requires --curator-endpoint")
+        parsed_curator = urllib.parse.urlparse(args.curator_endpoint.strip())
+        chost = (parsed_curator.hostname or "").lower()
+        c_loopback = chost in ("127.0.0.1", "localhost", "::1")
+        c_key = os.environ.get(args.curator_key_env.strip(), "").strip() if args.curator_key_env.strip() else ""
+        if not c_loopback:
+            if not args.curator_key_env.strip():
+                parser.error(f"--curator-endpoint {args.curator_endpoint!r} requires --curator-key-env NAME")
+            if not c_key:
+                parser.error(f"--curator-key-env {args.curator_key_env.strip()!r} is unset or empty")
+        curator_config = CuratorConfig(
+            endpoint=args.curator_endpoint.strip(),
+            model=args.curator_model.strip(),
+            protocol=args.curator_protocol,
+            api_key=c_key,
+            timeout_s=float(args.curator_timeout_s),
+            max_candidates=max(1, int(args.curator_max_candidates)),
+        )
+
+    if args.curate_wild:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        out_root = Path(args.out).expanduser().resolve() if args.out else ROOT / ".agent-eval" / stamp
+        out_root.mkdir(parents=True, exist_ok=True)
+        manifest_out = (
+            Path(args.wild_manifest).expanduser().resolve()
+            if args.wild_manifest.strip()
+            else out_root / "wild-manifest.json"
+        )
+        wild_ids = [sid for sid in scenario_ids if ALL_KNOWN_SCENARIOS[sid].suite == WILD_SUITE]
+        if not wild_ids:
+            parser.error("--curate-wild requires at least one wild scenario")
+        try:
+            manifest_doc, written_path = curate_wild_manifest(
+                scenario_ids=wild_ids,
+                repeat=args.repeat,
+                seed=args.seed,
+                out_path=manifest_out,
+                curator_config=curator_config,
+                repo_urls=parse_repo_urls(args.repo_url),
+                repo_pool=parse_repo_pool(args.repo_pool),
+                github_query=args.github_query.strip() or None,
+                cache_dir=(out_root / ".curate-repo-cache").resolve(),
+            )
+        except CuratorError as exc:
+            print(f"curate-wild failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({
+            "manifest_path": str(written_path),
+            "manifest_sha256": manifest_sha256(written_path),
+            "seed": manifest_doc["seed"],
+            "slots": len(manifest_doc["entries"]),
+            "curator": manifest_doc["curator"],
+        }, indent=2))
+        return 0
 
     judge_config: JudgeConfig | None = None
     if args.execute and args.judge_model.strip():

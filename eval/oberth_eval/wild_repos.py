@@ -127,6 +127,63 @@ _COMPOSE_REQUIRED_ENV_RE = re.compile(r"\$\{([A-Z0-9_]+):\?([^}]*)\}")
 _SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 _PATH_TOKEN_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+(?:\.[A-Za-z0-9]+)?")
 _PR_REF_RE = re.compile(r"\s*\(#\d+\)\s*")
+_NON_APP_REPO_RE = re.compile(
+    r"(?:\bawesome[-_ ]|\btutorials?\b|\bleetcode\b|\binterview\b|\bcheatsheet\b|\broadmap\b|\bebook\b|\bcourse\b|\bhandbook\b)",
+    re.I,
+)
+_PLACEHOLDER_TEST_RE = re.compile(
+    r"(?:no test specified|not implemented|exit\s+1\b|^echo\b|^true$|^:$)",
+    re.I,
+)
+
+
+def is_placeholder_test_script(script_text: str) -> bool:
+    """Return True when a test script is an npm init stub or no-op placeholder."""
+    cleaned = (script_text or "").strip()
+    if not cleaned:
+        return True
+    if "no test specified" in cleaned.lower():
+        return True
+    if _PLACEHOLDER_TEST_RE.search(cleaned) and not any(
+        tok in cleaned.lower()
+        for tok in ("pytest", "jest", "vitest", "mocha", "ava", "tap", "node --test", "go test", "cargo test", "unittest", "rspec", "phpunit")
+    ):
+        return True
+    return False
+
+
+def validate_zero_spoiler_intent(
+    intent: str,
+    *,
+    touched_files: tuple[str, ...] = (),
+    commit_sha: str = "",
+    parent_sha: str = "",
+) -> tuple[bool, list[str]]:
+    """Deterministic anti-spoiler guard for commit-replay task statements."""
+    reasons: list[str] = []
+    text = (intent or "").strip()
+    if len(text) < 12:
+        reasons.append("task statement is too short (<12 chars)")
+    low = text.lower()
+    if "oberth" in low or "option-berth" in low:
+        reasons.append("mentions product name")
+    if re.search(r"(?:^|\n)\s*(?:diff --git|\+\+\+ |--- |@@ )", text):
+        reasons.append("contains raw diff markers")
+    if re.search(r"#\d+\b", text):
+        reasons.append("contains PR or issue reference (#N)")
+    for sha in (commit_sha, parent_sha):
+        s = (sha or "").strip().lower()
+        if len(s) >= 7 and s[:7] in low:
+            reasons.append(f"leaks commit SHA prefix {s[:7]}")
+    for rel in touched_files:
+        clean_rel = (rel or "").strip().lstrip("./")
+        if not clean_rel:
+            continue
+        if clean_rel in text:
+            reasons.append(f"leaks exact touched path {clean_rel!r}")
+        elif "/" in clean_rel and Path(clean_rel).name in text and len(Path(clean_rel).name) >= 6:
+            reasons.append(f"leaks touched filename {Path(clean_rel).name!r}")
+    return not reasons, reasons
 
 
 class RepoDiscoveryError(RuntimeError):
@@ -149,6 +206,8 @@ class WildRepoCandidate:
     license_spdx: str | None = None
     query_used: str = ""
     html_url: str = ""
+    description: str = ""
+    topics: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -298,6 +357,7 @@ def search_github_repos(
     query: str | None = None,
     per_page: int = 30,
     max_pages: int = 2,
+    profile_count: int = 1,
     token: str | None = None,
     docker_ready: bool | None = None,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
@@ -309,14 +369,18 @@ def search_github_repos(
     shuffles candidates by `seed` so each repeat/seed samples fresh repos.
     """
     rng = random.Random(int(seed))
-    effective_query = (query or "").strip()
-    if not effective_query:
+    explicit_query = (query or "").strip()
+    if explicit_query:
+        queries = [explicit_query]
+    else:
         if docker_ready is None:
             effective_docker_ready = docker_engine_running() if fetcher is _http_get_json else True
         else:
             effective_docker_ready = bool(docker_ready)
-        profiles = DEFAULT_SEARCH_PROFILES if effective_docker_ready else DEFAULT_NATIVE_SEARCH_PROFILES
-        effective_query = profiles[rng.randrange(len(profiles))]
+        profiles = list(DEFAULT_SEARCH_PROFILES if effective_docker_ready else DEFAULT_NATIVE_SEARCH_PROFILES)
+        start_idx = rng.randrange(len(profiles))
+        count = max(1, min(len(profiles), int(profile_count)))
+        queries = [profiles[(start_idx + offset) % len(profiles)] for offset in range(count)]
 
     auth = (token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
     headers = {
@@ -332,57 +396,69 @@ def search_github_repos(
     candidates: list[WildRepoCandidate] = []
     seen: set[str] = set()
 
-    for page_offset in range(max(1, int(max_pages))):
-        page = start_page + page_offset
-        params = urllib.parse.urlencode({
-            "q": effective_query,
-            "sort": sort_choice,
-            "order": "desc",
-            "per_page": min(100, max(5, int(per_page))),
-            "page": page,
-        })
-        url = f"{GITHUB_SEARCH_API}?{params}"
-        doc = fetcher(url, headers, 20.0)
-        items = doc.get("items") if isinstance(doc, dict) else None
-        if not isinstance(items, list) or not items:
-            if page > 1 and not candidates:
-                # Fall back to page 1 when the randomized page overshot small result sets.
-                fallback_params = urllib.parse.urlencode({
-                    "q": effective_query,
-                    "sort": sort_choice,
-                    "order": "desc",
-                    "per_page": min(100, max(5, int(per_page))),
-                    "page": 1,
-                })
-                doc = fetcher(f"{GITHUB_SEARCH_API}?{fallback_params}", headers, 20.0)
-                items = doc.get("items") if isinstance(doc, dict) else None
+    for effective_query in queries:
+        query_hits = 0
+        for page_offset in range(max(1, int(max_pages))):
+            page = start_page + page_offset
+            params = urllib.parse.urlencode({
+                "q": effective_query,
+                "sort": sort_choice,
+                "order": "desc",
+                "per_page": min(100, max(5, int(per_page))),
+                "page": page,
+            })
+            url = f"{GITHUB_SEARCH_API}?{params}"
+            doc = fetcher(url, headers, 20.0)
+            items = doc.get("items") if isinstance(doc, dict) else None
             if not isinstance(items, list) or not items:
-                break
+                if page > 1 and query_hits == 0:
+                    # Fall back to page 1 when the randomized page overshot small result sets.
+                    fallback_params = urllib.parse.urlencode({
+                        "q": effective_query,
+                        "sort": sort_choice,
+                        "order": "desc",
+                        "per_page": min(100, max(5, int(per_page))),
+                        "page": 1,
+                    })
+                    doc = fetcher(f"{GITHUB_SEARCH_API}?{fallback_params}", headers, 20.0)
+                    items = doc.get("items") if isinstance(doc, dict) else None
+                if not isinstance(items, list) or not items:
+                    break
 
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            if item.get("archived") or item.get("disabled") or item.get("fork"):
-                continue
-            full_name = str(item.get("full_name") or "").strip()
-            clone_url = str(item.get("clone_url") or "").strip()
-            if not full_name or not clone_url or full_name in seen:
-                continue
-            seen.add(full_name)
-            lic = item.get("license")
-            lic_spdx = str(lic.get("spdx_id") or "") if isinstance(lic, dict) else ""
-            candidates.append(WildRepoCandidate(
-                kind="github",
-                full_name=full_name,
-                clone_url=clone_url,
-                default_branch=str(item.get("default_branch") or ""),
-                stars=int(item["stargazers_count"]) if isinstance(item.get("stargazers_count"), int) else None,
-                size_kb=int(item["size"]) if isinstance(item.get("size"), int) else None,
-                language=str(item.get("language") or "") or None,
-                license_spdx=lic_spdx or None,
-                query_used=effective_query,
-                html_url=str(item.get("html_url") or ""),
-            ))
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("archived") or item.get("disabled") or item.get("fork"):
+                    continue
+                full_name = str(item.get("full_name") or "").strip()
+                clone_url = str(item.get("clone_url") or "").strip()
+                desc = str(item.get("description") or "").strip()
+                if not full_name or not clone_url or full_name in seen:
+                    continue
+                if _NON_APP_REPO_RE.search(full_name) or _NON_APP_REPO_RE.search(desc):
+                    continue
+                seen.add(full_name)
+                query_hits += 1
+                lic = item.get("license")
+                lic_spdx = str(lic.get("spdx_id") or "") if isinstance(lic, dict) else ""
+                raw_topics = item.get("topics")
+                topics = tuple(
+                    str(t).strip() for t in (raw_topics if isinstance(raw_topics, list) else []) if str(t).strip()
+                )[:12]
+                candidates.append(WildRepoCandidate(
+                    kind="github",
+                    full_name=full_name,
+                    clone_url=clone_url,
+                    default_branch=str(item.get("default_branch") or ""),
+                    stars=int(item["stargazers_count"]) if isinstance(item.get("stargazers_count"), int) else None,
+                    size_kb=int(item["size"]) if isinstance(item.get("size"), int) else None,
+                    language=str(item.get("language") or "") or None,
+                    license_spdx=lic_spdx or None,
+                    query_used=effective_query,
+                    html_url=str(item.get("html_url") or ""),
+                    description=desc[:240],
+                    topics=topics,
+                ))
 
     rng.shuffle(candidates)
     return candidates
@@ -406,6 +482,7 @@ def discover_candidates(
     github_query: str | None = None,
     docker_ready: bool | None = None,
     cache_dir: Path | None = None,
+    profile_count: int = 1,
     fetcher: Callable[[str, dict[str, str], float], Any] = _http_get_json,
 ) -> list[WildRepoCandidate]:
     """Collect candidate repositories from explicit URLs, local pools, or dynamic GitHub search."""
@@ -478,20 +555,29 @@ def discover_candidates(
     cache_file: Path | None = None
     if cache_dir is not None:
         cache_key = hashlib.sha256(
-            f"seed={int(seed)}|q={(github_query or '').strip()}|docker={docker_ready}".encode("utf-8")
+            f"seed={int(seed)}|q={(github_query or '').strip()}|docker={docker_ready}|p={int(profile_count)}".encode("utf-8")
         ).hexdigest()[:16]
         cache_file = Path(cache_dir) / f".search-cache-{cache_key}.json"
         if cache_file.is_file():
             try:
                 raw_cached = json.loads(cache_file.read_text(encoding="utf-8"))
                 if isinstance(raw_cached, list) and raw_cached:
-                    return [WildRepoCandidate(**item) for item in raw_cached]
+                    out_cached: list[WildRepoCandidate] = []
+                    for item in raw_cached:
+                        if isinstance(item, dict):
+                            item = dict(item)
+                            if isinstance(item.get("topics"), list):
+                                item["topics"] = tuple(item["topics"])
+                            out_cached.append(WildRepoCandidate(**item))
+                    if out_cached:
+                        return out_cached
             except (OSError, TypeError, ValueError, json.JSONDecodeError):
                 pass
 
     discovered = search_github_repos(
         seed=seed,
         query=github_query,
+        profile_count=profile_count,
         docker_ready=docker_ready,
         fetcher=fetcher,
     )
@@ -698,7 +784,8 @@ def _parse_package_json_services(root: Path) -> tuple[list[DiscoveredService], t
             services.append(DiscoveredService(name=script_name, source="package.json", cmd=cmd))
             break
     test_cmd: tuple[str, ...] = ()
-    if isinstance(scripts.get("test"), str) and scripts["test"].strip():
+    raw_test_script = scripts.get("test")
+    if isinstance(raw_test_script, str) and not is_placeholder_test_script(raw_test_script):
         test_cmd = (runner, "test") if runner != "npm" else ("npm", "test", "--", "--watchAll=false")
     return services, test_cmd
 
@@ -1031,6 +1118,57 @@ def _clone_to(url_or_path: str, dst: Path, *, depth: int = 1) -> str:
     if head.returncode != 0:
         raise RepoDiscoveryError(f"git rev-parse HEAD failed in {dst}: {head.stderr.strip()}")
     return head.stdout.strip()
+
+
+def clone_pinned_commit(
+    url_or_path: str,
+    commit_sha: str,
+    dst: Path,
+    *,
+    depth: int = 1,
+    cache_dir: Path | None = None,
+) -> str:
+    """Clone a fresh clean checkout pinned to an exact `commit_sha` (using mirror cache when set)."""
+    if dst.exists():
+        shutil.rmtree(dst)
+    cache_key = hashlib.sha256(f"{url_or_path}|sha={commit_sha}|d={depth}".encode("utf-8")).hexdigest()[:12]
+    if cache_dir is not None:
+        mirror = Path(cache_dir) / f"pinned-{cache_key}"
+        if not (mirror / ".git").exists():
+            if mirror.exists():
+                shutil.rmtree(mirror)
+            _clone_pinned_fresh(url_or_path, commit_sha, mirror, depth=depth)
+        _clone_to(str(mirror), dst, depth=0)
+        if commit_sha:
+            co = _run_git(["checkout", "--quiet", "--detach", commit_sha], cwd=dst)
+            if co.returncode != 0:
+                raise RepoDiscoveryError(f"git checkout {commit_sha} failed in {dst}: {co.stderr.strip()}")
+        head = _run_git(["rev-parse", "HEAD"], cwd=dst)
+        return head.stdout.strip()
+    return _clone_pinned_fresh(url_or_path, commit_sha, dst, depth=depth)
+
+
+def _clone_pinned_fresh(url_or_path: str, commit_sha: str, dst: Path, *, depth: int = 1) -> str:
+    head = _clone_to(url_or_path, dst, depth=depth)
+    if not commit_sha or head == commit_sha:
+        return head
+    co = _run_git(["checkout", "--quiet", "--detach", commit_sha], cwd=dst)
+    if co.returncode == 0:
+        return _run_git(["rev-parse", "HEAD"], cwd=dst).stdout.strip()
+    # Fetch specific commit when shallow default branch moved past pinned SHA.
+    fetch_args = ["fetch", "--quiet", "origin", commit_sha]
+    if depth > 0:
+        fetch_args = ["fetch", "--quiet", "--depth", str(max(1, int(depth))), "origin", commit_sha]
+    fetched = _run_git(fetch_args, cwd=dst, timeout=240.0)
+    if fetched.returncode != 0:
+        # Unshallow fallback for remotes that disallow fetching arbitrary SHA with --depth.
+        _run_git(["fetch", "--quiet", "--unshallow"], cwd=dst, timeout=240.0)
+    co2 = _run_git(["checkout", "--quiet", "--detach", commit_sha], cwd=dst)
+    if co2.returncode != 0:
+        raise RepoDiscoveryError(
+            f"cannot check out pinned commit {commit_sha} from {url_or_path}: {co2.stderr.strip()}"
+        )
+    return _run_git(["rev-parse", "HEAD"], cwd=dst).stdout.strip()
 
 
 def acquire_validated_repo(
