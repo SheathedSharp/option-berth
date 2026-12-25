@@ -39,7 +39,7 @@
 
 | 操作 | 边界 |
 | --- | --- |
-| 修改配置文件 | hooks 可根据确定性项目文件自动生成初始 `oberth.yaml`；助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 展示统一 diff 请人确认 |
+| 修改配置文件 | hooks 绝不静默代写 `oberth.yaml`；新建清单放行，助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 展示统一 diff 请人确认 |
 | 启动、停止、重启 | 只针对选中的已声明服务或明确点名的底层目标；发信号前验证身份 |
 | 观察 `machine:` 依赖 | 只读，不加入项目的启停目标 |
 | 读取 `workspace:` 地址 | 必须明确关联；引用地址不授予启停权 |
@@ -54,7 +54,7 @@ Attention Notes 由 Runtime World 确定性派生，以仅本人可读权限（`
 
 ## 编程助手与其他界面
 
-CLI 与内置 stdio MCP 服务器（`oberth mcp`）暴露同一份运行状态，但分工明确。MCP 承担编程助手的日常 inspect、logs、up、restart、down 闭环，提供增量读取、无清单目录实时探查、固定五工具目录与共享去重的 Attention 告警（见 [MCP](mcp.zh.md)）；CLI 承担人类终端体验、交互式配置（`init`、`hooks`）、状态分支（`state`）、自检（`doctor`）、破坏性端口接管（`up --replace`）、临时进程控制（`start`/`kill`），以及面向无 MCP 助手与编排器的 `--json` 入口（见[接入指南](integrations.zh.md)）。编程助手从[内置 skill](../skills/option-berth/SKILL.md)学习操作规则。`oberth hooks` 为已检测到的编程助手幂等接入被动运行 hooks、自动清单生成与变更 diff 确认、MCP 注册并安装内置 skill（可用 `oberth hooks remove` 干净移除），不改动无关配置。
+CLI 与内置 stdio MCP 服务器（`oberth mcp`）暴露同一份运行状态，但分工明确。MCP 承担编程助手的日常 inspect、logs、up、restart、down 闭环，提供增量读取、无清单目录实时探查、固定五工具目录与共享去重的 Attention 告警（见 [MCP](mcp.zh.md)）；CLI 承担人类终端体验、交互式配置（`init`、`hooks`）、状态分支（`state`）、自检（`doctor`）、破坏性端口接管（`up --replace`）、临时进程控制（`start`/`kill`），以及面向无 MCP 助手与编排器的 `--json` 入口（见[接入指南](integrations.zh.md)）。编程助手从[内置 skill](../skills/option-berth/SKILL.md)学习操作规则。`oberth hooks` 为已检测到的编程助手幂等接入被动运行 hooks（只读接入引导、已有清单变更 diff 确认与去重告警）、MCP 注册并安装内置 skill（可用 `oberth hooks remove` 干净移除），不改动无关配置。
 
 外部编程助手的登录、模型、审批、工具执行与会话历史仍由对方负责。Oberth 不自动批准、不放宽权限，也不接管编程助手的终端会话。
 

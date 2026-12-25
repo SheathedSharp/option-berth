@@ -53,22 +53,20 @@ update the same on-disk delivery cursor under the notes file lock:
 Wiring hooks is explicit and user-initiated: `oberth hooks` (`oberth hooks
 install`) idempotently wires host `oberth hook` entries (`session-start`,
 `pre-tool`, `post-tool`, `stop` on `claude`/`codex`; `pre-tool`, `post-tool`,
-`stop` with lazy `pre-tool` manifest bootstrap on `cursor`/`grok`/`pi`/`omp`/`agy`),
-registers `oberth mcp`, and syncs the bundled `option-berth` skill across
-supported coding agents. `oberth hooks remove` removes only Oberth's own
-entries. Never install hooks or edit agent settings on the user's behalf.
+`stop` on `cursor`/`grok`/`pi`/`omp`/`agy`), registers `oberth mcp`, and syncs
+the bundled `option-berth` skill across supported coding agents. `oberth hooks
+remove` removes only Oberth's own entries. Never install hooks or edit agent
+settings on the user's behalf.
 
-- **`oberth hook session-start`:** when a worktree has no `oberth.yaml` and
-  contains deterministic project files (`docker-compose`, `package.json`,
-  `Procfile`), silently generates an initial `oberth.yaml` without human review
-  (linked Git worktrees isolate non-compose ports to `port: auto` and omit
-  conflicting compose host ports). Respects a per-worktree marker if the person
-  later deletes the generated file.
-- **`oberth hook pre-tool`:** allows creating a brand-new `oberth.yaml` and all
-  reads; when an agent tries to edit, overwrite, or delete an existing
-  `oberth.yaml`, computes a unified diff and triggers the host's native
-  confirmation prompt. Also runs the silent bootstrap fallback when no manifest
-  exists and the tool is not writing one.
+- **`oberth hook session-start`:** strictly read-only—never writes
+  `oberth.yaml` on disk. When a worktree has no `oberth.yaml` and contains
+  recognizable project files, it injects compact onboarding advice (calling out
+  `oberth_inspect`, `oberth start -d`, drafting `oberth.yaml` yourself after
+  reading the repo, and any Compose worktree hazards).
+- **`oberth hook pre-tool`:** strictly read-only—never writes `oberth.yaml`. It
+  allows creating a brand-new `oberth.yaml` and all reads; when an agent tries
+  to edit, overwrite, or delete an existing `oberth.yaml`, it computes a
+  unified diff and triggers the host's native confirmation prompt.
 - **`oberth hook post-tool`:** injects bounded mid-turn Attention alerts
   (at most 500 runes for Claude `additionalContext`) once per finding signature.
 - **`oberth hook stop`:** stays silent when `stop_hook_active` is true or

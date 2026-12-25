@@ -125,8 +125,11 @@ type Service struct {
 	// ReadyTimeout is how long a dependent may wait for this service to become
 	// ready, and how long `up --wait` gives it after it starts. It is a Go
 	// duration string; omitted means DefaultReadyTimeout.
-	ReadyTimeout string   `yaml:"ready_timeout,omitempty" jsonschema_description:"How long this service may take to become ready: dependency waits and up --wait use it. A Go duration such as 90s; defaults to 30s."`
-	DependsOn    []string `yaml:"depends_on,omitempty" jsonschema_description:"Names of services that must be started first."`
+	ReadyTimeout string `yaml:"ready_timeout,omitempty" jsonschema_description:"How long this service may take to become ready: dependency waits and up --wait use it. A Go duration such as 90s; defaults to 30s."`
+	// Optional marks an auxiliary or background service whose failure should not
+	// escalate the entire worktree to broken when no other service depends on it.
+	Optional  bool     `yaml:"optional,omitempty" jsonschema_description:"Mark this service as auxiliary/optional so an isolated failure degrades rather than breaks the worktree."`
+	DependsOn []string `yaml:"depends_on,omitempty" jsonschema_description:"Names of services that must be started first."`
 	// Env is added to the service's environment when option-berth starts it. Values
 	// may refer to ports with ${port}, ${url}, ${<service>.port} and
 	// ${<service>.url}, and to this checkout's stable identity with ${worktree}.

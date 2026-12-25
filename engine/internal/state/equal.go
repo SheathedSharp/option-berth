@@ -56,7 +56,8 @@ func serviceEqual(a, b *Service) bool {
 		pointerEqual(a.CodeHead, b.CodeHead) && pointerEqual(a.CodeChangedSinceStart, b.CodeChangedSinceStart) &&
 		pointerEqual(a.CodeChangedFiles, b.CodeChangedFiles) && pointerEqual(a.CodeHint, b.CodeHint) &&
 		pointerEqual(a.Description, b.Description) &&
-		pointerEqual(a.Icon, b.Icon) && pointerEqual(a.Color, b.Color) && sliceEqual(a.DependsOn, b.DependsOn) &&
+		pointerEqual(a.Icon, b.Icon) && pointerEqual(a.Color, b.Color) &&
+		a.Optional == b.Optional && sliceEqual(a.DependsOn, b.DependsOn) &&
 		sliceEqual(a.StateRefs, b.StateRefs) &&
 		a.Running == b.Running && pointerEqual(a.PortActual, b.PortActual) && pointerEqual(a.PID, b.PID) &&
 		pointerEqual(a.RunID, b.RunID) && pointerEqual(a.StartedAt, b.StartedAt) &&

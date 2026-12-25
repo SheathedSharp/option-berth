@@ -12,7 +12,7 @@
   </details>
   <details class="faq-item">
     <summary>Does it write my Git or my manifest?</summary>
-    <p>Git is read-only: no commit, no stage, no branch switch. With <code>oberth hooks</code> enabled, hooks may silently bootstrap an initial <code>oberth.yaml</code> from deterministic project declarations (honoring later deletion), and <code>PreToolUse</code> prompts a unified diff for human confirmation whenever an agent tries to edit or delete an existing <code>oberth.yaml</code>.</p>
+    <p>Git is read-only: no commit, no stage, no branch switch. With <code>oberth hooks</code> enabled, hooks never write <code>oberth.yaml</code> silently (<code>SessionStart</code> only gives read-only onboarding advice), and <code>PreToolUse</code> prompts a unified diff for human confirmation whenever an agent tries to edit or delete an existing <code>oberth.yaml</code>.</p>
   </details>
   <details class="faq-item">
     <summary>Is “no port” the same as “not running”?</summary>

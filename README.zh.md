@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/ins
 
 ## 一次声明，多工作树隔离运行
 
-在项目根目录创建 `oberth.yaml`、运行 `oberth init` 起草，或交由 `oberth hooks` 从已有的 `docker-compose`、`package.json` 或 `Procfile` 自动生成：
+在项目根目录创建 `oberth.yaml`、运行 `oberth init` 起草（或交由编程助手基于真实仓库自行拟写），或先用 `oberth start -d` 启动托管后台服务：
 
 ```yaml
 name: demo
@@ -99,7 +99,7 @@ oberth down               # 只停当前工作树的运行并归还自动端口
 
 每一次 Runtime World 收敛都会以仅本人可读权限（`0600`）在 `BERTH_HOME` 下生成本地 Attention Notes，全程零密钥、无外部模型调用。它自动追踪崩溃、端口冲突、代码或二进制陈旧与自动恢复，并与 `oberth mcp` 随路告警和被动 hooks 共享同一份落盘投递游标，避免重复刷屏。
 
-运行 `oberth hooks` 可一步为检测到的编程助手接入对应 hook 事件（`claude`、`codex` 接入 `SessionStart`、`PreToolUse`、`PostToolUse`、`Stop` 四类事件；`cursor`、`grok`、`pi`、`omp`、`agy` 接入 `PreToolUse`、`PostToolUse`、`Stop` 三类事件）、注册 `oberth mcp` 并同步内置 skill。在尚无 `oberth.yaml` 的项目中，`SessionStart`（或无该事件的宿主在首次 `PreToolUse`）会按项目声明文件自动静默生成清单（linked worktree 自动隔离端口，且尊重用户后续删除）；仅当编程助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 才会弹出完整统一 diff 请人确认。
+运行 `oberth hooks` 可一步为检测到的编程助手接入对应 hook 事件（`claude`、`codex` 接入 `SessionStart`、`PreToolUse`、`PostToolUse`、`Stop` 四类事件；`cursor`、`grok`、`pi`、`omp`、`agy` 接入 `PreToolUse`、`PostToolUse`、`Stop` 三类事件）、注册 `oberth mcp` 并同步内置 skill。hooks 绝不静默代写 `oberth.yaml`：在尚无 `oberth.yaml` 的项目中，`SessionStart` 仅提供只读引导（建议调用 `oberth_inspect`、使用 `oberth start -d` 或由助手自行拟写清单）；当编程助手试图修改或删除已有 `oberth.yaml` 时，`PreToolUse` 会弹出完整统一 diff 请人确认。
 
 详见 [Attention 与 hooks 说明](docs/attention.zh.md)。
 

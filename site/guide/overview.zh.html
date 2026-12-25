@@ -6,7 +6,7 @@
   <caption class="sr-only">Runtime World 的四个位置</caption>
   <thead><tr><th scope="col">位置</th><th scope="col">发布什么</th><th scope="col">边界</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Intent</th><td>服务、端口、<code>depends_on</code>、健康检查和 prepare 步骤。</td><td>hooks 可从项目文件生成初始清单；修改已有清单必须经人确认。</td></tr>
+    <tr><th scope="row">Intent</th><td>服务、端口、<code>depends_on</code>、健康检查和 prepare 步骤。</td><td>hooks 绝不静默代写 <code>oberth.yaml</code>；修改已有清单必须经人确认。</td></tr>
     <tr><th scope="row">Execution</th><td>一次运行的启动顺序、实际地址、退出码和日志路径。</td><td>运行注册表是唯一写入者。</td></tr>
     <tr><th scope="row">Observation</th><td>从操作系统读到的进程、监听、健康和退出。</td><td>没读到的事实保持 unknown。</td></tr>
     <tr><th scope="row">Causal diagnosis</th><td>根因、被阻塞的服务，以及脱敏后的 <code>first_error</code>。</td><td>下游失败不会变成同等原因。</td></tr>
@@ -50,7 +50,7 @@ attention  critical · oberth logs auth --once --first-error</code></pre>
   <li><strong>焦点降噪</strong>自动抑制非聚焦机械过时与 <code>attention.mute_services</code>，同时保持级联故障、聚焦故障与 <code>human_decision</code> 提示立即可见。</li>
   <li><strong>共享投递游标</strong>在 <code>oberth hooks</code>（<code>SessionStart</code>、<code>PreToolUse</code>、<code>PostToolUse</code>、<code>Stop</code>）与 <code>oberth mcp</code> 随路 <code>alerts</code> 之间用文件锁同步，避免重复提醒。</li>
 </ul>
-<p>通过 <code>oberth hooks</code> 接入后，hooks 会按项目确定性声明自动静默生成初始 <code>oberth.yaml</code>，仅在编程助手尝试修改或删除已有清单时弹出统一 diff 请人确认，并在 <code>PostToolUse</code> 去重投递真实告警。</p>
+<p>通过 <code>oberth hooks</code> 接入后，hooks 在缺少 <code>oberth.yaml</code> 时保持只读（在 <code>SessionStart</code> 给出接入引导），仅在编程助手尝试修改或删除已有清单时弹出统一 diff 请人确认，并在 <code>PostToolUse</code> 去重投递真实告警。</p>
 
 <h2 id="loop">每天都会用到的命令</h2>
 <p>五条命令覆盖一个工作日。每一条都替掉一段每个 checkout 都得重写一遍的 shell 管道。</p>

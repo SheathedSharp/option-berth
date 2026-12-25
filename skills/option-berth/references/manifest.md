@@ -30,6 +30,7 @@ Each entry in `services`:
 | `port` | A fixed number from 1–65535, or `auto`. `status` reports the running address as `port_actual`. | `port_occupied`; an auto port that is not yet assigned. |
 | `health` | An HTTP path, `{tcp: port}`, or `{command: ...}`. `up --wait` and dependency waits use it. | `health.status: fail` in the brief document, `health_status.status: fail` in the full one; `ready_timeout`; and a dependency that never becomes ready. |
 | `depends_on` | Declared services that must be started first; a portless dependency is ready when its run is active, a ported one when it listens (and is healthy when declared). | `dependency_not_ready`, `dependency_timeout`. |
+| `optional` | Optional boolean (`optional: true`). When no other service depends on this service, its failure degrades the worktree (`degraded` / `warning`) instead of marking it `broken` (`critical`). | Isolated background leaf crashes that should not mask primary-stack health. |
 | `env` | Environment added when option-berth starts the service. Values may use the references below. | A service that starts with the wrong configuration. |
 | `env_file` | A dotenv-style file read before `prepare` and `cmd`; relative to the manifest directory. Its contents do not enter `status`, logs, or `spec_hash`. | A service that cannot start because the file is missing or malformed. |
 | `description`, `icon`, `color` | User-authored metadata shown by clients; they do not change runtime behavior. | Nothing. |
@@ -220,12 +221,12 @@ oberth init adopt --merge
 ```
 
 Use `--replace` or `--merge` only after the person chooses that write. When
-`oberth hooks` is active, `session-start` / `pre-tool` may silently bootstrap an
-initial `oberth.yaml` from deterministic project files (`docker-compose`,
-`package.json`, `Procfile`); once an `oberth.yaml` exists, `oberth hook
-pre-tool` prompts the human with the unified diff before any agent edit or
-deletion. Do not invent service commands, install hooks/MCP, or bypass manifest
-diff confirmation on the agent's own authority.
+`oberth hooks` is active, hooks never write `oberth.yaml` silently
+(`session-start` only provides read-only onboarding advice when no manifest
+exists); once an `oberth.yaml` exists, `oberth hook pre-tool` prompts the human
+with the unified diff before any agent edit or deletion. Do not invent service
+commands, install hooks/MCP, or bypass manifest diff confirmation on the
+agent's own authority.
 
 A worktree created with `git worktree add` starts without a manifest, whatever a
 sibling worktree declares: the file belongs to that directory, not to the

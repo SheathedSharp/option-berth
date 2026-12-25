@@ -246,7 +246,11 @@ services also include `pid`, `run_id`, `started_at`, and `log_path`.
 
 When faults or drifts exist, full `status` and `--brief` add a `diagnosis` object (`healthy`,
 `summary`, `root_causes[]`, `drifts[]`, `loops[]`, `next_actions[]`) matching the Runtime World
-shape, scoped by `--only` when passed.
+shape, scoped by `--only` when passed. When the checkout (or its primary repository) contains a
+Docker Compose file, full `status --json` and `--brief` also attach read-only
+`external_containers[]` (matching containers started in this worktree or a `sibling_worktree`
+outside `oberth`) and `compose_hazards[]` (fixed `container_name` or fixed host port conflicts in a
+linked worktree) without taking ownership of those containers.
 
 ### `--watch` (`-w`) and `--interval <duration>`
 
@@ -286,7 +290,7 @@ Each row in `services[]` carries `state` (`ready`, `starting`, `degraded`, `cras
 `diagnosis` turns those observations into causes:
 
 - `healthy` and `summary` answer "is anything wrong" in one line.
-- `root_causes[]` names each cause by `id`, `service`, `kind`, and `severity`, with `summary`, `impacted` services, `evidence`, `first_error`, and executable `command`.
+- `root_causes[]` names each cause by `id`, `service`, `kind`, and `severity`, with `summary`, `impacted` services, `evidence`, `first_error`, and executable `command`, plus layered blast-radius metadata (`optional`, `dependents`, `isolated_leaf`, `focus_relation`). Cascading, focused, or port-serving failures remain `critical` (`health: broken`), whereas an isolated portless or `optional: true` leaf with zero dependents degrades to `warning` (`health: degraded`) and sorts behind primary or focused causes.
 - Each service blocked by a port holder gets its own root cause (`port_occupied` after a failed bind, `unowned_listener` when stopped while its port answers). A previous generation of the same service recommends `oberth restart --only <service>`. A sibling worktree or a container listener (`pid <= 0`) keeps `safety: human_decision` and recommends `port: auto` or an isolated port instead of `oberth kill`. Only an unowned external host process keeps `command: oberth kill <port> && oberth up --only <service> --wait`.
 - When the manifest declares `state:` resources (or a worktree state unit exists on disk), `state_branches[]` carries their read-only runtime observations (`state`, `driver`, `mode`, `compute`, `port`, `pid`, `budget_status`, `detail`). A broken or unexpectedly stopped state branch required by active or failing services becomes the root cause (`service: "state:<name>"`, `kind: state_branch_broken`) with affected downstream services collapsed into `impacted`; suspended/stopped branches on a quiet idle worktree emit no fault, and `budget_status: exceeded` surfaces as a non-fatal `state_branch_budget` warning drift.
 - `drifts[]` and `loops[]` record anomalies (`crash_loop` over a 10-minute window; `restart_thrash` over a 5-minute window).

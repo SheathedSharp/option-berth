@@ -166,6 +166,9 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		effective = baselineRev
 	}
 	notesDoc := s.opts.Backend.LiveNotes(root)
+	if notesDoc.Focus != nil && len(notesDoc.Focus.Services) > 0 {
+		runtimecore.AnnotateDiagnosisFocus(&world.Diagnosis, notesDoc.Focus.Services)
+	}
 	openNotes := len(notesDoc.Notes)
 	alerts := s.collectAlerts(root, notesDoc)
 
@@ -221,6 +224,12 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	}
 	if len(snap.UnownedPorts) > 0 {
 		body["unowned_ports"] = snap.UnownedPorts
+	}
+	if len(snap.ExternalContainers) > 0 {
+		body["external_containers"] = snap.ExternalContainers
+	}
+	if len(snap.ComposeHazards) > 0 {
+		body["compose_hazards"] = snap.ComposeHazards
 	}
 	if len(snap.DeclaredCandidates) > 0 {
 		body["declared_candidates"] = snap.DeclaredCandidates

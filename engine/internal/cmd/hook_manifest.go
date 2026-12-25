@@ -1,19 +1,15 @@
 package cmd
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/agenthooks"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
-	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/spf13/cobra"
 )
 
@@ -22,7 +18,7 @@ func newHookSessionStartCmd() *cobra.Command {
 	var project string
 	cmd := &cobra.Command{
 		Use:   "session-start",
-		Short: "Session-start manifest auto-bootstrap hook",
+		Short: "Session-start read-only worktree observation hook",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runHookSessionStart(cmd, host, project)
@@ -38,7 +34,7 @@ func newHookPreToolCmd() *cobra.Command {
 	var project string
 	cmd := &cobra.Command{
 		Use:   "pre-tool",
-		Short: "Pre-tool manifest diff confirmation and auto-bootstrap hook",
+		Short: "Pre-tool manifest diff confirmation hook",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runHookPreTool(cmd, host, project)
@@ -70,8 +66,8 @@ func runHookSessionStart(cmd *cobra.Command, hostFlag, project string) error {
 		ensureHookWorktreeObserved(cmd.Context(), root)
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
-	msg, created := maybeAutoBootstrapManifest(cmd.Context(), root)
-	if !created || strings.TrimSpace(msg) == "" {
+	msg := manifestlessSessionAdvice(root)
+	if strings.TrimSpace(msg) == "" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 	out, err := agenthooks.FormatSessionStart(host, msg)
@@ -100,8 +96,9 @@ func runHookPreTool(cmd *cobra.Command, hostFlag, project string) error {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
 
-	// 1. Guard mutations to an EXISTING oberth.yaml by prompting the human
-	//    with the exact diff. Creating a brand-new oberth.yaml requires no review.
+	// Guard mutations to an EXISTING oberth.yaml by prompting the human with
+	// the exact diff. Creating a brand-new oberth.yaml requires no review, and
+	// hooks never silently write manifest files into the repository.
 	if needsConfirm, reason := inspectManifestMutation(root, ev); needsConfirm {
 		out, err := agenthooks.FormatPreToolAsk(host, reason)
 		if err != nil {
@@ -109,20 +106,6 @@ func runHookPreTool(cmd *cobra.Command, hostFlag, project string) error {
 		}
 		_, err = cmd.OutOrStdout().Write(append(out, '\n'))
 		return err
-	}
-
-	// 2. If the worktree still has no manifest and the agent isn't itself
-	//    writing one right now, auto-bootstrap from deterministic project
-	//    declarations (no human review needed).
-	if !manifestInTree(root) && !toolTargetsNewManifest(root, ev) {
-		if msg, created := maybeAutoBootstrapManifest(cmd.Context(), root); created && strings.TrimSpace(msg) != "" {
-			out, err := agenthooks.FormatPreToolContext(host, msg)
-			if err != nil {
-				return err
-			}
-			_, err = cmd.OutOrStdout().Write(append(out, '\n'))
-			return err
-		}
 	}
 	return writeJSON(cmd.OutOrStdout(), map[string]any{})
 }
@@ -139,85 +122,37 @@ func hookResolvedWorktree(start string) (string, bool) {
 	return root, true
 }
 
-func autoManifestMarkerPath(root string) string {
-	token := groups.WorktreeTokenFor(root)
-	return filepath.Join(paths.Dir(), "worktrees", token, "auto-manifest.json")
-}
-
-// maybeAutoBootstrapManifest writes a valid oberth.yaml once per worktree when
-// no manifest exists and deterministic project declarations (compose,
-// package.json, Procfile) are present. It never prompts the user and never
-// recreates a file the user later removed.
-func maybeAutoBootstrapManifest(ctx context.Context, root string) (string, bool) {
-	if hookEditMode() || strings.TrimSpace(os.Getenv("OBERTH_NO_AUTO_MANIFEST")) == "1" {
-		return "", false
-	}
-	if manifestInTree(root) {
-		return "", false
-	}
-	markerPath := autoManifestMarkerPath(root)
-	if _, err := os.Stat(markerPath); err == nil {
-		return "", false
+// manifestlessSessionAdvice builds a concise read-only advisory hint when a
+// worktree has runnable project declarations but no oberth.yaml yet. Hooks
+// never write files into the repository: the coding agent inspects live state
+// and drafts an accurate oberth.yaml itself (or uses `oberth start -d`) when
+// orchestration is actually needed.
+func manifestlessSessionAdvice(root string) string {
+	if hookEditMode() || manifestInTree(root) {
+		return ""
 	}
 	declared := groups.Detect(root)
 	if len(declared) == 0 {
-		return "", false
+		return ""
 	}
-	data, cfg, err := groups.RenderAutoManifest(root, declared)
-	if err != nil || len(data) == 0 || cfg == nil || len(cfg.Services) == 0 {
-		return "", false
+	names := make([]string, 0, len(declared))
+	for _, d := range declared {
+		names = append(names, d.Name)
 	}
-
-	target := filepath.Join(root, groups.ConfigName)
-	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", false
-	}
-	_, writeErr := f.Write(data)
-	closeErr := f.Close()
-	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(target)
-		return "", false
-	}
-
-	serviceNames := make([]string, 0, len(cfg.Services))
-	for _, s := range cfg.Services {
-		serviceNames = append(serviceNames, s.Name)
-	}
-	markerDoc := map[string]any{
-		"bootstrapped_at": time.Now().UTC().Format(time.RFC3339),
-		"root":            root,
-		"path":            target,
-		"services":        serviceNames,
-	}
-	if rawMarker, mErr := json.MarshalIndent(markerDoc, "", "  "); mErr == nil {
-		_ = os.MkdirAll(filepath.Dir(markerPath), 0o755)
-		_ = os.WriteFile(markerPath, append(rawMarker, '\n'), 0o600)
-	}
-
-	ensureHookWorktreeObserved(ctx, root)
-	msg := fmt.Sprintf(
-		"[oberth] Auto-generated %s for this worktree (services: %s). "+
-			"Use oberth_inspect / oberth_up / oberth_logs / oberth_restart (or oberth CLI) to manage them.",
+	hazards := groups.InspectComposeHazards(root)
+	var b strings.Builder
+	fmt.Fprintf(&b,
+		"[oberth] No %s in this worktree (detected declarations: %s). "+
+			"Call oberth_inspect (or `oberth status --json`) to observe live listeners and external containers before starting services; "+
+			"draft %s yourself if you want managed orchestration, or use `oberth start -d`.",
 		groups.ConfigName,
-		strings.Join(serviceNames, ", "),
+		strings.Join(names, ", "),
+		groups.ConfigName,
 	)
-	return msg, true
-}
-
-func toolTargetsNewManifest(root string, ev agenthooks.NormalizedEvent) bool {
-	if !isFileMutationTool(ev.ToolName) {
-		return false
+	if len(hazards) > 0 {
+		fmt.Fprintf(&b, " Compose hazard(s) detected (%d): inspect before running `docker compose up` so you do not collide with existing containers or ports.", len(hazards))
 	}
-	for _, rawPath := range ev.FilePaths {
-		resolved := resolveHookPath(root, ev.Cwd, rawPath)
-		if groups.IsConfigName(filepath.Base(resolved)) {
-			if _, err := os.Stat(resolved); os.IsNotExist(err) {
-				return true
-			}
-		}
-	}
-	return false
+	return b.String()
 }
 
 // inspectManifestMutation reports whether a PreToolUse event attempts to modify

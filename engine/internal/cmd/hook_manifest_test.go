@@ -43,7 +43,7 @@ func runHookCmdWithInput(t *testing.T, home, root, sub, host, stdin string) stri
 	return out.String()
 }
 
-func TestHookSessionStartAutoBootstrapsManifestWithoutApprovalAndRespectsDeletion(t *testing.T) {
+func TestHookSessionStartIsReadOnlyAndAdvisesAgentToDraftManifest(t *testing.T) {
 	home := t.TempDir()
 	root := groups.Canonical(t.TempDir())
 	initGit(t, root)
@@ -53,34 +53,42 @@ func TestHookSessionStartAutoBootstrapsManifestWithoutApprovalAndRespectsDeletio
 
 	stdin := `{"session_id":"s1","cwd":"` + root + `","hook_event_name":"SessionStart"}`
 	out := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
-	if !strings.Contains(out, "Auto-generated oberth.yaml") || !strings.Contains(out, "api, worker") {
-		t.Fatalf("session-start output = %q, want auto-generated context", out)
+	if !strings.Contains(out, "No oberth.yaml in this worktree") || !strings.Contains(out, "api, worker") {
+		t.Fatalf("session-start output = %q, want read-only advisory context", out)
 	}
 	if strings.Contains(out, `"ask"`) {
-		t.Fatalf("initial bootstrap must not prompt human for approval: %q", out)
+		t.Fatalf("session-start must not prompt human for approval: %q", out)
 	}
 
+	// Hooks must NEVER silently write oberth.yaml into the repository.
 	manifestPath := filepath.Join(root, groups.ConfigName)
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("expected auto-generated oberth.yaml: %v", err)
-	}
-	cfg, err := groups.Parse(manifestPath, data)
-	if err != nil || len(cfg.Services) != 2 {
-		t.Fatalf("parsed auto manifest = %+v err=%v", cfg, err)
+	if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
+		t.Fatalf("hooks must remain read-only and never auto-create oberth.yaml, stat err=%v", err)
 	}
 
-	// If the user explicitly deletes oberth.yaml, hooks must respect the deletion
-	// and never silently recreate it.
-	if err := os.Remove(manifestPath); err != nil {
+	// Pure-edit mode stays silent even when runnable declarations exist.
+	t.Setenv("OBERTH_HOOK_MODE", "edit")
+	editOut := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
+	if strings.TrimSpace(editOut) != "{}" {
+		t.Fatalf("edit-mode session-start = %q, want {}", editOut)
+	}
+}
+
+func TestHookSessionStartSurfacesComposeHazardsReadOnly(t *testing.T) {
+	home := t.TempDir()
+	root := groups.Canonical(t.TempDir())
+	initGit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "docker-compose.yml"), []byte("services:\n  web:\n    image: nginx\n    container_name: app_web\n    ports: [\"8080:80\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	second := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
-	if strings.TrimSpace(second) != "{}" {
-		t.Fatalf("second session-start after deletion = %q, want {}", second)
+
+	stdin := `{"session_id":"s1","cwd":"` + root + `","hook_event_name":"SessionStart"}`
+	out := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
+	if !strings.Contains(out, "Compose hazard(s) detected") {
+		t.Fatalf("expected compose hazard hint in session-start output: %q", out)
 	}
-	if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
-		t.Fatalf("expected deleted oberth.yaml not to be recreated, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(root, groups.ConfigName)); !os.IsNotExist(err) {
+		t.Fatalf("expected no auto-created oberth.yaml")
 	}
 }
 
