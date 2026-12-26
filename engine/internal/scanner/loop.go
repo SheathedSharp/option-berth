@@ -1604,12 +1604,15 @@ func (l *Loop) SnapshotAllContext(ctx context.Context, include Include) (state.S
 	// Refresh the same registry projection before reusing a listener cache.
 	// Periodic and RPC-owned observations have distinct admission gates.
 	busy := len(l.runGate) > 0 || len(l.rpcGate) > 0
-	snap, have, err := l.refreshRuntime(ctx, busy)
+	snap, have, changed, err := l.refreshRuntime(ctx)
 	if err != nil {
 		return state.Snapshot{}, err
 	}
-	// A busy observer does not own the progress of already-known runs.
-	if have && busy {
+	// A busy observer does not own the progress of newly changed runs, but an
+	// unchanged steady-state read must still go through readSnapshot so it
+	// coalesces with or runs a real listener scan instead of returning a
+	// synthetic runtime_registry partial snapshot.
+	if have && busy && changed {
 		return snap, nil
 	}
 	return l.readSnapshot(ctx, include, mayCoalesce, l.cached)
@@ -1905,6 +1908,9 @@ func (l *Loop) cachedCommittedAfter(gen uint64, include Include) (state.Snapshot
 	if !l.haveSnap || l.lastErr != nil || l.committedSeq <= gen || l.refreshObserved != l.refreshRequested {
 		return state.Snapshot{}, false
 	}
+	if l.snap.Observation != nil && l.snap.Observation.Source == "runtime_registry" {
+		return state.Snapshot{}, false
+	}
 	if include.Stats && !l.snapHasStats() {
 		return state.Snapshot{}, false
 	}
@@ -1921,7 +1927,8 @@ func (l *Loop) cachedWithin(include Include, maxAge time.Duration) (state.Snapsh
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	age := l.now().Sub(l.lastScanAt)
-	fresh := l.haveSnap && l.lastErr == nil && l.refreshObserved == l.refreshRequested && age >= 0 && age < maxAge
+	transientRegistry := l.snap.Observation != nil && l.snap.Observation.Source == "runtime_registry"
+	fresh := l.haveSnap && l.lastErr == nil && !transientRegistry && l.refreshObserved == l.refreshRequested && age >= 0 && age < maxAge
 	covers := !include.Stats || l.snapHasStats()
 	return l.snap, fresh && covers
 }
