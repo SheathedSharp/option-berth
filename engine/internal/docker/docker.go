@@ -592,6 +592,31 @@ func toObservedContainers(listed []container) []ObservedContainer {
 	return out
 }
 
+// ContainerLogs reads the last tailLines of combined stdout/stderr for one
+// Docker container via `docker logs --tail`, bounded by ctx (or CLITimeout
+// when ctx has no deadline). It is strictly read-only.
+func ContainerLogs(ctx context.Context, name string, tailLines int) ([]byte, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("container name is empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, CLITimeout)
+		defer cancel()
+	}
+	if tailLines <= 0 {
+		tailLines = 200
+	}
+	if tailLines > 2000 {
+		tailLines = 2000
+	}
+	return dockerCommand(ctx, "logs", "--tail", strconv.Itoa(tailLines), name).CombinedOutput()
+}
+
 // StopContainer stops a container by name through `docker stop`.
 func StopContainer(name string) error {
 	stop, release := timedCommand("stop", name)

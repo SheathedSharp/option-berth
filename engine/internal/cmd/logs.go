@@ -99,7 +99,22 @@ func logsFromRunTarget(ctx context.Context, target, runID string) error {
 	}
 	if c := runtimeServiceClient(ctx); c != nil {
 		defer c.Close()
-		return logsFromRun(ctx, c, target, runID)
+		err := logsFromRun(ctx, c, target, runID)
+		if err != nil && !logsFollow && (runID == "" || runID == "current") {
+			if code, _, _ := describe(err); code == "not_found" {
+				if wd, wdErr := os.Getwd(); wdErr == nil {
+					if extDoc, ok, extErr := readExternalContainerLogs(ctx, wd, target, logsExecOpts{
+						WorktreeDir: wd, Service: target, Run: runID, FirstError: logsFirstErr, Lines: logsLinesFlag,
+					}); ok {
+						if extErr != nil {
+							return extErr
+						}
+						return printLogDocument(extDoc)
+					}
+				}
+			}
+		}
+		return err
 	}
 	wd, err := os.Getwd()
 	if err != nil {
@@ -107,6 +122,16 @@ func logsFromRunTarget(ctx context.Context, target, runID string) error {
 	}
 	group, _ := projectAt(wd)
 	if group == "" {
+		if !logsFollow && (runID == "" || runID == "current") {
+			if extDoc, ok, extErr := readExternalContainerLogs(ctx, wd, target, logsExecOpts{
+				WorktreeDir: wd, Service: target, Run: runID, FirstError: logsFirstErr, Lines: logsLinesFlag,
+			}); ok {
+				if extErr != nil {
+					return extErr
+				}
+				return printLogDocument(extDoc)
+			}
+		}
 		return failHint("not_found",
 			fmt.Sprintf("no project contains service %q", target),
 			"run this command inside a worktree with an oberth.yaml")
@@ -122,6 +147,18 @@ func logsFromRunTarget(ctx context.Context, target, runID string) error {
 	// whose output needs the host" apart from "no such service".
 	_, logPath, resolveErr := resolveLogTarget(ctx, nil, target, "")
 	if resolveErr != nil {
+		if !logsFollow && (runID == "" || runID == "current") {
+			if code, _, _ := describe(resolveErr); code == "not_found" {
+				if extDoc, ok, extErr := readExternalContainerLogs(ctx, wd, target, logsExecOpts{
+					WorktreeDir: wd, Service: target, Run: runID, FirstError: logsFirstErr, Lines: logsLinesFlag,
+				}); ok {
+					if extErr != nil {
+						return extErr
+					}
+					return printLogDocument(extDoc)
+				}
+			}
+		}
 		return resolveErr
 	}
 	if logPath == "" {
@@ -156,6 +193,20 @@ func logsFromResolvedTarget(ctx context.Context, target, bindIP string) error {
 	}
 	row, logPath, err := resolveLogTarget(ctx, c, target, bindIP)
 	if err != nil {
+		if !logsFollow && bindIP == "" {
+			if code, _, _ := describe(err); code == "not_found" {
+				if wd, wdErr := os.Getwd(); wdErr == nil {
+					if extDoc, ok, extErr := readExternalContainerLogs(ctx, wd, target, logsExecOpts{
+						WorktreeDir: wd, Service: target, Run: "current", FirstError: logsFirstErr, Lines: logsLinesFlag,
+					}); ok {
+						if extErr != nil {
+							return extErr
+						}
+						return printLogDocument(extDoc)
+					}
+				}
+			}
+		}
 		return err
 	}
 	meta := logMetadataForTarget(ctx, c, target, row)

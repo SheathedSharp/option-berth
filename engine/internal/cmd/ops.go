@@ -313,6 +313,11 @@ func execLogs(ctx context.Context, opts logsExecOpts) (logsDocument, error) {
 		defer c.Close()
 		rec, records, err := resolveRunForLogsIn(ctx, c, dir, service, run)
 		if err != nil {
+			if code, _, _ := describe(err); code == "not_found" {
+				if extDoc, ok, extErr := readExternalContainerLogs(ctx, dir, service, opts); ok {
+					return extDoc, extErr
+				}
+			}
 			return logsDocument{}, err
 		}
 		if handled, err := preSpawnFailureApplies(rec, records); handled {
@@ -327,6 +332,9 @@ func execLogs(ctx context.Context, opts logsExecOpts) (logsDocument, error) {
 
 	group, _ := projectAt(dir)
 	if group == "" {
+		if extDoc, ok, extErr := readExternalContainerLogs(ctx, dir, service, opts); ok {
+			return extDoc, extErr
+		}
 		return logsDocument{}, failHint("not_found",
 			fmt.Sprintf("no project contains service %q", service),
 			"run this command inside a worktree with an oberth.yaml")
@@ -345,6 +353,11 @@ func execLogs(ctx context.Context, opts logsExecOpts) (logsDocument, error) {
 	}
 	_, logPath, resolveErr := resolveLogTargetIn(ctx, nil, dir, service, "", opts.NoRuntimeService)
 	if resolveErr != nil {
+		if code, _, _ := describe(resolveErr); code == "not_found" {
+			if extDoc, ok, extErr := readExternalContainerLogs(ctx, dir, service, opts); ok {
+				return extDoc, extErr
+			}
+		}
 		return logsDocument{}, resolveErr
 	}
 	if logPath == "" {

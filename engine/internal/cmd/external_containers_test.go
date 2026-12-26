@@ -222,3 +222,94 @@ func TestInspectSurfacesExitedContainersAndExternalPortConflicts(t *testing.T) {
 		t.Fatalf("status doc Diagnosis = %+v, want unhealthy diagnosis", doc.Diagnosis)
 	}
 }
+
+func TestExecLogsReadsWorktreeExternalComposeContainerLogs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BERTH_HOME", home)
+	base := groups.Canonical(t.TempDir())
+	mainDir := filepath.Join(base, "app")
+	peerDir := filepath.Join(base, "app-peer")
+	if err := os.MkdirAll(filepath.Join(mainDir, ".git", "worktrees", "peer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, ".git", "worktrees", "peer", "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(peerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(peerDir, ".git"), []byte("gitdir: "+filepath.Join(mainDir, ".git", "worktrees", "peer")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	compose := "services:\n  enclosed:\n    image: enclosed:latest\n    ports:\n      - \"8787:8787\"\n"
+	if err := os.WriteFile(filepath.Join(mainDir, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(peerDir, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prevList := listDockerContainers
+	prevLogs := fetchDockerContainerLogs
+	listDockerContainers = func(_ context.Context) ([]docker.ObservedContainer, error) {
+		return []docker.ObservedContainer{
+			{
+				Name:              "oe-enclosed-1",
+				Image:             "enclosed:latest",
+				State:             "exited",
+				Status:            "Exited (137) 12 seconds ago",
+				ComposeService:    "enclosed",
+				ComposeProject:    "oe-enclosed",
+				ComposeWorkingDir: mainDir,
+			},
+		}, nil
+	}
+	fetchDockerContainerLogs = func(_ context.Context, name string, _ int) ([]byte, error) {
+		if name != "oe-enclosed-1" {
+			t.Fatalf("unexpected container name %q", name)
+		}
+		return []byte("booting server\nError: listen EADDRINUSE: address already in use 0.0.0.0:8787\nshutting down\n"), nil
+	}
+	t.Cleanup(func() {
+		listDockerContainers = prevList
+		fetchDockerContainerLogs = prevLogs
+	})
+
+	backend := newCmdMCPBackend(true)
+	tailSnap, err := backend.Logs(context.Background(), mcp.LogsRequest{
+		WorktreeRoot: mainDir,
+		Service:      "enclosed",
+		Run:          "current",
+		Mode:         "tail",
+		Lines:        2,
+	})
+	if err != nil {
+		t.Fatalf("backend.Logs(tail) failed: %v", err)
+	}
+	if tailSnap.Source != "docker:oe-enclosed-1" || tailSnap.Status != "exited" || !tailSnap.Truncated || len(tailSnap.Lines) != 2 {
+		t.Fatalf("tailSnap = %+v, want docker:oe-enclosed-1 exited truncated 2 lines", tailSnap)
+	}
+
+	errSnap, err := backend.Logs(context.Background(), mcp.LogsRequest{
+		WorktreeRoot: mainDir,
+		Service:      "enclosed",
+		Run:          "current",
+		Mode:         "first_error",
+	})
+	if err != nil {
+		t.Fatalf("backend.Logs(first_error) failed: %v", err)
+	}
+	if errSnap.FirstError == nil || !strings.Contains(errSnap.FirstError.Text, "EADDRINUSE") {
+		t.Fatalf("first_error = %+v, want EADDRINUSE line", errSnap.FirstError)
+	}
+
+	// Sibling worktree must NOT resolve mainDir's container under peerDir's logs.
+	if _, peerErr := backend.Logs(context.Background(), mcp.LogsRequest{
+		WorktreeRoot: peerDir,
+		Service:      "enclosed",
+		Run:          "current",
+		Mode:         "tail",
+	}); peerErr == nil {
+		t.Fatal("expected not_found when reading sibling worktree's container from peerDir")
+	}
+}
