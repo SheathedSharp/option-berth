@@ -142,11 +142,11 @@ CI=1 npm test                  # CI 两种浏览器引擎
 PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
   --out site/data/eval.json --agent codex \
   --run-url https://github.com/SheathedSharp/option-berth/actions/runs/<id> \
-  --suite platform
+  --suite wild
 PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
   --out site/data/eval-claude.json --agent claude \
   --run-url https://github.com/SheathedSharp/option-berth/actions/runs/<id> \
-  --suite platform
+  --suite wild
 python3 site/build.py && (cd site && npm test)
 ```
 

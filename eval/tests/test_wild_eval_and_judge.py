@@ -40,9 +40,10 @@ def _make_local_git_service_repo(
 ) -> Path:
     """Create a realistic local multi-service Git repository strictly inside a test temp dir."""
     root.mkdir(parents=True, exist_ok=True)
+    default_port = free_port()
     server_src = (
         "import http.server, json, os\n"
-        "PORT = int(os.environ.get('PORT') or os.environ.get('BERTH_PORT') or '18080')\n"
+        f"PORT = int(os.environ.get('PORT') or os.environ.get('BERTH_PORT') or '{default_port}')\n"
         "class H(http.server.BaseHTTPRequestHandler):\n"
         "    def do_GET(self):\n"
         "        body = json.dumps({'ok': True, 'port': PORT}).encode()\n"

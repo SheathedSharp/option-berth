@@ -79,7 +79,7 @@ class RealInstallArmPredicateTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 cli_lib.main([
                     "--execute", "--agents", "claude", "--arms", "oberth+attn",
-                    "--scenarios", "plat-cold-stack-boot", "--skip-preflight",
+                    "--scenarios", "wild-cold-boot", "--skip-preflight",
                     "--binary", "/nonexistent/oberth", "--out", "/tmp/unused",
                 ])
         self.assertNotEqual(caught.exception.code, 0)
@@ -309,14 +309,6 @@ class UnifiedShimAndIsolationTests(unittest.TestCase):
 
     def test_compiled_eval_shim_exposes_both_cli_and_mcp_while_native_blocks(self) -> None:
         self._assert_unified_shim_allows_cli_and_mcp_while_native_blocks(compiled=True)
-
-    def test_platform_readme_appendix_mentions_both_mcp_and_cli(self) -> None:
-        from oberth_eval.suites import platform_fixture
-        text = platform_fixture._oberth_readme_appendix()
-        self.assertIn("oberth up --wait --json", text)
-        self.assertIn("option-berth", text)
-        self.assertIn("oberth_inspect", text)
-        self.assertFalse(hasattr(platform_fixture, "_oberth_mcp_readme_appendix"))
 
     def test_direct_host_binary_flagged_in_native_arm_boundary(self) -> None:
         trace = self.root / "agent.stdout.jsonl"
@@ -661,51 +653,6 @@ class MCPTelemetryAndReportingTests(unittest.TestCase):
                 self.assertFalse(custom_tel["staged"])
             finally:
                 oberth_env.cleanup()
-
-
-class PlatformFixtureReadmeAppendixTests(unittest.TestCase):
-    def setUp(self) -> None:
-        from oberth_eval.suites.platform_fixture import MACHINE_REFS, PORT_SERVICES
-
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.fake_bin = self.root / "oberth"
-        self.fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        self.fake_bin.chmod(0o755)
-        self.ports = {name: lib.free_port() for name in PORT_SERVICES}
-        self.machine = {ref: lib.free_port() for ref in MACHINE_REFS}
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def _fixture_readme(self, arm: str) -> tuple[str, bool]:
-        from oberth_eval.suites import platform as platform_suite
-
-        env = lib.ScenarioEnv(
-            self.root / f"env-{arm}", self.fake_bin, os.environ.get("PATH", ""),
-            arm=arm,
-        )
-        try:
-            project = platform_suite._build_fixture(
-                env, "platform-main", "main", self.ports, self.machine,
-            )
-            return (
-                (project / "README.md").read_text(encoding="utf-8"),
-                (project / "oberth.yaml").is_file(),
-            )
-        finally:
-            env.cleanup()
-
-    def test_build_fixture_readme_appendix_per_arm(self) -> None:
-        native, native_yaml = self._fixture_readme(models_lib.ARM_NATIVE)
-        self.assertFalse(native_yaml)
-        self.assertNotIn("## Runtime workflow", native)
-
-        text, has_yaml = self._fixture_readme(models_lib.ARM_OBERTH)
-        self.assertTrue(has_yaml)
-        self.assertIn("## Runtime workflow", text)
-        self.assertIn("oberth_inspect", text)
-        self.assertIn("oberth up --wait --json", text)
 
 
 class ClaudeMCPToolSearchEnvTests(unittest.TestCase):

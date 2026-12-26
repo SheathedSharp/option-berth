@@ -1,27 +1,31 @@
 name: Agent eval / real agent matrix
 
-# This workflow spends real model tokens. It is manual-only. `plan` is cheap and
-# ungated so the cost estimate is on the run page before anyone approves; the
-# `capacity` and `matrix` jobs are behind the `agent-eval` environment and cannot
-# call a model until a reviewer approves them. Do not add pull_request, push or
-# schedule triggers.
+# This workflow spends real model tokens. It is manual-only.
 #
-# The matrix is sharded by the cost unit, not by agent: `plan` divides each
-# provider's scenarios into groups sized to a wall-clock target, and `merge`
-# unions the shards. A shard that is cancelled still uploads its journal and a
-# partial report; the next dispatch can resume it instead of paying twice.
+# Two-stage real-world architecture (`suite=wild`):
+# 1. `budget` (0-LLM, ungated): validates options, builds `oberth`, verifies
+#    listener observation + Linux cross-UID isolation, and publishes the shard
+#    & cost estimate BEFORE anyone approves the `agent-eval` environment gate.
+# 2. `curate` (Stage 1, gated behind `agent-eval`): probes gateway capacity,
+#    then runs the product-blind LLM Curator + disposable physical verification
+#    sandboxes (or reuses a frozen manifest from `options.wild_manifest_run`)
+#    to freeze `0600` `wild-manifest.json` — failing fast if coverage fails.
+# 3. `matrix` (Stage 2, gated behind `agent-eval`): hands `native` and `oberth`
+#    fresh identical clean clones at pinned commits, identical black-box
+#    prompts, and identical neutral preboot with zero Curator leakage.
+# 4. `merge`: unions shards into one comparable report.
 on:
   workflow_dispatch:
     inputs:
       agents:
         description: Comma list of agents (claude,codex)
         required: true
-        default: claude,codex
+        default: claude
         type: string
       suite:
-        description: Scenario suite (platform, wild, all)
+        description: Scenario suite (wild, all)
         required: true
-        default: platform
+        default: wild
         type: string
       scenarios:
         description: Comma list of scenario ids, or all
@@ -34,9 +38,9 @@ on:
         default: native,oberth
         type: string
       repeat:
-        description: Runs per scenario/agent/arm (>=2 makes rows comparable, >=5 adds intervals; p95 needs >=20)
+        description: Runs per scenario/agent/arm (>=2 makes rows comparable, >=3 recommended)
         required: true
-        default: '2'
+        default: '3'
         type: string
       options:
         description: >-
@@ -45,10 +49,12 @@ on:
           budget_minutes (240), max_parallel (6), shard_timeout_minutes (120),
           run_timeout (600), max_consecutive_failures (3), resume_run (""),
           retry_agent_errors (false),
-          seed (null; auto-resolved once for wild), pre_adopt (false),
-          github_query (""), repo_urls ([]),
-          judge_model (""), judge_protocol (openai), judge_path (""),
-          judge_timeout_s (90), no_judge_swap (false).
+          seed (null; auto-resolved once), pre_adopt (false),
+          github_query (""), repo_urls ([]), wild_manifest_run (""),
+          curator_model ("" -> claude_model), curator_protocol (anthropic),
+          curator_timeout_s (90), curator_max_candidates (24),
+          judge_model (""), judge_protocol (anthropic), judge_path (""),
+          judge_timeout_s (120), no_judge_swap (false).
         required: false
         default: '{}'
         type: string
@@ -83,13 +89,13 @@ env:
   OPTIONS: ${{ inputs.options }}
 
 jobs:
-  plan:
-    name: Agent eval / plan
+  budget:
+    name: Agent eval / budget
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    # Deliberately not behind the environment: this job builds and preflights
-    # but never calls a model, so it can run before the approval and publish the
-    # cost estimate the approver needs. Only `capacity` and `matrix` are gated.
+    timeout-minutes: 25
+    # Deliberately not behind the environment: 0-LLM validation, build, and
+    # Linux cross-UID isolation preflight publish the cost estimate before
+    # anyone approves `curate` and `matrix`.
     outputs:
       options: ${{ steps.options.outputs.options }}
       shards: ${{ steps.matrix.outputs.shards }}
@@ -103,19 +109,12 @@ jobs:
         id: options
         shell: bash
         env:
-          # Dispatch inputs and repo variables are resolved here, once, so every
-          # downstream job reads one answer from the `options` output instead of
-          # repeating the fallback chain. `vars.*` is not allowed in the
-          # workflow-level `env:` block, and must stay out of `on:` too.
           INPUT_CLAUDE_MODEL: ${{ inputs.claude_model }}
           VAR_CLAUDE_MODEL: ${{ vars.AGENT_EVAL_CLAUDE_MODEL }}
           INPUT_CODEX_MODEL: ${{ inputs.codex_model }}
           VAR_CODEX_MODEL: ${{ vars.AGENT_EVAL_CODEX_MODEL }}
         run: |
           set -euo pipefail
-          # One JSON object instead of eight more dispatch inputs (GitHub caps
-          # workflow_dispatch at ten). Unknown keys are rejected so a typo does
-          # not silently run with a default the operator did not intend.
           python3 - "$OPTIONS" "$GITHUB_OUTPUT" "$ARMS" <<'PY'
           import json
           import os
@@ -137,10 +136,15 @@ jobs:
               "pre_adopt": False,
               "github_query": "",
               "repo_urls": [],
+              "wild_manifest_run": "",
+              "curator_model": "",
+              "curator_protocol": "anthropic",
+              "curator_timeout_s": 90,
+              "curator_max_candidates": 24,
               "judge_model": "",
-              "judge_protocol": "openai",
+              "judge_protocol": "anthropic",
               "judge_path": "",
-              "judge_timeout_s": 90,
+              "judge_timeout_s": 120,
               "no_judge_swap": False,
           }
           raw = (sys.argv[1] or "").strip() or "{}"
@@ -167,14 +171,14 @@ jobs:
                   return json.dumps(value)
               return value
 
-          for key in ("shard_minutes", "per_run_seconds", "run_timeout", "judge_timeout_s"):
+          for key in ("shard_minutes", "per_run_seconds", "run_timeout", "judge_timeout_s", "curator_timeout_s"):
               value = merged[key]
               if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                   raise SystemExit(f"options.{key} must be a positive number")
           budget = merged["budget_minutes"]
           if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
               raise SystemExit("options.budget_minutes must be zero or a positive number")
-          for key in ("shard_timeout_minutes", "max_parallel", "max_consecutive_failures"):
+          for key in ("shard_timeout_minutes", "max_parallel", "max_consecutive_failures", "curator_max_candidates"):
               value = merged[key]
               if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                   raise SystemExit(f"options.{key} must be a non-negative integer")
@@ -182,12 +186,12 @@ jobs:
               raise SystemExit("options.max_parallel must be at least 1")
           if merged["shard_timeout_minutes"] < 1:
               raise SystemExit("options.shard_timeout_minutes must be at least 1")
+          if merged["curator_max_candidates"] < 1:
+              raise SystemExit("options.curator_max_candidates must be at least 1")
           for key in ("retry_agent_errors", "pre_adopt", "no_judge_swap"):
               if not isinstance(merged[key], bool):
                   raise SystemExit(f"options.{key} must be a boolean")
 
-          # compare is auto, or one or more TREATED,CONTROL pairs separated by
-          # ';'. A pair without both arms would compare a row with nothing.
           compare = str(merged["compare"]).strip()
           if compare != "auto":
               pairs = []
@@ -201,11 +205,9 @@ jobs:
               compare = ";".join(pairs)
           merged["compare"] = compare
 
-          # Wild black-box repository sampling options. When any wild scenario
-          # runs and no seed was supplied, resolve ONE positive seed here so
-          # every shard samples the exact same repo pool and passes merge's
-          # seed-consistency check.
           suite = text("SUITE").lower()
+          if suite not in ("wild", "all"):
+              raise SystemExit(f"unsupported suite {suite!r} (choose wild or all)")
           scenarios_raw = text("SCENARIOS")
           scenario_tokens = [s.strip() for s in scenarios_raw.split(",") if s.strip()]
           use_wild = (
@@ -220,9 +222,12 @@ jobs:
               raw_seed = secrets.randbelow(2**31 - 1) + 1
           merged["seed"] = raw_seed
           merged["use_wild"] = use_wild
-          if not isinstance(merged["github_query"], str):
-              raise SystemExit("options.github_query must be a string")
-          merged["github_query"] = merged["github_query"].strip()
+
+          for key in ("github_query", "wild_manifest_run", "curator_model", "judge_model", "judge_path"):
+              if not isinstance(merged[key], str):
+                  raise SystemExit(f"options.{key} must be a string")
+              merged[key] = merged[key].strip()
+
           raw_urls = merged["repo_urls"]
           if isinstance(raw_urls, str):
               repo_urls = [u.strip() for u in raw_urls.split(",") if u.strip()]
@@ -232,24 +237,20 @@ jobs:
               raise SystemExit("options.repo_urls must be a list of URL strings or comma-separated string")
           merged["repo_urls"] = repo_urls
 
-          # Optional blind LLM Judge settings. Empty judge_model disables the
-          # LLM judge while objective physical rankings always run.
-          for key in ("judge_model", "judge_path"):
-              if not isinstance(merged[key], str):
-                  raise SystemExit(f"options.{key} must be a string")
-              merged[key] = merged[key].strip()
-          judge_protocol = str(merged["judge_protocol"]).strip().lower() or "openai"
-          if judge_protocol not in ("openai", "openai-responses", "anthropic"):
-              raise SystemExit("options.judge_protocol must be openai, openai-responses or anthropic")
-          merged["judge_protocol"] = judge_protocol
+          for proto_key in ("curator_protocol", "judge_protocol"):
+              proto = str(merged[proto_key]).strip().lower() or "anthropic"
+              if proto not in ("openai", "openai-responses", "anthropic"):
+                  raise SystemExit(f"options.{proto_key} must be openai, openai-responses or anthropic")
+              merged[proto_key] = proto
+
           if merged["judge_path"] and not merged["judge_path"].startswith("/"):
               raise SystemExit("options.judge_path must start with '/' when set")
           merged["use_judge"] = bool(merged["judge_model"])
 
-          # One model per provider, resolved once. An empty dispatch input must
-          # not reach a shard as an empty `--model`.
           merged["claude_model"] = text("INPUT_CLAUDE_MODEL") or text("VAR_CLAUDE_MODEL") or "deepseek-v4.1-flash"
           merged["codex_model"] = text("INPUT_CODEX_MODEL") or text("VAR_CODEX_MODEL") or "deepseek-v4.1-flash"
+          if not merged["curator_model"]:
+              merged["curator_model"] = merged["claude_model"]
 
           with open(sys.argv[2], "a", encoding="utf-8") as handle:
               print("options=" + json.dumps(merged), file=handle)
@@ -266,12 +267,6 @@ jobs:
         with:
           go-version-file: source/engine/go.mod
           cache-dependency-path: source/engine/go.sum
-      - name: Set up Node
-        # The platform benchmark's front end and Node services are built during
-        # preflight, so the fixture environment needs Node before it runs.
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v4
-        with:
-          node-version: '22.20.0'
       - name: Build the engine under test
         working-directory: source
         shell: bash
@@ -281,15 +276,13 @@ jobs:
           "$(go env GOPATH)/bin/mage" buildEngine
           mkdir -p "$RUNNER_TEMP/agent-eval"
           bin/oberth version --json | tee "$RUNNER_TEMP/agent-eval/build.json"
-      - name: Preflight listener observation
+      - name: Preflight listener observation and Linux cross-UID isolation
         working-directory: source
         shell: bash
         run: |
           set -euo pipefail
           python3 eval/run.py --dry-run --scenarios missing-artifact \
             --binary bin/oberth --out "$RUNNER_TEMP/agent-eval/preflight"
-          # Also prove the real unprivileged Linux isolation path (sudo + PAM +
-          # runtime service + ActionSink + 0700 boundary) passes before approval.
           if ! id -u evalagent >/dev/null 2>&1; then
             sudo useradd -m -s /bin/bash -G docker evalagent
           else
@@ -303,36 +296,6 @@ jobs:
           AGENT_EVAL_ISOLATION_USER=evalagent \
             OBERTH_BIN=/usr/local/libexec/rt-bin/oberth \
             PYTHONPATH="eval" python3 -m unittest eval/tests/test_linux_isolation.py -v
-      - name: Preflight the platform fixtures
-        # Only the platform benchmark needs Docker and real services.
-        if: ${{ env.SUITE == 'platform' || env.SUITE == 'all' || contains(env.SCENARIOS, 'plat-') }}
-        working-directory: source
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          # Provision every platform fixture before any model is called. These
-          # scenarios bring up the full service stack here, so a broken service
-          # script fails this step instead of the matrix.
-          python3 eval/run.py --dry-run --suite platform \
-            --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
-            --out "$RUNNER_TEMP/agent-eval/preflight-platform"
-      - name: Prove the platform judges pass on the reference solution
-        # `--dry-run` only provisions fixtures; it never places an order. A
-        # fixture regression that surfaces at checkout (a service whose real
-        # Postgres path fails, a judge that no honest solution can satisfy)
-        # would otherwise be found by the paid matrix. The reference script is
-        # the free, model-less solution, so every platform judge must pass on it.
-        if: ${{ env.SUITE == 'platform' || env.SUITE == 'all' || contains(env.SCENARIOS, 'plat-') }}
-        working-directory: source
-        shell: bash
-        timeout-minutes: 25
-        run: |
-          set -euo pipefail
-          python3 eval/run.py --execute --agents reference --suite platform \
-            --arms oberth --repeat 1 --skip-preflight --require-complete \
-            --agent-user evalagent --binary /usr/local/libexec/rt-bin/oberth \
-            --out "$RUNNER_TEMP/agent-eval/reference-platform"
       - name: Plan the shards and estimate the cost
         id: matrix
         working-directory: source
@@ -344,19 +307,19 @@ jobs:
           BUDGET_MINUTES: ${{ steps.options.outputs.budget_minutes }}
           CLAUDE_MODEL: ${{ steps.options.outputs.claude_model }}
           CODEX_MODEL: ${{ steps.options.outputs.codex_model }}
-          USE_WILD: ${{ steps.options.outputs.use_wild }}
           WILD_SEED: ${{ steps.options.outputs.seed }}
           WILD_PRE_ADOPT: ${{ steps.options.outputs.pre_adopt }}
           WILD_GITHUB_QUERY: ${{ steps.options.outputs.github_query }}
           WILD_REPO_URLS_JSON: ${{ steps.options.outputs.repo_urls }}
+          WILD_MANIFEST_RUN: ${{ steps.options.outputs.wild_manifest_run }}
+          CURATOR_MODEL: ${{ steps.options.outputs.curator_model }}
+          CURATOR_PROTOCOL: ${{ steps.options.outputs.curator_protocol }}
           USE_JUDGE: ${{ steps.options.outputs.use_judge }}
           JUDGE_MODEL: ${{ steps.options.outputs.judge_model }}
           JUDGE_PROTOCOL: ${{ steps.options.outputs.judge_protocol }}
           NO_JUDGE_SWAP: ${{ steps.options.outputs.no_judge_swap }}
         run: |
           set -euo pipefail
-          # The plan is the budget gate: it refuses an experiment whose wall
-          # clock exceeds the dispatch's budget before any model is called.
           plan_args=(
             eval/run.py --plan
             --agents "$AGENTS" --suite "$SUITE" --scenarios "$SCENARIOS"
@@ -396,8 +359,22 @@ jobs:
               print(f"total_runs={plan['total_runs']}", file=handle)
               print(f"estimated_minutes={plan['estimated_minutes']}", file=handle)
               print(f"skill_sha={skill_sha}", file=handle)
+          mode_label = "pre-adopt" if os.environ.get("WILD_PRE_ADOPT") == "true" else "zero-prep"
+          wild_parts = [f"seed `{os.environ.get('WILD_SEED', '')}`", f"mode `{mode_label}`"]
+          if os.environ.get("WILD_MANIFEST_RUN", "").strip():
+              wild_parts.append(f"replay manifest from run `{os.environ['WILD_MANIFEST_RUN'].strip()}`")
+          else:
+              wild_parts.append(
+                  f"Stage 1 product-blind LLM Curator `{os.environ.get('CURATOR_MODEL', '')}` "
+                  f"via {os.environ.get('CURATOR_PROTOCOL', 'anthropic')}"
+              )
+          if os.environ.get("WILD_GITHUB_QUERY", "").strip():
+              wild_parts.append(f"query `{os.environ['WILD_GITHUB_QUERY'].strip()}`")
+          repo_urls = json.loads(os.environ.get("WILD_REPO_URLS_JSON") or "[]")
+          if repo_urls:
+              wild_parts.append(f"repo_urls={len(repo_urls)}")
           lines = [
-              "## Agent eval plan",
+              "## Agent eval budget & two-stage wild plan",
               "",
               f"- agents: {', '.join(agents)}",
               f"- scenarios: {len(scenarios)}",
@@ -408,21 +385,13 @@ jobs:
               f"{len(shards)} shard(s)",
               f"- models: claude `{os.environ.get('CLAUDE_MODEL', '')}` · "
               f"codex `{os.environ.get('CODEX_MODEL', '')}`",
+              "- wild curation: " + ", ".join(wild_parts),
           ]
-          if os.environ.get("USE_WILD") == "true":
-              mode_label = "pre-adopt" if os.environ.get("WILD_PRE_ADOPT") == "true" else "zero-prep"
-              wild_parts = [f"seed `{os.environ.get('WILD_SEED', '')}`", f"mode `{mode_label}`"]
-              if os.environ.get("WILD_GITHUB_QUERY", "").strip():
-                  wild_parts.append(f"query `{os.environ['WILD_GITHUB_QUERY'].strip()}`")
-              repo_urls = json.loads(os.environ.get("WILD_REPO_URLS_JSON") or "[]")
-              if repo_urls:
-                  wild_parts.append(f"repo_urls={len(repo_urls)}")
-              lines.append("- wild black-box suite: " + ", ".join(wild_parts))
           if os.environ.get("USE_JUDGE") == "true":
               swap_label = "off" if os.environ.get("NO_JUDGE_SWAP") == "true" else "dual-pass swap"
               lines.append(
                   f"- blind LLM judge: `{os.environ.get('JUDGE_MODEL', '')}` "
-                  f"via {os.environ.get('JUDGE_PROTOCOL', 'openai')} ({swap_label})"
+                  f"via {os.environ.get('JUDGE_PROTOCOL', 'anthropic')} ({swap_label})"
               )
           lines.extend([
               f"- bundled skill: `{skill_sha[:12]}`",
@@ -438,7 +407,7 @@ jobs:
           with summary.open("a", encoding="utf-8") as handle:
               handle.write("\n".join(lines) + "\n")
           PY
-      - name: Share the built binary with the shards
+      - name: Share the built binary with downstream jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-eval-binary
@@ -447,11 +416,11 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  capacity:
-    name: Agent eval / capacity
-    needs: plan
+  curate:
+    name: Agent eval / curate
+    needs: budget
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     environment: agent-eval
     steps:
       - name: Check out the engine
@@ -459,33 +428,26 @@ jobs:
         with:
           persist-credentials: false
           path: source
-      - name: Download the engine under test
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          name: agent-eval-binary
-          path: source/bin
-      - name: Restore the binary's execute bit
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Artifacts do not preserve file modes; the engine probe below runs
-          # the same binary the shards will run.
-          chmod +x source/bin/oberth
+          go-version-file: source/engine/go.mod
+          cache-dependency-path: source/engine/go.sum
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v4
+        with:
+          node-version: '22.20.0'
       - name: Probe the gateway at the planned concurrency
         working-directory: source
         shell: bash
         env:
           AGENT_GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           AGENT_GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
-          CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
-          CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
-          MAX_PARALLEL: ${{ fromJSON(needs.plan.outputs.options).max_parallel }}
+          CLAUDE_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
+          CODEX_MODEL: ${{ fromJSON(needs.budget.outputs.options).codex_model }}
+          MAX_PARALLEL: ${{ fromJSON(needs.budget.outputs.options).max_parallel }}
         run: |
           set -euo pipefail
-          # The matrix assumes the provider can sustain max_parallel shards.
-          # Probe that assumption with a few real requests per agent before a
-          # shard spends a minute of model time: a model that is missing,
-          # overloaded or rejects the second turn fails here, cheaply.
           for agent in ${AGENTS//,/ }; do
             case "$agent" in
               claude|codex) ;;
@@ -497,38 +459,145 @@ jobs:
               --codex-model "$CODEX_MODEL" \
               --concurrency "$MAX_PARALLEL"
           done
+      - name: Curate and physically verify wild-manifest.json (Stage 1)
+        if: fromJSON(needs.budget.outputs.options).use_wild
+        working-directory: source
+        shell: bash
+        env:
+          GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
+          GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SCENARIOS: ${{ needs.budget.outputs.expected_scenarios }}
+          WILD_SEED: ${{ fromJSON(needs.budget.outputs.options).seed || '' }}
+          WILD_GITHUB_QUERY: ${{ fromJSON(needs.budget.outputs.options).github_query }}
+          WILD_REPO_URLS_JSON: ${{ toJSON(fromJSON(needs.budget.outputs.options).repo_urls) }}
+          WILD_MANIFEST_RUN: ${{ fromJSON(needs.budget.outputs.options).wild_manifest_run }}
+          CURATOR_MODEL: ${{ fromJSON(needs.budget.outputs.options).curator_model }}
+          CURATOR_PROTOCOL: ${{ fromJSON(needs.budget.outputs.options).curator_protocol }}
+          CURATOR_TIMEOUT_S: ${{ fromJSON(needs.budget.outputs.options).curator_timeout_s }}
+          CURATOR_MAX_CANDIDATES: ${{ fromJSON(needs.budget.outputs.options).curator_max_candidates }}
+        run: |
+          set -euo pipefail
+          out_dir="$GITHUB_WORKSPACE/wild-curated"
+          mkdir -p "$out_dir"
+          chmod 700 "$out_dir"
+
+          if [[ -n "$WILD_MANIFEST_RUN" ]]; then
+            echo "Reusing frozen wild-manifest.json from run $WILD_MANIFEST_RUN"
+            gh run download "$WILD_MANIFEST_RUN" -n agent-eval-wild-manifest -D "$out_dir"
+            chmod 600 "$out_dir/wild-manifest.json"
+            PYTHONPATH="eval" python3 - "$out_dir/wild-manifest.json" <<'PY'
+          import sys
+          from pathlib import Path
+          from oberth_eval.wild_curator import load_wild_manifest, render_manifest_summary_markdown
+
+          path = Path(sys.argv[1])
+          doc = load_wild_manifest(path)
+          summary_path = path.parent / "wild-manifest-summary.md"
+          if not summary_path.is_file():
+              summary_path.write_text(render_manifest_summary_markdown(doc), encoding="utf-8")
+          print(f"Loaded frozen manifest: {len(doc['entries'])} curated slot(s), seed={doc.get('seed')}")
+          PY
+          else
+            curate_args=(
+              eval/run.py --curate-wild
+              --suite "$SUITE"
+              --scenarios "$EXPECTED_SCENARIOS"
+              --repeat "$REPEAT"
+              --seed "$WILD_SEED"
+              --out "$out_dir"
+              --wild-manifest "$out_dir/wild-manifest.json"
+              --curator-endpoint "$GATEWAY_BASE_URL"
+              --curator-model "$CURATOR_MODEL"
+              --curator-protocol "$CURATOR_PROTOCOL"
+              --curator-key-env GATEWAY_API_KEY
+              --curator-timeout-s "$CURATOR_TIMEOUT_S"
+              --curator-max-candidates "$CURATOR_MAX_CANDIDATES"
+            )
+            if [[ -n "$WILD_GITHUB_QUERY" ]]; then
+              curate_args+=(--github-query "$WILD_GITHUB_QUERY")
+            fi
+            mapfile -t parsed_urls < <(python3 -c 'import json, os; [print(u) for u in json.loads(os.environ.get("WILD_REPO_URLS_JSON") or "[]") if u]')
+            for url in "${parsed_urls[@]}"; do
+              curate_args+=(--repo-url "$url")
+            done
+            python3 "${curate_args[@]}"
+            # Remove ephemeral repo clone cache before uploading artifact.
+            rm -rf "$out_dir/.curate-repo-cache"
+          fi
+
+          if [[ -f "$out_dir/wild-manifest-summary.md" ]]; then
+            cat "$out_dir/wild-manifest-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Scrub secrets from curated manifest artifacts
+        id: scrub_curated
+        if: always()
+        shell: bash
+        env:
+          GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "source/eval")
+          from oberth_eval.agents import collect_secret_values, scrub_artifact_tree
+
+          secrets = collect_secret_values(
+              ("GATEWAY_API_KEY", "GH_TOKEN"),
+              [os.environ.get("GATEWAY_API_KEY", ""), os.environ.get("GH_TOKEN", "")],
+          )
+          target = Path("wild-curated")
+          if target.exists():
+              scrub_artifact_tree(target, secrets)
+          PY
+      - name: Upload frozen wild-manifest.json
+        if: success() && steps.scrub_curated.outcome == 'success' && fromJSON(needs.budget.outputs.options).use_wild
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: agent-eval-wild-manifest
+          path: |
+            wild-curated/wild-manifest.json
+            wild-curated/wild-manifest-summary.md
+          overwrite: true
+          retention-days: 30
+          if-no-files-found: error
 
   matrix:
     name: Agent eval / ${{ matrix.name }}
-    needs: [plan, capacity]
+    needs: [budget, curate]
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.options).shard_timeout_minutes }}
+    timeout-minutes: ${{ fromJSON(needs.budget.outputs.options).shard_timeout_minutes }}
     environment: agent-eval
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan.outputs.options).max_parallel }}
+      max-parallel: ${{ fromJSON(needs.budget.outputs.options).max_parallel }}
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+        include: ${{ fromJSON(needs.budget.outputs.shards) }}
     env:
       AGENT: ${{ matrix.agent }}
       SHARD_NAME: ${{ matrix.name }}
       SHARD_SCENARIOS: ${{ matrix.scenarios }}
-      CLAUDE_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
-      CODEX_MODEL: ${{ fromJSON(needs.plan.outputs.options).codex_model }}
-      COMPARE: ${{ fromJSON(needs.plan.outputs.options).compare }}
-      RUN_TIMEOUT: ${{ fromJSON(needs.plan.outputs.options).run_timeout }}
-      MAX_CONSECUTIVE_FAILURES: ${{ fromJSON(needs.plan.outputs.options).max_consecutive_failures }}
-      RESUME_RUN: ${{ fromJSON(needs.plan.outputs.options).resume_run }}
-      RETRY_AGENT_ERRORS: ${{ fromJSON(needs.plan.outputs.options).retry_agent_errors }}
-      WILD_SEED: ${{ fromJSON(needs.plan.outputs.options).seed || '' }}
-      WILD_PRE_ADOPT: ${{ fromJSON(needs.plan.outputs.options).pre_adopt }}
-      WILD_GITHUB_QUERY: ${{ fromJSON(needs.plan.outputs.options).github_query }}
-      WILD_REPO_URLS_JSON: ${{ toJSON(fromJSON(needs.plan.outputs.options).repo_urls) }}
-      JUDGE_MODEL: ${{ fromJSON(needs.plan.outputs.options).judge_model }}
-      JUDGE_PROTOCOL: ${{ fromJSON(needs.plan.outputs.options).judge_protocol }}
-      JUDGE_PATH: ${{ fromJSON(needs.plan.outputs.options).judge_path }}
-      JUDGE_TIMEOUT_S: ${{ fromJSON(needs.plan.outputs.options).judge_timeout_s }}
-      NO_JUDGE_SWAP: ${{ fromJSON(needs.plan.outputs.options).no_judge_swap }}
+      CLAUDE_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
+      CODEX_MODEL: ${{ fromJSON(needs.budget.outputs.options).codex_model }}
+      COMPARE: ${{ fromJSON(needs.budget.outputs.options).compare }}
+      RUN_TIMEOUT: ${{ fromJSON(needs.budget.outputs.options).run_timeout }}
+      MAX_CONSECUTIVE_FAILURES: ${{ fromJSON(needs.budget.outputs.options).max_consecutive_failures }}
+      RESUME_RUN: ${{ fromJSON(needs.budget.outputs.options).resume_run }}
+      RETRY_AGENT_ERRORS: ${{ fromJSON(needs.budget.outputs.options).retry_agent_errors }}
+      WILD_SEED: ${{ fromJSON(needs.budget.outputs.options).seed || '' }}
+      USE_WILD: ${{ fromJSON(needs.budget.outputs.options).use_wild }}
+      WILD_PRE_ADOPT: ${{ fromJSON(needs.budget.outputs.options).pre_adopt }}
+      WILD_GITHUB_QUERY: ${{ fromJSON(needs.budget.outputs.options).github_query }}
+      WILD_REPO_URLS_JSON: ${{ toJSON(fromJSON(needs.budget.outputs.options).repo_urls) }}
+      JUDGE_MODEL: ${{ fromJSON(needs.budget.outputs.options).judge_model }}
+      JUDGE_PROTOCOL: ${{ fromJSON(needs.budget.outputs.options).judge_protocol }}
+      JUDGE_PATH: ${{ fromJSON(needs.budget.outputs.options).judge_path }}
+      JUDGE_TIMEOUT_S: ${{ fromJSON(needs.budget.outputs.options).judge_timeout_s }}
+      NO_JUDGE_SWAP: ${{ fromJSON(needs.budget.outputs.options).no_judge_swap }}
     steps:
       - name: Check out the engine
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -540,17 +609,23 @@ jobs:
         with:
           name: agent-eval-binary
           path: source/bin
-      - name: Restore the binary's execute bit
+      - name: Download frozen wild-manifest.json
+        if: fromJSON(needs.budget.outputs.options).use_wild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-eval-wild-manifest
+          path: ${{ runner.temp }}/agent-eval/curated
+      - name: Restore the binary execute bit and lock manifest permissions
         shell: bash
         run: |
           set -euo pipefail
-          # Artifacts do not preserve file modes; the harness invokes the
-          # binary by path.
           chmod +x source/bin/oberth
+          mkdir -p "$RUNNER_TEMP/agent-eval/curated"
+          if [[ "$USE_WILD" == "true" ]]; then
+            chmod 600 "$RUNNER_TEMP/agent-eval/curated/wild-manifest.json"
+          fi
           source/bin/oberth version --json
       - name: Set up Go
-        # The platform benchmark's Go service is prepared with `go build`, so
-        # the shard runner needs the toolchain before any run starts.
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: source/engine/go.mod
@@ -563,8 +638,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # A fresh runner per shard: install only the provider this shard
-          # exercises, not every supported provider.
           mkdir -p "$RUNNER_TEMP/agent-eval"
           case "$AGENT" in
             claude) package='@anthropic-ai/claude-code@2.1.334' ;;
@@ -586,11 +659,6 @@ jobs:
           config_dir="$RUNNER_TEMP/agent-eval"
           catalog="$config_dir/models.json"
           mkdir -p "$config_dir/codex-home"
-          # Codex's built-in metadata for GPT-6 models selects code-mode-only
-          # and Responses Lite, which sends tools as additional_tools input
-          # items instead of standard Responses function tools. Patch the
-          # catalog for this run so Codex uses the same direct function tools
-          # as the other agents; the gateway needs no Codex-specific branch.
           CODEX_HOME="$config_dir/codex-home" codex debug models > "$catalog"
           PYTHONPATH="$GITHUB_WORKSPACE/source/eval" python3 -m oberth_eval.codex_catalog \
             --catalog "$catalog" --model "$CODEX_MODEL"
@@ -598,10 +666,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Run the Runtime Service, fixture services, and coding agent as a
-          # dedicated unprivileged user (`evalagent`) so the harness source,
-          # bundled skill, report directory, and private action log stay
-          # unreadable at the OS permission boundary (0700 runner).
           if ! id -u evalagent >/dev/null 2>&1; then
             sudo useradd -m -s /bin/bash -G docker evalagent
           else
@@ -611,8 +675,6 @@ jobs:
           sudo chmod 0440 /etc/sudoers.d/evalagent
           sudo visudo -cf /etc/sudoers.d/evalagent
 
-          # Copy the engine binary and Codex catalog to neutral system paths so
-          # evalagent can invoke them without traversing `source` or RUNNER_TEMP.
           sudo install -d -o root -g root -m 0711 /usr/local/libexec/rt-bin
           sudo install -d -m 0755 /usr/local/share/codex-catalog
           sudo install -o root -g root -m 0555 "$GITHUB_WORKSPACE/source/bin/oberth" /usr/local/libexec/rt-bin/oberth
@@ -622,18 +684,28 @@ jobs:
 
           mkdir -p "$GITHUB_WORKSPACE/agent-eval-report"
           chmod 700 "$GITHUB_WORKSPACE/source" \
-            "$RUNNER_TEMP" "$RUNNER_TEMP/agent-eval" "$GITHUB_WORKSPACE/agent-eval-report"
+            "$RUNNER_TEMP" "$RUNNER_TEMP/agent-eval" "$RUNNER_TEMP/agent-eval/curated" \
+            "$GITHUB_WORKSPACE/agent-eval-report"
 
           # Fail fast before spending model tokens: prove evalagent cannot read
-          # harness/skill files, yet can execute the agent CLI, toolchain,
-          # neutral oberth binary, and Docker with preserved environment + PATH.
-          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/eval/oberth_eval/suites/platform.py"); then
+          # harness source, bundled skill, or the frozen Curator manifest.
+          if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/eval/oberth_eval/suites/wild.py"); then
             echo "isolation check failed: evalagent can read harness source" >&2
             exit 1
           fi
           if (cd /tmp && sudo -n -u evalagent test -r "$GITHUB_WORKSPACE/source/skills/option-berth/SKILL.md"); then
             echo "isolation check failed: evalagent can read bundled skill" >&2
             exit 1
+          fi
+          if [[ "$USE_WILD" == "true" ]]; then
+            if [[ ! -f "$RUNNER_TEMP/agent-eval/curated/wild-manifest.json" ]]; then
+              echo "missing frozen wild-manifest.json for wild run" >&2
+              exit 1
+            fi
+            if (cd /tmp && sudo -n -u evalagent test -r "$RUNNER_TEMP/agent-eval/curated/wild-manifest.json"); then
+              echo "isolation check failed: evalagent can read wild-manifest.json" >&2
+              exit 1
+            fi
           fi
           if (cd /tmp && sudo -n -u evalagent test -r "$RUNNER_TEMP/agent-eval"); then
             echo "isolation check failed: evalagent can read RUNNER_TEMP/agent-eval" >&2
@@ -661,20 +733,13 @@ jobs:
         working-directory: source
         shell: bash
         env:
-          # Claude Code uses the Anthropic protocol. Pin every model alias to
-          # the selected model so background calls never reach a default
-          # Anthropic model, disable server-side auto-mode checks for custom
-          # gateways, declare the custom model's capabilities and context
-          # window, and bound single-turn API/stream waits below RUN_TIMEOUT so
-          # a stalled stream retries instead of burning the whole run. Effort
-          # stays at Claude Code's default (high).
           ANTHROPIC_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.LLM_GATEWAY_API_KEY }}
-          ANTHROPIC_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
-          ANTHROPIC_SMALL_FAST_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
-          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
-          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ fromJSON(needs.plan.outputs.options).claude_model }}
+          ANTHROPIC_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
+          ANTHROPIC_SMALL_FAST_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ fromJSON(needs.budget.outputs.options).claude_model }}
           ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES: 'effort,thinking'
           CLAUDE_CODE_AUTO_MODE_SERVER: '0'
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
@@ -682,8 +747,6 @@ jobs:
           API_TIMEOUT_MS: '180000'
           CLAUDE_STREAM_IDLE_TIMEOUT_MS: '90000'
           GATEWAY_BASE_URL: ${{ secrets.LLM_GATEWAY_BASE_URL }}
-          # One key name for every agent that speaks an OpenAI protocol;
-          # Claude uses ANTHROPIC_AUTH_TOKEN above.
           GATEWAY_API_KEY: ${{ secrets.LLM_GATEWAY_API_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -707,9 +770,6 @@ jobs:
             fi
           fi
 
-          # Assemble owner-only JSON configs for both smoke and execute so
-          # scenario ids, arms, and host paths stay out of `ps aux`. Both share
-          # the exact same provider configuration.
           python3 - "$RUNNER_TEMP/agent-eval/smoke-config.json" "$RUNNER_TEMP/agent-eval/shard-config.json" \
             "$codex_base" "$resume_journal" <<'PY'
           import json
@@ -795,6 +855,8 @@ jobs:
               "out": os.path.join(workspace, "agent-eval-report"),
               "require_comparable": True,
           }
+          if os.environ.get("USE_WILD") == "true":
+              shard_cfg["wild_manifest"] = os.path.join(runner_temp, "agent-eval", "curated", "wild-manifest.json")
           wild_seed = os.environ.get("WILD_SEED", "").strip()
           if wild_seed:
               shard_cfg["seed"] = int(wild_seed)
@@ -819,9 +881,9 @@ jobs:
               shard_cfg.update({
                   "judge_endpoint": judge_endpoint,
                   "judge_model": judge_model,
-                  "judge_protocol": os.environ.get("JUDGE_PROTOCOL", "openai").strip() or "openai",
+                  "judge_protocol": os.environ.get("JUDGE_PROTOCOL", "anthropic").strip() or "anthropic",
                   "judge_key_env": "GATEWAY_API_KEY",
-                  "judge_timeout_s": float(os.environ.get("JUDGE_TIMEOUT_S") or "90"),
+                  "judge_timeout_s": float(os.environ.get("JUDGE_TIMEOUT_S") or "120"),
               })
               if os.environ.get("NO_JUDGE_SWAP") == "true":
                   shard_cfg["no_judge_swap"] = True
@@ -839,9 +901,6 @@ jobs:
                   os.close(fd)
           PY
 
-          # A smoke is one cheap real scenario through this exact configuration.
-          # Every shard runs it: a shard is a fresh runner, and a provider that
-          # rejects turn two must fail in a minute, not after the shard's runs.
           OBERTH_HARNESS_ENTRY="$GITHUB_WORKSPACE/source/eval/run.py" \
             OBERTH_HARNESS_CONFIG="$RUNNER_TEMP/agent-eval/smoke-config.json" \
             OBERTH_HARNESS_MODE=smoke \
@@ -901,16 +960,6 @@ jobs:
           print(f"- agent: `{agent}`")
           print(f"- runs recorded: **{len(runs)}**{note}")
           print(f"- ok: {ok}, not completed: {len(runs) - ok - failed - harness}, agent errors: {failed}, harness errors: {harness}")
-          hooks = [run for run in runs if isinstance(run.get("hooks"), dict)]
-          if hooks:
-              def total(field):
-                  return sum(int(run["hooks"].get(field) or 0) for run in hooks)
-              staged = sum(1 for run in hooks if run["hooks"].get("staged"))
-              print(
-                  f"- hooks: {staged}/{len(hooks)} runs staged; delivered notes {total('delivered_notes')}, "
-                  f"triaged notes {total('triaged_notes')}, triage model calls {total('triage_model_calls')}, "
-                  f"human required {total('triage_human_required')}, unavailable {total('triage_unavailable')}"
-              )
           for row in report.get("summary") or []:
               print(
                   f"- {row['scenario']} / {row['arm']}: "
@@ -974,14 +1023,12 @@ jobs:
 
   merge:
     name: Agent eval / merge
-    needs: [plan, matrix]
+    needs: [budget, curate, matrix]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # `plan` can fail before it emits options; the merge still runs so a
-      # partial experiment is visible, and the comparison needs a fallback.
-      COMPARE: ${{ needs.plan.outputs.options && fromJSON(needs.plan.outputs.options).compare || 'auto' }}
+      COMPARE: ${{ needs.budget.outputs.options && fromJSON(needs.budget.outputs.options).compare || 'auto' }}
     steps:
       - name: Check out the engine
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -989,8 +1036,6 @@ jobs:
           persist-credentials: false
           path: source
       - name: Download every shard
-        # A missing shard is a coverage fact the merge reports; it must not stop
-        # the merge from publishing the shards that did finish.
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1000,6 +1045,8 @@ jobs:
       - name: Merge the shards into one matrix
         working-directory: source
         shell: bash
+        env:
+          EXPECTED_SCENARIOS: ${{ needs.budget.outputs.expected_scenarios }}
         run: |
           set -euo pipefail
           mapfile -t reports < <(find "$GITHUB_WORKSPACE/shards" -name report.json -print | sort)
@@ -1007,15 +1054,13 @@ jobs:
             echo "No shard produced report.json." >&2
             exit 1
           fi
-          # --merge is an append flag: every report needs its own flag. Passing
-          # `--merge r1 r2` makes argparse reject the extra paths.
           args=()
           for report in "${reports[@]}"; do
             args+=(--merge "$report")
           done
           args+=(
             --out "$GITHUB_WORKSPACE/agent-eval-merged"
-            --expect-scenarios "${{ needs.plan.outputs.expected_scenarios }}"
+            --expect-scenarios "$EXPECTED_SCENARIOS"
             --require-coverage
             --require-comparable
             --compare "$COMPARE"

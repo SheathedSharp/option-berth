@@ -9,7 +9,7 @@ only this file and its test change; the site contract stays put.
     PYTHONPATH=eval python3 -m oberth_eval.export_site report.json \
       --out site/data/eval.json \
       --run-url https://github.com/SheathedSharp/option-berth/actions/runs/123 \
-      --suite platform
+      --suite wild
 """
 from __future__ import annotations
 
@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("report", type=Path, help="a merged agent-eval report.json")
     parser.add_argument("--out", type=Path, default=Path("site/data/eval.json"))
     parser.add_argument("--run-url", required=True, help="the GitHub Actions run this report came from")
-    parser.add_argument("--suite", default="platform", help="suite name the report covers")
+    parser.add_argument("--suite", default="wild", help="suite name the report covers")
     parser.add_argument(
         "--agent", default=None,
         help="publish this agent from a multi-agent report "

@@ -568,7 +568,7 @@ def _call_judge_llm(
             for thought in reversed(thinking_parts):
                 try:
                     parsed = _extract_json_object(thought)
-                    if "candidates" in parsed or "ranking" in parsed:
+                    if parsed:
                         return parsed, None, False
                 except (ValueError, json.JSONDecodeError):
                     continue

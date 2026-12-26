@@ -94,11 +94,11 @@ class AreasTests(unittest.TestCase):
             {"engine", "git", "examples", "readiness"},
         )
 
-    def test_examples_and_platform_bench_routing(self):
+    def test_examples_routing(self):
         self.assertEqual(needed(areas.areas_for(["examples/custom-sample/README.md"])), {"examples"})
         self.assertEqual(
-            needed(areas.areas_for(["examples/platform-bench/oberth.yaml"])),
-            {"examples", "eval", "scripts"},
+            needed(areas.areas_for(["examples/hello-worktree/oberth.yaml"])),
+            {"examples"},
         )
 
     def test_scripts_and_packaging_routing(self):

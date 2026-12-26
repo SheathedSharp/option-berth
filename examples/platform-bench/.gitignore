@@ -1,7 +1,0 @@
-.runtime/
-.berth/
-services/bin/
-apps/*/dist/
-__pycache__/
-*.pyc
-.env

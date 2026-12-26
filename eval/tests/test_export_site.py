@@ -102,7 +102,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(code, 1)
 
 
-    def test_cli_defaults_to_the_platform_suite(self) -> None:
+    def test_cli_defaults_to_the_wild_suite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "report.json"
@@ -113,7 +113,7 @@ class SnapshotTests(unittest.TestCase):
                 "--run-url", "https://github.com/o/r/actions/runs/1",
             ])
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["suite"], "platform")
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["suite"], "wild")
 
 
 class SchemaCompatibilityTests(unittest.TestCase):
