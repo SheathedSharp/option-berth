@@ -4,19 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
-	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
-	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
@@ -39,13 +35,6 @@ func (b *cmdMCPBackend) Inspect(ctx context.Context, req mcp.InspectRequest) (mc
 		SkipWorld:        false,
 	})
 	if err != nil {
-		if code, _, _ := describe(err); code == "not_found" && len(req.Services) == 0 && strings.TrimSpace(req.WorktreeRoot) != "" {
-			if snap, ok, fallbackErr := b.inspectManifestless(ctx, req.WorktreeRoot); fallbackErr != nil {
-				return mcp.InspectSnapshot{}, mcpError(fallbackErr)
-			} else if ok {
-				return snap, nil
-			}
-		}
 		return mcp.InspectSnapshot{}, mcpError(err)
 	}
 
@@ -107,15 +96,14 @@ func (b *cmdMCPBackend) Inspect(ctx context.Context, req mcp.InspectRequest) (mc
 		})
 	}
 
-	extContainers, hazards := observeWorktreeComposeFacts(ctx, root, claimedPorts)
-
 	snap := mcp.InspectSnapshot{
 		World:              res.World,
 		Observation:        res.Status.Observation,
 		AdHocRuns:          adHoc,
 		UnownedPorts:       unowned,
-		ExternalContainers: extContainers,
-		ComposeHazards:     hazards,
+		ExternalContainers: res.Status.ExternalContainers,
+		ComposeHazards:     res.Status.ComposeHazards,
+		PortConflicts:      res.Status.PortConflicts,
 		ManifestMissing:    res.Status.manifestMissing,
 		WorktreeRoot:       root,
 		Identity:           res.Status.Worktree.Identity,
@@ -125,101 +113,16 @@ func (b *cmdMCPBackend) Inspect(ctx context.Context, req mcp.InspectRequest) (mc
 	if snap.ManifestMissing && root != "" {
 		snap.DeclaredCandidates = detectedCandidates(root)
 	}
-	snap.Guidance = composeObservationGuidance(snap.ManifestMissing, snap.DeclaredCandidates, extContainers, hazards)
+	hasCompose := root != "" && groups.HasComposeFile(root)
+	snap.Guidance = composeObservationGuidance(
+		snap.ManifestMissing,
+		hasCompose,
+		snap.DeclaredCandidates,
+		snap.ExternalContainers,
+		snap.PortConflicts,
+		snap.ComposeHazards,
+	)
 	return snap, nil
-}
-
-func (b *cmdMCPBackend) inspectManifestless(ctx context.Context, dir string) (mcp.InspectSnapshot, bool, error) {
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return mcp.InspectSnapshot{}, false, nil
-	}
-	name, root, err := statusProject(dir)
-	if err != nil {
-		abs, absErr := filepath.Abs(dir)
-		if absErr != nil {
-			return mcp.InspectSnapshot{}, false, nil
-		}
-		if resolved, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
-			abs = resolved
-		}
-		root = abs
-		name = filepath.Base(root)
-	}
-	if manifestAt(root) != "" {
-		return mcp.InspectSnapshot{}, false, nil
-	}
-
-	pp, _, obs, err := groupRowsObservedWith(ctx, b.noRuntimeService)
-	if err != nil {
-		return mcp.InspectSnapshot{}, false, err
-	}
-	resolvedRoot := root
-	if r, evalErr := filepath.EvalSymlinks(root); evalErr == nil {
-		resolvedRoot = r
-	}
-	allPorts := state.FromListeningAll(pp)
-	var wtPorts []state.Port
-	for _, p := range allPorts {
-		if portBelongsToWorktree(p, name, root, resolvedRoot) {
-			wtPorts = append(wtPorts, p)
-		}
-	}
-	sort.Slice(wtPorts, func(i, j int) bool { return wtPorts[i].Port < wtPorts[j].Port })
-
-	var unowned []mcp.UnownedPort
-	for _, p := range wtPorts {
-		cmdText := strings.TrimSpace(p.Command)
-		if cmdText == "" {
-			cmdText = strings.TrimSpace(p.DisplayName)
-		}
-		unowned = append(unowned, mcp.UnownedPort{
-			Port:    p.Port,
-			PID:     p.PID,
-			Command: cmdText,
-		})
-	}
-
-	branch := ""
-	if t, gitErr := git.ReadTree(ctx, root); gitErr == nil {
-		branch = t.Branch
-	}
-	rootCopy := root
-	identity := groups.WorktreeTokenFor(root)
-	group := state.Group{
-		Name:     name,
-		Identity: identity,
-		RootDir:  &rootCopy,
-		Branch:   branch,
-		Status:   "stopped",
-		Members:  []int{},
-		Services: []state.Service{},
-		Machine:  []state.MachineRef{},
-	}
-	pubObs := publicObservation(obs)
-	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
-		ObservedAt:  time.Now().UTC().Format(time.RFC3339),
-		Group:       group,
-		Ports:       wtPorts,
-		Observation: pubObs,
-	})
-	candidates := detectedCandidates(root)
-	extContainers, hazards := observeWorktreeComposeFacts(ctx, root, nil)
-	guidance := composeObservationGuidance(true, candidates, extContainers, hazards)
-	return mcp.InspectSnapshot{
-		World:              world,
-		Observation:        pubObs,
-		UnownedPorts:       unowned,
-		ExternalContainers: extContainers,
-		ComposeHazards:     hazards,
-		DeclaredCandidates: candidates,
-		Guidance:           guidance,
-		ManifestMissing:    true,
-		WorktreeRoot:       root,
-		Identity:           identity,
-		Branch:             branch,
-		Group:              name,
-	}, true, nil
 }
 
 func portBelongsToWorktree(p state.Port, groupName, root, resolvedRoot string) bool {

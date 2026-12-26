@@ -57,6 +57,7 @@ type InspectSnapshot struct {
 	UnownedPorts       []UnownedPort
 	ExternalContainers []ExternalContainer
 	ComposeHazards     []groups.ComposeHazard
+	PortConflicts      []PortConflict
 	DeclaredCandidates []DeclaredCandidate
 	Guidance           string
 	ManifestMissing    bool
@@ -66,17 +67,33 @@ type InspectSnapshot struct {
 	Group              string
 }
 
-// ExternalContainer is a running Docker Compose container attributed to this
-// worktree or a sibling worktree of the same repository that is not owned by a
-// managed oberth service run.
+// ExternalContainer is a Docker Compose container (running, exited, restarting,
+// etc.) attributed to this worktree or a sibling worktree of the same
+// repository that is not owned by a managed oberth service run.
 type ExternalContainer struct {
 	Name           string `json:"name"`
 	Image          string `json:"image,omitempty"`
+	State          string `json:"state,omitempty"`
+	Status         string `json:"status,omitempty"`
 	Ports          []int  `json:"ports,omitempty"`
 	ComposeService string `json:"compose_service,omitempty"`
 	ComposeProject string `json:"compose_project,omitempty"`
 	Scope          string `json:"scope"`
 	WorkingDir     string `json:"working_dir,omitempty"`
+}
+
+// PortConflict describes a declared project port (for example, published by
+// Docker Compose) currently held by another listener outside this worktree's
+// running stack.
+type PortConflict struct {
+	Port            int    `json:"port"`
+	Service         string `json:"service,omitempty"`
+	Source          string `json:"source,omitempty"`
+	HolderPID       int    `json:"holder_pid,omitempty"`
+	HolderCmd       string `json:"holder_cmd,omitempty"`
+	HolderScope     string `json:"holder_scope"`
+	HolderWorktree  string `json:"holder_worktree,omitempty"`
+	HolderContainer string `json:"holder_container,omitempty"`
 }
 
 // DeclaredCandidate is a runnable service declared in compose, package.json, or

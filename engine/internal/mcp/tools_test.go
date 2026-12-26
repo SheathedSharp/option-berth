@@ -152,6 +152,29 @@ func TestInspectHealthyWithDriftsIncludesDiagnosis(t *testing.T) {
 	}
 }
 
+func TestInspectEmitsPortConflicts(t *testing.T) {
+	root := t.TempDir()
+	w := runtimecore.World{
+		Schema: runtimecore.WorldSchema, Revision: "r1",
+		Coverage: runtimecore.CoverageObservable, Health: runtimecore.WorldBroken,
+		Diagnosis: runtimecore.CausalDiagnosis{Healthy: false, Summary: "1 declared port conflict(s) detected"},
+	}
+	mb := &mockBackend{
+		inspectSnap: mcp.InspectSnapshot{
+			World: w,
+			PortConflicts: []mcp.PortConflict{
+				{Port: 3000, Service: "ztnet", Source: "docker-compose.yml", HolderPID: 206, HolderCmd: "python3 -m http.server 3000", HolderScope: "external_host"},
+			},
+		},
+	}
+	s := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: root})
+	res := callTool(t, s, context.Background(), "oberth_inspect", map[string]any{"worktree": root})
+	body := structured(t, res)
+	if lengthOf(body["port_conflicts"]) != 1 {
+		t.Fatalf("port_conflicts = %#v, want 1 conflict", body["port_conflicts"])
+	}
+}
+
 func TestLogsDefaultsAndUnknownField(t *testing.T) {
 	root := t.TempDir()
 	mb := &mockBackend{logsSnap: mcp.LogsSnapshot{Lines: []string{"err line"}}}

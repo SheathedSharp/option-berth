@@ -231,6 +231,9 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	if len(snap.ComposeHazards) > 0 {
 		body["compose_hazards"] = snap.ComposeHazards
 	}
+	if len(snap.PortConflicts) > 0 {
+		body["port_conflicts"] = snap.PortConflicts
+	}
 	if len(snap.DeclaredCandidates) > 0 {
 		body["declared_candidates"] = snap.DeclaredCandidates
 	}

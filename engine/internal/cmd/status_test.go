@@ -266,9 +266,18 @@ func TestBuildStatusDocumentSurfacesManifestlessAdHocRunsAndExits(t *testing.T) 
 		scanProbe = origScanProbe
 	})
 
-	// Empty git checkout without oberth.yaml, listeners, live runs, or exits still returns not_found.
-	if _, err := buildStatusDocumentWith(context.Background(), repo, false, nil, true); err == nil {
-		t.Fatal("expected not_found for idle manifest-less repo with no runs or exits")
+	// Reality-first observation: an idle manifest-less git checkout still returns
+	// live observation facts (manifestMissing=true) rather than failing with not_found.
+	idleDoc, err := buildStatusDocumentWith(context.Background(), repo, false, nil, true)
+	if err != nil {
+		t.Fatalf("buildStatusDocumentWith(idle manifest-less): %v", err)
+	}
+	if !idleDoc.manifestMissing || idleDoc.Worktree.Status != "stopped" {
+		t.Fatalf("idle manifest-less doc = manifestMissing:%v status:%q, want true/stopped", idleDoc.manifestMissing, idleDoc.Worktree.Status)
+	}
+	// Filtering named services without a manifest still fails with not_found.
+	if _, err := buildStatusDocumentWith(context.Background(), repo, false, []string{"api"}, true); err == nil {
+		t.Fatal("expected not_found when --only filters services without a manifest")
 	} else if code, _, _ := describe(err); code != "not_found" {
 		t.Fatalf("error code = %q, want not_found (err=%v)", code, err)
 	}

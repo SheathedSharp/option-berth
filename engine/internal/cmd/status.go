@@ -143,12 +143,15 @@ type statusDocument struct {
 	// worth taking. It is omitted when the world is clean or idle, so a healthy
 	// status document keeps its existing shape.
 	Diagnosis *runtimecore.CausalDiagnosis `json:"diagnosis,omitempty"`
-	// ExternalContainers lists running Docker Compose containers attributed to
-	// this worktree or a sibling worktree that are not managed by oberth.
+	// ExternalContainers lists Docker Compose containers (running or exited)
+	// attributed to this worktree or a sibling worktree that are not managed by oberth.
 	ExternalContainers []mcp.ExternalContainer `json:"external_containers,omitempty"`
 	// ComposeHazards lists static collision hazards (hardcoded container_name,
 	// linked-worktree fixed host ports) found in the repository's Compose file.
 	ComposeHazards []groups.ComposeHazard `json:"compose_hazards,omitempty"`
+	// PortConflicts lists declared project ports currently held by external
+	// processes, sibling worktrees, or foreign containers.
+	PortConflicts []mcp.PortConflict `json:"port_conflicts,omitempty"`
 	// bridge is this worktree's link to the runtime service and the coding
 	// agent, read from facts that already exist. It is the human screen's
 	// explanation of "is this wired, and what is oberth doing"; it stays off the
@@ -298,9 +301,23 @@ func buildStatusDocument(ctx context.Context, dir string, mark bool, only []stri
 }
 
 func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []string, noRuntimeService bool) (statusDocument, error) {
+	info, statErr := os.Stat(dir)
+	if statErr != nil || !info.IsDir() {
+		return statusDocument{}, failHint("not_found",
+			fmt.Sprintf("directory %s does not exist", shortPath(dir)),
+			"pass an existing worktree path, or run `oberth worktrees` to list known checkouts")
+	}
 	name, root, err := statusProject(dir)
 	if err != nil {
-		return statusDocument{}, err
+		abs, absErr := filepath.Abs(dir)
+		if absErr != nil {
+			return statusDocument{}, err
+		}
+		if resolved, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+			abs = resolved
+		}
+		root = abs
+		name = filepath.Base(root)
 	}
 
 	// One snapshot for everything the runtime service knows: the group row already
@@ -384,9 +401,24 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 			}
 		}
 		if group == nil {
-			return statusDocument{}, failHint("not_found",
-				fmt.Sprintf("no project named %q", name),
-				"a project needs an oberth.yaml; `oberth init` writes one")
+			if len(only) > 0 {
+				return statusDocument{}, failHint("not_found",
+					fmt.Sprintf("no project named %q", name),
+					"a project needs an oberth.yaml to filter named services; omit --only to observe live reality")
+			}
+			// Reality-first observation: any existing directory or git checkout
+			// without oberth.yaml still has observable listeners, external
+			// Compose containers, hazards, and declared port conflicts.
+			rootCopy := root
+			group = &state.Group{
+				Name:     name,
+				RootDir:  &rootCopy,
+				Status:   "stopped",
+				Members:  []int{},
+				Services: []state.Service{},
+				Machine:  []state.MachineRef{},
+			}
+			groups.DescribeGroup(group)
 		}
 	}
 	if group.RootDir != nil && *group.RootDir != "" {
@@ -418,9 +450,15 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	// stopped-looking service from being started a second time.
 	allPorts := state.FromListeningAll(pp)
 	groups.StampServicePortRuns(allPorts, []state.Group{*group})
+	resolvedRoot := root
+	if r, evalErr := filepath.EvalSymlinks(root); evalErr == nil {
+		resolvedRoot = r
+	}
+	isManifestMissing := missingManifest(*group)
 	ports := make([]state.Port, 0, len(allPorts))
 	for _, p := range allPorts {
-		if p.Group != nil && *p.Group == name {
+		if (p.Group != nil && *p.Group == name) ||
+			(isManifestMissing && portBelongsToWorktree(p, name, root, resolvedRoot)) {
 			ports = append(ports, p)
 		}
 	}
@@ -487,6 +525,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 		}
 	}
 	doc.ExternalContainers, doc.ComposeHazards = observeWorktreeComposeFacts(ctx, root, claimedPorts)
+	doc.PortConflicts = detectDeclaredPortConflicts(root, name, allPorts, doc.ExternalContainers, claimedPorts)
 	doc.Diagnosis = statusDiagnosis(doc)
 	if pending, ok := draft.PendingFor(name); ok {
 		doc.Drafts = append(doc.Drafts, pending)
@@ -536,6 +575,7 @@ func statusDiagnosis(doc statusDocument) *runtimecore.CausalDiagnosis {
 		FirstErrors:   runtimeInspectFirstErrors(doc),
 		StateBranches: doc.stateBranches,
 	})
+	applyExternalDiagnosis(&world, doc.ExternalContainers, doc.PortConflicts)
 	diagnosis := world.Diagnosis
 	if diagnosis.Healthy && len(diagnosis.RootCauses) == 0 &&
 		len(diagnosis.Drifts) == 0 && len(diagnosis.Loops) == 0 {
