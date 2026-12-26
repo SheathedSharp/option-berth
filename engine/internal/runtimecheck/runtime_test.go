@@ -114,6 +114,61 @@ func TestUnchangedRuntimeRefreshDoesNotInventAnObservationFailure(t *testing.T) 
 	}
 }
 
+func TestSteadyStateBusyReadDoesNotFabricateBlindSnapshot(t *testing.T) {
+	now := time.Now()
+	var scans atomic.Int32
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	loop, _, _, _, fixtureRelease := fixtureWithRegistry(t, func(r *runsreg.Registry) groups.Registry { return r }, func(o *scanner.Options) {
+		o.Now = func() time.Time { return now }
+		o.ScanContext = func(ctx context.Context, _ scanner.Include) ([]ports.ListeningPort, error) {
+			n := scans.Add(1)
+			if n == 2 {
+				entered <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []ports.ListeningPort{{Port: 3000, PID: 4242, Process: "node"}}, nil
+		}
+	})
+	defer close(fixtureRelease)
+
+	// Expire the listener cache so the next read needs a fresh listener scan.
+	now = now.Add(scanner.CacheTTL + time.Second)
+	rescanDone := make(chan error, 1)
+	go func() {
+		_, err := loop.RescanContext(context.Background(), scanner.Include{})
+		rescanDone <- err
+	}()
+	<-entered
+
+	// Release the in-flight scan shortly after the reader arrives so an
+	// unchanged steady-state read coalesces or rescans cleanly instead of
+	// short-circuiting with a synthetic runtime_registry observation failure.
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		close(release)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	snap, err := loop.SnapshotAllContext(ctx, scanner.Include{})
+	if err != nil {
+		t.Fatalf("SnapshotAllContext failed: %v", err)
+	}
+	if err := <-rescanDone; err != nil {
+		t.Fatalf("RescanContext failed: %v", err)
+	}
+	if snap.Observation != nil {
+		t.Fatalf("steady-state busy read fabricated observation failure: %+v", snap.Observation)
+	}
+	if len(snap.Ports) != 1 || snap.Ports[0].Port != 3000 {
+		t.Fatalf("steady-state busy read lost live listeners: %+v", snap.Ports)
+	}
+}
+
 type stagedRegistry struct {
 	*runsreg.Registry
 	armed            atomic.Bool

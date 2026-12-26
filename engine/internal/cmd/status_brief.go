@@ -37,6 +37,7 @@ type briefStatusDocument struct {
 	Diagnosis          *runtimecore.CausalDiagnosis `json:"diagnosis,omitempty"`
 	ExternalContainers []mcp.ExternalContainer      `json:"external_containers,omitempty"`
 	ComposeHazards     []groups.ComposeHazard       `json:"compose_hazards,omitempty"`
+	PortConflicts      []mcp.PortConflict           `json:"port_conflicts,omitempty"`
 }
 
 type briefWorktree struct {
@@ -233,6 +234,7 @@ func briefStatusFrom(doc statusDocument) briefStatusDocument {
 		Diagnosis:          doc.Diagnosis,
 		ExternalContainers: doc.ExternalContainers,
 		ComposeHazards:     doc.ComposeHazards,
+		PortConflicts:      doc.PortConflicts,
 	}
 
 	for _, port := range doc.Ports {

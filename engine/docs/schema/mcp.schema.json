@@ -5,7 +5,7 @@
   "tools": [
     {
       "name": "oberth_inspect",
-      "description": "Inspect runtime world (services, ports, drifts, diagnosis); use scope='worktrees' to list checkouts, since_revision for delta.",
+      "description": "Inspect runtime world (services, external_containers, port_conflicts, compose_hazards, diagnosis); scope='worktrees' lists checkouts.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

@@ -271,10 +271,9 @@ func (s *Server) handleInitialize(raw json.RawMessage) (any, *JSONRPCError) {
 }
 
 func serverInstructions() string {
-	return "Use oberth_inspect before changing runtime state. " +
-		"Resolve worktree via explicit path, --worktree, or a single MCP root. " +
-		"Empty or blind observation is not proof nothing runs—read logs and inspect again. " +
-		"Loop: inspect → logs on failures → up/restart → inspect."
+	return "Call oberth_inspect once before changing runtime state (reports services, external_containers, port_conflicts, compose_hazards, and git worktrees). " +
+		"On Compose repos without oberth.yaml, operate directly with isolated `docker compose -p` after inspecting—do not author oberth.yaml to wrap Compose, and never kill external/sibling holders. " +
+		"For managed oberth.yaml projects: inspect → logs on failures → up/restart → inspect."
 }
 
 func negotiateProtocol(client string) string {

@@ -28,6 +28,8 @@ type container struct {
 	// com.docker.compose.project.working_dir. The group resolver uses it to
 	// merge a Compose project into the git checkout it belongs to.
 	composeWorkingDir string
+	state             string // State (running, exited, restarting, ...)
+	status            string // Status (Up 2 hours, Exited (137) 5 seconds ago, ...)
 }
 
 // portMapping is one published pair from `docker ps`'s Ports column: the port
@@ -524,22 +526,24 @@ func formatContainerDuration(age time.Duration) string {
 	}
 }
 
-// ObservedContainer is a read-only summary of one running Docker container
-// reported by `docker ps`, including its Compose project labels and published
-// host ports.
+// ObservedContainer is a read-only summary of one Docker container reported by
+// `docker ps -a`, including its lifecycle state/status, Compose project labels,
+// and published host ports.
 type ObservedContainer struct {
 	Name              string `json:"name"`
 	Image             string `json:"image,omitempty"`
+	State             string `json:"state,omitempty"`
+	Status            string `json:"status,omitempty"`
 	Ports             []int  `json:"ports,omitempty"`
 	ComposeService    string `json:"compose_service,omitempty"`
 	ComposeProject    string `json:"compose_project,omitempty"`
 	ComposeWorkingDir string `json:"compose_working_dir,omitempty"`
 }
 
-// ListContainers returns all currently running containers observed via
-// `docker ps`, bounded by ctx (or CLITimeout when ctx carries no deadline).
-// A missing or unreachable Docker Engine returns an error rather than
-// pretending zero containers exist.
+// ListContainers returns all Docker containers (running, exited, restarting,
+// etc.) observed via `docker ps -a`, bounded by ctx (or CLITimeout when ctx
+// carries no deadline). A missing or unreachable Docker Engine returns an
+// error rather than pretending zero containers exist.
 func ListContainers(ctx context.Context) ([]ObservedContainer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -549,7 +553,7 @@ func ListContainers(ctx context.Context) ([]ObservedContainer, error) {
 		ctx, cancel = context.WithTimeout(ctx, CLITimeout)
 		defer cancel()
 	}
-	listed, err := listContainersCtx(ctx)
+	listed, err := listAllContainersCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -577,6 +581,8 @@ func toObservedContainers(listed []container) []ObservedContainer {
 		out = append(out, ObservedContainer{
 			Name:              strings.TrimPrefix(strings.TrimSpace(c.name), "/"),
 			Image:             strings.TrimSpace(c.image),
+			State:             strings.TrimSpace(c.state),
+			Status:            strings.TrimSpace(c.status),
 			Ports:             hostPorts,
 			ComposeService:    strings.TrimSpace(c.composeService),
 			ComposeProject:    strings.TrimSpace(c.composeProject),
@@ -597,20 +603,23 @@ func StopContainer(name string) error {
 }
 
 // psFormat is the `docker ps --format` template parsePS reads: one
-// tab-separated row per container, the compose labels last.
+// tab-separated row per container, with compose labels and lifecycle state/status.
 const psFormat = "{{.Names}}\t{{.Image}}\t{{.Ports}}" +
 	"\t{{.Label \"com.docker.compose.service\"}}" +
 	"\t{{.Label \"com.docker.compose.project\"}}" +
-	"\t{{.Label \"com.docker.compose.project.working_dir\"}}"
+	"\t{{.Label \"com.docker.compose.project.working_dir\"}}" +
+	"\t{{.State}}\t{{.Status}}"
 
-// listContainers runs `docker ps` under CLITimeout.
+// listContainers runs `docker ps` (running containers only) under CLITimeout.
+// Port enrichment and stats sampling use this so exited containers are never
+// polled for live stats or stamped onto active host listeners.
 func listContainers() ([]container, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), CLITimeout)
 	defer cancel()
 	return listContainersCtx(ctx)
 }
 
-// listContainersCtx runs `docker ps` bound to ctx and parses the answer.
+// listContainersCtx runs `docker ps` (running containers only) bound to ctx.
 func listContainersCtx(ctx context.Context) ([]container, error) {
 	printed, err := dockerCommand(ctx, "ps", "--format", psFormat).Output()
 	if err != nil {
@@ -619,19 +628,44 @@ func listContainersCtx(ctx context.Context) ([]container, error) {
 	return parsePS(printed), nil
 }
 
-// psColumns is how many tab-separated fields psFormat produces.
-const psColumns = 6
+// listAllContainersCtx runs `docker ps -a` bound to ctx so exited, crashed,
+// and restarting containers are visible alongside running ones.
+func listAllContainersCtx(ctx context.Context) ([]container, error) {
+	printed, err := dockerCommand(ctx, "ps", "-a", "--format", psFormat).Output()
+	if err != nil {
+		return nil, err
+	}
+	return parsePS(printed), nil
+}
 
-// parsePS reads `docker ps --format psFormat` output. A row with fewer columns
-// than the template asks for is skipped: it is not a container this package can
+// psMinColumns / psMaxColumns bound the tab-separated fields parsePS reads.
+// Six columns is the legacy fixture shape (defaulting state to running);
+// eight columns is what psFormat emits with State and Status.
+const (
+	psMinColumns = 6
+	psMaxColumns = 8
+)
+
+// parsePS reads `docker ps --format psFormat` output. A row with fewer than
+// psMinColumns fields is skipped: it is not a container this package can
 // describe.
 func parsePS(printed []byte) []container {
 	var listed []container
 	rows := bufio.NewScanner(strings.NewReader(string(printed)))
 	for rows.Scan() {
-		fields := strings.SplitN(rows.Text(), "\t", psColumns)
-		if len(fields) < psColumns {
+		fields := strings.SplitN(rows.Text(), "\t", psMaxColumns)
+		if len(fields) < psMinColumns {
 			continue
+		}
+		state := "running"
+		status := ""
+		if len(fields) >= 7 {
+			if s := strings.TrimSpace(fields[6]); s != "" {
+				state = s
+			}
+		}
+		if len(fields) >= 8 {
+			status = strings.TrimSpace(fields[7])
 		}
 		listed = append(listed, container{
 			name:              fields[0],
@@ -640,6 +674,8 @@ func parsePS(printed []byte) []container {
 			composeService:    fields[3],
 			composeProject:    fields[4],
 			composeWorkingDir: fields[5],
+			state:             state,
+			status:            status,
 		})
 	}
 	return listed

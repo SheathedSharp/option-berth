@@ -222,8 +222,8 @@ oberth init adopt --merge
 
 Use `--replace` or `--merge` only after the person chooses that write. When
 `oberth hooks` is active, hooks never write `oberth.yaml` silently
-(`session-start` only provides read-only onboarding advice when no manifest
-exists); once an `oberth.yaml` exists, `oberth hook pre-tool` prompts the human
+(`session-start` stays silent on ordinary manifestless repos and only surfaces
+active Compose containers or collision hazards read-only); once an `oberth.yaml` exists, `oberth hook pre-tool` prompts the human
 with the unified diff before any agent edit or deletion. Do not invent service
 commands, install hooks/MCP, or bypass manifest diff confirmation on the
 agent's own authority.

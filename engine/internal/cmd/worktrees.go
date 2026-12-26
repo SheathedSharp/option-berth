@@ -16,6 +16,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/impact"
+	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
@@ -86,13 +87,15 @@ type worktreeIdentityRow struct {
 	// identity now. It is absent when no runtime service answered: the ledger does not
 	// store runtime facts, and zero would claim a measurement the command did
 	// not make.
-	RunningServices  *int   `json:"running_services,omitempty"`
-	DeclaredServices *int   `json:"declared_services,omitempty"`
-	Ports            []int  `json:"ports,omitempty"`
-	Health           string `json:"health,omitempty"`
-	OpenAlerts       *int   `json:"open_alerts,omitempty"`
-	StateBranches    *int   `json:"state_branches,omitempty"`
-	StateDeltaBytes  *int64 `json:"state_delta_bytes,omitempty"`
+	RunningServices    *int                    `json:"running_services,omitempty"`
+	DeclaredServices   *int                    `json:"declared_services,omitempty"`
+	ManifestPresent    *bool                   `json:"manifest_present,omitempty"`
+	Ports              []int                   `json:"ports,omitempty"`
+	ExternalContainers []mcp.ExternalContainer `json:"external_containers,omitempty"`
+	Health             string                  `json:"health,omitempty"`
+	OpenAlerts         *int                    `json:"open_alerts,omitempty"`
+	StateBranches      *int                    `json:"state_branches,omitempty"`
+	StateDeltaBytes    *int64                  `json:"state_delta_bytes,omitempty"`
 }
 
 type worktreesDocument struct {

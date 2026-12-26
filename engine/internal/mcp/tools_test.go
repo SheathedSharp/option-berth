@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -149,6 +150,63 @@ func TestInspectHealthyWithDriftsIncludesDiagnosis(t *testing.T) {
 	body := structured(t, res)
 	if _, ok := body["diagnosis"]; !ok {
 		t.Fatalf("want diagnosis when drifts present even with healthy status, got %v", body)
+	}
+}
+
+func TestInspectEmitsPortConflicts(t *testing.T) {
+	root := t.TempDir()
+	w := runtimecore.World{
+		Schema: runtimecore.WorldSchema, Revision: "r1",
+		Coverage: runtimecore.CoverageObservable, Health: runtimecore.WorldBroken,
+		Diagnosis: runtimecore.CausalDiagnosis{Healthy: false, Summary: "1 declared port conflict(s) detected"},
+	}
+	mb := &mockBackend{
+		inspectSnap: mcp.InspectSnapshot{
+			World: w,
+			PortConflicts: []mcp.PortConflict{
+				{Port: 3000, Service: "ztnet", Source: "docker-compose.yml", HolderPID: 206, HolderCmd: "python3 -m http.server 3000", HolderScope: "external_host"},
+			},
+		},
+	}
+	s := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: root})
+	res := callTool(t, s, context.Background(), "oberth_inspect", map[string]any{"worktree": root})
+	body := structured(t, res)
+	if lengthOf(body["port_conflicts"]) != 1 {
+		t.Fatalf("port_conflicts = %#v, want 1 conflict", body["port_conflicts"])
+	}
+}
+
+func TestInspectResolvesShortWorktreeBasename(t *testing.T) {
+	mainDir := t.TempDir()
+	peerDir := filepath.Join(t.TempDir(), "ztnet-peer")
+	if err := os.MkdirAll(peerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mb := &mockBackend{
+		worktrees: mcp.WorktreesSnapshot{
+			Worktrees: []mcp.WorktreeEntry{
+				{Root: mainDir, Identity: "wt_main", Branch: "main", Exists: true},
+				{Root: peerDir, Identity: "wt_peer", Branch: "feat/peer", Exists: true},
+			},
+		},
+		inspectSnap: mcp.InspectSnapshot{
+			WorktreeRoot: peerDir,
+			Branch:       "feat/peer",
+			World: runtimecore.World{
+				Schema: runtimecore.WorldSchema, Revision: "r1",
+				Coverage: runtimecore.CoverageObservable, Health: runtimecore.WorldIdle,
+			},
+		},
+	}
+	s := mcp.NewServer(mcp.Options{Backend: mb, DefaultWorktree: mainDir})
+	res := callTool(t, s, context.Background(), "oberth_inspect", map[string]any{"worktree": "ztnet-peer"})
+	if res.IsError {
+		t.Fatalf("oberth_inspect(worktree='ztnet-peer') returned error: %+v", res)
+	}
+	body := structured(t, res)
+	wt, ok := body["worktree"].(map[string]any)
+	if !ok || wt["root"] != peerDir {
+		t.Fatalf("resolved worktree = %#v, want root=%q", body["worktree"], peerDir)
 	}
 }
 

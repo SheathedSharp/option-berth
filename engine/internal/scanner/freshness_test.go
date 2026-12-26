@@ -172,3 +172,32 @@ func TestFailedObservationPreventsReadCoalescing(t *testing.T) {
 		t.Fatal("failure was hidden by read coalescing")
 	}
 }
+
+func TestPeriodicRunGateBusyStillServesFreshRPCRead(t *testing.T) {
+	now := time.Now()
+	var calls atomic.Int32
+	l := New(Options{
+		Now: func() time.Time { return now },
+		Scan: func(Include) ([]ports.ListeningPort, error) {
+			port := 3000 + int(calls.Add(1))
+			return []ports.ListeningPort{{Port: port, PID: 42, Process: "app"}}, nil
+		},
+	})
+	if _, err := l.SnapshotAllContext(context.Background(), Include{}); err != nil {
+		t.Fatalf("seed read: %v", err)
+	}
+	now = now.Add(CacheTTL + time.Second)
+	lock(l.runGate)
+	defer unlock(l.runGate)
+
+	snap, err := l.SnapshotAllContext(context.Background(), Include{})
+	if err != nil {
+		t.Fatalf("SnapshotAllContext while runGate held: %v", err)
+	}
+	if snap.Observation != nil {
+		t.Fatalf("periodic runGate caused synthetic observation failure: %+v", snap.Observation)
+	}
+	if len(snap.Ports) != 1 || snap.Ports[0].Port != 3002 {
+		t.Fatalf("got ports %+v, want fresh port 3002", snap.Ports)
+	}
+}

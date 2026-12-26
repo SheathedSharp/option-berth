@@ -91,7 +91,7 @@ func runtimeInspectWorld(ctx context.Context, dir string) (runtimecore.World, er
 // runtimeInspectWorldFromDoc reduces one status snapshot; loops join when allowed.
 func runtimeInspectWorldFromDoc(ctx context.Context, doc statusDocument, noRuntimeService bool) (runtimecore.World, error) {
 	firstErrors := runtimeInspectFirstErrors(doc)
-	return runtimecore.ReduceWorld(runtimecore.WorldInput{
+	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
 		ObservedAt:    time.Now().UTC().Format(time.RFC3339),
 		Group:         doc.Worktree,
 		Ports:         doc.worldPorts(),
@@ -100,7 +100,9 @@ func runtimeInspectWorldFromDoc(ctx context.Context, doc statusDocument, noRunti
 		FirstErrors:   firstErrors,
 		Loops:         runtimeInspectLoopsWith(ctx, doc.Worktree.Name, doc.Scope.Root, noRuntimeService),
 		StateBranches: doc.stateBranches,
-	}), nil
+	})
+	applyExternalDiagnosis(&world, doc.ExternalContainers, doc.PortConflicts)
+	return world, nil
 }
 
 // runtimeInspectLoopsWith joins the Runtime Service's loop window when that service

@@ -49,45 +49,46 @@ func (l *Loop) projectRuntime(ctx context.Context, snap state.Snapshot, fresh bo
 // RefreshRuntimeContext publishes registered run progress without entering the
 // OS/health ordering gate. Listener age remains independent and explicit.
 func (l *Loop) RefreshRuntimeContext(ctx context.Context) (state.Snapshot, bool, error) {
-	return l.refreshRuntime(ctx, false)
+	snap, have, _, err := l.refreshRuntime(ctx)
+	return snap, have, err
 }
-func (l *Loop) refreshRuntime(ctx context.Context, busyRead bool) (state.Snapshot, bool, error) {
+func (l *Loop) refreshRuntime(ctx context.Context) (state.Snapshot, bool, bool, error) {
 	if err := l.commitMu.LockContext(ctx); err != nil {
-		return state.Snapshot{}, false, err
+		return state.Snapshot{}, false, false, err
 	}
 	defer l.commitMu.Unlock()
 	l.mu.Lock()
 	previous, have, at := l.snap, l.haveSnap, l.lastScanAt
 	l.mu.Unlock()
 	if !have {
-		return previous, false, nil
+		return previous, false, false, nil
 	}
 	age := l.now().Sub(at)
 	fresh := age >= 0 && age < CacheTTL
 	next, provided, err := l.projectRuntime(ctx, previous, true)
 	if err != nil || !provided {
-		return previous, false, err
+		return previous, false, false, err
 	}
 	if err = ctx.Err(); err != nil {
-		return previous, false, err
+		return previous, false, false, err
 	}
 	// Cache expiration alone is not a runtime event. An ordinary read will
-	// refresh the observer below; only changed runs or a busy-read fallback
-	// may need to publish explicit listener uncertainty.
-	if !snapshotChanged(previous, next, true) && !busyRead {
-		return previous, true, nil
+	// acquire the RPC scan gate and refresh the listener table instead of
+	// manufacturing an observation_incomplete snapshot while another scan runs.
+	if !snapshotChanged(previous, next, true) {
+		return previous, true, false, nil
 	}
 	if !fresh {
 		next, _, err = l.projectRuntime(ctx, previous, false)
 		if err != nil {
-			return previous, false, err
+			return previous, false, false, err
 		}
 	}
 	if err = ctx.Err(); err != nil {
-		return previous, false, err
+		return previous, false, false, err
 	}
 	if !snapshotChanged(previous, next, true) {
-		return previous, true, nil
+		return previous, true, false, nil
 	}
 	needsFullScan := !fresh || l.opts.BackgroundWatch != nil
 	l.mu.Lock()
@@ -105,5 +106,5 @@ func (l *Loop) refreshRuntime(ctx context.Context, busyRead bool) (state.Snapsho
 	if needsFullScan {
 		l.Wake()
 	}
-	return next, true, nil
+	return next, true, true, nil
 }
