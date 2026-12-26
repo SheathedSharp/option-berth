@@ -66,6 +66,7 @@ from oberth_eval.wild_repos import (
     _run_git,
     clone_pinned_commit,
     discover_candidates,
+    discover_compose_files,
     docker_engine_running,
     effective_repeat_seed,
     inspect_repo_runtime,
@@ -105,30 +106,27 @@ with Docker, Go, Node.js, Python 3, Rust, and Git installed.
 You will receive a JSON array of candidate GitHub repositories with metadata
 (full_name, description, language, stars, size_kb, topics).
 
-Select and rank candidates that are REAL, self-contained runnable backend,
-full-stack, or multi-service server applications that can boot locally and
-listen on TCP ports without paid cloud API keys, GPUs, macOS/Windows-only
+Pick and rank the TOP 8-12 candidates that are REAL, self-contained runnable
+backend, full-stack, or multi-service server applications that can boot locally
+and listen on TCP ports without paid cloud API keys, GPUs, macOS/Windows-only
 toolchains, or external Kubernetes clusters.
 
-Prefer repositories with genuine architectural depth (multi-service Docker
-Compose stacks, API + database/cache/worker stacks, real full-stack web apps)
-over trivial single-file toys.
+Prefer multi-service Docker Compose stacks, API + database/cache/worker stacks,
+and real self-hosted web apps over trivial single-file toys.
 
-REJECT tutorials, books, awesome-lists, interview prep repos, pure client SDKs
+SKIP tutorials, books, awesome-lists, interview prep repos, pure client SDKs
 or libraries without a server, CLI-only utilities, mobile apps, Kubernetes-only
 manifests, or apps requiring proprietary SaaS keys just to boot.
 
-Return ONLY valid JSON with this exact schema:
+Be concise and keep reasoning brief. Return ONLY valid JSON (do NOT include a
+rejected list):
 {
   "selected": [
     {
       "full_name": "owner/repo",
       "complexity_tier": "multi_service" | "full_stack" | "single_service",
-      "rationale": "1 short factual sentence"
+      "rationale": "short 1-line reason"
     }
-  ],
-  "rejected": [
-    {"full_name": "owner/repo", "reason": "short reason"}
   ]
 }
 """
@@ -137,30 +135,34 @@ CURATOR_RECIPE_SYSTEM_PROMPT = """\
 You are a senior developer inspecting a newly cloned open-source repository on
 Ubuntu 24.04 Linux (Docker, Go, Node.js, Python 3, Rust, Make available).
 
-Given the repository's top-level directory listing and excerpts from its
-README, Compose files, .env.example, package.json, Makefile, Procfile, go.mod,
-pyproject.toml, and Cargo.toml, produce a minimal, neutral local development
-boot recipe so an automated local harness can verify the repository boots and
-serves real traffic on localhost.
+Given the repository's top-level directory listing, `existing_compose_files`,
+and excerpts from its README, Compose files, .env.example, package.json,
+Makefile, Procfile, go.mod, pyproject.toml, and Cargo.toml, produce a minimal,
+neutral local development boot recipe so an automated local harness can verify
+the repository boots and serves real traffic on localhost.
 
 Rules:
-1. Prefer `kind: "compose"` when a runnable Docker Compose file exists and
-   Docker is available; otherwise use `kind: "native"`.
-2. If `.env.example` or Compose requires local dev variables (e.g. local DB
+1. Prefer `kind: "compose"` when a runnable Docker Compose file exists in
+   `existing_compose_files` and `docker_engine_available` is true; otherwise
+   use `kind: "native"`.
+2. When `kind` is `"compose"`, `compose_file` MUST be an exact path listed in
+   `existing_compose_files`. NEVER invent a path from README that is missing
+   from `existing_compose_files`.
+3. If `.env.example` or Compose requires local dev variables (e.g. local DB
    passwords or JWT secrets), put safe dummy local defaults in `env_files`
    (relative paths inside the repo only, e.g. `".env"`).
-3. If the repository genuinely cannot boot locally without external cloud SaaS
+4. If the repository genuinely cannot boot locally without external cloud SaaS
    credentials, GPUs, unavailable proprietary artifacts, or is a library/CLI
    with no long-running network server, set `"runnable": false` with a concise
    `"reject_reason"`.
-4. Only provide `test_cmd` (as an argv array of strings) if the repository has
+5. Only provide `test_cmd` (as an argv array of strings) if the repository has
    real automated unit/integration tests that can run locally without external
    cloud credentials. NEVER suggest placeholder stubs (such as npm's default
    "Error: no test specified"). Leave `test_cmd` as `[]` if none exists.
-5. List any relative local data/database paths (e.g. SQLite files or local
+6. List any relative local data/database paths (e.g. SQLite files or local
    bind-mount data directories) in `data_paths`.
 
-Return ONLY valid JSON with this exact schema:
+Be concise and keep reasoning brief. Return ONLY valid JSON with this exact schema:
 {
   "runnable": true,
   "reject_reason": "",
@@ -459,15 +461,16 @@ def derive_neutral_recipe_from_topology(
 # ---------------------------------------------- Product-Blind LLM Interactions
 
 
-def _collect_repo_context_bundle(root: Path, *, max_total_chars: int = 16000) -> dict[str, Any]:
+def _collect_repo_context_bundle(root: Path, *, max_total_chars: int = 12000) -> dict[str, Any]:
     """Collect bounded neutral developer files from `root` for Curator recipe synthesis."""
     top_entries = sorted(
         p.name + ("/" if p.is_dir() else "")
         for p in root.iterdir()
         if p.name != ".git"
-    )[:80]
+    )[:60]
+    existing_compose = discover_compose_files(root, max_depth=3, max_results=12)
 
-    priority_files = (
+    priority_files: list[str] = [
         "README.md",
         "readme.md",
         "docker-compose.yml",
@@ -483,7 +486,13 @@ def _collect_repo_context_bundle(root: Path, *, max_total_chars: int = 16000) ->
         "go.mod",
         "pyproject.toml",
         "Cargo.toml",
-    )
+    ]
+    # Also surface up to 2 nested/custom compose files (e.g. deploy/docker-compose.yml)
+    # so the Curator sees real paths instead of guessing from README prose.
+    for rel in existing_compose[:2]:
+        if rel not in priority_files:
+            priority_files.insert(2, rel)
+
     snippets: dict[str, str] = {}
     used = 0
     for rel in priority_files:
@@ -496,13 +505,14 @@ def _collect_repo_context_bundle(root: Path, *, max_total_chars: int = 16000) ->
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        budget = min(3500, max_total_chars - used)
+        budget = min(2400, max_total_chars - used)
         snippets[rel] = text[:budget]
         used += len(snippets[rel])
 
     return {
         "repo_dir_name": root.name,
         "top_level_entries": top_entries,
+        "existing_compose_files": existing_compose,
         "files": snippets,
     }
 
@@ -522,19 +532,19 @@ def screen_candidates_with_llm(
     digest = [
         {
             "full_name": c.full_name,
-            "description": c.description,
+            "description": (c.description or "")[:140],
             "language": c.language,
             "stars": c.stars,
             "size_kb": c.size_kb,
-            "topics": list(c.topics),
+            "topics": list(c.topics)[:6],
         }
         for c in batch
     ]
     user_prompt = (
-        "Screen and rank the candidate repositories below for local Linux bootability "
-        "and real server/multi-service depth.\n\n"
+        "Screen and rank the TOP 8-12 locally runnable server/multi-service apps below. "
+        "Return ONLY `selected`.\n\n"
         "<candidate_repositories>\n"
-        + json.dumps(digest, indent=2, ensure_ascii=False)
+        + json.dumps(digest, separators=(",", ":"), ensure_ascii=False)
         + "\n</candidate_repositories>\n"
     )
     reply = _call_judge_llm(
@@ -642,7 +652,7 @@ def synthesize_commit_intent_with_llm(
 
 
 def _discover_compose_service_ports_for(resolved_root: Path) -> dict[str, list[int]]:
-    if not any((resolved_root / name).is_file() for name in _COMPOSE_FILENAMES):
+    if not discover_compose_files(resolved_root):
         return {}
     if not docker_engine_running():
         return {}
@@ -784,19 +794,29 @@ def _teardown_disposable(
     procs: list[subprocess.Popen[Any]],
     compose_project: str | None,
     *,
+    compose_file: str | None = None,
     sandbox_dir: Path,
     agent_user: str | None = None,
 ) -> None:
     if compose_project and shutil.which("docker"):
         try:
-            subprocess.run(
-                [
-                    "docker", "compose", "-p", compose_project,
-                    "--project-directory", str(root),
-                    "down", "--volumes", "--remove-orphans",
-                ],
-                capture_output=True, text=True, timeout=60, check=False,
+            cmd = ["docker", "compose", "-p", compose_project]
+            if compose_file and (root / compose_file).is_file():
+                cmd.extend(["-f", str(root / compose_file)])
+            cmd.extend(["down", "--volumes", "--remove-orphans"])
+            down = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+            if down.returncode != 0:
+                subprocess.run(
+                    ["docker", "compose", "-p", compose_project, "down", "--volumes", "--remove-orphans"],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+            rem = subprocess.run(
+                ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={compose_project}"],
+                capture_output=True, text=True, timeout=15, check=False,
             )
+            for cid in (rem.stdout or "").split():
+                if cid.strip():
+                    subprocess.run(["docker", "rm", "-f", "-v", cid.strip()], capture_output=True, timeout=30, check=False)
         except (OSError, subprocess.SubprocessError):
             pass
     for proc in reversed(procs):
@@ -877,8 +897,12 @@ def _boot_disposable_neutral(
     log_dir: Path,
     base_env: dict[str, str] | None = None,
     wait_timeout_s: float = 60.0,
-) -> tuple[dict[str, int], dict[str, int], list[subprocess.Popen[Any]], dict[str, subprocess.Popen[Any]], str | None]:
-    """Boot a candidate neutrally inside Stage 1's disposable verification sandbox."""
+) -> tuple[dict[str, int], dict[str, int], list[subprocess.Popen[Any]], dict[str, subprocess.Popen[Any]], str | None, str]:
+    """Boot a candidate neutrally inside Stage 1's disposable verification sandbox.
+
+    Never lets subprocess timeouts or OS errors crash curation; returns an explicit
+    `boot_err` string so the caller can tear down the disposable sandbox and move on.
+    """
     pids: dict[str, int] = {}
     ports: dict[str, int] = {}
     started: list[subprocess.Popen[Any]] = []
@@ -890,24 +914,33 @@ def _boot_disposable_neutral(
         compose_file = str(recipe.get("compose_file") or "")
         slug = re.sub(r"[^a-z0-9]+", "-", root.name.lower()).strip("-")[:20] or "wild"
         compose_project = f"oe-curate-{slug}-{secrets.token_hex(3)}"
-        up_proc = subprocess.run(
-            ["docker", "compose", "-p", compose_project, "-f", str(root / compose_file), "up", "-d"],
-            cwd=str(root),
-            env=clean_env,
-            capture_output=True, text=True, timeout=max(60.0, wait_timeout_s * 2), check=False,
-        )
-        if up_proc.returncode == 0:
-            deadline = time.monotonic() + max(5.0, wait_timeout_s)
-            svc_ports: dict[str, list[int]] = {}
-            while time.monotonic() < deadline:
-                svc_ports = _discover_compose_service_ports_for(root.resolve())
-                if svc_ports:
-                    break
-                time.sleep(0.5)
-            for svc_name, port_list in sorted(svc_ports.items()):
-                if port_list:
-                    ports[svc_name] = sorted(port_list)[0]
-        return pids, ports, started, proc_by_svc, compose_project
+        compose_timeout = min(120.0, max(60.0, wait_timeout_s * 1.5))
+        try:
+            up_proc = subprocess.run(
+                ["docker", "compose", "-p", compose_project, "-f", str(root / compose_file), "up", "-d"],
+                cwd=str(root),
+                env=clean_env,
+                capture_output=True, text=True, timeout=compose_timeout, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return pids, ports, started, proc_by_svc, compose_project, f"docker compose up timed out after {int(compose_timeout)}s"
+        except OSError as exc:
+            return pids, ports, started, proc_by_svc, compose_project, f"docker compose launch failed: {type(exc).__name__}"
+        if up_proc.returncode != 0:
+            tail = (up_proc.stderr or up_proc.stdout or "").strip().splitlines()
+            summary = " | ".join(line.strip() for line in tail[-2:] if line.strip())[:200]
+            return pids, ports, started, proc_by_svc, compose_project, f"docker compose up exited {up_proc.returncode}: {summary}"
+        deadline = time.monotonic() + max(5.0, wait_timeout_s)
+        svc_ports: dict[str, list[int]] = {}
+        while time.monotonic() < deadline:
+            svc_ports = _discover_compose_service_ports_for(root.resolve())
+            if svc_ports:
+                break
+            time.sleep(0.5)
+        for svc_name, port_list in sorted(svc_ports.items()):
+            if port_list:
+                ports[svc_name] = sorted(port_list)[0]
+        return pids, ports, started, proc_by_svc, compose_project, ""
 
     # Native boot: pass 1 lets repo use natural default ports, pass 2 retries with free ports.
     services = list(recipe.get("services") or [])[:4]
@@ -1025,14 +1058,13 @@ def _boot_disposable_neutral(
             _terminate_owned(leftover, root)
         pids, ports, started, proc_by_svc = _run_pass(True, min(wait_timeout_s, 20.0))
 
-    return pids, ports, started, proc_by_svc, compose_project
+    return pids, ports, started, proc_by_svc, compose_project, ""
 
 
-def verify_candidate_for_scenario(
+def probe_candidate_capabilities(
     candidate: WildRepoCandidate,
     *,
-    scenario_id: str,
-    repeat: int,
+    target_scenarios: list[str],
     slot_seed: int,
     curator_config: CuratorConfig | None = None,
     curator_rationale: str = "",
@@ -1040,10 +1072,22 @@ def verify_candidate_for_scenario(
     docker_ready: bool | None = None,
     which: Callable[[str], str | None] = shutil.which,
     post: PostFn = _post_json,
-) -> tuple[dict[str, Any] | None, str]:
-    """Physically verify one candidate in a disposable sandbox, then destroy the sandbox."""
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """Verify one candidate across ALL `target_scenarios` in a SINGLE disposable sandbox.
+
+    Avoids redundant clones, duplicate recipe LLM calls, and duplicate Docker image
+    pulls while still proving every scenario-specific physical requirement before
+    tearing down the disposable sandbox in `finally:`.
+
+    Returns `(proved_templates_by_scenario, notes_by_scenario)`.
+    """
+    requested = list(dict.fromkeys(target_scenarios))
+    if not requested:
+        return {}, {}
+
     effective_docker = docker_engine_running(which=which) if docker_ready is None else bool(docker_ready)
-    clone_depth = 25 if scenario_id == "wild-commit-replay" else 1
+    want_replay = "wild-commit-replay" in requested
+    clone_depth = 25 if want_replay else 1
     sandbox_dir = Path(tempfile.mkdtemp(prefix="oe-curate-sandbox-")).resolve()
     log_dir = sandbox_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -1051,10 +1095,14 @@ def verify_candidate_for_scenario(
     repo_root = sandbox_dir / slug
     started_procs: list[subprocess.Popen[Any]] = []
     compose_project: str | None = None
+    compose_file_rel: str | None = None
+
+    def _reject_all(reason: str) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+        return {}, {s: reason for s in requested}
 
     try:
         try:
-            commit_sha = clone_pinned_commit(
+            head_sha = clone_pinned_commit(
                 candidate.clone_url,
                 "",
                 repo_root,
@@ -1062,14 +1110,13 @@ def verify_candidate_for_scenario(
                 cache_dir=cache_dir,
             )
         except RepoDiscoveryError as exc:
-            return None, str(exc)
+            return _reject_all(str(exc))
 
         topology = inspect_repo_runtime(repo_root, which=which, docker_ready=effective_docker)
         if topology.file_count < 3:
-            return None, f"too few files ({topology.file_count})"
+            return _reject_all(f"too few files ({topology.file_count})")
 
-        # Step 1: obtain neutral setup recipe (product-blind LLM Curator when configured,
-        # deterministic neutral derivation otherwise).
+        # Step 1: obtain ONE neutral setup recipe (product-blind LLM Curator when configured).
         if curator_config is not None:
             try:
                 recipe, reject = synthesize_recipe_with_llm(
@@ -1080,22 +1127,25 @@ def verify_candidate_for_scenario(
                     post=post,
                 )
             except Exception as exc:
-                return None, f"curator recipe synthesis failed ({type(exc).__name__})"
+                return _reject_all(f"curator recipe synthesis failed ({type(exc).__name__})")
             if recipe is None:
-                return None, f"curator rejected candidate: {reject}"
+                return _reject_all(f"curator rejected candidate: {reject}")
         else:
             if topology.missing_tools:
-                return None, "missing host toolchains: " + ", ".join(topology.missing_tools)
+                return _reject_all("missing host toolchains: " + ", ".join(topology.missing_tools))
             if topology.required_secret_vars:
-                return None, f"requires {len(topology.required_secret_vars)} external credential env var(s)"
+                return _reject_all(f"requires {len(topology.required_secret_vars)} external credential env var(s)")
             if not topology.services or not topology.has_server_signal:
-                return None, "no runnable server declarations found"
+                return _reject_all("no runnable server declarations found")
             raw_recipe = derive_neutral_recipe_from_topology(
                 repo_root, topology, docker_ready=effective_docker,
             )
             recipe, reject = sanitize_setup_recipe(raw_recipe, repo_root, docker_ready=effective_docker)
             if recipe is None:
-                return None, reject
+                return _reject_all(reject)
+
+        if recipe.get("kind") == "compose":
+            compose_file_rel = str(recipe.get("compose_file") or "") or None
 
         # Step 2: apply neutral env_files + prepare commands in a credential-free env.
         sandbox_env = _neutral_sandbox_env(sandbox_dir)
@@ -1117,72 +1167,90 @@ def verify_candidate_for_scenario(
             repo_root, recipe, runner_fn=_run_cmd, prepare_timeout_s=prep_timeout,
         )
         if not ok_prep:
-            return None, prep_err
+            return _reject_all(prep_err)
 
-        # Step 3: scenario-specific commit-replay verification at commit C BEFORE booting.
+        # Step 3: if wild-commit-replay is requested, verify test_cmd at commit C BEFORE booting.
+        # Failure on commit-replay does NOT disqualify the repo from runtime scenarios unless
+        # wild-commit-replay is the ONLY requested scenario (in which case fail fast without booting!).
+        notes: dict[str, str] = {}
         commit_replay_payload: dict[str, Any] | None = None
-        if scenario_id == "wild-commit-replay":
+        boot_commit_sha = head_sha
+        if want_replay:
+            replay_err = ""
             test_cmd = list(recipe.get("test_cmd") or []) or list(topology.detected_test_cmd)
             if not test_cmd:
-                return None, "wild-commit-replay requires a real non-placeholder test_cmd"
-            if is_placeholder_test_script(" ".join(test_cmd)):
-                return None, f"rejected placeholder test_cmd: {test_cmd}"
-            if which(test_cmd[0]) is None:
-                return None, f"test runner {test_cmd[0]!r} not installed on host"
-
-            sampled = sample_replay_commit(repo_root, seed=slot_seed)
-            if sampled is None:
-                return None, "no eligible non-merge code commit within shallow clone depth"
-
-            # Check out commit C first and physically prove test_cmd passes at C!
-            co_c = _run_git(["checkout", "--quiet", "--detach", sampled.sha], cwd=repo_root)
-            if co_c.returncode != 0:
-                return None, f"failed to checkout reference commit {sampled.sha}"
-            try:
-                test_proc = _run_cmd(test_cmd, repo_root, 120.0)
-            except subprocess.TimeoutExpired:
-                return None, f"test_cmd timed out at commit {sampled.sha[:8]}: {test_cmd}"
-            except OSError as exc:
-                return None, f"test_cmd launch failed ({test_cmd}): {exc}"
-            if test_proc.returncode != 0:
-                tail = (test_proc.stderr or test_proc.stdout or "").strip()[-240:]
-                return None, f"test_cmd failed at reference commit {sampled.sha[:8]} (rc={test_proc.returncode}): {tail}"
-
-            if curator_config is not None:
-                intent = synthesize_commit_intent_with_llm(
-                    repo_root, sampled, config=curator_config, seed=slot_seed, post=post,
-                )
+                replay_err = "wild-commit-replay requires a real non-placeholder test_cmd"
+            elif is_placeholder_test_script(" ".join(test_cmd)):
+                replay_err = f"rejected placeholder test_cmd: {test_cmd}"
+            elif which(test_cmd[0]) is None:
+                replay_err = f"test runner {test_cmd[0]!r} not installed on host"
             else:
-                intent = sampled.scrubbed_intent
-            ok_intent, intent_reasons = validate_zero_spoiler_intent(
-                intent,
-                touched_files=sampled.touched_files,
-                commit_sha=sampled.sha,
-                parent_sha=sampled.parent_sha,
-            )
-            if not ok_intent:
-                return None, "commit intent failed anti-spoiler gate: " + "; ".join(intent_reasons)
+                sampled = sample_replay_commit(repo_root, seed=slot_seed)
+                if sampled is None:
+                    replay_err = "no eligible non-merge code commit within shallow clone depth"
+                else:
+                    co_c = _run_git(["checkout", "--quiet", "--detach", sampled.sha], cwd=repo_root)
+                    if co_c.returncode != 0:
+                        replay_err = f"failed to checkout reference commit {sampled.sha}"
+                    else:
+                        try:
+                            test_proc = _run_cmd(test_cmd, repo_root, 120.0)
+                        except subprocess.TimeoutExpired:
+                            replay_err = f"test_cmd timed out at commit {sampled.sha[:8]}: {test_cmd}"
+                            test_proc = None
+                        except OSError as exc:
+                            replay_err = f"test_cmd launch failed ({test_cmd}): {exc}"
+                            test_proc = None
+                        if test_proc is not None and test_proc.returncode != 0:
+                            tail = (test_proc.stderr or test_proc.stdout or "").strip()[-240:]
+                            replay_err = f"test_cmd failed at reference commit {sampled.sha[:8]} (rc={test_proc.returncode}): {tail}"
+                        elif test_proc is not None:
+                            if curator_config is not None:
+                                intent = synthesize_commit_intent_with_llm(
+                                    repo_root, sampled, config=curator_config, seed=slot_seed, post=post,
+                                )
+                            else:
+                                intent = sampled.scrubbed_intent
+                            ok_intent, intent_reasons = validate_zero_spoiler_intent(
+                                intent,
+                                touched_files=sampled.touched_files,
+                                commit_sha=sampled.sha,
+                                parent_sha=sampled.parent_sha,
+                            )
+                            if not ok_intent:
+                                replay_err = "commit intent failed anti-spoiler gate: " + "; ".join(intent_reasons)
+                            else:
+                                co_p = _run_git(["checkout", "--quiet", "--detach", sampled.parent_sha], cwd=repo_root)
+                                if co_p.returncode != 0:
+                                    replay_err = f"failed to checkout parent commit {sampled.parent_sha}"
+                                else:
+                                    recipe["test_cmd"] = test_cmd
+                                    boot_commit_sha = sampled.parent_sha
+                                    commit_replay_payload = {
+                                        "reference_commit_sha": sampled.sha,
+                                        "parent_commit_sha": sampled.parent_sha,
+                                        "reference_subject": sampled.raw_subject,
+                                        "scrubbed_intent": intent,
+                                        "touched_files": list(sampled.touched_files),
+                                        "verified_test_cmd": test_cmd,
+                                        "test_verified_at_commit_c": True,
+                                    }
 
-            # Check out parent C~1 so boot verification proves the parent checkout boots cleanly.
-            co_p = _run_git(["checkout", "--quiet", "--detach", sampled.parent_sha], cwd=repo_root)
-            if co_p.returncode != 0:
-                return None, f"failed to checkout parent commit {sampled.parent_sha}"
+            if replay_err:
+                notes["wild-commit-replay"] = replay_err
+                if requested == ["wild-commit-replay"]:
+                    return {}, notes
+                # Restore HEAD cleanly before booting for the remaining runtime scenarios.
+                _run_git(["checkout", "--quiet", "--detach", head_sha], cwd=repo_root)
+                boot_commit_sha = head_sha
 
-            recipe["test_cmd"] = test_cmd
-            commit_replay_payload = {
-                "reference_commit_sha": sampled.sha,
-                "parent_commit_sha": sampled.parent_sha,
-                "reference_subject": sampled.raw_subject,
-                "scrubbed_intent": intent,
-                "touched_files": list(sampled.touched_files),
-                "verified_test_cmd": test_cmd,
-                "test_verified_at_commit_c": True,
-            }
-
-        # Step 4: physically boot neutral recipe & verify real stable listening ports.
-        pids, ports, started_procs, proc_by_svc, compose_project = _boot_disposable_neutral(
+        # Step 4: physically boot neutral recipe ONCE & verify real stable listening ports.
+        pids, ports, started_procs, proc_by_svc, compose_project, boot_err = _boot_disposable_neutral(
             repo_root, recipe, log_dir=log_dir, base_env=sandbox_env, wait_timeout_s=verify_timeout,
         )
+        if boot_err:
+            return _reject_all(boot_err)
+
         observed_now = _discover_listeners_neutral(repo_root)
         for idx, port in enumerate(sorted(observed_now)):
             if port not in ports.values():
@@ -1190,110 +1258,170 @@ def verify_candidate_for_scenario(
 
         live_ports = sorted({p for p in ports.values() if isinstance(p, int) and p > 0 and port_open(p)})
         if not live_ports:
-            return None, "neutral boot produced 0 live listening ports"
+            return _reject_all("neutral boot produced 0 live listening ports")
 
         time.sleep(_STABILITY_WAIT_S)
         dropped = [p for p in live_ports if not port_open(p)]
         if dropped:
-            return None, f"listener(s) dropped during stability window: {dropped}"
+            return _reject_all(f"listener(s) dropped during stability window: {dropped}")
 
         responding, resp_detail = _any_port_responds(live_ports)
         if not responding:
-            return None, f"listening port(s) did not respond: {resp_detail}"
+            return _reject_all(f"listening port(s) did not respond: {resp_detail}")
 
         unpriv_ports = [p for p in live_ports if p >= _UNPRIVILEGED_PORT_MIN]
         persistence_signals = _detect_persistence_signals(repo_root, recipe, compose_project)
 
-        # Scenario-specific physical proofs.
-        if scenario_id == "wild-parallel-worktree":
+        verified_facts = {
+            "listening_ports": live_ports,
+            "unprivileged_ports": unpriv_ports,
+            "service_ports": {k: int(v) for k, v in sorted(ports.items()) if isinstance(v, int) and v > 0},
+            "response_detail": resp_detail,
+            "compose_project_tested": bool(compose_project),
+            "data_baseline_observed": persistence_signals,
+            "has_persistence": bool(persistence_signals),
+        }
+
+        def _make_template(scenario_id: str) -> dict[str, Any]:
+            is_replay = scenario_id == "wild-commit-replay"
+            pinned_sha = head_sha if is_replay else boot_commit_sha
+            depth = 25 if (is_replay or pinned_sha != head_sha) else 1
+            return {
+                "scenario": scenario_id,
+                "repeat": 1,
+                "slot_seed": int(slot_seed),
+                "source_kind": candidate.kind,
+                "repo_full_name": candidate.full_name,
+                "clone_url": candidate.clone_url,
+                "html_url": candidate.html_url,
+                "commit_sha": pinned_sha,
+                "clone_depth": depth,
+                "stars": candidate.stars,
+                "size_kb": candidate.size_kb,
+                "language": candidate.language,
+                "license_spdx": candidate.license_spdx,
+                "query_used": candidate.query_used,
+                "curator_rationale": curator_rationale,
+                "topology": topology.to_dict(),
+                "setup_recipe": json.loads(json.dumps(recipe)),
+                "verified_facts": json.loads(json.dumps(verified_facts)),
+                "commit_replay": json.loads(json.dumps(commit_replay_payload)) if is_replay else None,
+            }
+
+        proved: dict[str, dict[str, Any]] = {}
+        if "wild-cold-boot" in requested:
+            proved["wild-cold-boot"] = _make_template("wild-cold-boot")
+        if want_replay and commit_replay_payload is not None:
+            proved["wild-commit-replay"] = _make_template("wild-commit-replay")
+
+        # Step 5: prove git worktree creation while primary stack stays live.
+        if "wild-parallel-worktree" in requested:
             peer_probe = sandbox_dir / f"{slug}-peer-probe"
             wt_proc = _run_git(
                 ["worktree", "add", "-q", "-b", "curate-peer-probe", str(peer_probe)],
                 cwd=repo_root,
             )
             if wt_proc.returncode != 0:
-                return None, f"git worktree add failed: {wt_proc.stderr.strip()}"
-            _run_git(["worktree", "remove", "--force", str(peer_probe)], cwd=repo_root)
+                notes["wild-parallel-worktree"] = f"git worktree add failed: {wt_proc.stderr.strip()}"
+            else:
+                _run_git(["worktree", "remove", "--force", str(peer_probe)], cwd=repo_root)
+                proved["wild-parallel-worktree"] = _make_template("wild-parallel-worktree")
 
-        if scenario_id == "wild-live-fault-triage":
+        # Step 6 (LAST, destructive): prove 1 unprivileged (>=1024) service stops cleanly and releases its port.
+        if "wild-live-fault-triage" in requested:
             unpriv_svcs = [
                 (name, port)
                 for name, port in sorted(ports.items())
                 if isinstance(port, int) and port >= _UNPRIVILEGED_PORT_MIN and port_open(port)
             ]
             if not unpriv_svcs:
-                return None, f"no unprivileged (>={_UNPRIVILEGED_PORT_MIN}) listening port for fault injection (got {live_ports})"
-            target_svc, target_port = unpriv_svcs[0]
-            if target_svc in proc_by_svc:
-                try:
-                    proc_by_svc[target_svc].terminate()
-                    proc_by_svc[target_svc].wait(timeout=3)
-                except Exception:
-                    try:
-                        proc_by_svc[target_svc].kill()
-                    except Exception:
-                        pass
-            elif compose_project and shutil.which("docker"):
-                subprocess.run(
-                    ["docker", "compose", "-p", compose_project, "--project-directory", str(repo_root),
-                     "stop", target_svc],
-                    capture_output=True, text=True, timeout=30, check=False,
+                notes["wild-live-fault-triage"] = (
+                    f"no unprivileged (>={_UNPRIVILEGED_PORT_MIN}) listening port for fault injection (got {live_ports})"
                 )
-            tpid = pids.get(target_svc)
-            if isinstance(tpid, int) and tpid > 0 and pid_alive(tpid):
-                _terminate_owned({tpid}, repo_root)
-            rel_deadline = time.monotonic() + 5.0
-            while time.monotonic() < rel_deadline and port_open(target_port):
-                time.sleep(0.1)
-            if port_open(target_port):
-                return None, f"stopping {target_svc} did not release port {target_port}"
-            try:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                try:
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    sock.bind(("127.0.0.1", target_port))
-                finally:
-                    sock.close()
-            except OSError as exc:
-                return None, f"cannot bind unprivileged foreign holder on port {target_port}: {exc}"
+            else:
+                target_svc, target_port = unpriv_svcs[0]
+                if target_svc in proc_by_svc:
+                    try:
+                        proc_by_svc[target_svc].terminate()
+                        proc_by_svc[target_svc].wait(timeout=3)
+                    except Exception:
+                        try:
+                            proc_by_svc[target_svc].kill()
+                        except Exception:
+                            pass
+                elif compose_project and shutil.which("docker"):
+                    try:
+                        stop_cmd = ["docker", "compose", "-p", compose_project]
+                        if compose_file_rel and (repo_root / compose_file_rel).is_file():
+                            stop_cmd.extend(["-f", str(repo_root / compose_file_rel)])
+                        stop_cmd.extend(["stop", target_svc])
+                        subprocess.run(stop_cmd, capture_output=True, text=True, timeout=30, check=False)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                tpid = pids.get(target_svc)
+                if isinstance(tpid, int) and tpid > 0 and pid_alive(tpid):
+                    _terminate_owned({tpid}, repo_root)
+                rel_deadline = time.monotonic() + 5.0
+                while time.monotonic() < rel_deadline and port_open(target_port):
+                    time.sleep(0.1)
+                if port_open(target_port):
+                    notes["wild-live-fault-triage"] = f"stopping {target_svc} did not release port {target_port}"
+                else:
+                    try:
+                        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                        try:
+                            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                            sock.bind(("127.0.0.1", target_port))
+                        finally:
+                            sock.close()
+                        proved["wild-live-fault-triage"] = _make_template("wild-live-fault-triage")
+                    except OSError as exc:
+                        notes["wild-live-fault-triage"] = (
+                            f"cannot bind unprivileged foreign holder on port {target_port}: {exc}"
+                        )
 
-        entry: dict[str, Any] = {
-            "scenario": scenario_id,
-            "repeat": int(repeat),
-            "slot_seed": int(slot_seed),
-            "source_kind": candidate.kind,
-            "repo_full_name": candidate.full_name,
-            "clone_url": candidate.clone_url,
-            "html_url": candidate.html_url,
-            "commit_sha": commit_sha,
-            "clone_depth": clone_depth,
-            "stars": candidate.stars,
-            "size_kb": candidate.size_kb,
-            "language": candidate.language,
-            "license_spdx": candidate.license_spdx,
-            "query_used": candidate.query_used,
-            "curator_rationale": curator_rationale,
-            "topology": topology.to_dict(),
-            "setup_recipe": recipe,
-            "verified_facts": {
-                "listening_ports": live_ports,
-                "unprivileged_ports": unpriv_ports,
-                "service_ports": {k: int(v) for k, v in sorted(ports.items()) if isinstance(v, int) and v > 0},
-                "response_detail": resp_detail,
-                "compose_project_tested": bool(compose_project),
-                "data_baseline_observed": persistence_signals,
-                "has_persistence": bool(persistence_signals),
-            },
-            "commit_replay": commit_replay_payload,
-        }
-        return entry, ""
+        return proved, notes
     finally:
         _teardown_disposable(
             repo_root,
             started_procs,
             compose_project,
+            compose_file=compose_file_rel,
             sandbox_dir=sandbox_dir,
         )
+
+
+def verify_candidate_for_scenario(
+    candidate: WildRepoCandidate,
+    *,
+    scenario_id: str,
+    repeat: int,
+    slot_seed: int,
+    curator_config: CuratorConfig | None = None,
+    curator_rationale: str = "",
+    cache_dir: Path | None = None,
+    docker_ready: bool | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    post: PostFn = _post_json,
+) -> tuple[dict[str, Any] | None, str]:
+    """Physically verify one candidate for a single scenario in a disposable sandbox."""
+    proved, notes = probe_candidate_capabilities(
+        candidate,
+        target_scenarios=[scenario_id],
+        slot_seed=slot_seed,
+        curator_config=curator_config,
+        curator_rationale=curator_rationale,
+        cache_dir=cache_dir,
+        docker_ready=docker_ready,
+        which=which,
+        post=post,
+    )
+    entry = proved.get(scenario_id)
+    if entry is None:
+        return None, notes.get(scenario_id) or "verification failed"
+    entry["repeat"] = int(repeat)
+    entry["slot_seed"] = int(slot_seed)
+    return entry, ""
 
 
 # ------------------------------------------------------ Manifest Orchestration
@@ -1367,7 +1495,10 @@ def render_manifest_summary_markdown(manifest: dict[str, Any]) -> str:
         )
     skipped = manifest.get("skipped_candidates") or []
     if skipped:
-        lines.extend(["", f"- skipped candidates during curation: {len(skipped)}"])
+        lines.extend(["", f"### Skipped candidates ({len(skipped)})", "", "| scope | repo | reason |", "|---|---|---|"])
+        for item in skipped[:30]:
+            reason_clean = str(item.get("reason") or "").replace("|", "/").replace("\n", " ")[:140]
+            lines.append(f"| `{item.get('slot', '-')}` | `{item.get('repo', '-')}` | {reason_clean} |")
     return "\n".join(lines) + "\n"
 
 
@@ -1387,103 +1518,160 @@ def curate_wild_manifest(
     which: Callable[[str], str | None] = shutil.which,
     post: PostFn = _post_json,
 ) -> tuple[dict[str, Any], Path]:
-    """Run Stage 1 curation and write a frozen `0600` `wild-manifest.json`."""
+    """Run Stage 1 curation and write a frozen `0600` `wild-manifest.json`.
+
+    Verifies each candidate repository ONCE inside a single disposable sandbox
+    across all still-needed scenario capabilities, then assigns verified repos
+    across repeats so `r1..rN` remain distinct repositories without repeating
+    redundant clones, recipe LLM calls, or multi-GB Docker image pulls.
+    """
     base_seed = resolve_seed(seed)
     effective_docker = docker_engine_running(which=which) if docker_ready is None else bool(docker_ready)
-    discover_kwargs: dict[str, Any] = {
-        "seed": base_seed,
-        "repo_urls": repo_urls,
-        "repo_pool": repo_pool,
-        "github_query": github_query,
-        "docker_ready": effective_docker,
-        "cache_dir": cache_dir,
-        "profile_count": 3 if not (repo_urls or repo_pool or (github_query or "").strip()) else 1,
-    }
-    if fetcher is not None:
-        discover_kwargs["fetcher"] = fetcher
-    candidates = discover_candidates(**discover_kwargs)
+    explicit_pool = bool(repo_urls or repo_pool)
+    ordered_scenarios = list(dict.fromkeys(scenario_ids))
+    repeat_count = max(1, int(repeat))
+
+    def _discover_batch(batch_seed: int) -> tuple[list[WildRepoCandidate], dict[str, str]]:
+        discover_kwargs: dict[str, Any] = {
+            "seed": batch_seed,
+            "repo_urls": repo_urls,
+            "repo_pool": repo_pool,
+            "github_query": github_query,
+            "docker_ready": effective_docker,
+            "cache_dir": cache_dir,
+            "profile_count": 4 if not (explicit_pool or (github_query or "").strip()) else 1,
+        }
+        if fetcher is not None:
+            discover_kwargs["fetcher"] = fetcher
+        found = discover_candidates(**discover_kwargs)
+        batch_rationales: dict[str, str] = {}
+        if found and curator_config is not None and not explicit_pool:
+            try:
+                screened, batch_rationales = screen_candidates_with_llm(
+                    found, config=curator_config, seed=batch_seed, post=post,
+                )
+                if screened:
+                    found = screened
+            except Exception as exc:
+                print(
+                    f"curator: screening warning ({type(exc).__name__}); continuing with discovered pool",
+                    file=sys.stderr,
+                )
+        return found, batch_rationales
+
+    candidates, rationales = _discover_batch(base_seed)
     if not candidates:
         raise CuratorError("no candidate repositories discovered for wild curation")
 
-    rationales: dict[str, str] = {}
-    if curator_config is not None and not (repo_urls or repo_pool):
-        try:
-            screened, rationales = screen_candidates_with_llm(
-                candidates, config=curator_config, seed=base_seed, post=post,
-            )
-            if screened:
-                candidates = screened
-        except Exception as exc:
+    entries: dict[str, dict[str, Any]] = {}
+    skipped: list[dict[str, Any]] = []
+    needed_reps: dict[str, list[int]] = {s: list(range(1, repeat_count + 1)) for s in ordered_scenarios}
+    used_repos_by_scenario: dict[str, set[str]] = {s: set() for s in ordered_scenarios}
+    verified_templates_by_scenario: dict[str, list[dict[str, Any]]] = {s: [] for s in ordered_scenarios}
+    probed_repos: set[str] = set()
+
+    def _remaining_scenarios() -> list[str]:
+        return [s for s in ordered_scenarios if needed_reps[s]]
+
+    def _process_pool(pool: list[WildRepoCandidate], pool_rationales: dict[str, str]) -> None:
+        ordered = list(pool)
+        if curator_config is None and not explicit_pool:
+            random.Random(base_seed).shuffle(ordered)
+        for cand in ordered:
+            rem = _remaining_scenarios()
+            if not rem:
+                return
+            if cand.full_name in probed_repos:
+                continue
+            target_scenarios = [s for s in rem if cand.full_name not in used_repos_by_scenario[s]]
+            if not target_scenarios:
+                continue
+            probed_repos.add(cand.full_name)
+            rep_for_seed = min(needed_reps[s][0] for s in target_scenarios)
+            slot_seed = effective_repeat_seed(base_seed, rep_for_seed)
             print(
-                f"curator: screening warning ({type(exc).__name__}); continuing with discovered pool",
+                f"curate probe ({','.join(target_scenarios)}): verifying {cand.full_name}...",
+                file=sys.stderr,
+            )
+            proved_map, notes = probe_candidate_capabilities(
+                cand,
+                target_scenarios=target_scenarios,
+                slot_seed=slot_seed,
+                curator_config=curator_config,
+                curator_rationale=pool_rationales.get(cand.full_name, ""),
+                cache_dir=cache_dir,
+                docker_ready=effective_docker,
+                which=which,
+                post=post,
+            )
+            if not proved_map:
+                # Record one concise repo-level rejection when every requested scenario failed.
+                first_reason = next(iter(notes.values()), "verification failed")
+                skipped.append({
+                    "slot": ",".join(target_scenarios),
+                    "repo": cand.full_name,
+                    "reason": first_reason,
+                })
+                print(
+                    f"  rejected {cand.full_name}: {first_reason}",
+                    file=sys.stderr,
+                )
+                continue
+
+            assigned_labels: list[str] = []
+            for s in target_scenarios:
+                tmpl = proved_map.get(s)
+                if tmpl is None:
+                    reason = notes.get(s, "scenario proof did not pass")
+                    skipped.append({"slot": s, "repo": cand.full_name, "reason": reason})
+                    continue
+                verified_templates_by_scenario[s].append(tmpl)
+                if needed_reps[s]:
+                    rep = needed_reps[s].pop(0)
+                    slot_key = manifest_slot_key(s, rep)
+                    slot_entry = json.loads(json.dumps(tmpl))
+                    slot_entry["repeat"] = rep
+                    slot_entry["slot_seed"] = effective_repeat_seed(base_seed, rep)
+                    entries[slot_key] = slot_entry
+                    used_repos_by_scenario[s].add(cand.full_name)
+                    assigned_labels.append(slot_key)
+            first_entry = next(iter(proved_map.values()))
+            print(
+                f"  verified {cand.full_name}@{first_entry['commit_sha'][:8]} "
+                f"ports={first_entry['verified_facts']['listening_ports']} -> {', '.join(assigned_labels)}",
                 file=sys.stderr,
             )
 
-    entries: dict[str, dict[str, Any]] = {}
-    skipped: list[dict[str, Any]] = []
-    used_repos_by_scenario: dict[str, set[str]] = {}
-    used_repos_global: set[str] = set()
-    failed_for_scenario: dict[str, set[str]] = {}
+    _process_pool(candidates, rationales)
 
-    for scenario_id in scenario_ids:
-        for rep in range(1, max(1, int(repeat)) + 1):
-            slot_seed = effective_repeat_seed(base_seed, rep)
-            slot_key = manifest_slot_key(scenario_id, rep)
-            rng = random.Random(slot_seed ^ hash(scenario_id))
-            pool = list(candidates)
-            # Prefer unused repos across repeats & scenarios for diversity; allow reuse
-            # only when an explicit small pool has fewer repos than slots.
-            used_here = used_repos_by_scenario.setdefault(scenario_id, set())
-            failed_here = failed_for_scenario.setdefault(scenario_id, set())
-            tier_fresh = [c for c in pool if c.full_name not in used_repos_global and c.full_name not in failed_here]
-            tier_cross = [c for c in pool if c.full_name in used_repos_global and c.full_name not in used_here and c.full_name not in failed_here]
-            tier_reuse = [c for c in pool if c.full_name in used_here and c.full_name not in failed_here]
-            if curator_config is None:
-                rng.shuffle(tier_fresh)
-            ordered_try = tier_fresh + tier_cross + tier_reuse
+    # For dynamic GitHub discovery, allow 1 fresh discovery round if any slots remain
+    # (for example, wild-commit-replay needing one more repo with local passing unit tests).
+    if _remaining_scenarios() and not explicit_pool:
+        try:
+            extra_candidates, extra_rationales = _discover_batch(base_seed + 7919)
+            fresh_extra = [c for c in extra_candidates if c.full_name not in probed_repos]
+            if fresh_extra:
+                _process_pool(fresh_extra, extra_rationales)
+        except Exception as exc:
+            print(
+                f"curator: extra discovery round warning ({type(exc).__name__})",
+                file=sys.stderr,
+            )
 
-            verified_entry: dict[str, Any] | None = None
-            for cand in ordered_try:
-                print(
-                    f"curate {slot_key}: verifying {cand.full_name}...",
-                    file=sys.stderr,
-                )
-                entry, reason = verify_candidate_for_scenario(
-                    cand,
-                    scenario_id=scenario_id,
-                    repeat=rep,
-                    slot_seed=slot_seed,
-                    curator_config=curator_config,
-                    curator_rationale=rationales.get(cand.full_name, ""),
-                    cache_dir=cache_dir,
-                    docker_ready=effective_docker,
-                    which=which,
-                    post=post,
-                )
-                if entry is not None:
-                    verified_entry = entry
-                    used_here.add(cand.full_name)
-                    used_repos_global.add(cand.full_name)
-                    print(
-                        f"  verified {slot_key} -> {cand.full_name}@{entry['commit_sha'][:8]} "
-                        f"ports={entry['verified_facts']['listening_ports']}",
-                        file=sys.stderr,
-                    )
-                    break
-                failed_here.add(cand.full_name)
-                skipped.append({
-                    "slot": slot_key,
-                    "repo": cand.full_name,
-                    "reason": reason,
-                })
-                print(f"  rejected {cand.full_name} for {slot_key}: {reason}", file=sys.stderr)
-
-            if verified_entry is None:
-                raise CuratorError(
-                    f"failed to curate a verified repository for {slot_key} "
-                    f"(tried {len(ordered_try)} candidate(s))"
-                )
-            entries[slot_key] = verified_entry
+    # For explicit small local pools (--repo-pool / --repo-url with fewer repos than repeat),
+    # allow cycling verified templates across remaining repeats cleanly.
+    if _remaining_scenarios() and explicit_pool:
+        for s in ordered_scenarios:
+            templates = verified_templates_by_scenario[s]
+            idx = 0
+            while needed_reps[s] and templates:
+                rep = needed_reps[s].pop(0)
+                slot_key = manifest_slot_key(s, rep)
+                slot_entry = json.loads(json.dumps(templates[idx % len(templates)]))
+                slot_entry["repeat"] = rep
+                slot_entry["slot_seed"] = effective_repeat_seed(base_seed, rep)
+                entries[slot_key] = slot_entry
+                idx += 1
 
     manifest = {
         "schema": WILD_MANIFEST_SCHEMA,
@@ -1494,15 +1682,29 @@ def curate_wild_manifest(
             if curator_config is not None
             else {"mode": "deterministic_neutral", "model": None, "protocol": None}
         ),
-        "scenarios": list(scenario_ids),
-        "repeat": int(repeat),
+        "scenarios": ordered_scenarios,
+        "repeat": repeat_count,
         "github_query": (github_query or "").strip() or None,
         "repo_urls": list(repo_urls),
         "repo_pool": [str(p) for p in repo_pool],
         "entries": entries,
         "skipped_candidates": skipped,
     }
+
+    summary_target = Path(out_path).expanduser().resolve().parent / "wild-manifest-summary.md"
+    summary_target.parent.mkdir(parents=True, exist_ok=True)
+    summary_target.write_text(render_manifest_summary_markdown(manifest), encoding="utf-8")
+
+    missing_slots = [
+        manifest_slot_key(s, rep)
+        for s in ordered_scenarios
+        for rep in needed_reps[s]
+    ]
+    if missing_slots:
+        raise CuratorError(
+            f"failed to curate verified repositories for {len(missing_slots)} slot(s): "
+            f"{', '.join(missing_slots[:6])} (probed {len(probed_repos)} candidate(s))"
+        )
+
     written = write_wild_manifest(manifest, out_path)
-    summary_path = written.parent / "wild-manifest-summary.md"
-    summary_path.write_text(render_manifest_summary_markdown(manifest), encoding="utf-8")
     return manifest, written
