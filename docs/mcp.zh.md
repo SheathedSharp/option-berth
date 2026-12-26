@@ -40,7 +40,7 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 | 工具 | 作用 | `detail` / `since_revision` | Annotation 提示 |
 | --- | --- | --- | --- |
 | `oberth_inspect` | 运行 world、诊断、工作树列表，或无清单目录实时事实 | `scope`：`worktree`（默认）或 `worktrees`（合并只读 `git worktree list`、账本记录与外部容器）。`worktree` 支持绝对路径或唯一短目录名、分支名、group 名、`wt_*` 身份。`detail`：`compact`（默认）、`delta` 或 `full`。`since_revision`：revision 未变时可省略正文；配合 `detail=delta` 时默认相对本会话基线输出 `changed_services`。检测到 Compose 项目时始终附加只读 `external_containers`（含运行中与已退出容器）、`port_conflicts` 与 `compose_hazards`，并将异常容器与端口碰撞合入 `health` 与 `diagnosis`；无 `oberth.yaml` 的目录直接返回真实观测，不再报 `not_found`。 | readOnly、幂等、非破坏性、封闭 world |
-| `oberth_logs` | 读取有界的服务日志 | `mode`：`first_error`（默认）或 `tail`；`run`：`current`、`previous` 或 `run_id`。 | readOnly、幂等、非破坏性、封闭 world |
+| `oberth_logs` | 读取有界的服务或本工作树 Compose 容器日志 | `mode`：`first_error`（默认）或 `tail`；`run`：`current`、`previous` 或 `run_id`。当 `run=current` 未命中受管 run 时，自动按只读方式读取本工作树匹配的 Compose 容器日志（`source: "docker:<name>"`）。 | readOnly、幂等、非破坏性、封闭 world |
 | `oberth_up` | 启动声明的服务 | 与 `oberth up` 相同（默认 `wait=true`，以及 `wait_timeout`、`no_deps`、`allow_outside_home`）。刻意不包含 `--replace` 以保持 `oberth_up` 非破坏性；确认 `port_holder` 后如需接管端口，改用 CLI `oberth up --replace`。 | 非 readOnly、非破坏性、幂等、封闭 world |
 | `oberth_restart` | 重启服务或单次 run | `services`、`all` 或 `run_id`（互斥组合由服务器校验）。 | 非 readOnly、**破坏性**、非幂等、封闭 world |
 | `oberth_down` | 停止某工作树下全部服务 | `worktree` 或 `identity`（互斥）。 | 非 readOnly、**破坏性**、幂等、封闭 world |

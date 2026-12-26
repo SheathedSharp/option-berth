@@ -41,7 +41,7 @@ Compose hazards, and Git worktrees via MCP (`oberth_*`) or CLI (`oberth ... --js
 | Need | Prefer | Notes |
 | --- | --- | --- |
 | Observe worktrees, containers, port conflicts, diagnosis | `oberth_inspect` (`scope="worktree"` or `"worktrees"`, `detail="compact"|"delta"|"full"`) | Accepts absolute paths or unique basename / branch / `wt_*` identity; `since_revision` skips unchanged payloads |
-| Read bounded logs | `oberth_logs` (`mode="first_error"` or `"tail"`) | CLI equivalent: `oberth logs <svc> --once --json --run current --first-error` |
+| Read bounded logs | `oberth_logs` (`mode="first_error"` or `"tail"`) | Reads managed runs and observed worktree Compose containers; CLI: `oberth logs <svc> --once --json --run current --first-error` |
 | Start / restart / stop manifest services | `oberth_up`, `oberth_restart`, `oberth_down` | CLI equivalents: `oberth up --wait --json`, `oberth restart`, `oberth down` |
 | Ad-hoc detached server, single-run restart, explicit port takeover | CLI: `oberth start -d`, `oberth restart --run <id\|name>`, `oberth up --replace` | Only use `--replace` on a stale process owned by this project after inspecting `port_holder` |
 | Setup, state branches, doctor, hooks, feedback | CLI: `init`, `state`, `doctor`, `hooks`, `runtime inspect --json`, `feedback` | Never run `oberth hooks` or edit agent settings without user confirmation |
@@ -66,7 +66,9 @@ Compose hazards, and Git worktrees via MCP (`oberth_*`) or CLI (`oberth ... --js
 
 ## References (load only when needed)
 
-- Service operations, exit reasons, observation/sandbox errors, worktree cleanup:
+- Troubleshooting `oberth` `exit_reason` codes, `observation_*` sandbox errors,
+  or deleted-worktree cleanup (not needed for normal `oberth start -d` or
+  Compose workflows):
   [references/operations.md](references/operations.md)
 - Writing or editing `oberth.yaml` (`prepare:`, `sources:`, `env_file:`,
   `${worktree}`, `${state.<name>.<field>}`, `machine:`, `workspace:`):
