@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/docker"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
@@ -18,11 +19,18 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
-// listDockerContainers is injectable in tests so external container observation
-// can be verified without requiring a live Docker Engine.
-var listDockerContainers = docker.ListContainers
+// listDockerContainers and fetchDockerContainerLogs are injectable in tests so
+// external container observation and log reading can be verified without
+// requiring a live Docker Engine.
+var (
+	listDockerContainers     = docker.ListContainers
+	fetchDockerContainerLogs = docker.ContainerLogs
+)
 
-const externalContainerProbeTimeout = 2 * time.Second
+const (
+	externalContainerProbeTimeout = 2 * time.Second
+	externalContainerLogsTimeout  = 4 * time.Second
+)
 
 func isContainerRunning(containerState string) bool {
 	s := strings.ToLower(strings.TrimSpace(containerState))
@@ -546,4 +554,98 @@ func composeObservationGuidance(
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// readExternalContainerLogs reads bounded read-only `docker logs` for a
+// Compose container belonging to dir when no managed oberth run matches
+// service. Sibling worktree containers are never returned.
+func readExternalContainerLogs(ctx context.Context, dir, service string, opts logsExecOpts) (logsDocument, bool, error) {
+	service = strings.TrimSpace(service)
+	if service == "" {
+		return logsDocument{}, false, nil
+	}
+	if opts.Run != "" && opts.Run != "current" {
+		return logsDocument{}, false, nil
+	}
+	containers, _ := observeWorktreeComposeFacts(ctx, dir, nil)
+	if len(containers) == 0 {
+		return logsDocument{}, false, nil
+	}
+	var match *mcp.ExternalContainer
+	for i := range containers {
+		c := &containers[i]
+		if c.Scope != "worktree" {
+			continue
+		}
+		if c.Name == service {
+			match = c
+			break
+		}
+		if c.ComposeService == service && match == nil {
+			// observeWorktreeComposeFacts already sorts non-running worktree
+			// containers before running ones, so the first match prioritizes
+			// exited/crashed containers when diagnosing failures.
+			match = c
+		}
+	}
+	if match == nil {
+		return logsDocument{}, false, nil
+	}
+
+	tailLines := opts.Lines
+	if tailLines <= 0 {
+		tailLines = 50
+	}
+	fetchLines := tailLines
+	if opts.FirstError && fetchLines < 400 {
+		fetchLines = 400
+	}
+	logCtx, cancel := context.WithTimeout(ctx, externalContainerLogsTimeout)
+	defer cancel()
+	rawBytes, err := fetchDockerContainerLogs(logCtx, match.Name, fetchLines)
+	if err != nil {
+		return logsDocument{}, true, failHint("io_error",
+			fmt.Sprintf("reading docker logs for container %q: %v", match.Name, err),
+			fmt.Sprintf("run `docker logs --tail %d %s` directly to inspect output", tailLines, match.Name))
+	}
+
+	rawText := strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
+	rawText = strings.TrimSuffix(rawText, "\n")
+	var allLines []string
+	if rawText != "" {
+		allLines = stripANSILines(strings.Split(rawText, "\n"))
+	} else {
+		allLines = []string{}
+	}
+
+	doc := logsDocument{
+		Source:  "docker:" + match.Name,
+		Service: firstNonEmptyStr(match.ComposeService, match.Name),
+		Status:  match.State,
+		Lines:   []string{},
+	}
+	if !isContainerRunning(match.State) && match.Status != "" {
+		doc.Reason = match.Status
+	}
+
+	if opts.FirstError {
+		if m := findFirstError(allLines); m != nil {
+			m.Text = display.StripANSI(m.Text)
+			doc.FirstError = m
+		} else {
+			doc.NoFirstError = true
+		}
+		return doc, true, nil
+	}
+
+	truncated := len(allLines) > tailLines
+	if truncated {
+		allLines = allLines[len(allLines)-tailLines:]
+	}
+	doc.Lines = allLines
+	doc.Truncated = truncated
+	if opts.MaxBytes > 0 {
+		doc = capLogDocumentBytes(doc, opts.MaxBytes, true)
+	}
+	return doc, true, nil
 }
