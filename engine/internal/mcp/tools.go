@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -132,7 +134,10 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		return toolRefusal("invalid_params", "detail must be 'compact', 'delta', or 'full'")
 	}
 	if scope == "worktrees" {
-		snap, err := s.opts.Backend.Worktrees(ctx, WorktreesRequest{Gone: args.Gone})
+		snap, err := s.opts.Backend.Worktrees(ctx, WorktreesRequest{
+			WorktreeDir: s.defaultWorktreeHint(),
+			Gone:        args.Gone,
+		})
 		if err != nil {
 			return toolErrFor(params.Name, err), nil
 		}
@@ -148,7 +153,7 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		})
 		return toolOK(body), nil
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
+	root, err := s.resolveWorktree(ctx, args.Worktree)
 	if err != nil {
 		return toolErrFor(params.Name, err), nil
 	}
@@ -368,7 +373,7 @@ func (s *Server) toolLogs(ctx context.Context, params CallToolParams) (CallToolR
 	if maxBytes > 65536 {
 		maxBytes = 65536
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
+	root, err := s.resolveWorktree(ctx, args.Worktree)
 	if err != nil {
 		return toolErrFor(params.Name, err), nil
 	}
@@ -451,7 +456,7 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 	if err := validateWaitTimeout(args.WaitTimeout, wait); err != nil {
 		return toolErrFor(params.Name, err), nil
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
+	root, err := s.resolveWorktree(ctx, args.Worktree)
 	if err != nil {
 		return toolErrFor(params.Name, err), nil
 	}
@@ -531,7 +536,7 @@ func (s *Server) toolRestart(ctx context.Context, params CallToolParams) (CallTo
 	if err := validateWaitTimeout(args.WaitTimeout, wait); err != nil {
 		return toolErrFor(params.Name, err), nil
 	}
-	root, err := ResolveWorktree(args.Worktree, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
+	root, err := s.resolveWorktree(ctx, args.Worktree)
 	if err != nil {
 		return toolErrFor(params.Name, err), nil
 	}
@@ -631,7 +636,7 @@ func (s *Server) toolDown(ctx context.Context, params CallToolParams) (CallToolR
 	root := ""
 	if id == "" {
 		var err error
-		root, err = ResolveWorktree(wt, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
+		root, err = s.resolveWorktree(ctx, wt)
 		if err != nil {
 			return toolErrFor(params.Name, err), nil
 		}
@@ -675,6 +680,43 @@ func (s *Server) toolDown(ctx context.Context, params CallToolParams) (CallToolR
 		AlertsDelivered: len(alerts),
 	})
 	return toolOK(body), nil
+}
+
+func (s *Server) defaultWorktreeHint() string {
+	if p := strings.TrimSpace(s.opts.PinnedWorktree); p != "" {
+		return p
+	}
+	roots := s.cachedRoots()
+	if len(roots) == 1 && strings.TrimSpace(roots[0]) != "" {
+		return strings.TrimSpace(roots[0])
+	}
+	return strings.TrimSpace(s.opts.DefaultWorktree)
+}
+
+func (s *Server) resolveWorktree(ctx context.Context, explicit string) (string, error) {
+	trimmed := strings.TrimSpace(explicit)
+	root, err := ResolveWorktree(trimmed, s.opts.PinnedWorktree, s.cachedRoots(), s.opts.DefaultWorktree)
+	if err != nil {
+		return "", err
+	}
+	if trimmed == "" || filepath.IsAbs(trimmed) {
+		return root, nil
+	}
+	if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
+		return root, nil
+	}
+	snap, wtErr := s.opts.Backend.Worktrees(ctx, WorktreesRequest{WorktreeDir: s.defaultWorktreeHint()})
+	if wtErr != nil {
+		return root, nil
+	}
+	matched, ok, matchErr := MatchKnownWorktree(trimmed, snap.Worktrees)
+	if matchErr != nil {
+		return "", matchErr
+	}
+	if ok {
+		return matched, nil
+	}
+	return root, nil
 }
 
 func (s *Server) reportToolUsage(u ToolUsage) {

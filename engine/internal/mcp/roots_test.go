@@ -63,3 +63,36 @@ func TestResolveWorktreeOverrides(t *testing.T) {
 		t.Fatalf("pinned: got %q err=%v", got, err)
 	}
 }
+
+func TestMatchKnownWorktreeByBasenameIdentityBranchAndAmbiguity(t *testing.T) {
+	entries := []mcp.WorktreeEntry{
+		{Root: "/tmp/work/ztnet", Identity: "wt_main111", Group: "ztnet", Branch: "main", Exists: true},
+		{Root: "/tmp/work/ztnet-peer", Identity: "wt_peer222", Group: "ztnet@peer", Branch: "feat/peer", Exists: true},
+	}
+	for _, tc := range []struct {
+		selector string
+		want     string
+	}{
+		{"ztnet-peer", "/tmp/work/ztnet-peer"},
+		{"wt_peer222", "/tmp/work/ztnet-peer"},
+		{"ztnet@peer", "/tmp/work/ztnet-peer"},
+		{"feat/peer", "/tmp/work/ztnet-peer"},
+	} {
+		got, ok, err := mcp.MatchKnownWorktree(tc.selector, entries)
+		if err != nil || !ok || got != tc.want {
+			t.Fatalf("MatchKnownWorktree(%q) = (%q, %v, %v), want (%q, true, nil)", tc.selector, got, ok, err, tc.want)
+		}
+	}
+
+	if got, ok, err := mcp.MatchKnownWorktree("unknown", entries); err != nil || ok || got != "" {
+		t.Fatalf("unknown selector = (%q, %v, %v), want empty/false/nil", got, ok, err)
+	}
+
+	ambiguous := []mcp.WorktreeEntry{
+		{Root: "/tmp/a/app", Branch: "main", Exists: true},
+		{Root: "/tmp/b/app", Branch: "main", Exists: true},
+	}
+	if _, _, err := mcp.MatchKnownWorktree("app", ambiguous); err == nil {
+		t.Fatal("expected invalid_params error for ambiguous basename")
+	}
+}

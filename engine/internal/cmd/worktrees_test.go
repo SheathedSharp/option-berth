@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,7 +14,9 @@ import (
 
 	attnengine "github.com/sheathedsharp/option-berth/engine/internal/attn/engine"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/docker"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
@@ -39,6 +42,7 @@ func worktreesTestCommand() *cobra.Command {
 }
 
 func TestWorktreesListsPresentAndGoneCheckouts(t *testing.T) {
+	t.Chdir(t.TempDir())
 	db := filepath.Join(t.TempDir(), "option-berth.db")
 	t.Setenv("BERTH_DB", db)
 	present := t.TempDir()
@@ -99,6 +103,7 @@ func TestWorktreesListsPresentAndGoneCheckouts(t *testing.T) {
 }
 
 func TestWorktreesWithoutADatabaseIsAnEmptyList(t *testing.T) {
+	t.Chdir(t.TempDir())
 	t.Setenv("BERTH_DB", filepath.Join(t.TempDir(), "absent.db"))
 	withWorktreeFlags(t, true, false)
 	out := captureStdout(t, func() {
@@ -176,6 +181,7 @@ func TestAggregateWorktreeGroupsCollectsServicesPortsAndStatus(t *testing.T) {
 }
 
 func TestWorktreesJoinsOfflineBranchAndPersistedNotesWithoutMutatingDisk(t *testing.T) {
+	t.Chdir(t.TempDir())
 	home := t.TempDir()
 	t.Setenv("BERTH_HOME", home)
 	db := filepath.Join(home, "option-berth.db")
@@ -434,5 +440,97 @@ func TestClipPathMiddleKeepsTrailingSegments(t *testing.T) {
 	}
 	if strings.Contains(narrow, "…/…") {
 		t.Fatalf("narrow clipPathMiddle doubled ellipsis: %q", narrow)
+	}
+}
+
+func TestWorktreesDiscoversGitWorktreesAndExternalContainersWithoutDatabase(t *testing.T) {
+	home := t.TempDir()
+	db := filepath.Join(home, "absent.db")
+	t.Setenv("BERTH_HOME", home)
+	t.Setenv("BERTH_DB", db)
+
+	base := groups.Canonical(t.TempDir())
+	mainDir := filepath.Join(base, "ztnet")
+	peerDir := filepath.Join(base, "ztnet-peer")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit(mainDir, "init", "-q", "-b", "main")
+	runGit(mainDir, "config", "user.name", "option-berth test")
+	runGit(mainDir, "config", "user.email", "test@example.com")
+	compose := "services:\n  web:\n    image: nginx\n    ports:\n      - \"3000:80\"\n"
+	if err := os.WriteFile(filepath.Join(mainDir, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mainDir, "add", "docker-compose.yml")
+	runGit(mainDir, "commit", "-q", "-m", "init")
+	runGit(mainDir, "worktree", "add", "-q", "-b", "peer-branch", peerDir)
+
+	prevDocker := listDockerContainers
+	listDockerContainers = func(_ context.Context) ([]docker.ObservedContainer, error) {
+		return []docker.ObservedContainer{
+			{
+				Name:              "ztnet_web",
+				Image:             "nginx",
+				State:             "running",
+				Status:            "Up 3 minutes",
+				Ports:             []int{3000},
+				ComposeService:    "web",
+				ComposeProject:    "oe-main",
+				ComposeWorkingDir: mainDir,
+			},
+		}, nil
+	}
+	t.Cleanup(func() { listDockerContainers = prevDocker })
+
+	doc, err := execWorktrees(context.Background(), worktreesExecOpts{
+		WorktreeDir:      peerDir,
+		NoRuntimeService: true,
+	})
+	if err != nil {
+		t.Fatalf("execWorktrees: %v", err)
+	}
+	if _, statErr := os.Stat(db); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("execWorktrees created absent database: %v", statErr)
+	}
+	if len(doc.Worktrees) != 2 {
+		t.Fatalf("worktrees = %+v, want 2 (main + peer)", doc.Worktrees)
+	}
+	byRoot := map[string]worktreeIdentityRow{}
+	for _, row := range doc.Worktrees {
+		byRoot[canonicalPath(row.Root)] = row
+	}
+	mainRow, ok := byRoot[canonicalPath(mainDir)]
+	if !ok {
+		t.Fatalf("missing main worktree %s in %+v", mainDir, doc.Worktrees)
+	}
+	if mainRow.Branch != "main" || mainRow.Status != "running" || len(mainRow.Ports) != 1 || mainRow.Ports[0] != 3000 || len(mainRow.ExternalContainers) != 1 {
+		t.Fatalf("main worktree row = %+v, want branch=main status=running ports=[3000] ext=1", mainRow)
+	}
+	peerRow, ok := byRoot[canonicalPath(peerDir)]
+	if !ok || peerRow.Branch != "peer-branch" {
+		t.Fatalf("peer worktree row = %+v, want branch=peer-branch", peerRow)
+	}
+
+	// MCP backend Worktrees mirrors git worktrees + external containers cleanly.
+	backend := newCmdMCPBackend(true)
+	wtSnap, wtErr := backend.Worktrees(context.Background(), mcp.WorktreesRequest{WorktreeDir: mainDir})
+	if wtErr != nil {
+		t.Fatalf("backend.Worktrees failed: %v", wtErr)
+	}
+	if len(wtSnap.Worktrees) != 2 {
+		t.Fatalf("backend.Worktrees = %+v, want 2", wtSnap.Worktrees)
+	}
+	matched, ok, matchErr := mcp.MatchKnownWorktree("ztnet-peer", wtSnap.Worktrees)
+	if matchErr != nil || !ok || canonicalPath(matched) != canonicalPath(peerDir) {
+		t.Fatalf("MatchKnownWorktree('ztnet-peer') = (%q, %v, %v), want %q", matched, ok, matchErr, peerDir)
 	}
 }

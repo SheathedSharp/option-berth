@@ -11,13 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/docker"
+	"github.com/sheathedsharp/option-berth/engine/internal/git"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
+	"github.com/sheathedsharp/option-berth/engine/internal/store"
 )
 
 type inspectExecOpts struct {
@@ -63,6 +67,7 @@ func execInspect(ctx context.Context, opts inspectExecOpts) (inspectExecResult, 
 }
 
 type worktreesExecOpts struct {
+	WorktreeDir      string
 	Gone             bool
 	NoRuntimeService bool
 }
@@ -72,6 +77,61 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 	if err != nil {
 		return worktreesDocument{}, storageReadError(err)
 	}
+
+	// Merge live Git worktrees from the active repository (read-only, without
+	// touching or creating the SQLite database) so fresh/manifestless repos
+	// immediately discover primary and linked peer checkouts.
+	gitBranchesByRoot := map[string]string{}
+	if !opts.Gone {
+		baseDir := strings.TrimSpace(opts.WorktreeDir)
+		if baseDir == "" {
+			if wd, wdErr := os.Getwd(); wdErr == nil {
+				baseDir = wd
+			}
+		}
+		if baseDir != "" {
+			if _, inRepo := groups.Locate(baseDir); inRepo {
+				if gitWTs, gitErr := git.ListWorktrees(ctx, baseDir); gitErr == nil {
+					seenID := make(map[string]struct{}, len(identities))
+					seenRoot := make(map[string]struct{}, len(identities))
+					for _, rec := range identities {
+						seenID[rec.Identity] = struct{}{}
+						if strings.TrimSpace(rec.Root) != "" {
+							seenRoot[canonicalPath(rec.Root)] = struct{}{}
+						}
+					}
+					for _, wt := range gitWTs {
+						if wt.Bare || strings.TrimSpace(wt.Path) == "" {
+							continue
+						}
+						wtRoot := canonicalPath(wt.Path)
+						if wt.Branch != "" {
+							gitBranchesByRoot[wtRoot] = wt.Branch
+						}
+						id := groups.WorktreeTokenFor(wtRoot)
+						if _, ok := seenID[id]; ok {
+							continue
+						}
+						if _, ok := seenRoot[wtRoot]; ok {
+							continue
+						}
+						groupName, _ := projectAt(wtRoot)
+						if groupName == "" {
+							groupName = filepath.Base(wtRoot)
+						}
+						identities = append(identities, store.WorktreeIdentity{
+							Identity: id,
+							Root:     wtRoot,
+							Group:    groupName,
+						})
+						seenID[id] = struct{}{}
+						seenRoot[wtRoot] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+
 	facts, reachable, runtimeNote := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
 	stateUnitsByID := map[string]statebranch.UnitRecord{}
 	if units, uErr := statebranch.DefaultManager().ListAllUnits(); uErr == nil {
@@ -79,6 +139,24 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 			stateUnitsByID[u.WorktreeID] = u
 		}
 	}
+
+	// Probe Docker once for all Compose-backed checkouts rather than per row.
+	var dockerContainers []docker.ObservedContainer
+	needDocker := false
+	for _, identity := range identities {
+		if checkoutExists(identity.Root) && groups.HasComposeFile(identity.Root) {
+			needDocker = true
+			break
+		}
+	}
+	if needDocker {
+		probeCtx, cancel := context.WithTimeout(ctx, externalContainerProbeTimeout)
+		if listed, dErr := listDockerContainers(probeCtx); dErr == nil {
+			dockerContainers = listed
+		}
+		cancel()
+	}
+
 	rows := make([]worktreeIdentityRow, 0, len(identities))
 	for _, identity := range identities {
 		exists := checkoutExists(identity.Root)
@@ -90,6 +168,10 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 			Root:     identity.Root,
 			Group:    identity.Group,
 			Exists:   exists,
+		}
+		if exists {
+			mp := manifestAt(identity.Root) != ""
+			row.ManifestPresent = &mp
 		}
 		if u, ok := stateUnitsByID[identity.Identity]; ok && len(u.Branches) > 0 {
 			cnt := len(u.Branches)
@@ -104,10 +186,51 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 			row.DeclaredServices = &declared
 			row.Status = fact.Status
 			row.Branch = fact.Branch
-			row.Ports = fact.Ports
+			row.Ports = append([]int(nil), fact.Ports...)
 		}
-		if row.Branch == "" && exists {
-			row.Branch = offlineWorktreeBranch(identity.Root)
+		if row.Branch == "" {
+			if b := gitBranchesByRoot[canonicalPath(identity.Root)]; b != "" {
+				row.Branch = b
+			} else if exists {
+				row.Branch = offlineWorktreeBranch(identity.Root)
+			}
+		}
+		if exists && len(dockerContainers) > 0 {
+			ext := worktreeOwnedExternalContainers(identity.Root, dockerContainers)
+			if len(ext) > 0 {
+				row.ExternalContainers = ext
+				portSet := make(map[int]struct{}, len(row.Ports))
+				for _, p := range row.Ports {
+					portSet[p] = struct{}{}
+				}
+				runningExt, nonRunningExt := 0, 0
+				for _, c := range ext {
+					if isContainerRunning(c.State) {
+						runningExt++
+						for _, p := range c.Ports {
+							portSet[p] = struct{}{}
+						}
+					} else {
+						nonRunningExt++
+					}
+				}
+				if len(portSet) > len(row.Ports) {
+					merged := make([]int, 0, len(portSet))
+					for p := range portSet {
+						merged = append(merged, p)
+					}
+					sort.Ints(merged)
+					row.Ports = merged
+				}
+				if row.Status == "" {
+					switch {
+					case nonRunningExt > 0:
+						row.Status = "degraded"
+					case runningExt > 0:
+						row.Status = "running"
+					}
+				}
+			}
 		}
 		if exists || (row.RunningServices != nil && *row.RunningServices > 0) {
 			row.Health, row.OpenAlerts = worktreeNotesSummary(identity.Root)
@@ -124,6 +247,41 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 		return rows[i].Identity < rows[j].Identity
 	})
 	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable, runtimeNote: runtimeNote}, nil
+}
+
+func worktreeOwnedExternalContainers(root string, listed []docker.ObservedContainer) []mcp.ExternalContainer {
+	cleanRoot := canonicalPath(root)
+	var out []mcp.ExternalContainer
+	for _, c := range listed {
+		wd := strings.TrimSpace(c.ComposeWorkingDir)
+		if wd == "" || !groups.Under(canonicalPath(wd), cleanRoot) {
+			continue
+		}
+		ports := append([]int(nil), c.Ports...)
+		sort.Ints(ports)
+		st := strings.TrimSpace(c.State)
+		if st == "" {
+			st = "running"
+		}
+		out = append(out, mcp.ExternalContainer{
+			Name:           c.Name,
+			Image:          c.Image,
+			State:          st,
+			Status:         strings.TrimSpace(c.Status),
+			Ports:          ports,
+			ComposeService: c.ComposeService,
+			ComposeProject: c.ComposeProject,
+			Scope:          "worktree",
+			WorkingDir:     wd,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if isContainerRunning(out[i].State) != isContainerRunning(out[j].State) {
+			return !isContainerRunning(out[i].State)
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 type logsExecOpts struct {

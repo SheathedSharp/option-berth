@@ -165,6 +165,32 @@ func readRestWith(ctx context.Context, dir string, snap *Snapshot, read gitRead)
 	return nil
 }
 
+// ListWorktrees returns every checkout registered with the Git repository
+// containing dir via read-only `git worktree list --porcelain -z`.
+func ListWorktrees(ctx context.Context, dir string) ([]Worktree, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, ErrNotARepository
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	out, err := gitOut(ctx, dir, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+	list := parseWorktrees(out)
+	cur := groups.Canonical(dir)
+	for i := range list {
+		if groups.Canonical(list[i].Path) == cur {
+			list[i].Current = true
+		}
+	}
+	return list, nil
+}
+
 // gitOut runs one read-only git command in dir.
 func gitOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	out, stderr, err := gitRun(ctx, dir, args...)

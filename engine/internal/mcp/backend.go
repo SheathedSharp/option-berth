@@ -125,23 +125,26 @@ type UnownedPort struct {
 
 // WorktreesRequest lists known checkouts.
 type WorktreesRequest struct {
-	Gone bool
+	WorktreeDir string
+	Gone        bool
 }
 
 // WorktreeEntry is one known checkout row.
 type WorktreeEntry struct {
-	Root             string `json:"root"`
-	Identity         string `json:"identity,omitempty"`
-	Group            string `json:"group,omitempty"`
-	Branch           string `json:"branch,omitempty"`
-	Exists           bool   `json:"exists"`
-	LastSeen         string `json:"last_seen,omitempty"`
-	Status           string `json:"status,omitempty"`
-	RunningServices  *int   `json:"running_services,omitempty"`
-	DeclaredServices *int   `json:"declared_services,omitempty"`
-	Ports            []int  `json:"ports,omitempty"`
-	Health           string `json:"health,omitempty"`
-	OpenAlerts       *int   `json:"open_alerts,omitempty"`
+	Root               string              `json:"root"`
+	Identity           string              `json:"identity,omitempty"`
+	Group              string              `json:"group,omitempty"`
+	Branch             string              `json:"branch,omitempty"`
+	Exists             bool                `json:"exists"`
+	ManifestPresent    *bool               `json:"manifest_present,omitempty"`
+	LastSeen           string              `json:"last_seen,omitempty"`
+	Status             string              `json:"status,omitempty"`
+	RunningServices    *int                `json:"running_services,omitempty"`
+	DeclaredServices   *int                `json:"declared_services,omitempty"`
+	Ports              []int               `json:"ports,omitempty"`
+	ExternalContainers []ExternalContainer `json:"external_containers,omitempty"`
+	Health             string              `json:"health,omitempty"`
+	OpenAlerts         *int                `json:"open_alerts,omitempty"`
 }
 
 // WorktreesSnapshot is worktrees list output.

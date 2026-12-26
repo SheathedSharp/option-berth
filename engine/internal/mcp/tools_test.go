@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -172,6 +173,40 @@ func TestInspectEmitsPortConflicts(t *testing.T) {
 	body := structured(t, res)
 	if lengthOf(body["port_conflicts"]) != 1 {
 		t.Fatalf("port_conflicts = %#v, want 1 conflict", body["port_conflicts"])
+	}
+}
+
+func TestInspectResolvesShortWorktreeBasename(t *testing.T) {
+	mainDir := t.TempDir()
+	peerDir := filepath.Join(t.TempDir(), "ztnet-peer")
+	if err := os.MkdirAll(peerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mb := &mockBackend{
+		worktrees: mcp.WorktreesSnapshot{
+			Worktrees: []mcp.WorktreeEntry{
+				{Root: mainDir, Identity: "wt_main", Branch: "main", Exists: true},
+				{Root: peerDir, Identity: "wt_peer", Branch: "feat/peer", Exists: true},
+			},
+		},
+		inspectSnap: mcp.InspectSnapshot{
+			WorktreeRoot: peerDir,
+			Branch:       "feat/peer",
+			World: runtimecore.World{
+				Schema: runtimecore.WorldSchema, Revision: "r1",
+				Coverage: runtimecore.CoverageObservable, Health: runtimecore.WorldIdle,
+			},
+		},
+	}
+	s := mcp.NewServer(mcp.Options{Backend: mb, DefaultWorktree: mainDir})
+	res := callTool(t, s, context.Background(), "oberth_inspect", map[string]any{"worktree": "ztnet-peer"})
+	if res.IsError {
+		t.Fatalf("oberth_inspect(worktree='ztnet-peer') returned error: %+v", res)
+	}
+	body := structured(t, res)
+	wt, ok := body["worktree"].(map[string]any)
+	if !ok || wt["root"] != peerDir {
+		t.Fatalf("resolved worktree = %#v, want root=%q", body["worktree"], peerDir)
 	}
 }
 
