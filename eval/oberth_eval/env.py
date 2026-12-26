@@ -925,6 +925,7 @@ class ScenarioEnv:
         root = str(self.run_root)
         port_set = set(ports or ())
         projects: set[tuple[str, str]] = set()
+        project_cids: dict[str, list[str]] = {}
         standalone: list[str] = []
         for line in listed.stdout.splitlines():
             parts = line.split("\t")
@@ -933,6 +934,8 @@ class ScenarioEnv:
             cid, project, workdir, ports_col, mounts_col = parts[:5]
             if project and workdir and (workdir == root or workdir.startswith(root + os.sep)):
                 projects.add((project, workdir))
+                if cid:
+                    project_cids.setdefault(project, []).append(cid)
                 continue
             if not cid:
                 continue
@@ -942,30 +945,28 @@ class ScenarioEnv:
                 standalone.append(cid)
         notes = []
         for project, workdir in sorted(projects):
+            down_ok = False
             try:
                 down = subprocess.run(
                     ["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
                     capture_output=True, text=True, timeout=120,
                 )
-                if down.returncode != 0 and workdir:
-                    subprocess.run(
+                down_ok = down.returncode == 0
+                if not down_ok and workdir:
+                    down2 = subprocess.run(
                         ["docker", "compose", "-p", project, "--project-directory", workdir,
                          "down", "--volumes", "--remove-orphans"],
                         capture_output=True, text=True, timeout=120,
                     )
+                    down_ok = down2.returncode == 0
             except (OSError, subprocess.SubprocessError) as exc:
                 notes.append(f"could not stop compose project {project}: {exc}")
-            # Remove any surviving containers tagged with this compose project (e.g. non-default filenames).
-            try:
-                rem = subprocess.run(
-                    ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"],
-                    capture_output=True, text=True, timeout=15,
-                )
-                for cid in (rem.stdout or "").split():
-                    if cid.strip():
-                        subprocess.run(["docker", "rm", "-f", "-v", cid.strip()], capture_output=True, timeout=30)
-            except (OSError, subprocess.SubprocessError):
-                pass
+            if not down_ok:
+                for cid in project_cids.get(project, ()):
+                    try:
+                        subprocess.run(["docker", "rm", "-f", "-v", cid], capture_output=True, timeout=30)
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        notes.append(f"could not remove compose container {cid}: {exc}")
         for cid in standalone:
             try:
                 subprocess.run(
