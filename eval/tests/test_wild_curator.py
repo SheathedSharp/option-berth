@@ -517,6 +517,144 @@ class Stage2FrozenManifestAndDataIsolationTests(unittest.TestCase):
                     else:
                         os.environ[k] = prev
 
+    def test_nested_compose_discovery_and_bundle_exposure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nested-app"
+            (root / "deployments" / "docker-compose").mkdir(parents=True)
+            nested = root / "deployments" / "docker-compose" / "docker-compose.dev.yml"
+            nested.write_text("services:\n  api:\n    image: alpine\n", encoding="utf-8")
+            (root / "README.md").write_text("# Nested Compose App\n", encoding="utf-8")
+
+            found = wild_repos.discover_compose_files(root)
+            self.assertEqual(found, ["deployments/docker-compose/docker-compose.dev.yml"])
+
+            bundle = wild_curator._collect_repo_context_bundle(root)
+            self.assertEqual(
+                bundle["existing_compose_files"],
+                ["deployments/docker-compose/docker-compose.dev.yml"],
+            )
+            self.assertIn("deployments/docker-compose/docker-compose.dev.yml", bundle["files"])
+
+            recipe, err = wild_curator.sanitize_setup_recipe(
+                {
+                    "runnable": True,
+                    "kind": "compose",
+                    "compose_file": "deployments/docker-compose/docker-compose.dev.yml",
+                    "services": [],
+                },
+                root,
+                docker_ready=True,
+            )
+            self.assertIsNotNone(recipe, err)
+            assert recipe is not None
+            self.assertEqual(recipe["compose_file"], "deployments/docker-compose/docker-compose.dev.yml")
+
+    def test_single_pass_probe_calls_recipe_llm_once_and_catches_compose_timeout(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            timeout_repo = _make_verified_local_repo(t / "slow-compose", with_passing_test=True, with_second_commit=True)
+            (timeout_repo / "docker-compose.yml").write_text("services:\n  api:\n    image: scratch\n", encoding="utf-8")
+            env_git = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            subprocess.run(["git", "add", "docker-compose.yml"], cwd=timeout_repo, env=env_git, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=d", "-c", "user.email=d@e.invalid", "commit", "-q", "-m", "chore: add compose"],
+                cwd=timeout_repo, env=env_git, check=True,
+            )
+            good_a = _make_verified_local_repo(t / "good-a", with_passing_test=True, with_second_commit=True)
+            good_b = _make_verified_local_repo(t / "good-b", with_passing_test=True, with_second_commit=True)
+
+            recipe_calls_by_repo: dict[str, int] = {}
+
+            def fake_post(_url: str, _headers: dict, body: dict, _timeout: float):
+                user_p = body["messages"][0]["content"]
+                if "<repository_files>" in user_p:
+                    for name in ("slow-compose", "good-a", "good-b"):
+                        if name in user_p:
+                            recipe_calls_by_repo[name] = recipe_calls_by_repo.get(name, 0) + 1
+                            if name == "slow-compose":
+                                reply = {
+                                    "runnable": True,
+                                    "kind": "compose",
+                                    "compose_file": "docker-compose.yml",
+                                    "services": [],
+                                }
+                            else:
+                                reply = {
+                                    "runnable": True,
+                                    "kind": "native",
+                                    "compose_file": "",
+                                    "env_files": {},
+                                    "prepare_cmds": [],
+                                    "services": [
+                                        {"name": "api", "cmd": f"{sys.executable} -u server.py", "cwd": ".", "port_env": "PORT"},
+                                    ],
+                                    "data_paths": [".data/state.db"],
+                                    "test_cmd": [sys.executable, "-m", "unittest", "test_calc.py"],
+                                }
+                            break
+                else:
+                    reply = {
+                        "task_statement": (
+                            "Reject negative input values with a ValueError while preserving "
+                            "existing addition for non-negative inputs."
+                        )
+                    }
+                return 200, "application/json", json.dumps({
+                    "content": [{"type": "text", "text": json.dumps(reply)}],
+                }).encode("utf-8")
+
+            real_run = subprocess.run
+
+            def fake_subprocess_run(argv, *args, **kwargs):
+                if isinstance(argv, list) and len(argv) >= 2 and argv[0] == "docker" and argv[1] == "compose" and "up" in argv:
+                    raise subprocess.TimeoutExpired(cmd=argv, timeout=120.0)
+                return real_run(argv, *args, **kwargs)
+
+            cfg = wild_curator.CuratorConfig(
+                endpoint="http://127.0.0.1:9999",
+                model="curator-test-1",
+                protocol="anthropic",
+                verify_timeout_s=15.0,
+            )
+            with mock.patch("oberth_eval.wild_curator.subprocess.run", side_effect=fake_subprocess_run):
+                manifest, _written = wild_curator.curate_wild_manifest(
+                    scenario_ids=[
+                        "wild-cold-boot",
+                        "wild-parallel-worktree",
+                        "wild-live-fault-triage",
+                        "wild-commit-replay",
+                    ],
+                    repeat=2,
+                    seed=123,
+                    out_path=t / "out" / "wild-manifest.json",
+                    curator_config=cfg,
+                    repo_pool=(timeout_repo, good_a, good_b),
+                    docker_ready=True,
+                    post=fake_post,
+                )
+
+            # Compose timeout on slow-compose was caught cleanly (never crashed curation)
+            # and recorded as a skipped candidate.
+            self.assertTrue(
+                any(
+                    item["repo"] == "slow-compose" and "timed out" in item["reason"]
+                    for item in manifest["skipped_candidates"]
+                ),
+                manifest["skipped_candidates"],
+            )
+            # Single-pass probing called recipe LLM exactly ONCE per repo across all 4 scenarios!
+            self.assertEqual(recipe_calls_by_repo.get("good-a"), 1)
+            self.assertEqual(recipe_calls_by_repo.get("good-b"), 1)
+            # All 8 slots (4 scenarios x 2 repeats) filled with distinct repos per repeat.
+            self.assertEqual(len(manifest["entries"]), 8)
+            for scen in ("wild-cold-boot", "wild-parallel-worktree", "wild-live-fault-triage", "wild-commit-replay"):
+                e1 = wild_curator.manifest_entry_for(manifest, scen, 1)
+                e2 = wild_curator.manifest_entry_for(manifest, scen, 2)
+                assert e1 is not None and e2 is not None
+                self.assertNotEqual(e1["repo_full_name"], e2["repo_full_name"])
+
 
 if __name__ == "__main__":
     unittest.main()

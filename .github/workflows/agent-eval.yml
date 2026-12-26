@@ -525,10 +525,6 @@ jobs:
             # Remove ephemeral repo clone cache before uploading artifact.
             rm -rf "$out_dir/.curate-repo-cache"
           fi
-
-          if [[ -f "$out_dir/wild-manifest-summary.md" ]]; then
-            cat "$out_dir/wild-manifest-summary.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Scrub secrets from curated manifest artifacts
         id: scrub_curated
         if: always()
@@ -554,6 +550,14 @@ jobs:
           if target.exists():
               scrub_artifact_tree(target, secrets)
           PY
+      - name: Publish curation summary to job summary
+        if: always() && steps.scrub_curated.outcome == 'success'
+        shell: bash
+        run: |
+          summary="$GITHUB_WORKSPACE/wild-curated/wild-manifest-summary.md"
+          if [[ -f "$summary" ]]; then
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload frozen wild-manifest.json
         if: success() && steps.scrub_curated.outcome == 'success' && fromJSON(needs.budget.outputs.options).use_wild
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1024,7 +1028,7 @@ jobs:
   merge:
     name: Agent eval / merge
     needs: [budget, curate, matrix]
-    if: always()
+    if: always() && (needs.curate.result == 'success' || needs.curate.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
