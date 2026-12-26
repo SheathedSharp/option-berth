@@ -908,17 +908,9 @@ class ScenarioEnv:
         Standalone `docker run` containers started by a native agent have no
         Compose label, so we also match by run_root mount or published run port.
         """
-        compose_files = (
-            "docker-compose.yml",
-            "docker-compose.yaml",
-            "compose.yml",
-            "compose.yaml",
-        )
-        if not any(
-            any((root / name).exists() for name in compose_files)
-            or any(root.glob("infra/*.compose.yml"))
-            for root in self.projects
-        ):
+        from oberth_eval.wild_repos import discover_compose_files
+
+        if not any(discover_compose_files(root) for root in self.projects):
             return []
         try:
             listed = subprocess.run(
@@ -933,6 +925,7 @@ class ScenarioEnv:
         root = str(self.run_root)
         port_set = set(ports or ())
         projects: set[tuple[str, str]] = set()
+        project_cids: dict[str, list[str]] = {}
         standalone: list[str] = []
         for line in listed.stdout.splitlines():
             parts = line.split("\t")
@@ -941,6 +934,8 @@ class ScenarioEnv:
             cid, project, workdir, ports_col, mounts_col = parts[:5]
             if project and workdir and (workdir == root or workdir.startswith(root + os.sep)):
                 projects.add((project, workdir))
+                if cid:
+                    project_cids.setdefault(project, []).append(cid)
                 continue
             if not cid:
                 continue
@@ -950,14 +945,28 @@ class ScenarioEnv:
                 standalone.append(cid)
         notes = []
         for project, workdir in sorted(projects):
+            down_ok = False
             try:
-                subprocess.run(
-                    ["docker", "compose", "-p", project, "--project-directory", workdir,
-                     "down", "--volumes", "--remove-orphans"],
+                down = subprocess.run(
+                    ["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
                     capture_output=True, text=True, timeout=120,
                 )
+                down_ok = down.returncode == 0
+                if not down_ok and workdir:
+                    down2 = subprocess.run(
+                        ["docker", "compose", "-p", project, "--project-directory", workdir,
+                         "down", "--volumes", "--remove-orphans"],
+                        capture_output=True, text=True, timeout=120,
+                    )
+                    down_ok = down2.returncode == 0
             except (OSError, subprocess.SubprocessError) as exc:
                 notes.append(f"could not stop compose project {project}: {exc}")
+            if not down_ok:
+                for cid in project_cids.get(project, ()):
+                    try:
+                        subprocess.run(["docker", "rm", "-f", "-v", cid], capture_output=True, timeout=30)
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        notes.append(f"could not remove compose container {cid}: {exc}")
         for cid in standalone:
             try:
                 subprocess.run(

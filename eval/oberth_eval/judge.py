@@ -495,7 +495,7 @@ def _invoke_judge_with_retries(
     user_prompt: str,
     call_once: Callable[[str, int], tuple[dict[str, Any] | None, Exception | None, bool]],
 ) -> dict[str, Any]:
-    """Run one judge request with at most one higher-budget retry and one malformed-JSON retry."""
+    """Run one judge request with higher-budget escalation (4096 -> 8192 -> 16384) and malformed-JSON repair."""
     prompt_text = user_prompt
     token_budget = 4096
     retried_malformed = False
@@ -505,8 +505,8 @@ def _invoke_judge_with_retries(
         if parsed is not None:
             return parsed
         last_err = err or ValueError("judge returned empty response")
-        if token_budget < 8192 and truncated:
-            token_budget = 8192
+        if token_budget < 16384 and truncated:
+            token_budget = min(16384, token_budget * 2)
             continue
         if not retried_malformed and isinstance(last_err, json.JSONDecodeError):
             retried_malformed = True
@@ -552,6 +552,11 @@ def _call_judge_llm(
             content_blocks = doc.get("content") or []
             parts = [b.get("text", "") for b in content_blocks if isinstance(b, dict) and b.get("type") == "text"]
             text = "\n".join(parts).strip()
+            stop_reason = str(doc.get("stop_reason") or "")
+            thinking_parts = [
+                b.get("thinking", "") for b in content_blocks
+                if isinstance(b, dict) and b.get("type") == "thinking" and isinstance(b.get("thinking"), str)
+            ]
             err: Exception | None = None
             if text:
                 try:
@@ -559,12 +564,12 @@ def _call_judge_llm(
                 except (ValueError, json.JSONDecodeError) as exc:
                     err = exc
             else:
-                err = ValueError("judge response did not contain a valid JSON object: ''")
+                thinking_chars = sum(len(p) for p in thinking_parts)
+                err = ValueError(
+                    f"judge response had no text JSON (stop_reason={stop_reason!r}, "
+                    f"thinking_chars={thinking_chars}, budget={token_budget})"
+                )
 
-            thinking_parts = [
-                b.get("thinking", "") for b in content_blocks
-                if isinstance(b, dict) and b.get("type") == "thinking" and isinstance(b.get("thinking"), str)
-            ]
             for thought in reversed(thinking_parts):
                 try:
                     parsed = _extract_json_object(thought)
@@ -572,7 +577,7 @@ def _call_judge_llm(
                         return parsed, None, False
                 except (ValueError, json.JSONDecodeError):
                     continue
-            truncated = str(doc.get("stop_reason") or "") == "max_tokens" or (not text and bool(thinking_parts))
+            truncated = stop_reason == "max_tokens" or (not text and bool(thinking_parts))
             return None, err, truncated
 
         return _invoke_judge_with_retries(user_prompt, _anthropic_once)

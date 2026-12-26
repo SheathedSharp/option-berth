@@ -902,6 +902,27 @@ class WildLinuxNamespaceAndSandboxIsolationTests(unittest.TestCase):
         self.assertEqual(seen_budgets, [4096, 8192])
         self.assertEqual(verdict["ranking"], ["Candidate A"])
 
+        # Also verify escalation up to 16384 when 8192 still exhausts thinking tokens.
+        seen_three: list[int] = []
+
+        def fake_post_three(_url: str, _headers: dict[str, str], body: dict, _timeout: float):
+            seen_three.append(int(body["max_tokens"]))
+            if len(seen_three) < 3:
+                payload = {
+                    "stop_reason": "max_tokens",
+                    "content": [{"type": "thinking", "thinking": "Still thinking..."}],
+                }
+            else:
+                payload = {
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": json.dumps({"selected": [{"full_name": "a/b"}]})}],
+                }
+            return 200, "application/json", json.dumps(payload).encode("utf-8")
+
+        res3 = judge._call_judge_llm(cfg, system_prompt="sys", user_prompt="usr", post=fake_post_three)
+        self.assertEqual(seen_three, [4096, 8192, 16384])
+        self.assertEqual(res3["selected"][0]["full_name"], "a/b")
+
     def test_wild_oob_allows_sudo_noop_and_readonly_http_probes_but_blocks_writes_and_platform(self) -> None:
         from oberth_eval import shims
 

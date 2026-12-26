@@ -49,17 +49,16 @@ GITHUB_SEARCH_API = "https://api.github.com/search/repositories"
 USER_AGENT = "option-berth-eval-wild/1.0"
 
 # Structural complexity search profiles (NEVER specific repo names!).
-# Prioritize multi-service compose and microservice topologies alongside
-# self-hosted applications across diverse languages so wild scenarios
-# exercise genuine multi-service dependencies and blast-radius boundaries.
+# Prioritize self-contained multi-service docker-compose stacks and self-hosted
+# server applications across diverse languages (avoiding SDK/library-heavy topics).
 DEFAULT_SEARCH_PROFILES: tuple[str, ...] = (
     'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:Go',
     'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:TypeScript',
     'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:Python',
     'stars:>=100 archived:false fork:false size:200..40000 topic:docker-compose language:JavaScript',
-    'stars:>=100 archived:false fork:false size:200..40000 topic:microservices language:Go',
-    'stars:>=100 archived:false fork:false size:200..40000 topic:microservices language:TypeScript',
     'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Go',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:TypeScript',
+    'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Python',
     'stars:>=150 archived:false fork:false size:200..40000 topic:self-hosted language:Rust',
 )
 
@@ -108,6 +107,42 @@ _EXCLUDED_WALK_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
     "dist", "build", "target", ".next", ".turbo", ".berth", ".runtime", "vendor",
 })
+
+
+def discover_compose_files(
+    root: Path,
+    *,
+    max_depth: int = 3,
+    max_results: int = 16,
+) -> list[str]:
+    """Return sorted relative POSIX paths to Docker Compose files up to `max_depth`."""
+    resolved = Path(root)
+    if not resolved.is_dir():
+        return []
+    found: list[tuple[int, str]] = []
+    root_depth = len(resolved.parts)
+    for dirpath, dirnames, filenames in os.walk(resolved):
+        current = Path(dirpath)
+        depth = len(current.parts) - root_depth
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _EXCLUDED_WALK_DIRS and not d.startswith(".")
+        )
+        if depth >= max_depth:
+            dirnames[:] = []
+        for fname in sorted(filenames):
+            low = fname.lower()
+            if not (low.endswith(".yml") or low.endswith(".yaml")):
+                continue
+            if "compose" not in low:
+                continue
+            full = current / fname
+            if full.is_symlink():
+                continue
+            rel = full.relative_to(resolved).as_posix()
+            found.append((depth, rel))
+    found.sort(key=lambda item: (item[0], len(item[1]), item[1]))
+    return [rel for _, rel in found[: max(1, int(max_results))]]
 
 _CODE_EXTENSIONS = frozenset({
     ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs",
