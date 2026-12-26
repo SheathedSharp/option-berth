@@ -204,3 +204,39 @@ func TestInspectComposeHazardsFlagsLinkedWorktreeFixedPorts(t *testing.T) {
 		t.Fatalf("unexpected hazard kinds: %+v", hazards)
 	}
 }
+
+func TestDetectAndInspectNestedComposeFile(t *testing.T) {
+	dir := mkdir(t, tempTree(t), "nested-stack")
+	deployDir := mkdir(t, dir, "deploy")
+	writeAt(t, deployDir, "docker-compose.yml", `
+services:
+  app:
+    image: app:latest
+    container_name: fixed_app
+    ports:
+      - "3000:3000"
+      - "9993:9993/udp"
+`)
+	// Noise inside examples/ must not win over deploy/.
+	exDir := mkdir(t, dir, "examples")
+	writeAt(t, exDir, "compose.yaml", "services:\n  demo:\n    image: demo\n")
+
+	if !HasComposeFile(dir) {
+		t.Fatal("HasComposeFile(dir) = false, want true for deploy/docker-compose.yml")
+	}
+	requireDeclared(t, Detect(dir), []Declared{
+		{Name: "app", Cmd: "docker compose -f deploy/docker-compose.yml up app", Port: 3000, Source: "deploy/docker-compose.yml"},
+	})
+	ports := ComposePublishedPorts(dir)
+	wantPorts := []ComposePortSpec{
+		{Service: "app", Port: 3000, Source: "deploy/docker-compose.yml"},
+		{Service: "app", Port: 9993, Source: "deploy/docker-compose.yml"},
+	}
+	if !reflect.DeepEqual(ports, wantPorts) {
+		t.Fatalf("ComposePublishedPorts = %+v, want %+v", ports, wantPorts)
+	}
+	hazards := InspectComposeHazards(dir)
+	if len(hazards) != 1 || hazards[0].Kind != "hardcoded_container_name" || hazards[0].Source != "deploy/docker-compose.yml" {
+		t.Fatalf("hazards = %+v, want hardcoded_container_name from deploy/docker-compose.yml", hazards)
+	}
+}

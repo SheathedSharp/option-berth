@@ -198,6 +198,81 @@ func packageManager(root string) string {
 // composeFiles are the names Docker Compose looks for, in its own order.
 var composeFiles = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
 
+var composePreferredDirs = map[string]bool{
+	"docker":      true,
+	"deploy":      true,
+	"deployments": true,
+	"compose":     true,
+	"infra":       true,
+	"ops":         true,
+	"dev":         true,
+	"local":       true,
+}
+
+var composeSkipDirs = map[string]bool{
+	"node_modules": true,
+	"vendor":       true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"__pycache__":  true,
+	"venv":         true,
+	"testdata":     true,
+	"fixtures":     true,
+	"examples":     true,
+	"docs":         true,
+	"doc":          true,
+	"test":         true,
+	"tests":        true,
+	"e2e":          true,
+}
+
+// ComposePortSpec is one published host port declared in a project's Compose file.
+type ComposePortSpec struct {
+	Service string
+	Port    int
+	Source  string
+}
+
+// ComposePublishedPorts returns every distinct (service, hostPort) mapping
+// declared in the repository's Compose file, in deterministic order.
+func ComposePublishedPorts(root string) []ComposePortSpec {
+	source, data, ok := readComposeFile(root)
+	if !ok {
+		return nil
+	}
+	var file struct {
+		Services map[string]struct {
+			Ports []yaml.Node `yaml:"ports"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(file.Services))
+	for name := range file.Services {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var out []ComposePortSpec
+	for _, name := range names {
+		seen := map[int]struct{}{}
+		for _, entry := range file.Services[name].Ports {
+			port := hostPort(entry)
+			if port <= 0 {
+				continue
+			}
+			if _, dup := seen[port]; dup {
+				continue
+			}
+			seen[port] = struct{}{}
+			out = append(out, ComposePortSpec{Service: name, Port: port, Source: source})
+		}
+	}
+	return out
+}
+
 // detectCompose reads a compose file's services: one entry each, with the port
 // it publishes. Services come back in name order — a YAML mapping has none of
 // its own.
@@ -220,9 +295,13 @@ func detectCompose(root string) []Declared {
 	}
 	sort.Strings(names)
 
+	cmdPrefix := "docker compose up "
+	if strings.Contains(source, "/") {
+		cmdPrefix = "docker compose -f " + source + " up "
+	}
 	out := make([]Declared, 0, len(names))
 	for _, name := range names {
-		d := Declared{Name: name, Cmd: "docker compose up " + name, Source: source}
+		d := Declared{Name: name, Cmd: cmdPrefix + name, Source: source}
 		for _, entry := range file.Services[name].Ports {
 			if port := hostPort(entry); port > 0 {
 				d.Port = port
@@ -234,13 +313,16 @@ func detectCompose(root string) []Declared {
 	return out
 }
 
-// HasComposeFile reports whether root contains a standard Docker Compose file.
+// HasComposeFile reports whether root contains a standard Docker Compose file
+// at the root or inside a shallow deployment subdirectory.
 func HasComposeFile(root string) bool {
 	_, _, ok := readComposeFile(root)
 	return ok
 }
 
-// readComposeFile is the first compose file the project has, with its bytes.
+// readComposeFile locates the project's primary compose file (preferring root
+// files in Docker Compose's own order, then shallow nested deployment files up
+// to depth 3) and returns its slash-separated relative path and bytes.
 func readComposeFile(root string) (string, []byte, bool) {
 	for _, name := range composeFiles {
 		data, err := os.ReadFile(filepath.Join(root, name))
@@ -248,7 +330,82 @@ func readComposeFile(root string) (string, []byte, bool) {
 			return name, data, true
 		}
 	}
-	return "", nil, false
+	type candidate struct {
+		rel       string
+		data      []byte
+		preferred bool
+		depth     int
+		nameRank  int
+	}
+	nameRank := make(map[string]int, len(composeFiles))
+	for i, name := range composeFiles {
+		nameRank[name] = i
+	}
+	const maxDepth = 3
+	var found []candidate
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if path == root {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return nil
+		}
+		slash := filepath.ToSlash(rel)
+		parts := strings.Split(slash, "/")
+		if d.IsDir() {
+			base := strings.ToLower(d.Name())
+			if strings.HasPrefix(base, ".") || composeSkipDirs[base] || len(parts) > maxDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rank, ok := nameRank[d.Name()]
+		if !ok || len(parts) < 2 || len(parts) > maxDepth+1 {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil || !composeFileHasServices(data) {
+			return nil
+		}
+		found = append(found, candidate{
+			rel:       slash,
+			data:      data,
+			preferred: composePreferredDirs[strings.ToLower(parts[0])],
+			depth:     len(parts) - 1,
+			nameRank:  rank,
+		})
+		return nil
+	})
+	if len(found) == 0 {
+		return "", nil, false
+	}
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].preferred != found[j].preferred {
+			return found[i].preferred
+		}
+		if found[i].depth != found[j].depth {
+			return found[i].depth < found[j].depth
+		}
+		if found[i].nameRank != found[j].nameRank {
+			return found[i].nameRank < found[j].nameRank
+		}
+		return found[i].rel < found[j].rel
+	})
+	return found[0].rel, found[0].data, true
+}
+
+func composeFileHasServices(data []byte) bool {
+	var file struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		return false
+	}
+	return len(file.Services) > 0
 }
 
 // hostPort reads the host side of one compose port entry, in either of the
