@@ -51,7 +51,7 @@ from oberth_eval.models import (
     arm_has_oberth,
 )
 from oberth_eval.net import free_port, http_get, port_open, sha256_file
-from oberth_eval.wild_curator import apply_neutral_recipe_env_and_prepare
+from oberth_eval.wild_curator import _neutral_sandbox_env, apply_neutral_recipe_env_and_prepare
 from oberth_eval.wild_repos import (
     AcquiredRepo,
     RepoTopology,
@@ -61,6 +61,7 @@ from oberth_eval.wild_repos import (
     acquire_validated_repo,
     adopt_manifest_from_topology,
     clone_pinned_commit,
+    discover_compose_files,
     docker_engine_running,
     inspect_repo_runtime,
     is_placeholder_test_script,
@@ -144,7 +145,7 @@ _COMPOSE_FILENAMES = (
 
 def _discover_compose_service_ports(resolved_root: Path) -> dict[str, list[int]]:
     """Observe published TCP ports grouped by real Compose service name for `resolved_root`."""
-    if not any((resolved_root / name).is_file() for name in _COMPOSE_FILENAMES):
+    if not discover_compose_files(resolved_root):
         return {}
     if not docker_engine_running():
         return {}
@@ -441,11 +442,17 @@ def _teardown_preboot(
             subprocess.run(
                 [
                     "docker", "compose", "-p", compose_project,
-                    "--project-directory", str(root),
                     "down", "--volumes", "--remove-orphans",
                 ],
                 capture_output=True, text=True, timeout=60, check=False,
             )
+            rem = subprocess.run(
+                ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={compose_project}"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            for cid in (rem.stdout or "").split():
+                if cid.strip():
+                    subprocess.run(["docker", "rm", "-f", "-v", cid.strip()], capture_output=True, timeout=30, check=False)
         except (OSError, subprocess.SubprocessError):
             pass
     if arm_has_oberth(env.arm) and (root / "oberth.yaml").is_file():
@@ -622,14 +629,19 @@ def _preboot_primary(
     if use_compose:
         slug = re.sub(r"[^a-z0-9]+", "-", root.name.lower()).strip("-")[:24] or "wild"
         compose_project = f"oe-{slug}-{secrets.token_hex(3)}"
-        up_proc = subprocess.run(
-            [
-                "docker", "compose", "-p", compose_project,
-                "-f", str(root / compose_file), "up", "-d",
-            ],
-            cwd=str(root),
-            capture_output=True, text=True, timeout=180, check=False,
-        )
+        clean_env = _neutral_sandbox_env(env.run_root / ".compose-preboot-env")
+        try:
+            up_proc = subprocess.run(
+                [
+                    "docker", "compose", "-p", compose_project,
+                    "-f", str(root / compose_file), "up", "-d",
+                ],
+                cwd=str(root),
+                env=clean_env,
+                capture_output=True, text=True, timeout=180, check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return pids, ports, started_procs, proc_by_svc, compose_project
         if up_proc.returncode == 0:
             deadline = time.monotonic() + max(5.0, wait_timeout)
             svc_ports: dict[str, list[int]] = {}

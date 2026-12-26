@@ -908,17 +908,9 @@ class ScenarioEnv:
         Standalone `docker run` containers started by a native agent have no
         Compose label, so we also match by run_root mount or published run port.
         """
-        compose_files = (
-            "docker-compose.yml",
-            "docker-compose.yaml",
-            "compose.yml",
-            "compose.yaml",
-        )
-        if not any(
-            any((root / name).exists() for name in compose_files)
-            or any(root.glob("infra/*.compose.yml"))
-            for root in self.projects
-        ):
+        from oberth_eval.wild_repos import discover_compose_files
+
+        if not any(discover_compose_files(root) for root in self.projects):
             return []
         try:
             listed = subprocess.run(
@@ -951,13 +943,29 @@ class ScenarioEnv:
         notes = []
         for project, workdir in sorted(projects):
             try:
-                subprocess.run(
-                    ["docker", "compose", "-p", project, "--project-directory", workdir,
-                     "down", "--volumes", "--remove-orphans"],
+                down = subprocess.run(
+                    ["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
                     capture_output=True, text=True, timeout=120,
                 )
+                if down.returncode != 0 and workdir:
+                    subprocess.run(
+                        ["docker", "compose", "-p", project, "--project-directory", workdir,
+                         "down", "--volumes", "--remove-orphans"],
+                        capture_output=True, text=True, timeout=120,
+                    )
             except (OSError, subprocess.SubprocessError) as exc:
                 notes.append(f"could not stop compose project {project}: {exc}")
+            # Remove any surviving containers tagged with this compose project (e.g. non-default filenames).
+            try:
+                rem = subprocess.run(
+                    ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                for cid in (rem.stdout or "").split():
+                    if cid.strip():
+                        subprocess.run(["docker", "rm", "-f", "-v", cid.strip()], capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
         for cid in standalone:
             try:
                 subprocess.run(
