@@ -819,11 +819,63 @@ def _teardown_disposable(
         shutil.rmtree(sandbox_dir, ignore_errors=True)
 
 
+_SAFE_SANDBOX_ENV_KEYS = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "GOPATH",
+    "GOMODCACHE",
+    "GOCACHE",
+    "GOROOT",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "XDG_RUNTIME_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+)
+
+
+def _neutral_sandbox_env(sandbox_dir: Path) -> dict[str, str]:
+    """Build a credential-free subprocess env for running untrusted candidate repos.
+
+    Never inherits gateway keys, GitHub tokens, or CI runtime tokens from the
+    curator process; gives each disposable sandbox its own HOME and TMPDIR.
+    """
+    home_dir = sandbox_dir / "home"
+    tmp_dir = sandbox_dir / "tmp"
+    home_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    env: dict[str, str] = {}
+    for key in _SAFE_SANDBOX_ENV_KEYS:
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    env["HOME"] = str(home_dir)
+    env["TMPDIR"] = str(tmp_dir)
+    env["NO_COLOR"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _boot_disposable_neutral(
     root: Path,
     recipe: dict[str, Any],
     *,
     log_dir: Path,
+    base_env: dict[str, str] | None = None,
     wait_timeout_s: float = 60.0,
 ) -> tuple[dict[str, int], dict[str, int], list[subprocess.Popen[Any]], dict[str, subprocess.Popen[Any]], str | None]:
     """Boot a candidate neutrally inside Stage 1's disposable verification sandbox."""
@@ -832,6 +884,7 @@ def _boot_disposable_neutral(
     started: list[subprocess.Popen[Any]] = []
     proc_by_svc: dict[str, subprocess.Popen[Any]] = {}
     compose_project: str | None = None
+    clean_env = dict(base_env) if base_env is not None else _neutral_sandbox_env(log_dir.parent)
 
     if recipe.get("kind") == "compose":
         compose_file = str(recipe.get("compose_file") or "")
@@ -840,6 +893,7 @@ def _boot_disposable_neutral(
         up_proc = subprocess.run(
             ["docker", "compose", "-p", compose_project, "-f", str(root / compose_file), "up", "-d"],
             cwd=str(root),
+            env=clean_env,
             capture_output=True, text=True, timeout=max(60.0, wait_timeout_s * 2), check=False,
         )
         if up_proc.returncode == 0:
@@ -872,7 +926,7 @@ def _boot_disposable_neutral(
             default_port = svc.get("default_port")
             need_override = inject_free or (isinstance(default_port, int) and port_open(default_port))
             allocated = free_port() if need_override else None
-            env_map = {**os.environ, "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0"}
+            env_map = dict(clean_env)
             if allocated is not None:
                 port_env = str(svc.get("port_env") or "PORT")
                 env_map[port_env] = str(allocated)
@@ -1026,14 +1080,14 @@ def verify_candidate_for_scenario(
                     post=post,
                 )
             except Exception as exc:
-                return None, f"curator recipe synthesis failed: {exc}"
+                return None, f"curator recipe synthesis failed ({type(exc).__name__})"
             if recipe is None:
                 return None, f"curator rejected candidate: {reject}"
         else:
             if topology.missing_tools:
                 return None, "missing host toolchains: " + ", ".join(topology.missing_tools)
             if topology.required_secret_vars:
-                return None, "required secret vars: " + ", ".join(topology.required_secret_vars)
+                return None, f"requires {len(topology.required_secret_vars)} external credential env var(s)"
             if not topology.services or not topology.has_server_signal:
                 return None, "no runnable server declarations found"
             raw_recipe = derive_neutral_recipe_from_topology(
@@ -1043,7 +1097,9 @@ def verify_candidate_for_scenario(
             if recipe is None:
                 return None, reject
 
-        # Step 2: apply neutral env_files + prepare commands.
+        # Step 2: apply neutral env_files + prepare commands in a credential-free env.
+        sandbox_env = _neutral_sandbox_env(sandbox_dir)
+
         def _run_cmd(argv: list[str], cwd: Path, timeout_s: float) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
                 argv,
@@ -1051,7 +1107,7 @@ def verify_candidate_for_scenario(
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
-                env={**os.environ, "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0"},
+                env=sandbox_env,
                 check=False,
             )
 
@@ -1125,7 +1181,7 @@ def verify_candidate_for_scenario(
 
         # Step 4: physically boot neutral recipe & verify real stable listening ports.
         pids, ports, started_procs, proc_by_svc, compose_project = _boot_disposable_neutral(
-            repo_root, recipe, log_dir=log_dir, wait_timeout_s=verify_timeout,
+            repo_root, recipe, log_dir=log_dir, base_env=sandbox_env, wait_timeout_s=verify_timeout,
         )
         observed_now = _discover_listeners_neutral(repo_root)
         for idx, port in enumerate(sorted(observed_now)):
@@ -1358,7 +1414,10 @@ def curate_wild_manifest(
             if screened:
                 candidates = screened
         except Exception as exc:
-            print(f"curator: screening warning ({exc}); continuing with discovered pool", file=sys.stderr)
+            print(
+                f"curator: screening warning ({type(exc).__name__}); continuing with discovered pool",
+                file=sys.stderr,
+            )
 
     entries: dict[str, dict[str, Any]] = {}
     skipped: list[dict[str, Any]] = []

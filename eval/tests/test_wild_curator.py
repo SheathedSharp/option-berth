@@ -487,6 +487,36 @@ class Stage2FrozenManifestAndDataIsolationTests(unittest.TestCase):
             merged_doc = json.loads((t / "m-ok" / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(merged_doc["wild_manifest_sha256"], base_shard["wild_manifest_sha256"])
 
+    def test_neutral_sandbox_env_strips_curator_and_ci_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp) / "sandbox"
+            sentinel_keys = (
+                "GATEWAY_API_KEY",
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "ANTHROPIC_AUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "ACTIONS_RUNTIME_TOKEN",
+            )
+            saved = {k: os.environ.get(k) for k in sentinel_keys}
+            try:
+                for k in sentinel_keys:
+                    os.environ[k] = f"secret-{k}"
+                env = wild_curator._neutral_sandbox_env(sandbox)
+                for k in sentinel_keys:
+                    self.assertNotIn(k, env)
+                self.assertEqual(env["HOME"], str(sandbox / "home"))
+                self.assertEqual(env["TMPDIR"], str(sandbox / "tmp"))
+                self.assertTrue((sandbox / "home").is_dir())
+                self.assertTrue((sandbox / "tmp").is_dir())
+                self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            finally:
+                for k, prev in saved.items():
+                    if prev is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = prev
+
 
 if __name__ == "__main__":
     unittest.main()
