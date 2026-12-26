@@ -16,7 +16,7 @@ func roTools() []Tool {
 	f := boolHint(false)
 	return []Tool{
 		{
-			Name: "oberth_inspect", Description: "Inspect runtime world (services, ports, drifts, diagnosis); use scope='worktrees' to list checkouts, since_revision for delta.",
+			Name: "oberth_inspect", Description: "Inspect runtime world (services, external_containers, port_conflicts, compose_hazards, diagnosis); scope='worktrees' lists checkouts.",
 			InputSchema: schemaInspect,
 			Annotations: ToolAnnotations{Title: "Inspect", ReadOnlyHint: t, DestructiveHint: f, IdempotentHint: t, OpenWorldHint: f},
 		},

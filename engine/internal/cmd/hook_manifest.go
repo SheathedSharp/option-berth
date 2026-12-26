@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -66,7 +67,7 @@ func runHookSessionStart(cmd *cobra.Command, hostFlag, project string) error {
 		ensureHookWorktreeObserved(cmd.Context(), root)
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
-	msg := manifestlessSessionAdvice(root)
+	msg := manifestlessSessionAdvice(cmd.Context(), root)
 	if strings.TrimSpace(msg) == "" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}
@@ -122,37 +123,32 @@ func hookResolvedWorktree(start string) (string, bool) {
 	return root, true
 }
 
-// manifestlessSessionAdvice builds a concise read-only advisory hint when a
-// worktree has runnable project declarations but no oberth.yaml yet. Hooks
-// never write files into the repository: the coding agent inspects live state
-// and drafts an accurate oberth.yaml itself (or uses `oberth start -d`) when
-// orchestration is actually needed.
-func manifestlessSessionAdvice(root string) string {
+// manifestlessSessionAdvice stays silent on ordinary manifestless repositories
+// (avoiding onboarding tax on pure-coding or fresh single-checkout tasks) and
+// emits one terse, read-only alert only when active/exited external Compose
+// containers or static Compose collision hazards actually exist.
+func manifestlessSessionAdvice(ctx context.Context, root string) string {
 	if hookEditMode() || manifestInTree(root) {
 		return ""
 	}
-	declared := groups.Detect(root)
-	if len(declared) == 0 {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	containers, hazards := observeWorktreeComposeFacts(ctx, root, nil)
+	if len(containers) == 0 && len(hazards) == 0 {
 		return ""
 	}
-	names := make([]string, 0, len(declared))
-	for _, d := range declared {
-		names = append(names, d.Name)
+	parts := make([]string, 0, 2)
+	if len(containers) > 0 {
+		parts = append(parts, fmt.Sprintf("%d compose container(s)", len(containers)))
 	}
-	hazards := groups.InspectComposeHazards(root)
-	var b strings.Builder
-	fmt.Fprintf(&b,
-		"[oberth] No %s in this worktree (detected declarations: %s). "+
-			"Call oberth_inspect (or `oberth status --json`) to observe live listeners and external containers before starting services; "+
-			"draft %s yourself if you want managed orchestration, or use `oberth start -d`.",
-		groups.ConfigName,
-		strings.Join(names, ", "),
-		groups.ConfigName,
-	)
 	if len(hazards) > 0 {
-		fmt.Fprintf(&b, " Compose hazard(s) detected (%d): inspect before running `docker compose up` so you do not collide with existing containers or ports.", len(hazards))
+		parts = append(parts, fmt.Sprintf("%d compose hazard(s)", len(hazards)))
 	}
-	return b.String()
+	return fmt.Sprintf(
+		"[oberth] Observed %s in this repo. Call oberth_inspect before starting or modifying containers.",
+		strings.Join(parts, " and "),
+	)
 }
 
 // inspectManifestMutation reports whether a PreToolUse event attempts to modify

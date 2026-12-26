@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/docker"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 )
 
@@ -43,7 +45,7 @@ func runHookCmdWithInput(t *testing.T, home, root, sub, host, stdin string) stri
 	return out.String()
 }
 
-func TestHookSessionStartIsReadOnlyAndAdvisesAgentToDraftManifest(t *testing.T) {
+func TestHookSessionStartIsSilentOnCleanManifestlessRepo(t *testing.T) {
 	home := t.TempDir()
 	root := groups.Canonical(t.TempDir())
 	initGit(t, root)
@@ -53,11 +55,8 @@ func TestHookSessionStartIsReadOnlyAndAdvisesAgentToDraftManifest(t *testing.T) 
 
 	stdin := `{"session_id":"s1","cwd":"` + root + `","hook_event_name":"SessionStart"}`
 	out := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
-	if !strings.Contains(out, "No oberth.yaml in this worktree") || !strings.Contains(out, "api, worker") {
-		t.Fatalf("session-start output = %q, want read-only advisory context", out)
-	}
-	if strings.Contains(out, `"ask"`) {
-		t.Fatalf("session-start must not prompt human for approval: %q", out)
+	if strings.TrimSpace(out) != "{}" {
+		t.Fatalf("clean manifestless repo session-start = %q, want silent {}", out)
 	}
 
 	// Hooks must NEVER silently write oberth.yaml into the repository.
@@ -65,30 +64,48 @@ func TestHookSessionStartIsReadOnlyAndAdvisesAgentToDraftManifest(t *testing.T) 
 	if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
 		t.Fatalf("hooks must remain read-only and never auto-create oberth.yaml, stat err=%v", err)
 	}
-
-	// Pure-edit mode stays silent even when runnable declarations exist.
-	t.Setenv("OBERTH_HOOK_MODE", "edit")
-	editOut := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
-	if strings.TrimSpace(editOut) != "{}" {
-		t.Fatalf("edit-mode session-start = %q, want {}", editOut)
-	}
 }
 
-func TestHookSessionStartSurfacesComposeHazardsReadOnly(t *testing.T) {
+func TestHookSessionStartSurfacesComposeHazardsAndContainersReadOnly(t *testing.T) {
 	home := t.TempDir()
 	root := groups.Canonical(t.TempDir())
 	initGit(t, root)
 	if err := os.WriteFile(filepath.Join(root, "docker-compose.yml"), []byte("services:\n  web:\n    image: nginx\n    container_name: app_web\n    ports: [\"8080:80\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	prevDocker := listDockerContainers
+	listDockerContainers = func(_ context.Context) ([]docker.ObservedContainer, error) {
+		return []docker.ObservedContainer{
+			{
+				Name:              "app_web",
+				Image:             "nginx",
+				State:             "exited",
+				Status:            "Exited (137) 5 seconds ago",
+				ComposeService:    "web",
+				ComposeProject:    "oe-demo",
+				ComposeWorkingDir: root,
+			},
+		}, nil
+	}
+	t.Cleanup(func() { listDockerContainers = prevDocker })
 
 	stdin := `{"session_id":"s1","cwd":"` + root + `","hook_event_name":"SessionStart"}`
 	out := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
-	if !strings.Contains(out, "Compose hazard(s) detected") {
-		t.Fatalf("expected compose hazard hint in session-start output: %q", out)
+	if !strings.Contains(out, "compose container(s)") || !strings.Contains(out, "compose hazard(s)") || !strings.Contains(out, "oberth_inspect") {
+		t.Fatalf("expected concise container+hazard hint pointing to oberth_inspect: %q", out)
+	}
+	if strings.Contains(out, "draft oberth.yaml") || strings.Contains(out, "oberth init") || strings.Contains(out, `"ask"`) {
+		t.Fatalf("session-start must not push manifest onboarding or ask prompts: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(root, groups.ConfigName)); !os.IsNotExist(err) {
 		t.Fatalf("expected no auto-created oberth.yaml")
+	}
+
+	// Pure-edit mode stays silent even when containers/hazards exist.
+	t.Setenv("OBERTH_HOOK_MODE", "edit")
+	editOut := runHookCmdWithInput(t, home, root, "session-start", "claude", stdin)
+	if strings.TrimSpace(editOut) != "{}" {
+		t.Fatalf("edit-mode session-start = %q, want {}", editOut)
 	}
 }
 
