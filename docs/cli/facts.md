@@ -246,11 +246,14 @@ services also include `pid`, `run_id`, `started_at`, and `log_path`.
 
 When faults or drifts exist, full `status` and `--brief` add a `diagnosis` object (`healthy`,
 `summary`, `root_causes[]`, `drifts[]`, `loops[]`, `next_actions[]`) matching the Runtime World
-shape, scoped by `--only` when passed. When the checkout (or its primary repository) contains a
-Docker Compose file, full `status --json` and `--brief` also attach read-only
-`external_containers[]` (matching containers started in this worktree or a `sibling_worktree`
-outside `oberth`) and `compose_hazards[]` (fixed `container_name` or fixed host port conflicts in a
-linked worktree) without taking ownership of those containers.
+shape, scoped by `--only` when passed. Even when a checkout has no `oberth.yaml`, `status --json`
+returns live reality instead of failing with `not_found` (unless `--only` requests named services).
+When the checkout (or its primary repository) contains a root or shallow nested Docker Compose
+file, full `status --json` and `--brief` also attach read-only `external_containers[]` (running and
+exited containers attributed to this worktree or a `sibling_worktree`), `port_conflicts[]` (declared
+ports occupied by `external_host`, `sibling_worktree`, or foreign containers), and
+`compose_hazards[]` (fixed `container_name` or fixed host port conflicts in a linked worktree)
+without taking ownership of those containers.
 
 ### `--watch` (`-w`) and `--interval <duration>`
 

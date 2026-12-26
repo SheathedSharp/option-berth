@@ -207,10 +207,13 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 
 存在故障或漂移时，完整文档与 `--brief` 会新增与 Runtime World 同结构的 `diagnosis` 对象
 （`healthy`、`summary`、`root_causes[]`、`drifts[]`、`loops[]`、`next_actions[]`），并随
-`--only` 收窄范围。当当前工作树（或其主仓库）存在 Docker Compose 文件时，完整 `status --json`
-与 `--brief` 还会附加只读的 `external_containers[]`（识别当前 worktree 或 `sibling_worktree`
-在 `oberth` 之外拉起的容器）与 `compose_hazards[]`（如固定 `container_name` 或 linked worktree
-固定宿主机端口冲突），绝不接管或篡改外部容器。
+`--only` 收窄范围。即使当前目录尚无 `oberth.yaml`，`status --json` 也会直接返回实时观测而非报
+`not_found`（仅在 `--only` 指定了未声明服务名时拒绝）。当当前工作树（或其主仓库）在根目录或浅层
+子目录存在 Docker Compose 文件时，完整 `status --json` 与 `--brief` 还会附加只读的
+`external_containers[]`（涵盖当前 worktree 或 `sibling_worktree` 运行中与已退出的容器）、
+`port_conflicts[]`（声明端口被 `external_host`、`sibling_worktree` 或外部容器占用的碰撞详情）与
+`compose_hazards[]`（如固定 `container_name` 或 linked worktree 固定宿主机端口冲突），绝不接管或
+篡改外部容器。
 
 ### `--watch`（`-w`）与 `--interval <duration>`
 

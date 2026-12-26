@@ -59,10 +59,10 @@ remove` removes only Oberth's own entries. Never install hooks or edit agent
 settings on the user's behalf.
 
 - **`oberth hook session-start`:** strictly read-only—never writes
-  `oberth.yaml` on disk. When a worktree has no `oberth.yaml` and contains
-  recognizable project files, it injects compact onboarding advice (calling out
-  `oberth_inspect`, `oberth start -d`, drafting `oberth.yaml` yourself after
-  reading the repo, and any Compose worktree hazards).
+  `oberth.yaml` on disk. Stays silent on ordinary manifestless repos (no
+  onboarding tax), and emits one terse notice pointing to `oberth_inspect` only
+  when active/exited Compose containers or static Compose collision hazards
+  exist.
 - **`oberth hook pre-tool`:** strictly read-only—never writes `oberth.yaml`. It
   allows creating a brand-new `oberth.yaml` and all reads; when an agent tries
   to edit, overwrite, or delete an existing `oberth.yaml`, it computes a

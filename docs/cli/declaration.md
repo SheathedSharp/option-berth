@@ -42,7 +42,7 @@ the `diff` field), writing no manifest and moving no draft.
 
 ## Manifest and state boundaries
 
-- Initial manifests can be created with `oberth init`, drafted explicitly with `oberth init draft` / `oberth init adopt`, or authored by a coding agent after inspecting the repository; `oberth hooks` never writes `oberth.yaml` silently (`session-start` only provides read-only onboarding advice when no manifest exists). Once an `oberth.yaml` exists, `oberth hook pre-tool` shows the unified diff for human confirmation whenever a coding agent attempts to edit or delete it.
+- Initial manifests can be created with `oberth init`, drafted explicitly with `oberth init draft` / `oberth init adopt`, or authored by a coding agent after inspecting the repository; `oberth hooks` never writes `oberth.yaml` silently (`session-start` stays silent on ordinary manifestless repos and only surfaces active Compose containers or collision hazards read-only). Once an `oberth.yaml` exists, `oberth hook pre-tool` shows the unified diff for human confirmation whenever a coding agent attempts to edit or delete it.
 - A service may declare `optional: true` when its failure should degrade the worktree (`degraded` / `warning`) instead of marking the entire worktree `broken` (`critical`), provided no other declared service depends on it.
 - The manifest belongs to the worktree directory, not to the branch and not to the repository: the
   engine finds it by walking the filesystem and never asks git whether it is tracked. Whether a
