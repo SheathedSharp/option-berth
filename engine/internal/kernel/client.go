@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -133,6 +134,20 @@ func (c *Client) Verify(ctx context.Context, req berth.VerifyRequest) (berth.Ver
 		return berth.VerifyReceipt{}, err
 	}
 	return out, nil
+}
+
+func (c *Client) Protected(ctx context.Context, activeRoot string) ([]berth.ProtectedTarget, error) {
+	var out struct {
+		Targets []berth.ProtectedTarget `json:"targets"`
+	}
+	path := "/v5/protected"
+	if strings.TrimSpace(activeRoot) != "" {
+		path += "?active_root=" + url.QueryEscape(activeRoot)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Targets, nil
 }
 
 func (c *Client) Shutdown(ctx context.Context) error {

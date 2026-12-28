@@ -22,14 +22,13 @@ func TestInspectClaudeStyleHooks(t *testing.T) {
 			wantStop:     true,
 		},
 		{
-			name: "full unified wiring with session-start and pre-tool",
+			name: "full v5 three-event wiring without session-start",
 			raw: `{"hooks":{
-				"SessionStart":[{"hooks":[{"type":"command","command":"oberth hook session-start --host claude","timeout":5}]}],
 				"PreToolUse":[{"hooks":[{"type":"command","command":"oberth hook pre-tool --host claude","timeout":5}]}],
 				"PostToolUse":[{"hooks":[{"type":"command","command":"oberth hook post-tool --host claude","timeout":5}]}],
 				"Stop":[{"hooks":[{"type":"command","command":"oberth hook stop --host claude","timeout":5}]}]
 			}}`,
-			wantSessionStart: true,
+			wantSessionStart: false,
 			wantPreTool:      true,
 			wantPostTool:     true,
 			wantStop:         true,

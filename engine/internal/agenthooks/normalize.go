@@ -36,7 +36,7 @@ type NormalizedEvent struct {
 	Raw            map[string]any
 }
 
-var oberthMCPTool = regexp.MustCompile(`(?i)(mcp[_\-.].*option[-_]berth|(^|[_\-.])oberth_(inspect|logs|up|restart|down)$)`)
+var oberthMCPTool = regexp.MustCompile(`(?i)(mcp[_\-.].*option[-_]berth|(^|[_\-.])(oberth_(inspect|logs|up|restart|down)|berth_(sense|apply|verify))$)`)
 
 // NormalizeHookEvent parses stdin JSON from any supported host.
 func NormalizeHookEvent(raw []byte, fallbackCwd string) (NormalizedEvent, error) {

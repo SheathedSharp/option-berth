@@ -118,6 +118,7 @@ func Start(parentCtx context.Context, opts Options) (*Server, error) {
 	mux.HandleFunc("/v5/sense-all", s.handleSenseAll)
 	mux.HandleFunc("/v5/apply", s.handleApply)
 	mux.HandleFunc("/v5/verify", s.handleVerify)
+	mux.HandleFunc("/v5/protected", s.handleProtected)
 	mux.HandleFunc("/v5/events", s.handleEvents)
 	mux.HandleFunc("/v5/shutdown", s.handleShutdown)
 
@@ -385,6 +386,13 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, receipt)
+}
+
+func (s *Server) handleProtected(w http.ResponseWriter, r *http.Request) {
+	s.touchActivity()
+	activeRoot := r.URL.Query().Get("active_root")
+	targets := berth.CollectProtectedTargets(r.Context(), activeRoot)
+	writeJSON(w, http.StatusOK, map[string]any{"targets": targets})
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

@@ -76,10 +76,10 @@ type HookWiringState struct {
 // are wired.
 func (s HookWiringState) Complete() bool { return s.HasPostTool && s.HasStop }
 
-// Full reports whether all unified hook events (session-start, pre-tool,
-// post-tool, stop) are wired.
+// Full reports whether all v5 unified hook events (pre-tool, post-tool, stop)
+// are wired. SessionStart is intentionally retired in v5 (zero cold noise).
 func (s HookWiringState) Full() bool {
-	return s.HasSessionStart && s.HasPreTool && s.HasPostTool && s.HasStop
+	return s.HasPreTool && s.HasPostTool && s.HasStop
 }
 
 // Partial reports whether exactly one of the core attention hook events is wired.
@@ -191,7 +191,18 @@ func installClaudeStyleHooks(path, binary string) (bool, error) {
 		root["hooks"] = hooks
 	}
 	changed := false
-	sessionCmd := hookCommand(binary, "session-start", "")
+	// Prune any retired v4 SessionStart oberth hook entries so upgrades leave zero cold noise.
+	if existingSession := asSlice(hooks["SessionStart"]); len(existingSession) > 0 {
+		cleaned, removed := removeFromClaudeEventArray(existingSession)
+		if removed {
+			if len(cleaned) == 0 {
+				delete(hooks, "SessionStart")
+			} else {
+				hooks["SessionStart"] = cleaned
+			}
+			changed = true
+		}
+	}
 	preCmd := hookCommand(binary, "pre-tool", "")
 	postCmd := hookCommand(binary, "post-tool", "")
 	stopCmd := hookCommand(binary, "stop", "")
@@ -200,7 +211,6 @@ func installClaudeStyleHooks(path, binary string) (bool, error) {
 		cmd     string
 		timeout float64
 	}{
-		{"SessionStart", sessionCmd, 5},
 		{"PreToolUse", preCmd, 5},
 		{"PostToolUse", postCmd, 5},
 		{"Stop", stopCmd, 5},
@@ -426,8 +436,7 @@ func claudeStyleHooksConfigured(raw, binary string) bool {
 	if hooks == nil {
 		return false
 	}
-	return claudeArrayHasCommand(asSlice(hooks["SessionStart"]), hookCommand(binary, "session-start", "")) &&
-		claudeArrayHasCommand(asSlice(hooks["PreToolUse"]), hookCommand(binary, "pre-tool", "")) &&
+	return claudeArrayHasCommand(asSlice(hooks["PreToolUse"]), hookCommand(binary, "pre-tool", "")) &&
 		claudeArrayHasCommand(asSlice(hooks["PostToolUse"]), hookCommand(binary, "post-tool", "")) &&
 		claudeArrayHasCommand(asSlice(hooks["Stop"]), hookCommand(binary, "stop", ""))
 }

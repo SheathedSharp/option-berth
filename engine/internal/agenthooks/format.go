@@ -73,6 +73,36 @@ func FormatPreToolAsk(host Host, reason string) ([]byte, error) {
 	}
 }
 
+// FormatPreToolDeny returns host-specific JSON blocking a destructive tool
+// invocation that would breach cross-worktree physical isolation.
+func FormatPreToolDeny(host Host, reason string) ([]byte, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return []byte("{}"), nil
+	}
+	switch host {
+	case HostCursor, HostGrok:
+		return json.Marshal(map[string]any{
+			"permission":    "deny",
+			"user_message":  reason,
+			"agent_message": reason,
+		})
+	case HostAgy, HostPi, HostOmp:
+		return json.Marshal(map[string]any{
+			"decision": "deny",
+			"reason":   reason,
+		})
+	default:
+		return json.Marshal(map[string]any{
+			"hookSpecificOutput": map[string]any{
+				"hookEventName":            "PreToolUse",
+				"permissionDecision":       "deny",
+				"permissionDecisionReason": reason,
+			},
+		})
+	}
+}
+
 // FormatPostTool returns host-specific JSON for a mid-turn brief.
 func FormatPostTool(host Host, text string) ([]byte, error) {
 	text = strings.TrimSpace(text)
