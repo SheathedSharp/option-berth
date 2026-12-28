@@ -88,6 +88,50 @@ func TestKernelProxyRoutesByHostHeaderAndServes404Inventory(t *testing.T) {
 	}
 }
 
+func TestBuildRoutesSkipsUDPPortsAndUnstartedRecordAllocations(t *testing.T) {
+	records := []berth.BerthRecord{
+		{
+			WorktreeID: "wt_zt",
+			Slug:       "sinamics-ztnet",
+			NodeModes: map[string]berth.NodeMode{
+				"dev":      berth.ModeObserve,
+				"zerotier": berth.ModeIsolate,
+				"ztnet":    berth.ModeIsolate,
+			},
+			PortAllocations: map[string][]int{
+				"dev":      {13000},
+				"zerotier": {9993},
+				"ztnet":    {14000},
+			},
+		},
+	}
+	live := map[string]berth.BerthState{
+		"wt_zt": {
+			Worktree: berth.WorktreeMeta{ID: "wt_zt", Slug: "sinamics-ztnet"},
+			Nodes: []berth.NodeState{
+				{Name: "dev", Lifecycle: berth.LifecycleStopped, Ready: false},
+				{Name: "zerotier", Lifecycle: berth.LifecycleReady, Ready: true, Ports: []int{9993}, UDPPorts: []int{9993}},
+				{Name: "ztnet", Lifecycle: berth.LifecycleReady, Ready: true, Ports: []int{14000}},
+			},
+		},
+	}
+
+	routes := BuildRoutesFromRecords(records, live)
+	byHost := map[string]RouteEntry{}
+	for _, r := range routes {
+		byHost[r.Host] = r
+	}
+	if got, ok := byHost["sinamics-ztnet.localhost"]; !ok || got.Node != "ztnet" || got.Target != "http://127.0.0.1:14000" {
+		t.Fatalf("primary route = %+v (ok=%v), want ztnet -> 14000", got, ok)
+	}
+	if _, leakedUDP := byHost["zerotier.sinamics-ztnet.localhost"]; leakedUDP {
+		t.Fatalf("UDP-only service zerotier must not have an HTTP proxy route: %+v", routes)
+	}
+	if _, leakedDead := byHost["dev.sinamics-ztnet.localhost"]; leakedDead {
+		t.Fatalf("unstarted dev service must not leak dead proxy route: %+v", routes)
+	}
+}
+
 func TestKernelServerIPCRoundtripSSEAndSingleWriterLock(t *testing.T) {
 	sock, lock := isolateKernelEnv(t)
 	srv, err := Start(context.Background(), Options{

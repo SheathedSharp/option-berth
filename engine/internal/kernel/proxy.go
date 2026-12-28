@@ -156,17 +156,33 @@ func BuildRoutesFromRecords(records []berth.BerthRecord, live map[string]berth.B
 	}
 
 	// Prefer live BerthState nodes first (exact current container/native/borrowed ports).
-	for _, st := range live {
+	liveWorktrees := map[string]bool{}
+	liveIDs := make([]string, 0, len(live))
+	for id := range live {
+		liveIDs = append(liveIDs, id)
+	}
+	sort.Strings(liveIDs)
+	for _, id := range liveIDs {
+		st := live[id]
+		if st.Worktree.ID != "" {
+			liveWorktrees[st.Worktree.ID] = true
+		}
+		liveWorktrees[id] = true
 		slug := strings.ToLower(strings.TrimSpace(st.Worktree.Slug))
 		if slug == "" {
 			continue
 		}
 		var primary *RouteEntry
+		bestScore := -1
 		for _, n := range st.Nodes {
 			if !n.Ready || len(n.Ports) == 0 {
 				continue
 			}
-			port := firstHTTPPort(n.Ports)
+			udpSet := map[int]bool{}
+			for _, up := range n.UDPPorts {
+				udpSet[up] = true
+			}
+			port := firstHTTPPortExcluding(n.Ports, udpSet)
 			if port <= 0 {
 				continue
 			}
@@ -179,9 +195,11 @@ func BuildRoutesFromRecords(records []berth.BerthRecord, live map[string]berth.B
 				Node:       n.Name,
 			}
 			add(entry)
-			if primary == nil || isPreferredPrimaryNode(n.Name) {
+			score := primaryNodeScore(n.Name, slug, port)
+			if primary == nil || score > bestScore || (score == bestScore && n.Name < primary.Node) {
 				cp := entry
 				primary = &cp
+				bestScore = score
 			}
 		}
 		if primary != nil {
@@ -195,15 +213,27 @@ func BuildRoutesFromRecords(records []berth.BerthRecord, live map[string]berth.B
 		}
 	}
 
-	// Fill any additional active records from disk.
+	// Fill any additional active records from disk whose live state was not yet sampled.
 	for _, rec := range records {
+		if liveWorktrees[rec.WorktreeID] {
+			continue
+		}
 		slug := strings.ToLower(strings.TrimSpace(rec.Slug))
 		if slug == "" {
 			continue
 		}
 		var primary *RouteEntry
-		for svc, ports := range rec.PortAllocations {
-			port := firstHTTPPort(ports)
+		bestScore := -1
+		svcNames := make([]string, 0, len(rec.PortAllocations))
+		for svc := range rec.PortAllocations {
+			svcNames = append(svcNames, svc)
+		}
+		sort.Strings(svcNames)
+		for _, svc := range svcNames {
+			if rec.NodeModes != nil && rec.NodeModes[svc] == berth.ModeObserve {
+				continue
+			}
+			port := firstHTTPPort(rec.PortAllocations[svc])
 			if port <= 0 {
 				continue
 			}
@@ -216,9 +246,11 @@ func BuildRoutesFromRecords(records []berth.BerthRecord, live map[string]berth.B
 				Node:       svc,
 			}
 			add(entry)
-			if primary == nil || isPreferredPrimaryNode(svc) {
+			score := primaryNodeScore(svc, slug, port)
+			if primary == nil || score > bestScore || (score == bestScore && svc < primary.Node) {
 				cp := entry
 				primary = &cp
+				bestScore = score
 			}
 		}
 		for svc, port := range rec.BorrowedEndpoints {
@@ -335,7 +367,14 @@ func sanitizeHostLabel(s string) string {
 }
 
 func firstHTTPPort(ports []int) int {
+	return firstHTTPPortExcluding(ports, nil)
+}
+
+func firstHTTPPortExcluding(ports []int, exclude map[int]bool) int {
 	for _, p := range ports {
+		if exclude != nil && exclude[p] {
+			continue
+		}
 		if isHTTPProxyPort(p) {
 			return p
 		}
@@ -352,11 +391,24 @@ func isHTTPProxyPort(p int) bool {
 	}
 }
 
-func isPreferredPrimaryNode(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "web", "frontend", "app", "ui", "client", "site":
-		return true
-	default:
-		return false
+func primaryNodeScore(name, slug string, port int) int {
+	n := strings.ToLower(strings.TrimSpace(name))
+	s := strings.ToLower(strings.TrimSpace(slug))
+	score := 0
+	switch n {
+	case "web", "frontend", "app", "ui", "client", "site", "server", "api", "gateway", "http", "proxy":
+		score += 100
 	}
+	if len(n) >= 3 && s != "" && strings.Contains(s, n) {
+		score += 80
+	}
+	basePort := port
+	if basePort >= 10000 && basePort < 40000 {
+		basePort = basePort % 10000
+	}
+	switch basePort {
+	case 80, 443, 3000, 3001, 4000, 4321, 5000, 5173, 8000, 8080, 8787:
+		score += 20
+	}
+	return score
 }
