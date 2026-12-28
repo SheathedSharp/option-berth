@@ -89,8 +89,14 @@ func TestEmbeddedSkillMatchesCanonical(t *testing.T) {
 			t.Errorf("%s: embedded copy is not byte-identical to skills/option-berth/%s", rel, rel)
 		}
 	}
-	if len(canonical) != 7 {
-		t.Errorf("canonical distributable file count = %d, want 7 (SKILL.md, agents/openai.yaml, 5 references)", len(canonical))
+	if len(canonical) != 3 {
+		t.Errorf("canonical distributable file count = %d, want 3 (SKILL.md, agents/openai.yaml, references/berth-v5.md)", len(canonical))
+	}
+	if len(canonical["SKILL.md"]) > 1500 {
+		t.Errorf("SKILL.md size = %d bytes, want <= 1500", len(canonical["SKILL.md"]))
+	}
+	if len(canonical["references/berth-v5.md"]) > 3000 {
+		t.Errorf("references/berth-v5.md size = %d bytes, want <= 3000", len(canonical["references/berth-v5.md"]))
 	}
 }
 
