@@ -18,8 +18,9 @@ import (
 
 // Injectable execution hooks for unit tests.
 var (
-	composeUpFn   = docker.ComposeUp
-	composeDownFn = docker.ComposeDown
+	composeUpFn          = docker.ComposeUp
+	composeDownFn        = docker.ComposeDown
+	listNetworkSubnetsFn = docker.ListNetworkSubnets
 )
 
 // ApplyAction enumerates transactional lifecycle verbs supported by `berth_apply`.
@@ -56,25 +57,26 @@ type ApplyRequest struct {
 
 // ActionReceipt is the compact structured receipt returned by `berth_apply`.
 type ActionReceipt struct {
-	OK             bool                    `json:"ok"`
-	Action         ApplyAction             `json:"action"`
-	WorktreeID     string                  `json:"worktree_id"`
-	Root           string                  `json:"root"`
-	Slug           string                  `json:"slug"`
-	ComposeProject string                  `json:"compose_project,omitempty"`
-	ActiveNodes    []string                `json:"active_nodes,omitempty"`
-	BorrowedNodes  []string                `json:"borrowed_nodes,omitempty"`
-	Stopped        []string                `json:"stopped,omitempty"`
-	RemappedPorts  map[int]int             `json:"remapped_ports,omitempty"`
-	Endpoints      map[string][]string     `json:"endpoints,omitempty"`
-	URLs           map[string]string       `json:"urls,omitempty"`
-	StateUnits     []StateUnitStatus       `json:"state_units,omitempty"`
-	StaticRefs     []StaticPortRef         `json:"static_refs,omitempty"`
-	Checkpoint     string                  `json:"checkpoint,omitempty"`
-	Health         runtimecore.WorldHealth `json:"health"`
-	RootCauses     []runtimecore.RootCause `json:"root_causes,omitempty"`
-	Notes          []string                `json:"notes,omitempty"`
-	Error          string                  `json:"error,omitempty"`
+	OK              bool                    `json:"ok"`
+	Action          ApplyAction             `json:"action"`
+	WorktreeID      string                  `json:"worktree_id"`
+	Root            string                  `json:"root"`
+	Slug            string                  `json:"slug"`
+	ComposeProject  string                  `json:"compose_project,omitempty"`
+	ActiveNodes     []string                `json:"active_nodes,omitempty"`
+	BorrowedNodes   []string                `json:"borrowed_nodes,omitempty"`
+	Stopped         []string                `json:"stopped,omitempty"`
+	RemappedPorts   map[int]int             `json:"remapped_ports,omitempty"`
+	RemappedSubnets map[string]string       `json:"remapped_subnets,omitempty"`
+	Endpoints       map[string][]string     `json:"endpoints,omitempty"`
+	URLs            map[string]string       `json:"urls,omitempty"`
+	StateUnits      []StateUnitStatus       `json:"state_units,omitempty"`
+	StaticRefs      []StaticPortRef         `json:"static_refs,omitempty"`
+	Checkpoint      string                  `json:"checkpoint,omitempty"`
+	Health          runtimecore.WorldHealth `json:"health"`
+	RootCauses      []runtimecore.RootCause `json:"root_causes,omitempty"`
+	Notes           []string                `json:"notes,omitempty"`
+	Error           string                  `json:"error,omitempty"`
 }
 
 // StateMaterializer is plugged in by M2 (CoW state branching + tracked DB shield).
@@ -260,12 +262,14 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 			receipt.Error = specErr.Error()
 			return receipt, specErr
 		}
+		usedSubnets, _ := listNetworkSubnetsFn(ctx, project+"_")
 		virt, vErr := VirtualizeCompose(rawSpec, VirtualizeOptions{
 			WorktreeID:        graph.WorktreeID,
 			RepoRoot:          graph.Root,
 			ProjectName:       project,
 			NodeModes:         modes,
 			PortRemap:         portRemap,
+			UsedSubnets:       usedSubnets,
 			BorrowedEndpoints: borrowedEndpoints,
 			BorrowedOrigPorts: borrowedOrigPorts,
 			VolumeMap:         matRes.VolumeMap,
@@ -274,6 +278,9 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 		if vErr != nil {
 			receipt.Error = vErr.Error()
 			return receipt, vErr
+		}
+		if len(virt.RemappedSubnets) > 0 {
+			receipt.RemappedSubnets = virt.RemappedSubnets
 		}
 		composePath, wErr := WriteVirtualizedCompose(paths.BerthDir(graph.WorktreeID), virt.YAMLBytes)
 		if wErr != nil {

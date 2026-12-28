@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -39,8 +40,41 @@ type EngineEvent struct {
 	TimeNano       int64  `json:"time_nano,omitempty"`
 }
 
-// ComposeConfigJSON runs read-only `docker compose -f <file> --project-directory <dir> config --format json`
-// so anchors, profiles, .env files, and relative paths are resolved by Docker Compose itself.
+// ComposeFiles returns the primary Compose file plus any standard sibling
+// override file (`compose.override.y*ml` / `docker-compose.override.y*ml`) so
+// explicit `-f` invocations preserve native Docker Compose override semantics.
+func ComposeFiles(projectDir, composeFile string) []string {
+	absFile := strings.TrimSpace(composeFile)
+	if absFile == "" {
+		return nil
+	}
+	if !filepath.IsAbs(absFile) {
+		absFile = filepath.Join(projectDir, absFile)
+	}
+	files := []string{absFile}
+	dir := filepath.Dir(absFile)
+	base := strings.ToLower(filepath.Base(absFile))
+
+	var candidates []string
+	switch base {
+	case "compose.yaml", "compose.yml":
+		candidates = []string{"compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml"}
+	case "docker-compose.yaml", "docker-compose.yml":
+		candidates = []string{"docker-compose.override.yaml", "docker-compose.override.yml", "compose.override.yaml", "compose.override.yml"}
+	}
+	for _, name := range candidates {
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			files = append(files, p)
+			break
+		}
+	}
+	return files
+}
+
+// ComposeConfigJSON runs read-only `docker compose -f <file>... --project-directory <dir> config --format json`
+// so anchors, override files, profiles, .env files, and relative paths are
+// resolved by Docker Compose itself.
 func ComposeConfigJSON(ctx context.Context, projectDir, composeFile string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -50,17 +84,78 @@ func ComposeConfigJSON(ctx context.Context, projectDir, composeFile string) ([]b
 		ctx, cancel = context.WithTimeout(ctx, ComposeConfigTimeout)
 		defer cancel()
 	}
-	absFile := composeFile
-	if !filepath.IsAbs(absFile) {
-		absFile = filepath.Join(projectDir, composeFile)
+	files := ComposeFiles(projectDir, composeFile)
+	if len(files) == 0 {
+		return nil, fmt.Errorf("compose file is empty")
 	}
-	cmd := dockerCommand(ctx, "compose", "-f", absFile, "--project-directory", projectDir, "config", "--format", "json")
+	args := []string{"compose"}
+	for _, f := range files {
+		args = append(args, "-f", f)
+	}
+	args = append(args, "--project-directory", projectDir, "config", "--format", "json")
+	cmd := dockerCommand(ctx, args...)
 	cmd.Dir = projectDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("docker compose config failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return out, nil
+}
+
+// ListNetworkSubnets returns the IPAM CIDR subnets currently allocated by
+// existing Docker networks, optionally excluding networks whose name starts
+// with excludeProjectPrefix (so idempotent re-up of the same berth never
+// treats its own network as an overlap).
+func ListNetworkSubnets(ctx context.Context, excludeProjectPrefix string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, CLITimeout)
+		defer cancel()
+	}
+	idBytes, err := dockerCommand(ctx, "network", "ls", "-q").Output()
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(string(idBytes))
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"network", "inspect", "--format", "{{.Name}}\t{{range .IPAM.Config}}{{.Subnet}} {{end}}"}, ids...)
+	out, err := dockerCommand(ctx, args...).Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseNetworkSubnetsOutput(out, excludeProjectPrefix), nil
+}
+
+func parseNetworkSubnetsOutput(out []byte, excludeProjectPrefix string) []string {
+	prefix := strings.ToLower(strings.TrimSpace(excludeProjectPrefix))
+	seen := map[string]bool{}
+	var subnets []string
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		name, rest, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if prefix != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), prefix) {
+			continue
+		}
+		for _, tok := range strings.Fields(rest) {
+			if strings.Contains(tok, "/") && !seen[tok] {
+				seen[tok] = true
+				subnets = append(subnets, tok)
+			}
+		}
+	}
+	return subnets
 }
 
 // ComposeUp starts an isolated Compose project using a resolved compose file

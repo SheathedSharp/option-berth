@@ -1,8 +1,10 @@
 package berth
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +23,7 @@ type VirtualizeOptions struct {
 	ProjectName       string
 	NodeModes         map[string]NodeMode // per-service mode (isolate|branch|borrow|ephemeral)
 	PortRemap         map[int]int         // original host port -> allocated free host port
+	UsedSubnets       []string            // existing Docker IPAM CIDRs to avoid overlapping
 	BorrowedEndpoints map[string]int      // borrowed service name -> parent worktree live host port
 	BorrowedOrigPorts map[string]int      // borrowed service name -> original container/host port
 	VolumeMap         map[string]string   // original named volume -> isolated/cloned volume name
@@ -29,14 +32,15 @@ type VirtualizeOptions struct {
 
 // VirtualizeResult carries the rendered YAML and exact mappings applied.
 type VirtualizeResult struct {
-	ProjectName   string            `json:"project_name"`
-	YAMLBytes     []byte            `json:"-"`
-	ActiveNodes   []string          `json:"active_nodes"`
-	BorrowedNodes []string          `json:"borrowed_nodes,omitempty"`
-	RemappedPorts map[int]int       `json:"remapped_ports,omitempty"`
-	StrippedNames []string          `json:"stripped_container_names,omitempty"`
-	IsolatedVols  map[string]string `json:"isolated_volumes,omitempty"`
-	ShieldedPaths map[string]string `json:"shielded_paths,omitempty"`
+	ProjectName     string            `json:"project_name"`
+	YAMLBytes       []byte            `json:"-"`
+	ActiveNodes     []string          `json:"active_nodes"`
+	BorrowedNodes   []string          `json:"borrowed_nodes,omitempty"`
+	RemappedPorts   map[int]int       `json:"remapped_ports,omitempty"`
+	RemappedSubnets map[string]string `json:"remapped_subnets,omitempty"`
+	StrippedNames   []string          `json:"stripped_container_names,omitempty"`
+	IsolatedVols    map[string]string `json:"isolated_volumes,omitempty"`
+	ShieldedPaths   map[string]string `json:"shielded_paths,omitempty"`
 }
 
 // VirtualizeCompose transforms a resolved `docker compose config --format json`
@@ -67,10 +71,11 @@ func VirtualizeCompose(rawConfig []byte, opts VirtualizeOptions) (VirtualizeResu
 	delete(doc, "name")
 
 	res := VirtualizeResult{
-		ProjectName:   project,
-		RemappedPorts: map[int]int{},
-		IsolatedVols:  map[string]string{},
-		ShieldedPaths: map[string]string{},
+		ProjectName:     project,
+		RemappedPorts:   map[int]int{},
+		RemappedSubnets: map[string]string{},
+		IsolatedVols:    map[string]string{},
+		ShieldedPaths:   map[string]string{},
 	}
 
 	// Identify borrowed services that will be dropped from this berth's stack
@@ -117,6 +122,11 @@ func VirtualizeCompose(rawConfig []byte, opts VirtualizeOptions) (VirtualizeResu
 		doc["volumes"] = newTopVols
 	}
 
+	// Isolate top-level network names per berth and remap overlapping IPAM
+	// static subnets (plus gateways / static IPs / env CIDR references) so
+	// parallel worktrees never fail with "Pool overlaps with other one".
+	subnetRemaps := virtualizeNetworks(doc, project, opts.UsedSubnets, res.RemappedSubnets)
+
 	// Transform each remaining active service deterministically.
 	svcNames := make([]string, 0, len(rawServices))
 	for name := range rawServices {
@@ -148,10 +158,16 @@ func VirtualizeCompose(rawConfig []byte, opts VirtualizeOptions) (VirtualizeResu
 			remapServicePorts(svcMap, opts.PortRemap, res.RemappedPorts)
 		}
 
-		// 4. Cascade port remaps & borrowed service URLs into service `environment`.
-		rewriteServiceEnvironment(svcMap, opts.PortRemap, opts.BorrowedEndpoints, opts.BorrowedOrigPorts)
+		// 4. Rewrite static container ipv4_address inside remapped subnets.
+		ipReplacements := map[string]string{}
+		if len(subnetRemaps) > 0 {
+			rewriteServiceStaticIPs(svcMap, subnetRemaps, ipReplacements)
+		}
 
-		// 5. Redirect bind mounts touching Git-tracked shielded DB paths to CoW copies.
+		// 5. Cascade port remaps, subnet/IP remaps & borrowed service URLs into service `environment`.
+		rewriteServiceEnvironment(svcMap, opts.PortRemap, opts.BorrowedEndpoints, opts.BorrowedOrigPorts, res.RemappedSubnets, ipReplacements)
+
+		// 6. Redirect bind mounts touching Git-tracked shielded DB paths to CoW copies.
 		if len(opts.ShieldRedirects) > 0 {
 			redirectServiceBindMounts(svcMap, opts.RepoRoot, opts.ShieldRedirects, res.ShieldedPaths)
 		}
@@ -166,6 +182,9 @@ func VirtualizeCompose(rawConfig []byte, opts VirtualizeOptions) (VirtualizeResu
 	res.YAMLBytes = outBytes
 	if len(res.RemappedPorts) == 0 {
 		res.RemappedPorts = nil
+	}
+	if len(res.RemappedSubnets) == 0 {
+		res.RemappedSubnets = nil
 	}
 	if len(res.IsolatedVols) == 0 {
 		res.IsolatedVols = nil
@@ -295,8 +314,10 @@ func rewriteServiceEnvironment(
 	portRemap map[int]int,
 	borrowedEndpoints map[string]int,
 	borrowedOrigPorts map[string]int,
+	subnetRemap map[string]string,
+	ipReplacements map[string]string,
 ) {
-	if len(portRemap) == 0 && len(borrowedEndpoints) == 0 {
+	if len(portRemap) == 0 && len(borrowedEndpoints) == 0 && len(subnetRemap) == 0 && len(ipReplacements) == 0 {
 		return
 	}
 	rewriteVal := func(k, v string) string {
@@ -311,7 +332,18 @@ func rewriteServiceEnvironment(
 			updated = strings.ReplaceAll(updated, "localhost:"+oldStr, "localhost:"+newStr)
 			updated = strings.ReplaceAll(updated, "127.0.0.1:"+oldStr, "127.0.0.1:"+newStr)
 		}
-		// 2. Rewrite borrowed service references (`<svc>:<origPort>` -> `host.docker.internal:<parentPort>`).
+		// 2. Rewrite remapped Docker IPAM subnets and shifted static container IPs.
+		for oldCIDR, newCIDR := range subnetRemap {
+			if oldCIDR != "" && newCIDR != "" && oldCIDR != newCIDR {
+				updated = strings.ReplaceAll(updated, oldCIDR, newCIDR)
+			}
+		}
+		for oldIP, newIP := range ipReplacements {
+			if oldIP != "" && newIP != "" && oldIP != newIP {
+				updated = strings.ReplaceAll(updated, oldIP, newIP)
+			}
+		}
+		// 3. Rewrite borrowed service references (`<svc>:<origPort>` -> `host.docker.internal:<parentPort>`).
 		for bSvc, parentPort := range borrowedEndpoints {
 			if parentPort <= 0 {
 				continue
@@ -427,6 +459,185 @@ func anchorRelativePaths(svc map[string]any, repoRoot string) {
 			if len(parts) >= 2 && (strings.HasPrefix(parts[0], "./") || strings.HasPrefix(parts[0], "../") || parts[0] == ".") {
 				parts[0] = filepath.Clean(filepath.Join(repoRoot, parts[0]))
 				vols[i] = strings.Join(parts, ":")
+			}
+		}
+	}
+}
+
+type subnetRemapPair struct {
+	oldPrefix netip.Prefix
+	newPrefix netip.Prefix
+}
+
+func virtualizeNetworks(doc map[string]any, project string, usedSubnets []string, remappedOut map[string]string) []subnetRemapPair {
+	topNets, ok := doc["networks"].(map[string]any)
+	if !ok || len(topNets) == 0 {
+		return nil
+	}
+	var used []netip.Prefix
+	for _, raw := range usedSubnets {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(raw)); err == nil && p.Addr().Is4() {
+			used = append(used, p.Masked())
+		}
+	}
+
+	netKeys := make([]string, 0, len(topNets))
+	for k := range topNets {
+		netKeys = append(netKeys, k)
+	}
+	sort.Strings(netKeys)
+
+	var remaps []subnetRemapPair
+	for _, key := range netKeys {
+		var netMap map[string]any
+		switch existing := topNets[key].(type) {
+		case map[string]any:
+			netMap = existing
+		case nil:
+			netMap = map[string]any{}
+			topNets[key] = netMap
+		default:
+			continue
+		}
+		if isExternalComposeResource(netMap) {
+			continue
+		}
+		netMap["name"] = fmt.Sprintf("%s_%s", sanitizeComposeIdent(project), sanitizeComposeIdent(key))
+
+		ipam, ok := netMap["ipam"].(map[string]any)
+		if !ok || ipam == nil {
+			continue
+		}
+		configs, ok := ipam["config"].([]any)
+		if !ok || len(configs) == 0 {
+			continue
+		}
+		for _, item := range configs {
+			cfg, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			rawSub, _ := cfg["subnet"].(string)
+			rawSub = strings.TrimSpace(rawSub)
+			if rawSub == "" {
+				continue
+			}
+			oldPref, err := netip.ParsePrefix(rawSub)
+			if err != nil || !oldPref.Addr().Is4() {
+				continue
+			}
+			oldPref = oldPref.Masked()
+			if !overlapsAnyPrefix(oldPref, used) {
+				used = append(used, oldPref)
+				continue
+			}
+			newPref, found := allocateNonOverlappingSubnet(oldPref.Bits(), used)
+			if !found {
+				continue
+			}
+			used = append(used, newPref)
+			cfg["subnet"] = newPref.String()
+			if gwStr, ok := cfg["gateway"].(string); ok && strings.TrimSpace(gwStr) != "" {
+				if shifted, ok := shiftIPAcrossPrefix(gwStr, oldPref, newPref); ok {
+					cfg["gateway"] = shifted
+				} else {
+					delete(cfg, "gateway")
+				}
+			}
+			// Drop stale ip_range tied to the old CIDR so Docker computes it inside newPref.
+			delete(cfg, "ip_range")
+			remappedOut[oldPref.String()] = newPref.String()
+			remaps = append(remaps, subnetRemapPair{oldPrefix: oldPref, newPrefix: newPref})
+		}
+	}
+	return remaps
+}
+
+func isExternalComposeResource(m map[string]any) bool {
+	ext, exists := m["external"]
+	if !exists || ext == nil {
+		return false
+	}
+	switch v := ext.(type) {
+	case bool:
+		return v
+	case map[string]any:
+		return len(v) > 0
+	default:
+		return false
+	}
+}
+
+func overlapsAnyPrefix(cand netip.Prefix, used []netip.Prefix) bool {
+	for _, u := range used {
+		if cand.Overlaps(u) {
+			return true
+		}
+	}
+	return false
+}
+
+func allocateNonOverlappingSubnet(bits int, used []netip.Prefix) (netip.Prefix, bool) {
+	if bits < 16 || bits > 30 {
+		bits = 24
+	}
+	step := uint32(1) << uint(32-bits)
+	// Scan 10.200.0.0 .. 10.250.255.255 aligned to prefix size.
+	start := binary.BigEndian.Uint32([]byte{10, 200, 0, 0})
+	end := binary.BigEndian.Uint32([]byte{10, 250, 255, 255})
+	for cur := start; cur <= end; {
+		var octets [4]byte
+		binary.BigEndian.PutUint32(octets[:], cur)
+		cand := netip.PrefixFrom(netip.AddrFrom4(octets), bits).Masked()
+		if !overlapsAnyPrefix(cand, used) {
+			return cand, true
+		}
+		if end-cur < step {
+			break
+		}
+		cur += step
+	}
+	return netip.Prefix{}, false
+}
+
+func shiftIPAcrossPrefix(rawIP string, oldPref, newPref netip.Prefix) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
+	if err != nil || !addr.Is4() || !oldPref.Contains(addr) {
+		return "", false
+	}
+	oldBase := oldPref.Masked().Addr().As4()
+	newBase := newPref.Masked().Addr().As4()
+	ipBytes := addr.As4()
+	offset := binary.BigEndian.Uint32(ipBytes[:]) - binary.BigEndian.Uint32(oldBase[:])
+	shifted := binary.BigEndian.Uint32(newBase[:]) + offset
+	var out [4]byte
+	binary.BigEndian.PutUint32(out[:], shifted)
+	res := netip.AddrFrom4(out)
+	if !newPref.Contains(res) {
+		return "", false
+	}
+	return res.String(), true
+}
+
+func rewriteServiceStaticIPs(svc map[string]any, remaps []subnetRemapPair, replacements map[string]string) {
+	nets, ok := svc["networks"].(map[string]any)
+	if !ok || len(nets) == 0 {
+		return
+	}
+	for _, rawCfg := range nets {
+		cfg, ok := rawCfg.(map[string]any)
+		if !ok || cfg == nil {
+			continue
+		}
+		ipStr, ok := cfg["ipv4_address"].(string)
+		if !ok || strings.TrimSpace(ipStr) == "" {
+			continue
+		}
+		for _, pair := range remaps {
+			if shifted, ok := shiftIPAcrossPrefix(ipStr, pair.oldPrefix, pair.newPrefix); ok {
+				cfg["ipv4_address"] = shifted
+				replacements[strings.TrimSpace(ipStr)] = shifted
+				break
 			}
 		}
 	}

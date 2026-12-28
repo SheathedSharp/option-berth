@@ -208,3 +208,82 @@ func TestVirtualizeComposeIsolatesNamesPortsVolumesShieldAndBorrowsParentDB(t *t
 		t.Fatalf("isolated volume name = %v", pgVol["name"])
 	}
 }
+
+func TestVirtualizeComposeIsolatesNetworksAndRemapsOverlappingIPAMSubnet(t *testing.T) {
+	// Mirrors sinamics/ztnet: static /29 IPAM subnet + management CIDR env var + static ipv4_address.
+	resolvedJSON := []byte(`{
+		"name": "sinamics-ztnet-peer",
+		"networks": {
+			"app-network": {
+				"name": "sinamics-ztnet-peer_app-network",
+				"driver": "bridge",
+				"ipam": {
+					"driver": "default",
+					"config": [
+						{"subnet": "172.31.255.0/29", "gateway": "172.31.255.1"}
+					]
+				}
+			}
+		},
+		"services": {
+			"zerotier": {
+				"image": "zyclonite/zerotier:1.14.2",
+				"environment": {
+					"ZT_ALLOW_MANAGEMENT_FROM": "172.31.255.0/29",
+					"PEER_TARGET": "172.31.255.3"
+				},
+				"networks": {
+					"app-network": {
+						"ipv4_address": "172.31.255.3"
+					}
+				}
+			}
+		}
+	}`)
+
+	res, err := VirtualizeCompose(resolvedJSON, VirtualizeOptions{
+		WorktreeID:  "wt_peer999",
+		RepoRoot:    "/repo",
+		ProjectName: "berth-wt_peer999",
+		UsedSubnets: []string{"172.17.0.0/16", "172.31.255.0/29"},
+	})
+	if err != nil {
+		t.Fatalf("VirtualizeCompose: %v", err)
+	}
+	newCIDR := res.RemappedSubnets["172.31.255.0/29"]
+	if newCIDR == "" || newCIDR == "172.31.255.0/29" {
+		t.Fatalf("expected overlapping subnet remapped, got %+v", res.RemappedSubnets)
+	}
+	if !strings.HasSuffix(newCIDR, "/29") {
+		t.Fatalf("expected preserved /29 prefix length, got %q", newCIDR)
+	}
+
+	var parsed map[string]any
+	if err := yaml.Unmarshal(res.YAMLBytes, &parsed); err != nil {
+		t.Fatalf("invalid yaml: %v", err)
+	}
+	nets := parsed["networks"].(map[string]any)
+	appNet := nets["app-network"].(map[string]any)
+	if appNet["name"] != "berth-wt_peer999_app-network" {
+		t.Fatalf("network name = %v, want berth-wt_peer999_app-network", appNet["name"])
+	}
+	ipamCfg := appNet["ipam"].(map[string]any)["config"].([]any)[0].(map[string]any)
+	if ipamCfg["subnet"] != newCIDR {
+		t.Fatalf("subnet = %v, want %s", ipamCfg["subnet"], newCIDR)
+	}
+	if ipamCfg["gateway"] != "10.200.0.1" {
+		t.Fatalf("gateway = %v, want 10.200.0.1", ipamCfg["gateway"])
+	}
+	zt := parsed["services"].(map[string]any)["zerotier"].(map[string]any)
+	ztNet := zt["networks"].(map[string]any)["app-network"].(map[string]any)
+	if ztNet["ipv4_address"] != "10.200.0.3" {
+		t.Fatalf("ipv4_address = %v, want 10.200.0.3", ztNet["ipv4_address"])
+	}
+	env := zt["environment"].(map[string]any)
+	if env["ZT_ALLOW_MANAGEMENT_FROM"] != newCIDR {
+		t.Fatalf("ZT_ALLOW_MANAGEMENT_FROM = %v, want %s", env["ZT_ALLOW_MANAGEMENT_FROM"], newCIDR)
+	}
+	if env["PEER_TARGET"] != "10.200.0.3" {
+		t.Fatalf("PEER_TARGET = %v, want 10.200.0.3", env["PEER_TARGET"])
+	}
+}
