@@ -10,10 +10,11 @@ import (
 )
 
 var (
-	mcpWorktreeFlag  string
-	mcpReadOnlyFlag  bool
-	mcpCfgTargetFlag string
-	mcpCfgBinaryFlag string
+	mcpWorktreeFlag    string
+	mcpReadOnlyFlag    bool
+	mcpPrintConfigFlag string
+	mcpCfgTargetFlag   string
+	mcpCfgBinaryFlag   string
 )
 
 var mcpCmd = &cobra.Command{
@@ -22,6 +23,18 @@ var mcpCmd = &cobra.Command{
 	GroupID: commandGroupAgents,
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if cmd.Flags().Changed("print-config") {
+			bin, _ := os.Executable()
+			if bin == "" {
+				bin = "oberth"
+			}
+			out, err := mcp.RenderClientConfig(mcpPrintConfigFlag, bin, mcpWorktreeFlag, mcpReadOnlyFlag)
+			if err != nil {
+				return usageError{err}
+			}
+			fmt.Fprint(cmd.OutOrStdout(), out)
+			return nil
+		}
 		defaultWT, _ := os.Getwd()
 		srv := mcp.NewServer(mcp.Options{
 			Backend:         mcp.NewKernelBackend(""),
@@ -56,6 +69,8 @@ var mcpConfigCmd = &cobra.Command{
 func init() {
 	mcpCmd.PersistentFlags().StringVar(&mcpWorktreeFlag, "worktree", "", "Pin MCP server to a default worktree path")
 	mcpCmd.PersistentFlags().BoolVar(&mcpReadOnlyFlag, "read-only", false, "Expose only read-only tools (berth_sense, berth_verify)")
+	mcpCmd.Flags().StringVar(&mcpPrintConfigFlag, "print-config", "", "Print reviewable MCP client config snippet (generic, claude, codex, cursor) and exit")
+	mcpCmd.Flags().Lookup("print-config").NoOptDefVal = "generic"
 	mcpConfigCmd.Flags().StringVar(&mcpCfgTargetFlag, "target", "generic", "Target client: generic, claude, codex, cursor")
 	mcpConfigCmd.Flags().StringVar(&mcpCfgBinaryFlag, "binary", "oberth", "Binary path to emit in client config")
 	mcpCmd.AddCommand(mcpConfigCmd)

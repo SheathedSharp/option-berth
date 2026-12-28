@@ -214,7 +214,7 @@ func TestCodexTomlRealConfigTopLevelKeysMultilineAndSliceSafety(t *testing.T) {
 		`[mcp_servers.option_berth]`,
 		`command = "oberth"`,
 		`args = ["mcp","--worktree","/work/proj"]`,
-		`env_vars = ["BERTH_HOME","BERTH_RUNTIME_SERVICE_SOCKET"]`,
+		`env_vars = ["BERTH_HOME","BERTH_KERNEL_SOCKET"]`,
 		`[mcp_servers.option_berth_staging]`,
 		`command = "staging"`,
 		`[[profiles]]`,
@@ -262,7 +262,7 @@ args = ["mcp","--worktree","/work/proj"]
 		t.Fatalf("upgrade env_vars: changed=%v err=%v", changed, err)
 	}
 	body, _ := os.ReadFile(tomlPath)
-	if !strings.Contains(string(body), `env_vars = ["BERTH_HOME","BERTH_RUNTIME_SERVICE_SOCKET"]`) {
+	if !strings.Contains(string(body), `env_vars = ["BERTH_HOME","BERTH_KERNEL_SOCKET"]`) {
 		t.Fatalf("missing env_vars after upgrade:\n%s", body)
 	}
 	_, again, err := installMCPConfig(AgentCodex, dir, ScopeRepo, "oberth", "/work/proj")
