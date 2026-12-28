@@ -156,7 +156,10 @@ def verify(binary: Path, workspace: Path) -> dict:
     def cli(*arguments, cwd=project, accept_failure=False):
         result = subprocess.run([str(binary), *arguments], cwd=cwd, env=env, capture_output=True, text=True, timeout=25)
         if result.returncode and not accept_failure:
-            raise RuntimeError(f"CLI {' '.join(arguments[:2])} failed ({result.returncode}): {result.stderr[:500]}")
+            raise RuntimeError(
+                f"CLI {' '.join(arguments[:2])} failed ({result.returncode}): "
+                f"stdout={result.stdout[:600]!r} stderr={result.stderr[:500]!r}"
+            )
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
     def sense():

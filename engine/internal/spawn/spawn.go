@@ -296,7 +296,7 @@ func childEnv(req Request, id string) []string {
 		replace[EnvSession] = true
 		replace[EnvSessionLabel] = true
 	}
-	out := make([]string, 0, len(base)+4)
+	out := make([]string, 0, len(base))
 	for _, pair := range base {
 		if key, _, ok := strings.Cut(pair, "="); ok && replace[key] {
 			continue

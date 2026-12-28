@@ -488,15 +488,15 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     hooks_text = hooks.read_text(encoding="utf-8")
                     self.assertNotIn(str(env.binary), hooks_text)
                     self.assertNotIn(str(env.binary.resolve()), hooks_text)
-                    shimmed_status = env.run(["oberth", "status", "--no-mark", "--json"], cwd=project, shimmed=True)
+                    shimmed_status = env.run(["oberth", "sense", "--json"], cwd=project, shimmed=True)
                     self.assertEqual(shimmed_status.returncode, 0, shimmed_status.stderr)
                     doctor = env.run(
-                        ["oberth", "doctor", "--only", "cli_on_path", "--json"],
+                        ["oberth", "doctor", "--only", "listener_observation", "--json"],
                         cwd=project, shimmed=True,
                     )
                     self.assertEqual(doctor.returncode, 0, doctor.stderr)
                     doctor_doc = json.loads(doctor.stdout)
-                    cli_rows = [row for row in doctor_doc.get("checks", []) if row.get("id") == "cli_on_path"]
+                    cli_rows = [row for row in doctor_doc.get("checks", []) if row.get("id") == "listener_observation"]
                     self.assertEqual(len(cli_rows), 1, doctor.stdout)
                     self.assertEqual(cli_rows[0].get("status"), "ok", cli_rows[0])
                     detail = cli_rows[0].get("detail") or ""

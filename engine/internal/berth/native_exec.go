@@ -219,11 +219,11 @@ func SpawnNativeNode(
 	if allocatedPort > 0 && (len(node.Ports) == 0 || node.Ports[0].HostPort != allocatedPort) {
 		cmdText = InjectFrameworkPort(node.Framework, cmdText, allocatedPort)
 	}
-	argv := shellCommandArgv(cmdText)
 	cwd := node.Cwd
 	if strings.TrimSpace(cwd) == "" {
 		cwd = graph.Root
 	}
+	argv := commandArgv(cmdText, cwd)
 	logDir := filepath.Join(paths.BerthDir(graph.WorktreeID), "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return NativeRunRecord{}, err
@@ -313,9 +313,67 @@ func StopNativeRuns(ctx context.Context, list []NativeRunRecord, force bool) []s
 	return stopped
 }
 
-func shellCommandArgv(cmd string) []string {
+func commandArgv(cmd, cwd string) []string {
+	if argv, ok := splitDirectArgv(cmd); ok && len(argv) > 0 {
+		// Resolve explicit relative executables (e.g., `./fixture` or `.\fixture.exe`)
+		// against cwd so Go's exec.LookPath runs them directly without an extra shell.
+		first := argv[0]
+		if !filepath.IsAbs(first) && (strings.HasPrefix(first, "./") || strings.HasPrefix(first, `.\`) || strings.HasPrefix(first, "../") || strings.HasPrefix(first, `..\`)) {
+			cand := filepath.Join(cwd, filepath.FromSlash(strings.ReplaceAll(first, `\`, "/")))
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				argv[0] = cand
+			}
+		}
+		return argv
+	}
 	if runtime.GOOS == "windows" {
 		return []string{"cmd.exe", "/C", cmd}
 	}
 	return []string{"sh", "-c", cmd}
+}
+
+func splitDirectArgv(cmd string) ([]string, bool) {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return nil, false
+	}
+	if strings.ContainsAny(cmd, "|&;<>`$\n*?~()") {
+		return nil, false
+	}
+	var args []string
+	var cur strings.Builder
+	var quote rune
+	inTok := false
+	for _, r := range cmd {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote = r
+			inTok = true
+		case r == ' ' || r == '\t':
+			if inTok {
+				args = append(args, cur.String())
+				cur.Reset()
+				inTok = false
+			}
+		default:
+			cur.WriteRune(r)
+			inTok = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if inTok {
+		args = append(args, cur.String())
+	}
+	if len(args) == 0 || strings.Contains(args[0], "=") {
+		return nil, false
+	}
+	return args, true
 }
