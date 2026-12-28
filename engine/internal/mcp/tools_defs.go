@@ -2,13 +2,11 @@ package mcp
 
 import "encoding/json"
 
-// Tool schemas are inlined as compact JSON to keep tools/list small.
+// Compact JSON schemas keep `tools/list` strictly under 1,500 bytes total.
 var (
-	schemaInspect = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"scope":{"type":"string","enum":["worktree","worktrees"]},"worktree":{"type":"string"},"services":{"type":"array","items":{"type":"string"}},"detail":{"type":"string","enum":["compact","delta","full"]},"since_revision":{"type":"string"},"gone":{"type":"boolean"}}}`)
-	schemaLogs    = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"service":{"type":"string"},"worktree":{"type":"string"},"run":{"type":"string","description":"current (default), previous, or run_id"},"mode":{"type":"string","enum":["first_error","tail"]},"lines":{"type":"integer"},"max_bytes":{"type":"integer"}},"required":["service"]}`)
-	schemaUp      = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"worktree":{"type":"string"},"services":{"type":"array","items":{"type":"string"}},"no_deps":{"type":"boolean"},"wait":{"type":"boolean"},"wait_timeout":{"type":"string"},"allow_outside_home":{"type":"boolean"}}}`)
-	schemaRestart = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"worktree":{"type":"string"},"services":{"type":"array","items":{"type":"string"}},"all":{"type":"boolean"},"run_id":{"type":"string"},"force":{"type":"boolean"},"wait":{"type":"boolean"},"wait_timeout":{"type":"string"},"allow_outside_home":{"type":"boolean"}}}`)
-	schemaDown    = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"worktree":{"type":"string"},"identity":{"type":"string"},"force":{"type":"boolean"}}}`)
+	schemaSense  = json.RawMessage(`{"type":"object","properties":{"worktree":{"type":"string"},"all":{"type":"boolean"},"since_revision":{"type":"string"}}}`)
+	schemaApply  = json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["up","fork","restart","checkpoint","reset","down"]},"worktree":{"type":"string"},"only":{"type":"array","items":{"type":"string"}},"borrow_deps":{"type":"boolean"},"parent":{"type":"string"},"ephemeral":{"type":"boolean"},"checkpoint":{"type":"string"},"build":{"type":"boolean"},"force":{"type":"boolean"},"wait":{"type":"boolean"},"name":{"type":"string"},"cmd":{"type":"string"},"port":{"type":"integer"}},"required":["action"]}`)
+	schemaVerify = json.RawMessage(`{"type":"object","properties":{"worktree":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"http_path":{"type":"string"},"check_git_clean":{"type":"boolean"},"check_siblings":{"type":"boolean"}}}`)
 )
 
 func roTools() []Tool {
@@ -16,14 +14,16 @@ func roTools() []Tool {
 	f := boolHint(false)
 	return []Tool{
 		{
-			Name: "oberth_inspect", Description: "Inspect runtime world (services, external_containers, port_conflicts, compose_hazards, diagnosis); scope='worktrees' lists checkouts.",
-			InputSchema: schemaInspect,
-			Annotations: ToolAnnotations{Title: "Inspect", ReadOnlyHint: t, DestructiveHint: f, IdempotentHint: t, OpenWorldHint: f},
+			Name:        "berth_sense",
+			Description: "Observe worktree nodes, first_error, port conflicts, CoW state; all=true lists worktrees.",
+			InputSchema: schemaSense,
+			Annotations: ToolAnnotations{ReadOnlyHint: t, IdempotentHint: t, DestructiveHint: f},
 		},
 		{
-			Name: "oberth_logs", Description: "Read bounded service logs (default mode='first_error', or 'tail').",
-			InputSchema: schemaLogs,
-			Annotations: ToolAnnotations{Title: "Logs", ReadOnlyHint: t, DestructiveHint: f, IdempotentHint: t, OpenWorldHint: f},
+			Name:        "berth_verify",
+			Description: "Verify HTTP/TCP probes, node errors, git cleanliness, siblings.",
+			InputSchema: schemaVerify,
+			Annotations: ToolAnnotations{ReadOnlyHint: t, IdempotentHint: t, DestructiveHint: f},
 		},
 	}
 }
@@ -31,25 +31,17 @@ func roTools() []Tool {
 func allTools() []Tool {
 	t := boolHint(true)
 	f := boolHint(false)
-	tools := roTools()
-	tools = append(tools,
-		Tool{
-			Name: "oberth_up", Description: "Start declared services and wait for readiness (default wait=true).",
-			InputSchema: schemaUp,
-			Annotations: ToolAnnotations{Title: "Up", ReadOnlyHint: f, DestructiveHint: f, IdempotentHint: t, OpenWorldHint: f},
+	ro := roTools()
+	return []Tool{
+		ro[0],
+		{
+			Name:        "berth_apply",
+			Description: "Run up/fork/restart/checkpoint/reset/down (port remap, CoW state, borrow_deps).",
+			InputSchema: schemaApply,
+			Annotations: ToolAnnotations{ReadOnlyHint: f, IdempotentHint: t},
 		},
-		Tool{
-			Name: "oberth_restart", Description: "Restart specific services, all=true, or one run_id (mutually exclusive).",
-			InputSchema: schemaRestart,
-			Annotations: ToolAnnotations{Title: "Restart", ReadOnlyHint: f, DestructiveHint: t, IdempotentHint: f, OpenWorldHint: f},
-		},
-		Tool{
-			Name: "oberth_down", Description: "Stop all running services for a worktree (or identity).",
-			InputSchema: schemaDown,
-			Annotations: ToolAnnotations{Title: "Down", ReadOnlyHint: f, DestructiveHint: t, IdempotentHint: t, OpenWorldHint: f},
-		},
-	)
-	return tools
+		ro[1],
+	}
 }
 
 func listToolsResult(readOnly bool) ListToolsResult {

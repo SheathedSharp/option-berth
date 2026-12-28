@@ -309,11 +309,11 @@ func TestAgyGlobalDetectionDoesNotFalseMatchDotAgents(t *testing.T) {
 
 func TestNormalizeFormatAndOberthToolDetection(t *testing.T) {
 	for _, ev := range []NormalizedEvent{
-		{ToolName: "mcp__cursor__option-berth__oberth_inspect"},
-		{ToolName: "mcp__option_berth__oberth_logs"},
-		{ToolName: "oberth_up"},
+		{ToolName: "mcp__cursor__option-berth__berth_sense"},
+		{ToolName: "mcp__option_berth__berth_apply"},
+		{ToolName: "berth_verify"},
 		{Command: "oberth status --json"},
-		{Command: "oberth runtime inspect --json"},
+		{Command: "oberth sense --json"},
 	} {
 		if !IsOberthToolOrCommand(ev) {
 			t.Fatalf("expected Oberth tool/command match for %+v", ev)

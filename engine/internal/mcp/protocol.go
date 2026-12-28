@@ -12,12 +12,12 @@ var SupportedProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05
 
 // JSON-RPC 2.0 standard error codes.
 const (
-	ErrParse      = -32700
-	ErrInvalid    = -32600
-	ErrNotFound   = -32601
-	ErrParams     = -32602
-	ErrInternal   = -32603
-	ErrNotInit    = -32002
+	ErrParse    = -32700
+	ErrInvalid  = -32600
+	ErrNotFound = -32601
+	ErrParams   = -32602
+	ErrInternal = -32603
+	ErrNotInit  = -32002
 )
 
 // Message is one JSON-RPC 2.0 frame (request, response, or notification).
@@ -83,20 +83,20 @@ type InitializeResult struct {
 
 // Tool is one MCP tool definition.
 type Tool struct {
-	Name          string          `json:"name"`
-	Description   string          `json:"description"`
-	InputSchema   json.RawMessage `json:"inputSchema"`
-	OutputSchema  json.RawMessage `json:"outputSchema,omitempty"`
-	Annotations   ToolAnnotations `json:"annotations"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	InputSchema  json.RawMessage `json:"inputSchema"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Annotations  ToolAnnotations `json:"annotations"`
 }
 
 // ToolAnnotations uses pointers so explicit false always serializes.
 type ToolAnnotations struct {
-	Title            string `json:"title,omitempty"`
-	ReadOnlyHint     *bool  `json:"readOnlyHint,omitempty"`
-	DestructiveHint  *bool  `json:"destructiveHint,omitempty"`
-	IdempotentHint   *bool  `json:"idempotentHint,omitempty"`
-	OpenWorldHint    *bool  `json:"openWorldHint,omitempty"`
+	Title           string `json:"title,omitempty"`
+	ReadOnlyHint    *bool  `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool  `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool  `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
 }
 
 // CallToolParams names a tool invocation.
@@ -113,9 +113,9 @@ type CallToolMeta struct {
 
 // CallToolResult is a tool response.
 type CallToolResult struct {
-	Content            []ContentBlock `json:"content"`
-	StructuredContent  any            `json:"structuredContent,omitempty"`
-	IsError            bool           `json:"isError,omitempty"`
+	Content           []ContentBlock `json:"content"`
+	StructuredContent any            `json:"structuredContent,omitempty"`
+	IsError           bool           `json:"isError,omitempty"`
 }
 
 // ContentBlock is one piece of tool output.
@@ -189,9 +189,9 @@ type ResourceUpdatedParams struct {
 
 // LoggingMessageParams is a log notification.
 type LoggingMessageParams struct {
-	Level   string `json:"level"`
-	Logger  string `json:"logger,omitempty"`
-	Data    any    `json:"data"`
+	Level  string `json:"level"`
+	Logger string `json:"logger,omitempty"`
+	Data   any    `json:"data"`
 }
 
 // ListToolsResult is tools/list output.

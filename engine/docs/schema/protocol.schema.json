@@ -1,10 +1,196 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/sheathedsharp/option-berth/engine/docs/schema/protocol.schema.json",
-  "title": "option-berth runtime service protocol",
-  "description": "Generated from the Go types in internal/state and internal/runtimesvc/rpc. Do not edit by hand; run `go generate ./...`.",
-  "protocol_version": "4.1.0",
-  "definitions": {
+  "$ref": "#/$defs/protocolEnvelope",
+  "$defs": {
+    "ActionReceipt": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "action": {
+          "type": "string"
+        },
+        "worktree_id": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "compose_project": {
+          "type": "string"
+        },
+        "active_nodes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "borrowed_nodes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stopped": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "remapped_ports": {
+          "patternProperties": {
+            "^[0-9]+$": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "endpoints": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        "urls": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "state_units": {
+          "items": {
+            "$ref": "#/$defs/StateUnitStatus"
+          },
+          "type": "array"
+        },
+        "static_refs": {
+          "items": {
+            "$ref": "#/$defs/StaticPortRef"
+          },
+          "type": "array"
+        },
+        "checkpoint": {
+          "type": "string"
+        },
+        "health": {
+          "type": "string"
+        },
+        "root_causes": {
+          "items": {
+            "$ref": "#/$defs/RootCause"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "ok",
+        "action",
+        "worktree_id",
+        "root",
+        "slug",
+        "health"
+      ]
+    },
+    "BerthState": {
+      "properties": {
+        "schema": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "observed_at": {
+          "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/$defs/WorktreeMeta"
+        },
+        "coverage": {
+          "type": "string"
+        },
+        "health": {
+          "type": "string"
+        },
+        "proxy_port": {
+          "type": "integer"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeState"
+          },
+          "type": "array"
+        },
+        "sibling_nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeState"
+          },
+          "type": "array"
+        },
+        "port_conflicts": {
+          "items": {
+            "$ref": "#/$defs/PortConflict"
+          },
+          "type": "array"
+        },
+        "state_units": {
+          "items": {
+            "$ref": "#/$defs/StateUnitStatus"
+          },
+          "type": "array"
+        },
+        "compose_hazards": {
+          "items": {
+            "$ref": "#/$defs/ComposeHazard"
+          },
+          "type": "array"
+        },
+        "static_refs": {
+          "items": {
+            "$ref": "#/$defs/StaticPortRef"
+          },
+          "type": "array"
+        },
+        "diagnosis": {
+          "$ref": "#/$defs/CausalDiagnosis"
+        },
+        "alerts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "schema",
+        "revision",
+        "worktree",
+        "coverage",
+        "health",
+        "nodes",
+        "diagnosis"
+      ]
+    },
     "CausalDiagnosis": {
       "properties": {
         "healthy": {
@@ -15,267 +201,56 @@
         },
         "root_causes": {
           "items": {
-            "$ref": "#/definitions/RootCause"
+            "$ref": "#/$defs/RootCause"
           },
           "type": "array"
         },
         "drifts": {
           "items": {
-            "$ref": "#/definitions/Drift"
+            "$ref": "#/$defs/Drift"
           },
           "type": "array"
         },
         "loops": {
           "items": {
-            "$ref": "#/definitions/LoopSignal"
+            "$ref": "#/$defs/LoopSignal"
           },
           "type": "array"
         },
         "next_actions": {
           "items": {
-            "$ref": "#/definitions/NextAction"
+            "$ref": "#/$defs/NextAction"
           },
           "type": "array"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "healthy",
         "summary"
       ]
     },
-    "ChangeGroup": {
+    "ComposeHazard": {
       "properties": {
-        "added": {
-          "items": {
-            "$ref": "#/definitions/Group"
-          },
-          "type": "array"
-        },
-        "updated": {
-          "items": {
-            "$ref": "#/definitions/Group"
-          },
-          "type": "array"
-        },
-        "removed": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "added",
-        "updated",
-        "removed"
-      ]
-    },
-    "ChangePort": {
-      "properties": {
-        "added": {
-          "items": {
-            "$ref": "#/definitions/Port"
-          },
-          "type": "array"
-        },
-        "updated": {
-          "items": {
-            "$ref": "#/definitions/Port"
-          },
-          "type": "array"
-        },
-        "removed": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "added",
-        "updated",
-        "removed"
-      ]
-    },
-    "ChangeSessionRecord": {
-      "properties": {
-        "added": {
-          "items": {
-            "$ref": "#/definitions/SessionRecord"
-          },
-          "type": "array"
-        },
-        "updated": {
-          "items": {
-            "$ref": "#/definitions/SessionRecord"
-          },
-          "type": "array"
-        },
-        "removed": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "added",
-        "updated",
-        "removed"
-      ]
-    },
-    "ConfigGetResult": {
-      "properties": {
-        "config": {
-          "type": "object"
-        }
-      },
-      "type": "object",
-      "required": [
-        "config"
-      ]
-    },
-    "ConfigPathResult": {
-      "properties": {
-        "path": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "path"
-      ]
-    },
-    "ConfigProblem": {
-      "properties": {
-        "path": {
+        "kind": {
           "type": "string"
         },
-        "error": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "path",
-        "error"
-      ]
-    },
-    "ConfigSetParams": {
-      "properties": {
-        "patch": {
-          "type": "object"
-        }
-      },
-      "type": "object",
-      "required": [
-        "patch"
-      ]
-    },
-    "ConfigSetResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "config": {
-          "type": "object"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "config"
-      ]
-    },
-    "Delta": {
-      "properties": {
-        "seq": {
-          "type": "integer"
-        },
-        "at": {
+        "service": {
           "type": "string"
         },
-        "ports": {
-          "$ref": "#/definitions/ChangePort"
-        },
-        "groups": {
-          "$ref": "#/definitions/ChangeGroup"
-        },
-        "sessions": {
-          "$ref": "#/definitions/ChangeSessionRecord"
-        },
-        "observation": {
-          "$ref": "#/definitions/Observation"
-        }
-      },
-      "type": "object",
-      "required": [
-        "seq",
-        "at",
-        "ports",
-        "groups",
-        "sessions",
-        "observation"
-      ]
-    },
-    "Docker": {
-      "properties": {
-        "container": {
-          "type": "string"
-        },
-        "image": {
-          "type": "string"
-        },
-        "compose_service": {
-          "type": "string"
-        },
-        "compose_project": {
-          "type": "string"
-        },
-        "container_port": {
-          "type": "integer"
-        }
-      },
-      "type": "object",
-      "required": [
-        "container",
-        "image",
-        "compose_service",
-        "compose_project",
-        "container_port"
-      ]
-    },
-    "DoctorCheck": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string"
-        },
-        "summary": {
+        "source": {
           "type": "string"
         },
         "detail": {
           "type": "string"
-        },
-        "fix": {
-          "type": "string"
-        },
-        "fixable": {
-          "type": "boolean"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "id",
-        "status",
-        "summary",
-        "fixable"
+        "kind",
+        "detail"
       ]
     },
     "Drift": {
@@ -293,6 +268,7 @@
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "kind",
@@ -300,837 +276,77 @@
         "summary"
       ]
     },
-    "Empty": {
-      "properties": {},
-      "type": "object"
-    },
-    "Error": {
-      "properties": {
-        "code": {
-          "type": "integer"
-        },
-        "message": {
-          "type": "string"
-        },
-        "data": {
-          "$ref": "#/definitions/ErrorData"
-        }
-      },
-      "type": "object",
-      "required": [
-        "code",
-        "message",
-        "data"
-      ]
-    },
-    "ErrorData": {
-      "properties": {
-        "code": {
-          "type": "string"
-        },
-        "detail": {
-          "type": "string"
-        },
-        "hint": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "code",
-        "detail",
-        "hint"
-      ]
-    },
     "Event": {
       "properties": {
-        "event_id": {
+        "type": {
           "type": "string"
         },
-        "seq": {
-          "type": "integer"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "at": {
-          "type": "string"
-        },
-        "source": {
-          "$ref": "#/definitions/EventSource"
-        },
-        "port": {
-          "$ref": "#/definitions/Port"
-        },
-        "group": {
-          "type": "string"
-        },
-        "data": {
-          "type": "object"
-        }
-      },
-      "type": "object",
-      "required": [
-        "kind",
-        "at"
-      ]
-    },
-    "EventSource": {
-      "properties": {
-        "repo_id": {
+        "timestamp": {
           "type": "string"
         },
         "worktree_id": {
           "type": "string"
         },
-        "branch": {
+        "slug": {
           "type": "string"
-        }
+        },
+        "node": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "health": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "payload": true
       },
-      "type": "object"
-    },
-    "Group": {
-      "properties": {
-        "host": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "repo": {
-          "type": "string"
-        },
-        "worktree": {
-          "type": "string"
-        },
-        "identity": {
-          "type": "string"
-        },
-        "branch": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "file",
-            "start"
-          ]
-        },
-        "root_dir": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "config_path": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "status": {
-          "type": "string"
-        },
-        "members": {
-          "items": {
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "services": {
-          "items": {
-            "$ref": "#/definitions/Service"
-          },
-          "type": "array"
-        },
-        "machine": {
-          "items": {
-            "$ref": "#/definitions/MachineRef"
-          },
-          "type": "array"
-        },
-        "running_services": {
-          "type": "integer"
-        },
-        "resources": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Resources"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "host",
-        "name",
-        "repo",
-        "worktree",
-        "identity",
-        "branch",
-        "source",
-        "root_dir",
-        "config_path",
-        "status",
-        "members",
-        "services",
-        "machine",
-        "running_services",
-        "resources"
+        "type",
+        "timestamp"
       ]
     },
-    "GroupConfig": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "services": {
-          "items": {
-            "$ref": "#/definitions/Service"
-          },
-          "type": "array"
-        },
-        "ports": {
-          "items": {
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "worktree_ports": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "services",
-        "ports",
-        "worktree_ports"
-      ]
-    },
-    "GroupsCodeParams": {
-      "properties": {
-        "name": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "name"
-      ]
-    },
-    "GroupsCodeResult": {
-      "properties": {
-        "services": {
-          "items": {
-            "$ref": "#/definitions/ServiceCode"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "services"
-      ]
-    },
-    "GroupsConfigGetParams": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "GroupsConfigGetResult": {
-      "properties": {
-        "path": {
-          "type": "string"
-        },
-        "config": {
-          "$ref": "#/definitions/GroupConfig"
-        }
-      },
-      "type": "object",
-      "required": [
-        "path",
-        "config"
-      ]
-    },
-    "GroupsConfigSetParams": {
-      "properties": {
-        "path": {
-          "type": "string"
-        },
-        "services": {
-          "items": {
-            "$ref": "#/definitions/ServiceEdit"
-          },
-          "type": "array"
-        },
-        "add": {
-          "items": {
-            "$ref": "#/definitions/ServiceAdd"
-          },
-          "type": "array"
-        },
-        "rename": {
-          "items": {
-            "$ref": "#/definitions/ServiceRename"
-          },
-          "type": "array"
-        },
-        "remove": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "worktree_ports": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "path"
-      ]
-    },
-    "GroupsConfigSetResult": {
+    "HealthStatus": {
       "properties": {
         "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "path": {
-          "type": "string"
-        },
-        "config": {
-          "$ref": "#/definitions/GroupConfig"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "affected",
-        "path",
-        "config"
-      ]
-    },
-    "GroupsInitParams": {
-      "properties": {
-        "root_dir": {
-          "type": "string"
-        },
-        "write": {
-          "type": "boolean"
-        },
-        "force": {
-          "type": "boolean"
-        },
-        "merge": {
-          "type": "boolean"
-        },
-        "services": {
-          "items": {
-            "$ref": "#/definitions/ServiceAdd"
-          },
-          "type": "array"
-        },
-        "yaml": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "root_dir"
-      ]
-    },
-    "GroupsInitResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "path": {
-          "type": "string"
-        },
-        "yaml": {
-          "type": "string"
-        },
-        "proposal": {
-          "$ref": "#/definitions/Group"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "affected",
-        "path",
-        "yaml",
-        "proposal"
-      ]
-    },
-    "GroupsKillParams": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "config_path": {
-          "type": "string"
-        },
-        "worktree_path": {
-          "type": "string"
-        },
-        "identity": {
-          "type": "string"
-        },
-        "force": {
-          "type": "boolean"
-        },
-        "grace_ms": {
-          "type": "integer"
-        },
-        "dry_run": {
-          "type": "boolean"
-        },
-        "only": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "runs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "expect_runs": {
-          "items": {
-            "$ref": "#/definitions/RunExpectation"
-          },
-          "type": "array"
-        },
-        "release": {
-          "type": "boolean"
-        },
-        "reason": {
-          "type": "string",
-          "enum": [
-            "stopped",
-            "ready_timeout"
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "name"
-      ]
-    },
-    "GroupsListResult": {
-      "properties": {
-        "groups": {
-          "items": {
-            "$ref": "#/definitions/Group"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "groups"
-      ]
-    },
-    "GroupsReloadResult": {
-      "properties": {
-        "loaded": {
-          "type": "integer"
-        },
-        "errors": {
-          "items": {
-            "$ref": "#/definitions/ConfigProblem"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "loaded",
-        "errors"
-      ]
-    },
-    "GroupsRenameParams": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "to": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "to"
-      ]
-    },
-    "GroupsRenameResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "affected",
-        "name"
-      ]
-    },
-    "GroupsStartChunk": {
-      "properties": {
-        "service": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string",
-          "enum": [
-            "started",
-            "skipped",
-            "failed",
-            "ready_timeout",
-            "starting"
-          ]
-        },
-        "ready": {
           "type": "boolean"
         },
         "pid": {
           "type": "integer"
         },
-        "port": {
+        "socket": {
+          "type": "string"
+        },
+        "proxy_port": {
           "type": "integer"
-        },
-        "log_path": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "ready_timeout": {
-          "type": "string"
-        },
-        "phase": {
-          "type": "string",
-          "enum": [
-            "waiting_dependency",
-            "prepare",
-            "spawning"
-          ]
         },
         "started_at": {
           "type": "string"
         },
-        "elapsed_ms": {
+        "active_berths": {
           "type": "integer"
         },
-        "waiting_on": {
+        "routes": {
           "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "last_prepare_ms": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "log_offset": {
-          "type": "integer"
-        },
-        "skipped": {
-          "type": "boolean"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "error": {
-          "type": "string"
-        },
-        "hint": {
-          "type": "string"
-        },
-        "port_holder": {
-          "$ref": "#/definitions/PortHolder"
-        },
-        "included_by": {
-          "items": {
-            "type": "string"
+            "$ref": "#/$defs/RouteEntry"
           },
           "type": "array"
         }
       },
-      "type": "object",
-      "required": [
-        "service"
-      ]
-    },
-    "GroupsStartEnd": {
-      "properties": {
-        "started": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "skipped": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "errors": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "included": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "started",
-        "skipped",
-        "errors"
-      ]
-    },
-    "GroupsStartParams": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "config_path": {
-          "type": "string"
-        },
-        "only": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "allow_outside_home": {
-          "type": "boolean"
-        },
-        "include_dependencies": {
-          "type": "boolean"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        "progress": {
-          "type": "boolean"
-        },
-        "replace": {
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "GroupsStartResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "subscription_id": {
-          "type": "string"
-        },
-        "start_id": {
-          "type": "string"
-        }
-      },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "ok",
-        "affected",
-        "subscription_id"
-      ]
-    },
-    "Health": {
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "ok",
-            "fail",
-            "unknown"
-          ]
-        },
-        "code": {
-          "type": "integer"
-        },
-        "latency_ms": {
-          "type": "integer"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "observed_at": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "status",
-        "code",
-        "latency_ms",
-        "observed_at"
-      ]
-    },
-    "Include": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "KillEnvelope": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "results": {
-          "items": {
-            "$ref": "#/definitions/KillResult"
-          },
-          "type": "array"
-        },
-        "released": {
-          "type": "integer"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "affected",
-        "results"
-      ]
-    },
-    "KillResult": {
-      "properties": {
-        "host": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer"
-        },
-        "bind_address": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "name": {
-          "type": "string"
-        },
-        "method": {
-          "type": "string",
-          "enum": [
-            "sigterm",
-            "sigkill",
-            "docker_stop",
-            "none"
-          ]
-        },
-        "ok": {
-          "type": "boolean"
-        },
-        "error": {
-          "type": "string"
-        },
-        "code": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "host",
-        "port",
-        "bind_address",
         "pid",
-        "name",
-        "method",
-        "ok"
+        "socket",
+        "proxy_port",
+        "started_at",
+        "active_berths"
       ]
     },
     "LoopSignal": {
@@ -1154,6 +370,7 @@
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "kind",
@@ -1162,58 +379,6 @@
         "window_sec",
         "summary",
         "recommendation"
-      ]
-    },
-    "MachineRef": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer"
-        },
-        "listening": {
-          "type": "boolean"
-        },
-        "listening_known": {
-          "type": "boolean"
-        },
-        "unit": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "port",
-        "listening",
-        "listening_known",
-        "unit"
-      ]
-    },
-    "MutationResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "affected"
       ]
     },
     "NextAction": {
@@ -1234,6 +399,7 @@
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "priority",
@@ -1242,404 +408,145 @@
         "command"
       ]
     },
-    "OKResult": {
+    "NodeState": {
       "properties": {
-        "ok": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok"
-      ]
-    },
-    "Observation": {
-      "properties": {
-        "state": {
-          "type": "string"
-        },
-        "code": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "sources": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "detail": {
-          "type": "string"
-        },
-        "hint": {
-          "type": "string"
-        },
-        "checked_at": {
-          "type": "string"
-        },
-        "degraded_since": {
-          "type": "string"
-        },
-        "recovered_at": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "state"
-      ]
-    },
-    "Port": {
-      "properties": {
-        "host": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer"
-        },
-        "bind_address": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "bind_addresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "ip_version": {
-          "type": "string"
-        },
-        "url": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "ppid": {
-          "type": "integer"
-        },
-        "process": {
-          "type": "string"
-        },
-        "display_name": {
-          "type": "string"
-        },
         "name": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "command": {
-          "type": "string"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "cwd_in_trash": {
-          "type": "boolean"
-        },
-        "cwd_gone": {
-          "type": "boolean"
-        },
-        "project_root": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "group": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "group_source": {
-          "oneOf": [
-            {
-              "type": "string",
-              "enum": [
-                "auto",
-                "file",
-                "manual",
-                "start"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "session": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Session"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "type": {
-          "type": "string",
-          "enum": [
-            "user",
-            "docker"
-          ]
-        },
-        "user": {
-          "type": "string"
-        },
-        "run": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Run"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "stats": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Stats"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "health": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Health"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "docker": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Docker"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "started_at": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "host",
-        "port",
-        "bind_address",
-        "ip_version",
-        "url",
-        "pid",
-        "ppid",
-        "process",
-        "display_name",
-        "name",
-        "command",
-        "cwd",
-        "cwd_in_trash",
-        "cwd_gone",
-        "project_root",
-        "group",
-        "group_source",
-        "session",
-        "type",
-        "user",
-        "run",
-        "stats",
-        "health",
-        "docker",
-        "started_at"
-      ]
-    },
-    "PortHolder": {
-      "properties": {
-        "port": {
-          "type": "integer"
-        },
-        "bind_address": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "command": {
-          "type": "string"
-        },
-        "cwd": {
           "type": "string"
         },
         "kind": {
-          "type": "string",
-          "enum": [
-            "oberth_run",
-            "previous_run",
-            "worktree_listener",
-            "unknown"
-          ]
-        },
-        "group": {
           "type": "string"
         },
-        "name": {
+        "mode": {
           "type": "string"
         },
-        "run_id": {
+        "lifecycle": {
           "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "port",
-        "pid",
-        "command",
-        "kind"
-      ]
-    },
-    "PortsKillParams": {
-      "properties": {
-        "targets": {
-          "items": {
-            "$ref": "#/definitions/Selector"
-          },
-          "type": "array"
         },
-        "tree": {
+        "ready": {
           "type": "boolean"
-        },
-        "force": {
-          "type": "boolean"
-        },
-        "grace_ms": {
-          "type": "integer"
-        },
-        "escalate": {
-          "type": "boolean"
-        },
-        "dry_run": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "targets"
-      ]
-    },
-    "PortsLogsChunk": {
-      "properties": {
-        "source": {
-          "type": "string"
-        },
-        "line": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "source",
-        "line"
-      ]
-    },
-    "PortsLogsParams": {
-      "properties": {
-        "port": {
-          "type": "integer"
         },
         "pid": {
           "type": "integer"
         },
-        "bind_address": {
-          "type": "string"
-        },
         "run_id": {
           "type": "string"
         },
-        "lines": {
-          "type": "integer"
-        },
-        "follow": {
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "PortsLogsResult": {
-      "properties": {
-        "source": {
+        "container": {
           "type": "string"
         },
-        "lines": {
+        "compose_project": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "ports": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "raw_addrs": {
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "truncated": {
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "borrowed_from": {
+          "type": "string"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "oom_killed": {
           "type": "boolean"
         },
-        "subscription_id": {
+        "first_error": {
+          "type": "string"
+        },
+        "code_stale": {
+          "type": "boolean"
+        },
+        "state_strategy": {
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "source",
-        "lines",
-        "truncated"
+        "name",
+        "kind",
+        "lifecycle",
+        "ready"
       ]
     },
-    "Resources": {
+    "PortConflict": {
       "properties": {
-        "cpu_percent": {
-          "type": "number"
-        },
-        "memory_rss_bytes": {
+        "port": {
           "type": "integer"
         },
-        "services": {
+        "service": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "holder_pid": {
           "type": "integer"
+        },
+        "holder_cmd": {
+          "type": "string"
+        },
+        "holder_scope": {
+          "type": "string"
+        },
+        "holder_worktree": {
+          "type": "string"
+        },
+        "holder_container": {
+          "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "cpu_percent",
-        "memory_rss_bytes",
-        "services"
+        "port",
+        "holder_scope"
+      ]
+    },
+    "ProbeOutcome": {
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "status_code": {
+          "type": "integer"
+        },
+        "latency_ms": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "target",
+        "ok",
+        "latency_ms"
       ]
     },
     "RootCause": {
@@ -1690,6 +597,7 @@
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id",
@@ -1699,1619 +607,57 @@
         "summary"
       ]
     },
-    "Run": {
+    "RouteEntry": {
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "root_pid": {
-          "type": "integer"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id",
-        "group",
-        "name",
-        "root_pid"
-      ]
-    },
-    "RunExpectation": {
-      "properties": {
-        "service": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "service",
-        "run_id"
-      ]
-    },
-    "RunRecord": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "group": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "cmd": {
-          "type": "string"
-        },
-        "argv": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "ports": {
-          "items": {
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "port_hint": {
-          "type": "integer"
-        },
-        "url": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string"
-        },
-        "config_path": {
-          "type": "string"
-        },
-        "start_id": {
-          "type": "string"
-        },
-        "origin": {
-          "type": "string"
-        },
-        "spec_hash": {
-          "type": "string"
-        },
-        "log_path": {
-          "type": "string"
-        },
-        "log_offset": {
-          "type": "integer"
-        },
-        "exit_code": {
-          "type": "integer"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "exited_at": {
-          "type": "string"
-        },
-        "last_lines": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "hint": {
-          "type": "string"
-        },
-        "port_holder": {
-          "$ref": "#/definitions/PortHolder"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id",
-        "pid",
-        "group",
-        "name",
-        "cmd",
-        "cwd",
-        "started_at",
-        "ports",
-        "status"
-      ]
-    },
-    "RunsListResult": {
-      "properties": {
-        "runs": {
-          "items": {
-            "$ref": "#/definitions/RunRecord"
-          },
-          "type": "array"
-        },
-        "exited": {
-          "items": {
-            "$ref": "#/definitions/RunRecord"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "runs",
-        "exited"
-      ]
-    },
-    "RunsRegisterParams": {
-      "properties": {
-        "pid": {
-          "type": "integer"
-        },
-        "ppid": {
-          "type": "integer"
-        },
-        "group": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "cmd": {
-          "type": "string"
-        },
-        "argv": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "port_hint": {
-          "type": "integer"
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "session": {
-          "$ref": "#/definitions/Session"
-        },
-        "allow_outside_home": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "pid",
-        "ppid",
-        "group",
-        "name",
-        "cmd",
-        "cwd",
-        "started_at"
-      ]
-    },
-    "RunsRegisterResult": {
-      "properties": {
-        "id": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id"
-      ]
-    },
-    "RunsSpawnParams": {
-      "properties": {
-        "argv": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        "group": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "port_hint": {
-          "type": "integer"
-        },
-        "session": {
-          "$ref": "#/definitions/Session"
-        },
-        "allow_outside_home": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "argv",
-        "cwd"
-      ]
-    },
-    "RunsSpawnResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "affected": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "log_path": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "affected",
-        "run_id",
-        "pid",
-        "log_path"
-      ]
-    },
-    "RunsUnregisterParams": {
-      "properties": {
-        "pid": {
-          "type": "integer"
-        },
-        "exit_code": {
-          "type": "integer"
-        },
-        "stopped": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "pid"
-      ]
-    },
-    "RuntimeServiceDoctorParams": {
-      "properties": {
-        "only": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "project": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "RuntimeServiceDoctorResult": {
-      "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "checks": {
-          "items": {
-            "$ref": "#/definitions/DoctorCheck"
-          },
-          "type": "array"
-        },
-        "version": {
-          "type": "string"
-        },
-        "runtime_service_version": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "ok",
-        "checks",
-        "version",
-        "runtime_service_version"
-      ]
-    },
-    "RuntimeServiceHelloParams": {
-      "properties": {
-        "client": {
-          "type": "string"
-        },
-        "client_version": {
-          "type": "string"
-        },
-        "keepalive": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "client",
-        "client_version"
-      ]
-    },
-    "RuntimeServiceHelloResult": {
-      "properties": {
-        "protocol_version": {
-          "type": "string"
-        },
-        "runtime_service_version": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "capabilities": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "socket": {
-          "type": "string"
-        },
-        "binary_path": {
-          "type": "string"
-        },
-        "keepalive": {
-          "type": "boolean"
-        },
-        "observation": {
-          "$ref": "#/definitions/Observation"
-        }
-      },
-      "type": "object",
-      "required": [
-        "protocol_version",
-        "runtime_service_version",
-        "pid",
-        "started_at",
-        "capabilities",
-        "socket",
-        "binary_path",
-        "keepalive"
-      ]
-    },
-    "RuntimeServiceSchemaResult": {
-      "properties": {
-        "schema": true
-      },
-      "type": "object",
-      "required": [
-        "schema"
-      ]
-    },
-    "RuntimeServiceStatusResult": {
-      "properties": {
-        "pid": {
-          "type": "integer"
-        },
-        "uptime": {
-          "type": "string"
-        },
-        "subscribers": {
-          "type": "integer"
-        },
-        "last_scan_at": {
-          "type": "string"
-        },
-        "commit": {
-          "type": "string"
-        },
-        "built": {
-          "type": "string"
-        },
-        "scan_interval_ms": {
-          "type": "integer"
-        },
-        "scan_base_interval_ms": {
-          "type": "integer"
-        },
-        "stats_interval_ms": {
-          "type": "integer"
-        },
-        "scans": {
-          "type": "integer"
-        },
-        "db_path": {
-          "type": "string"
-        },
-        "observation": {
-          "$ref": "#/definitions/Observation"
-        },
-        "update": {
-          "$ref": "#/definitions/UpdateStatus"
-        }
-      },
-      "type": "object",
-      "required": [
-        "pid",
-        "uptime",
-        "subscribers",
-        "last_scan_at",
-        "commit",
-        "built",
-        "scan_interval_ms",
-        "scan_base_interval_ms",
-        "stats_interval_ms",
-        "scans",
-        "db_path"
-      ]
-    },
-    "RuntimeStorageReadParams": {
-      "properties": {
-        "section": {
-          "type": "string",
-          "enum": [
-            "schema",
-            "worktrees",
-            "run_exits"
-          ]
-        },
-        "expected_db_path": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "section"
-      ]
-    },
-    "RuntimeStorageReadResult": {
-      "properties": {
-        "section": {
-          "type": "string"
-        },
-        "schema": {
-          "$ref": "#/definitions/RuntimeStorageSchema"
-        },
-        "worktrees": {
-          "items": {
-            "$ref": "#/definitions/RuntimeStorageWorktree"
-          },
-          "type": "array"
-        },
-        "run_exits": {
-          "items": {
-            "$ref": "#/definitions/RuntimeStorageRunExit"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "section"
-      ]
-    },
-    "RuntimeStorageRunExit": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "group": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "cmd": {
-          "type": "string"
-        },
-        "argv": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "port_hint": {
-          "type": "integer"
-        },
-        "started_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "config_path": {
-          "type": "string"
-        },
-        "start_id": {
-          "type": "string"
-        },
-        "origin": {
-          "type": "string"
-        },
-        "log_path": {
-          "type": "string"
-        },
-        "log_offset": {
-          "type": "integer"
-        },
-        "code": {
-          "type": "integer"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "exited_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "last_lines": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id",
-        "pid",
-        "group",
-        "name",
-        "cmd",
-        "cwd",
-        "port_hint",
-        "started_at",
-        "config_path",
-        "start_id",
-        "origin",
-        "log_path",
-        "log_offset",
-        "code",
-        "reason",
-        "exited_at",
-        "last_lines"
-      ]
-    },
-    "RuntimeStorageSchema": {
-      "properties": {
-        "path": {
-          "type": "string"
-        },
-        "version": {
-          "type": "integer"
-        },
-        "size": {
-          "type": "integer"
-        }
-      },
-      "type": "object",
-      "required": [
-        "path",
-        "version",
-        "size"
-      ]
-    },
-    "RuntimeStorageWorktree": {
-      "properties": {
-        "identity": {
-          "type": "string"
-        },
-        "root": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        },
-        "config_path": {
-          "type": "string"
-        },
-        "project": {
-          "type": "string"
-        },
-        "worktree": {
-          "type": "string"
-        },
-        "first_seen": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "last_seen": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "type": "object",
-      "required": [
-        "identity",
-        "root",
-        "group",
-        "config_path",
-        "project",
-        "worktree",
-        "first_seen",
-        "last_seen"
-      ]
-    },
-    "RuntimeWorldReadParams": {
-      "properties": {
-        "group": {
-          "type": "string"
-        },
-        "worktree_path": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "RuntimeWorldReadResult": {
-      "properties": {
-        "world": {
-          "$ref": "#/definitions/World"
-        }
-      },
-      "type": "object",
-      "required": [
-        "world"
-      ]
-    },
-    "Scope": {
-      "properties": {
-        "worktrees": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "repositories": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "workspace": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "Selector": {
-      "properties": {
-        "port": {
-          "type": "integer"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "bind_address": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "Service": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "prepare": {
-          "type": "string"
-        },
-        "prepare_inputs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cmd": {
-          "type": "string"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "sources": {
-          "oneOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "ready_timeout": {
-          "type": "string"
-        },
-        "port": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "port_auto": {
-          "type": "boolean"
-        },
-        "health": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "health_status": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Health"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "runtime_cmd": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "runtime_cwd": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "manifest_hash": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "runtime_spec_hash": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "manifest_runtime_mismatch": {
-          "type": "boolean"
-        },
-        "code_head": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_changed_since_start": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_changed_files": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_hint": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_path": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_modified_at": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_changed_since_start": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "description": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "icon": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "color": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "optional": {
-          "type": "boolean"
-        },
-        "depends_on": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "state_refs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "running": {
-          "type": "boolean"
-        },
-        "port_actual": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "pid": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "run_id": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "started_at": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "log_path": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "stats": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/Stats"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "last_exit": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/ServiceExit"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "port_holder": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/PortHolder"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "starting": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/ServiceStarting"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "prepare_inputs",
-        "cmd",
-        "cwd",
-        "sources",
-        "ready_timeout",
-        "port",
-        "port_auto",
-        "health",
-        "health_status",
-        "manifest_runtime_mismatch",
-        "code_changed_since_start",
-        "depends_on",
-        "running",
-        "port_actual",
-        "pid",
-        "run_id",
-        "started_at",
-        "log_path"
-      ]
-    },
-    "ServiceAdd": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "prepare": {
-          "type": "string"
-        },
-        "prepare_inputs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "port": {
-          "type": "integer"
-        },
-        "cmd": {
-          "type": "string"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "sources": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "health": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "icon": {
-          "type": "string"
-        },
-        "color": {
-          "type": "string"
-        },
-        "depends_on": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "name"
-      ]
-    },
-    "ServiceCode": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "code_head": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_changed_since_start": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_changed_files": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_hint": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_path": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_modified_at": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_changed_since_start": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "run_id"
-      ]
-    },
-    "ServiceEdit": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "patch": {
-          "$ref": "#/definitions/ServicePatch"
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "patch"
-      ]
-    },
-    "ServiceExit": {
-      "properties": {
-        "code": {
-          "type": "integer"
-        },
-        "reason": {
-          "type": "string",
-          "enum": [
-            "exited",
-            "crashed",
-            "port_occupied",
-            "start_failed",
-            "stopped",
-            "ready_timeout",
-            "dependency_timeout",
-            "dependency_not_ready",
-            "ended_unobserved"
-          ]
-        },
-        "at": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "port_hint": {
-          "type": "integer"
-        },
-        "port_holder": {
-          "oneOf": [
-            {
-              "$ref": "#/definitions/PortHolder"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "code",
-        "reason",
-        "at",
-        "run_id"
-      ]
-    },
-    "ServicePatch": {
-      "properties": {
-        "description": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "icon": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "color": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "health": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "port": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "ServiceRename": {
-      "properties": {
-        "from": {
-          "type": "string"
-        },
-        "to": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "from",
-        "to"
-      ]
-    },
-    "ServiceRuntime": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string"
-        },
-        "ready": {
-          "type": "boolean"
-        },
-        "running": {
-          "type": "boolean"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "port_declared": {
-          "type": "integer"
-        },
-        "port_actual": {
-          "type": "integer"
-        },
-        "port_auto": {
-          "type": "boolean"
-        },
-        "depends_on": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "blocked_by": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "health": {
-          "$ref": "#/definitions/Health"
-        },
-        "starting": {
-          "$ref": "#/definitions/ServiceStarting"
-        },
-        "last_exit": {
-          "$ref": "#/definitions/ServiceExit"
-        },
-        "port_holder": {
-          "$ref": "#/definitions/PortHolder"
-        },
-        "drifts": {
-          "items": {
-            "$ref": "#/definitions/Drift"
-          },
-          "type": "array"
-        },
-        "first_error": {
-          "type": "string"
-        },
-        "log_path": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "state",
-        "ready",
-        "running"
-      ]
-    },
-    "ServiceStarting": {
-      "properties": {
-        "phase": {
-          "type": "string",
-          "enum": [
-            "waiting_dependency",
-            "prepare",
-            "spawning"
-          ]
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "ready_timeout": {
-          "type": "string"
-        },
-        "elapsed_ms": {
-          "type": "integer"
-        },
-        "waiting_on": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "last_prepare_ms": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object",
-      "required": [
-        "phase",
-        "started_at",
-        "ready_timeout",
-        "elapsed_ms",
-        "waiting_on",
-        "last_prepare_ms"
-      ]
-    },
-    "Session": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "tool": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "worktree": {
-          "type": "string"
-        },
-        "branch": {
-          "type": "string"
-        },
-        "detected": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id",
-        "tool",
-        "label",
-        "worktree",
-        "branch",
-        "detected"
-      ]
-    },
-    "SessionRecord": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "tool": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "worktree": {
-          "type": "string"
-        },
-        "branch": {
-          "type": "string"
-        },
-        "detected": {
-          "type": "boolean"
-        },
         "host": {
           "type": "string"
         },
-        "first_seen": {
+        "target": {
           "type": "string"
         },
-        "last_seen": {
+        "worktree_id": {
           "type": "string"
         },
-        "runs": {
-          "type": "integer"
+        "slug": {
+          "type": "string"
         },
-        "ports": {
-          "type": "integer"
-        },
-        "groups": {
-          "type": "integer"
-        },
-        "active": {
-          "type": "boolean"
+        "node": {
+          "type": "string"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "id",
-        "tool",
-        "label",
-        "worktree",
-        "branch",
-        "detected",
         "host",
-        "first_seen",
-        "last_seen",
-        "runs",
-        "ports",
-        "groups",
-        "active"
+        "target",
+        "worktree_id",
+        "slug",
+        "node"
       ]
     },
-    "SessionsKillParams": {
+    "SenseAllResult": {
       "properties": {
-        "id": {
+        "schema": {
           "type": "string"
         },
-        "tree": {
-          "type": "boolean"
-        },
-        "force": {
-          "type": "boolean"
-        },
-        "dry_run": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id"
-      ]
-    },
-    "Snapshot": {
-      "properties": {
-        "seq": {
+        "proxy_port": {
           "type": "integer"
         },
-        "at": {
-          "type": "string"
-        },
-        "runtime_service_version": {
-          "type": "string"
-        },
-        "ports": {
+        "worktrees": {
           "items": {
-            "$ref": "#/definitions/Port"
+            "$ref": "#/$defs/WorktreeSummary"
           },
           "type": "array"
-        },
-        "groups": {
-          "items": {
-            "$ref": "#/definitions/Group"
-          },
-          "type": "array"
-        },
-        "sessions": {
-          "items": {
-            "$ref": "#/definitions/SessionRecord"
-          },
-          "type": "array"
-        },
-        "observation": {
-          "$ref": "#/definitions/Observation"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "seq",
-        "at",
-        "runtime_service_version",
-        "ports",
-        "groups",
-        "sessions"
+        "schema",
+        "worktrees"
       ]
     },
-    "StateBranchFact": {
+    "StateUnitStatus": {
       "properties": {
         "name": {
           "type": "string"
@@ -3322,793 +668,247 @@
         "mode": {
           "type": "string"
         },
-        "compute": {
+        "strategy": {
           "type": "string"
         },
-        "state": {
+        "path": {
           "type": "string"
         },
-        "port": {
-          "type": "integer"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "budget_status": {
+        "volume": {
           "type": "string"
         },
-        "detail": {
-          "type": "string"
-        },
-        "hint": {
-          "type": "string"
+        "checkpoints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "name",
         "driver",
-        "state"
+        "mode"
       ]
     },
-    "StateChanged": {
+    "StaticPortRef": {
       "properties": {
-        "type": {
+        "file": {
           "type": "string"
         },
-        "source": {
-          "$ref": "#/definitions/EventSource"
-        },
-        "event_id": {
-          "type": "string"
-        },
-        "seq": {
+        "line": {
           "type": "integer"
         },
-        "state_revision": {
+        "port": {
+          "type": "integer"
+        },
+        "snippet": {
           "type": "string"
         },
-        "changed": {
+        "rewritable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "file",
+        "line",
+        "port",
+        "snippet",
+        "rewritable"
+      ]
+    },
+    "VerifyReceipt": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "worktree_id": {
+          "type": "string"
+        },
+        "health": {
+          "type": "string"
+        },
+        "probes": {
+          "items": {
+            "$ref": "#/$defs/ProbeOutcome"
+          },
+          "type": "array"
+        },
+        "node_errors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "git_dirty_tracked": {
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "observed_at": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "type",
-        "event_id",
-        "seq",
-        "state_revision",
-        "changed",
-        "observed_at"
-      ]
-    },
-    "StateSnapshotParams": {
-      "properties": {
-        "include": {
-          "$ref": "#/definitions/Include"
-        },
-        "filter": {
-          "$ref": "#/definitions/Scope"
-        }
-      },
-      "type": "object"
-    },
-    "StateSnapshotResult": {
-      "properties": {
-        "seq": {
-          "type": "integer"
-        },
-        "at": {
-          "type": "string"
-        },
-        "runtime_service_version": {
-          "type": "string"
-        },
-        "ports": {
+        "sibling_alerts": {
           "items": {
-            "$ref": "#/definitions/Port"
+            "type": "string"
           },
           "type": "array"
         },
-        "groups": {
-          "items": {
-            "$ref": "#/definitions/Group"
-          },
-          "type": "array"
-        },
-        "sessions": {
-          "items": {
-            "$ref": "#/definitions/SessionRecord"
-          },
-          "type": "array"
-        },
-        "type": {
+        "summary": {
           "type": "string"
-        },
-        "state_revision": {
-          "type": "string"
-        },
-        "observed_at": {
-          "type": "string"
-        },
-        "worktrees": {
-          "items": {
-            "$ref": "#/definitions/StreamWorktree"
-          },
-          "type": "array"
         }
       },
-      "type": "object"
-    },
-    "StateSubscribeParams": {
-      "properties": {
-        "include": {
-          "$ref": "#/definitions/Include"
-        },
-        "events": {
-          "type": "boolean"
-        },
-        "after_seq": {
-          "type": "integer"
-        },
-        "filter": {
-          "$ref": "#/definitions/Scope"
-        }
-      },
-      "type": "object"
-    },
-    "Stats": {
-      "properties": {
-        "cpu_percent": {
-          "type": "number"
-        },
-        "memory_rss_bytes": {
-          "type": "integer"
-        },
-        "thread_count": {
-          "type": "integer"
-        },
-        "uptime": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string"
-        },
-        "connections": {
-          "type": "integer"
-        }
-      },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "cpu_percent",
-        "memory_rss_bytes",
-        "thread_count",
-        "uptime",
-        "state",
-        "connections"
-      ]
-    },
-    "StreamCancel": {
-      "properties": {
-        "id": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id"
-      ]
-    },
-    "StreamChunk": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "data": true
-      },
-      "type": "object",
-      "required": [
-        "id",
-        "data"
-      ]
-    },
-    "StreamEnd": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "data": true,
-        "error": {
-          "$ref": "#/definitions/Error"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id"
-      ]
-    },
-    "StreamPort": {
-      "properties": {
-        "host": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer"
-        },
-        "bind_address": {
-          "type": "string"
-        },
-        "ip_version": {
-          "type": "string"
-        },
-        "url": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "ppid": {
-          "type": "integer"
-        },
-        "process": {
-          "type": "string"
-        },
-        "display_name": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "type": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "stats": {
-          "$ref": "#/definitions/Stats"
-        },
-        "health": {
-          "$ref": "#/definitions/Health"
-        },
-        "started_at": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "host",
-        "port",
-        "bind_address",
-        "ip_version",
-        "url",
-        "pid",
-        "ppid",
-        "process",
-        "display_name",
-        "type"
-      ]
-    },
-    "StreamService": {
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "running": {
-          "type": "boolean"
-        },
-        "port_actual": {
-          "type": "integer"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "last_exit": {
-          "$ref": "#/definitions/ServiceExit"
-        },
-        "health_status": {
-          "$ref": "#/definitions/Health"
-        },
-        "manifest_hash": {
-          "type": "string"
-        },
-        "runtime_spec_hash": {
-          "type": "string"
-        },
-        "manifest_runtime_mismatch": {
-          "type": "boolean"
-        },
-        "starting": {
-          "$ref": "#/definitions/ServiceStarting"
-        },
-        "stats": {
-          "$ref": "#/definitions/Stats"
-        }
-      },
-      "type": "object",
-      "required": [
-        "name",
-        "running",
-        "manifest_runtime_mismatch"
-      ]
-    },
-    "StreamSnapshot": {
-      "properties": {
-        "type": {
-          "type": "string"
-        },
-        "seq": {
-          "type": "integer"
-        },
-        "state_revision": {
-          "type": "string"
-        },
-        "observed_at": {
-          "type": "string"
-        },
-        "worktrees": {
-          "items": {
-            "$ref": "#/definitions/StreamWorktree"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object",
-      "required": [
-        "type",
-        "seq",
-        "state_revision",
-        "observed_at",
-        "worktrees"
-      ]
-    },
-    "StreamStart": {
-      "properties": {
-        "subscription_id": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "subscription_id"
-      ]
-    },
-    "StreamWorktree": {
-      "properties": {
-        "source": {
-          "$ref": "#/definitions/EventSource"
-        },
-        "status": {
-          "type": "string"
-        },
-        "services": {
-          "items": {
-            "$ref": "#/definitions/StreamService"
-          },
-          "type": "array"
-        },
-        "ports": {
-          "items": {
-            "$ref": "#/definitions/StreamPort"
-          },
-          "type": "array"
-        },
-        "machine": {
-          "items": {
-            "$ref": "#/definitions/MachineRef"
-          },
-          "type": "array"
-        },
-        "running_services": {
-          "type": "integer"
-        },
-        "resources": {
-          "$ref": "#/definitions/Resources"
-        }
-      },
-      "type": "object",
-      "required": [
-        "source",
-        "status",
-        "services",
-        "ports",
-        "machine",
-        "running_services"
-      ]
-    },
-    "UpdateStatus": {
-      "properties": {
-        "latest": {
-          "type": "string"
-        },
-        "checked_at": {
-          "type": "string"
-        },
-        "update_available": {
-          "type": "boolean"
-        }
-      },
-      "type": "object",
-      "required": [
-        "update_available"
-      ]
-    },
-    "World": {
-      "properties": {
-        "schema": {
-          "type": "string"
-        },
-        "seq": {
-          "type": "integer"
-        },
-        "observed_at": {
-          "type": "string"
-        },
-        "revision": {
-          "type": "string"
-        },
-        "worktree": {
-          "$ref": "#/definitions/WorldIdentity"
-        },
-        "coverage": {
-          "type": "string"
-        },
-        "health": {
-          "type": "string"
-        },
-        "services": {
-          "items": {
-            "$ref": "#/definitions/ServiceRuntime"
-          },
-          "type": "array"
-        },
-        "state_branches": {
-          "items": {
-            "$ref": "#/definitions/StateBranchFact"
-          },
-          "type": "array"
-        },
-        "machine": {
-          "items": {
-            "$ref": "#/definitions/MachineRef"
-          },
-          "type": "array"
-        },
-        "diagnosis": {
-          "$ref": "#/definitions/CausalDiagnosis"
-        }
-      },
-      "type": "object",
-      "required": [
-        "schema",
-        "seq",
-        "revision",
-        "worktree",
-        "coverage",
+        "ok",
+        "worktree_id",
         "health",
-        "services",
-        "diagnosis"
+        "summary"
       ]
     },
-    "WorldIdentity": {
+    "WorktreeMeta": {
       "properties": {
-        "identity": {
-          "type": "string"
-        },
-        "group": {
+        "id": {
           "type": "string"
         },
         "root": {
           "type": "string"
         },
+        "name": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        },
         "branch": {
           "type": "string"
         },
-        "config_path": {
+        "is_linked": {
+          "type": "boolean"
+        },
+        "parent_id": {
+          "type": "string"
+        },
+        "parent_root": {
+          "type": "string"
+        },
+        "compose_file": {
           "type": "string"
         },
         "manifest_present": {
           "type": "boolean"
         }
       },
+      "additionalProperties": false,
       "type": "object",
       "required": [
-        "group",
+        "id",
+        "root",
+        "name",
+        "slug",
         "manifest_present"
       ]
-    }
-  },
-  "methods": {
-    "config.get": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/ConfigGetResult"
-      }
     },
-    "config.path": {
-      "params": {
-        "$ref": "#/definitions/Empty"
+    "WorktreeSummary": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "is_linked": {
+          "type": "boolean"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "health": {
+          "type": "string"
+        },
+        "running_nodes": {
+          "type": "integer"
+        },
+        "total_nodes": {
+          "type": "integer"
+        },
+        "ports": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "has_compose": {
+          "type": "boolean"
+        },
+        "has_manifest": {
+          "type": "boolean"
+        },
+        "active_project": {
+          "type": "string"
+        }
       },
-      "result": {
-        "$ref": "#/definitions/ConfigPathResult"
-      }
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "root",
+        "name",
+        "slug",
+        "exists",
+        "health",
+        "running_nodes",
+        "total_nodes"
+      ]
     },
-    "config.set": {
-      "params": {
-        "$ref": "#/definitions/ConfigSetParams"
+    "protocolEnvelope": {
+      "properties": {
+        "berth_state": {
+          "$ref": "#/$defs/BerthState"
+        },
+        "sense_all": {
+          "$ref": "#/$defs/SenseAllResult"
+        },
+        "action_receipt": {
+          "$ref": "#/$defs/ActionReceipt"
+        },
+        "verify_receipt": {
+          "$ref": "#/$defs/VerifyReceipt"
+        },
+        "kernel_health": {
+          "$ref": "#/$defs/HealthStatus"
+        },
+        "kernel_event": {
+          "$ref": "#/$defs/Event"
+        }
       },
-      "result": {
-        "$ref": "#/definitions/ConfigSetResult"
-      }
-    },
-    "groups.code": {
-      "params": {
-        "$ref": "#/definitions/GroupsCodeParams"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsCodeResult"
-      }
-    },
-    "groups.config.get": {
-      "params": {
-        "$ref": "#/definitions/GroupsConfigGetParams"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsConfigGetResult"
-      }
-    },
-    "groups.config.set": {
-      "params": {
-        "$ref": "#/definitions/GroupsConfigSetParams"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsConfigSetResult"
-      }
-    },
-    "groups.init": {
-      "params": {
-        "$ref": "#/definitions/GroupsInitParams"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsInitResult"
-      }
-    },
-    "groups.kill": {
-      "params": {
-        "$ref": "#/definitions/GroupsKillParams"
-      },
-      "result": {
-        "$ref": "#/definitions/KillEnvelope"
-      }
-    },
-    "groups.list": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsListResult"
-      }
-    },
-    "groups.reload": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsReloadResult"
-      }
-    },
-    "groups.rename": {
-      "params": {
-        "$ref": "#/definitions/GroupsRenameParams"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsRenameResult"
-      }
-    },
-    "groups.start": {
-      "params": {
-        "$ref": "#/definitions/GroupsStartParams"
-      },
-      "result": {
-        "$ref": "#/definitions/GroupsStartResult"
-      },
-      "stream_chunk": {
-        "$ref": "#/definitions/GroupsStartChunk"
-      },
-      "stream_end": {
-        "$ref": "#/definitions/GroupsStartEnd"
-      }
-    },
-    "ports.kill": {
-      "params": {
-        "$ref": "#/definitions/PortsKillParams"
-      },
-      "result": {
-        "$ref": "#/definitions/KillEnvelope"
-      }
-    },
-    "ports.logs": {
-      "params": {
-        "$ref": "#/definitions/PortsLogsParams"
-      },
-      "result": {
-        "$ref": "#/definitions/PortsLogsResult"
-      },
-      "stream_chunk": {
-        "$ref": "#/definitions/PortsLogsChunk"
-      },
-      "stream_end": {
-        "$ref": "#/definitions/StreamEnd"
-      }
-    },
-    "runs.list": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/RunsListResult"
-      }
-    },
-    "runs.register": {
-      "params": {
-        "$ref": "#/definitions/RunsRegisterParams"
-      },
-      "result": {
-        "$ref": "#/definitions/RunsRegisterResult"
-      }
-    },
-    "runs.spawn": {
-      "params": {
-        "$ref": "#/definitions/RunsSpawnParams"
-      },
-      "result": {
-        "$ref": "#/definitions/RunsSpawnResult"
-      }
-    },
-    "runs.unregister": {
-      "params": {
-        "$ref": "#/definitions/RunsUnregisterParams"
-      },
-      "result": {
-        "$ref": "#/definitions/OKResult"
-      }
-    },
-    "runtime.service.doctor": {
-      "params": {
-        "$ref": "#/definitions/RuntimeServiceDoctorParams"
-      },
-      "result": {
-        "$ref": "#/definitions/RuntimeServiceDoctorResult"
-      }
-    },
-    "runtime.service.hello": {
-      "params": {
-        "$ref": "#/definitions/RuntimeServiceHelloParams"
-      },
-      "result": {
-        "$ref": "#/definitions/RuntimeServiceHelloResult"
-      }
-    },
-    "runtime.service.schema": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/RuntimeServiceSchemaResult"
-      }
-    },
-    "runtime.service.shutdown": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/OKResult"
-      }
-    },
-    "runtime.service.status": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/RuntimeServiceStatusResult"
-      }
-    },
-    "runtime.storage.read": {
-      "params": {
-        "$ref": "#/definitions/RuntimeStorageReadParams"
-      },
-      "result": {
-        "$ref": "#/definitions/RuntimeStorageReadResult"
-      }
-    },
-    "runtime.world.read": {
-      "params": {
-        "$ref": "#/definitions/RuntimeWorldReadParams"
-      },
-      "result": {
-        "$ref": "#/definitions/RuntimeWorldReadResult"
-      }
-    },
-    "sessions.kill": {
-      "params": {
-        "$ref": "#/definitions/SessionsKillParams"
-      },
-      "result": {
-        "$ref": "#/definitions/KillEnvelope"
-      }
-    },
-    "state.snapshot": {
-      "params": {
-        "$ref": "#/definitions/StateSnapshotParams"
-      },
-      "result": {
-        "$ref": "#/definitions/StateSnapshotResult"
-      }
-    },
-    "state.subscribe": {
-      "params": {
-        "$ref": "#/definitions/StateSubscribeParams"
-      },
-      "result": {
-        "$ref": "#/definitions/StateSnapshotResult"
-      }
-    },
-    "state.unsubscribe": {
-      "params": {
-        "$ref": "#/definitions/Empty"
-      },
-      "result": {
-        "$ref": "#/definitions/OKResult"
-      }
-    },
-    "stream.cancel": {
-      "params": {
-        "$ref": "#/definitions/StreamCancel"
-      },
-      "result": {
-        "$ref": "#/definitions/OKResult"
-      }
-    }
-  },
-  "notifications": {
-    "state.changed": {
-      "params": {
-        "$ref": "#/definitions/StateChanged"
-      }
-    },
-    "state.delta": {
-      "params": {
-        "$ref": "#/definitions/Delta"
-      }
-    },
-    "state.event": {
-      "params": {
-        "$ref": "#/definitions/Event"
-      }
-    },
-    "stream.chunk": {
-      "params": {
-        "$ref": "#/definitions/StreamChunk"
-      }
-    },
-    "stream.end": {
-      "params": {
-        "$ref": "#/definitions/StreamEnd"
-      }
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "berth_state",
+        "sense_all",
+        "action_receipt",
+        "verify_receipt",
+        "kernel_health",
+        "kernel_event"
+      ]
     }
   }
 }

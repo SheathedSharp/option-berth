@@ -5,26 +5,26 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/berth"
 )
 
-// MatchKnownWorktree resolves a non-absolute worktree selector (such as a
-// checkout basename, branch name, group name, or wt_* identity) against the
-// known worktrees list. It returns ("", false, nil) when nothing matches, and
-// fails closed with invalid_params when multiple checkouts match the selector.
-func MatchKnownWorktree(selector string, entries []WorktreeEntry) (string, bool, error) {
+// MatchKnownWorktree resolves a short selector (basename, slug, branch, or
+// wt_* identity) against SenseAll summaries, failing closed if ambiguous.
+func MatchKnownWorktree(selector string, entries []berth.WorktreeSummary) (string, bool, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" || len(entries) == 0 {
 		return "", false, nil
 	}
-	var existingMatches []WorktreeEntry
-	var anyMatches []WorktreeEntry
+	var existingMatches, anyMatches []berth.WorktreeSummary
 	for _, entry := range entries {
 		root := strings.TrimSpace(entry.Root)
 		if root == "" {
 			continue
 		}
-		if entry.Identity == selector ||
-			entry.Group == selector ||
+		if entry.ID == selector ||
+			entry.Name == selector ||
+			entry.Slug == selector ||
 			filepath.Base(root) == selector ||
 			(entry.Branch != "" && entry.Branch == selector) {
 			anyMatches = append(anyMatches, entry)
@@ -71,16 +71,14 @@ func FileURIToPath(uri string) (string, bool) {
 	if p == "" {
 		return "", false
 	}
-	// Windows file URIs may carry a leading slash before the drive letter.
 	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 		p = p[1:]
 	}
 	return filepath.Clean(p), true
 }
 
-// ResolveWorktree picks the checkout root using the fail-closed priority chain:
-// explicit parameter, pinned default, exactly one MCP root, then optional defaultWorktree
-// when there are zero MCP roots.
+// ResolveWorktree picks the checkout root using a fail-closed priority chain:
+// explicit parameter > pinned --worktree > sole MCP root > default cwd.
 func ResolveWorktree(explicit, pinned string, roots []string, defaultWorktree string) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
 		abs, err := filepath.Abs(filepath.Clean(explicit))
@@ -103,27 +101,28 @@ func ResolveWorktree(explicit, pinned string, roots []string, defaultWorktree st
 			continue
 		}
 		abs, err := filepath.Abs(filepath.Clean(r))
-		if err != nil {
-			continue
+		if err == nil {
+			valid = append(valid, abs)
 		}
-		valid = append(valid, abs)
 	}
 	if len(valid) == 1 {
 		return valid[0], nil
 	}
 	if len(valid) == 0 && strings.TrimSpace(defaultWorktree) != "" {
 		abs, err := filepath.Abs(filepath.Clean(defaultWorktree))
-		if err != nil {
-			return "", &CodedError{Code: "invalid_params", Message: "default worktree path is invalid", Hint: "run oberth mcp from a directory that contains oberth.yaml"}
+		if err == nil {
+			return abs, nil
 		}
-		return abs, nil
 	}
 	msg := "worktree is ambiguous or missing"
-	hint := "pass absolute 'worktree' path, or call oberth_inspect(scope='worktrees') to list known checkouts"
 	if len(valid) > 1 {
 		msg = "multiple MCP roots; worktree is ambiguous"
 	}
-	return "", &CodedError{Code: "invalid_params", Message: msg, Hint: hint}
+	return "", &CodedError{
+		Code:    "invalid_params",
+		Message: msg,
+		Hint:    "pass absolute 'worktree' path, or call berth_sense(all=true) to list known checkouts",
+	}
 }
 
 // RootsFromMCP converts client roots to local paths.
