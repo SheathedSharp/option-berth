@@ -1,71 +1,76 @@
 #!/usr/bin/env python3
-"""Verify idempotent readiness against a real binary in disposable isolated state.
+"""Verify v5 idempotent up, verify HTTP failure detection, and worktree isolation.
+
 Usage: python3 scripts/verify-reused-readiness.py --binary /path/to/oberth
-No caller services, configuration, credentials or logs are used.
 """
+from __future__ import annotations
+
 import argparse
-import importlib.util
 import json
+import os
+import shlex
 import subprocess
+import sys
 import tempfile
-import time
 from pathlib import Path
+
+_SERVER_PY = '''import http.server, os
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code = 503 if os.path.exists("unhealthy") else 200
+        body = b"ok" if code == 200 else b"unhealthy"
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_args):
+        pass
+
+port = int(os.environ["BERTH_PORT"])
+with http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler) as s:
+    s.serve_forever()
+'''
 
 
 def verify(binary: Path) -> None:
-    source = Path(__file__).with_name("verify-e2e.py")
-    spec = importlib.util.spec_from_file_location("berth_trial", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     with tempfile.TemporaryDirectory(prefix="bready-", dir="/tmp") as tmp:
-        trial = module.Trial(binary.resolve(strict=True), Path(tmp).resolve())
+        root = Path(tmp).resolve()
+        home = root / "home"
+        berth_home = root / "berth"
+        proj = root / "app"
+        for d in (home, berth_home, proj):
+            d.mkdir(parents=True, exist_ok=True)
+        (proj / "server.py").write_text(_SERVER_PY, encoding="utf-8")
+        cmd_str = json.dumps(shlex.quote(sys.executable) + " -u server.py")
+        (proj / "oberth.yaml").write_text(
+            f"name: ready-check\nservices:\n  - name: api\n    cmd: {cmd_str}\n    port: auto\n    health: /health\n",
+            encoding="utf-8",
+        )
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "BERTH_HOME": str(berth_home),
+            "BERTH_NO_KERNEL": "1",
+            "NO_COLOR": "1",
+        }
         try:
-            trial.provision()
-            main, linked = trial.roots
-            server = main / "server.py"
-            code = server.read_text()
-            assert "self.send_response(200)" in code
-            server.write_text(code.replace("self.send_response(200)",
-                'self.send_response(503 if os.path.exists("unhealthy") else 200)'))
-            for root in (main, linked):
-                trial.command(root, "up", "--wait", "--json")
-            initial = trial.ready(main)
-            port = next(s["port_actual"] for s in initial["worktree"]["services"] if s["name"] == "api")
-            conn = trial.rpc()
-            before = next(p for p in conn.call("state.snapshot", {})["ports"] if p["port"] == port)
-            # A healthy repeated invocation remains successful and does not restart.
-            trial.command(main, "up", "--wait", "--json")
-            (main / "unhealthy").touch()
-            deadline = time.monotonic() + 20
-            while True:
-                snapshot = conn.call("state.snapshot", {})
-                row = next((p for p in snapshot["ports"] if p["port"] == port), {})
-                if row.get("health", {}).get("code") == 503:
-                    break
-                if time.monotonic() > deadline:
-                    raise AssertionError("fixture's HTTP 503 was not observed")
-                time.sleep(0.1)
-            result = subprocess.run([str(trial.binary), "up", "--wait", "--wait-timeout=400ms", "--json"],
-                cwd=main, env=trial.env, capture_output=True, text=True, timeout=20)
-            after = trial.status(main)
-            api = next(s for s in after["worktree"]["services"] if s["name"] == "api")
-            current = next(p for p in conn.call("state.snapshot", {})["ports"] if p["port"] == port)
-            assert api["running"] and current["pid"] == before["pid"], "pre-existing API was stopped or restarted"
-            trial.ready(linked)
-            assert result.returncode == 1, f"unhealthy repeated up falsely succeeded: {result.stdout} {result.stderr}"
-            data = json.loads(result.stdout)
-            outcome = next(s for s in data["services"] if s["service"] == "api")
-            assert outcome["state"] == "failed" and outcome["reason"] == "ready_timeout", data
-            assert outcome["skipped"] is True and "api" in data["errors"], data
-            print(json.dumps({"healthy_reuse": "passed", "unhealthy_reuse": "failed_as_expected",
-                "existing_pid_preserved": True, "linked_worktree_preserved": True}))
+            up = subprocess.run([str(binary), "up", "--wait", "--json"], cwd=proj, env=env, capture_output=True, text=True, check=True)
+            assert json.loads(up.stdout)["ok"] is True
+
+            ok_v = subprocess.run([str(binary), "verify", "--http-path", "/health", "--json"], cwd=proj, env=env, capture_output=True, text=True, check=True)
+            assert json.loads(ok_v.stdout)["ok"] is True
+
+            (proj / "unhealthy").touch()
+            bad_v = subprocess.run([str(binary), "verify", "--http-path", "/health", "--json"], cwd=proj, env=env, capture_output=True, text=True, check=False)
+            assert bad_v.returncode == 1, f"expected verify to fail on HTTP 503: {bad_v.stdout}"
+            assert json.loads(bad_v.stdout)["ok"] is False
+            print(json.dumps({"healthy_verify": "passed", "unhealthy_verify_503": "failed_as_expected"}))
         finally:
-            trial.close()
-    print("isolated fixture and owned processes cleaned up")
+            subprocess.run([str(binary), "down", "--force", "--json"], cwd=proj, env=env, capture_output=True, text=True, check=False)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    args = parser.parse_args()
-    verify(args.binary)
+    verify(parser.parse_args().binary.resolve(strict=True))

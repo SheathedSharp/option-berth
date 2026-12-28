@@ -17,6 +17,9 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 )
 
+// ProtocolVersion is the Berth Kernel HTTP/SSE/IPC wire protocol version.
+const ProtocolVersion = "5.0.0"
+
 // DefaultIdleTimeout shuts the Berth Kernel down cleanly when zero active
 // berths and zero SSE subscribers remain for this duration.
 const DefaultIdleTimeout = 15 * time.Minute

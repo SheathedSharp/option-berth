@@ -104,7 +104,12 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyReceipt, error) {
 		}
 	}
 
-	client := &http.Client{Timeout: minDuration(req.Timeout, 4*time.Second)}
+	client := &http.Client{
+		Timeout: minDuration(req.Timeout, 4*time.Second),
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
 	for _, target := range targets {
 		outcome := runSingleProbe(ctx, client, target)
 		receipt.Probes = append(receipt.Probes, outcome)

@@ -1,26 +1,9 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/sheathedsharp/option-berth/engine/docs/schema/protocol.schema.json",
-  "$ref": "#/$defs/protocolEnvelope",
   "$defs": {
     "ActionReceipt": {
+      "additionalProperties": false,
       "properties": {
-        "ok": {
-          "type": "boolean"
-        },
         "action": {
-          "type": "string"
-        },
-        "worktree_id": {
-          "type": "string"
-        },
-        "root": {
-          "type": "string"
-        },
-        "slug": {
-          "type": "string"
-        },
-        "compose_project": {
           "type": "string"
         },
         "active_nodes": {
@@ -35,20 +18,11 @@
           },
           "type": "array"
         },
-        "stopped": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+        "checkpoint": {
+          "type": "string"
         },
-        "remapped_ports": {
-          "patternProperties": {
-            "^[0-9]+$": {
-              "type": "integer"
-            }
-          },
-          "additionalProperties": false,
-          "type": "object"
+        "compose_project": {
+          "type": "string"
         },
         "endpoints": {
           "additionalProperties": {
@@ -59,11 +33,41 @@
           },
           "type": "object"
         },
-        "urls": {
-          "additionalProperties": {
+        "error": {
+          "type": "string"
+        },
+        "health": {
+          "type": "string"
+        },
+        "notes": {
+          "items": {
             "type": "string"
           },
+          "type": "array"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "remapped_ports": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9]+$": {
+              "type": "integer"
+            }
+          },
           "type": "object"
+        },
+        "root": {
+          "type": "string"
+        },
+        "root_causes": {
+          "items": {
+            "$ref": "#/$defs/RootCause"
+          },
+          "type": "array"
+        },
+        "slug": {
+          "type": "string"
         },
         "state_units": {
           "items": {
@@ -77,30 +81,22 @@
           },
           "type": "array"
         },
-        "checkpoint": {
-          "type": "string"
-        },
-        "health": {
-          "type": "string"
-        },
-        "root_causes": {
-          "items": {
-            "$ref": "#/$defs/RootCause"
-          },
-          "type": "array"
-        },
-        "notes": {
+        "stopped": {
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "error": {
+        "urls": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "worktree_id": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "ok",
         "action",
@@ -108,52 +104,15 @@
         "root",
         "slug",
         "health"
-      ]
+      ],
+      "type": "object"
     },
     "BerthState": {
+      "additionalProperties": false,
       "properties": {
-        "schema": {
-          "type": "string"
-        },
-        "revision": {
-          "type": "string"
-        },
-        "observed_at": {
-          "type": "string"
-        },
-        "worktree": {
-          "$ref": "#/$defs/WorktreeMeta"
-        },
-        "coverage": {
-          "type": "string"
-        },
-        "health": {
-          "type": "string"
-        },
-        "proxy_port": {
-          "type": "integer"
-        },
-        "nodes": {
+        "alerts": {
           "items": {
-            "$ref": "#/$defs/NodeState"
-          },
-          "type": "array"
-        },
-        "sibling_nodes": {
-          "items": {
-            "$ref": "#/$defs/NodeState"
-          },
-          "type": "array"
-        },
-        "port_conflicts": {
-          "items": {
-            "$ref": "#/$defs/PortConflict"
-          },
-          "type": "array"
-        },
-        "state_units": {
-          "items": {
-            "$ref": "#/$defs/StateUnitStatus"
+            "type": "string"
           },
           "type": "array"
         },
@@ -163,24 +122,61 @@
           },
           "type": "array"
         },
+        "coverage": {
+          "type": "string"
+        },
+        "diagnosis": {
+          "$ref": "#/$defs/CausalDiagnosis"
+        },
+        "health": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeState"
+          },
+          "type": "array"
+        },
+        "observed_at": {
+          "type": "string"
+        },
+        "port_conflicts": {
+          "items": {
+            "$ref": "#/$defs/PortConflict"
+          },
+          "type": "array"
+        },
+        "proxy_port": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "sibling_nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeState"
+          },
+          "type": "array"
+        },
+        "state_units": {
+          "items": {
+            "$ref": "#/$defs/StateUnitStatus"
+          },
+          "type": "array"
+        },
         "static_refs": {
           "items": {
             "$ref": "#/$defs/StaticPortRef"
           },
           "type": "array"
         },
-        "diagnosis": {
-          "$ref": "#/$defs/CausalDiagnosis"
-        },
-        "alerts": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+        "worktree": {
+          "$ref": "#/$defs/WorktreeMeta"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "schema",
         "revision",
@@ -189,27 +185,20 @@
         "health",
         "nodes",
         "diagnosis"
-      ]
+      ],
+      "type": "object"
     },
     "CausalDiagnosis": {
+      "additionalProperties": false,
       "properties": {
-        "healthy": {
-          "type": "boolean"
-        },
-        "summary": {
-          "type": "string"
-        },
-        "root_causes": {
-          "items": {
-            "$ref": "#/$defs/RootCause"
-          },
-          "type": "array"
-        },
         "drifts": {
           "items": {
             "$ref": "#/$defs/Drift"
           },
           "type": "array"
+        },
+        "healthy": {
+          "type": "boolean"
         },
         "loops": {
           "items": {
@@ -222,17 +211,29 @@
             "$ref": "#/$defs/NextAction"
           },
           "type": "array"
+        },
+        "root_causes": {
+          "items": {
+            "$ref": "#/$defs/RootCause"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "healthy",
         "summary"
-      ]
+      ],
+      "type": "object"
     },
     "ComposeHazard": {
+      "additionalProperties": false,
       "properties": {
+        "detail": {
+          "type": "string"
+        },
         "kind": {
           "type": "string"
         },
@@ -241,48 +242,48 @@
         },
         "source": {
           "type": "string"
-        },
-        "detail": {
-          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "kind",
         "detail"
-      ]
+      ],
+      "type": "object"
     },
     "Docker": {
+      "additionalProperties": false,
       "properties": {
-        "container": {
-          "type": "string"
-        },
-        "image": {
+        "compose_project": {
           "type": "string"
         },
         "compose_service": {
           "type": "string"
         },
-        "compose_project": {
+        "container": {
           "type": "string"
         },
         "container_port": {
           "type": "integer"
+        },
+        "image": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "container",
         "image",
         "compose_service",
         "compose_project",
         "container_port"
-      ]
+      ],
+      "type": "object"
     },
     "Drift": {
+      "additionalProperties": false,
       "properties": {
+        "command": {
+          "type": "string"
+        },
         "kind": {
           "type": "string"
         },
@@ -291,36 +292,18 @@
         },
         "summary": {
           "type": "string"
-        },
-        "command": {
-          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "kind",
         "severity",
         "summary"
-      ]
+      ],
+      "type": "object"
     },
     "Event": {
+      "additionalProperties": false,
       "properties": {
-        "type": {
-          "type": "string"
-        },
-        "timestamp": {
-          "type": "string"
-        },
-        "worktree_id": {
-          "type": "string"
-        },
-        "slug": {
-          "type": "string"
-        },
-        "node": {
-          "type": "string"
-        },
         "action": {
           "type": "string"
         },
@@ -330,19 +313,62 @@
         "message": {
           "type": "string"
         },
-        "payload": true
+        "node": {
+          "type": "string"
+        },
+        "payload": true,
+        "slug": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "worktree_id": {
+          "type": "string"
+        }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "type",
         "timestamp"
-      ]
+      ],
+      "type": "object"
     },
     "Group": {
+      "additionalProperties": false,
       "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "config_path": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "host": {
           "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "machine": {
+          "items": {
+            "$ref": "#/$defs/MachineRef"
+          },
+          "type": "array"
+        },
+        "members": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
         },
         "name": {
           "type": "string"
@@ -350,21 +376,14 @@
         "repo": {
           "type": "string"
         },
-        "worktree": {
-          "type": "string"
-        },
-        "identity": {
-          "type": "string"
-        },
-        "branch": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "file",
-            "start"
+        "resources": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Resources"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "root_dir": {
@@ -377,24 +396,8 @@
             }
           ]
         },
-        "config_path": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "status": {
-          "type": "string"
-        },
-        "members": {
-          "items": {
-            "type": "integer"
-          },
-          "type": "array"
+        "running_services": {
+          "type": "integer"
         },
         "services": {
           "items": {
@@ -402,28 +405,21 @@
           },
           "type": "array"
         },
-        "machine": {
-          "items": {
-            "$ref": "#/$defs/MachineRef"
-          },
-          "type": "array"
+        "source": {
+          "enum": [
+            "auto",
+            "file",
+            "start"
+          ],
+          "type": "string"
         },
-        "running_services": {
-          "type": "integer"
+        "status": {
+          "type": "string"
         },
-        "resources": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/Resources"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "worktree": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "host",
         "name",
@@ -440,58 +436,54 @@
         "machine",
         "running_services",
         "resources"
-      ]
+      ],
+      "type": "object"
     },
     "Health": {
+      "additionalProperties": false,
       "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "ok",
-            "fail",
-            "unknown"
-          ]
-        },
         "code": {
           "type": "integer"
         },
         "latency_ms": {
           "type": "integer"
         },
+        "observed_at": {
+          "type": "string"
+        },
         "reason": {
           "type": "string"
         },
-        "observed_at": {
+        "status": {
+          "enum": [
+            "ok",
+            "fail",
+            "unknown"
+          ],
           "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "status",
         "code",
         "latency_ms",
         "observed_at"
-      ]
+      ],
+      "type": "object"
     },
     "HealthStatus": {
+      "additionalProperties": false,
       "properties": {
+        "active_berths": {
+          "type": "integer"
+        },
         "ok": {
           "type": "boolean"
         },
         "pid": {
           "type": "integer"
         },
-        "socket": {
-          "type": "string"
-        },
         "proxy_port": {
-          "type": "integer"
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "active_berths": {
           "type": "integer"
         },
         "routes": {
@@ -499,10 +491,14 @@
             "$ref": "#/$defs/RouteEntry"
           },
           "type": "array"
+        },
+        "socket": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "ok",
         "pid",
@@ -510,31 +506,31 @@
         "proxy_port",
         "started_at",
         "active_berths"
-      ]
+      ],
+      "type": "object"
     },
     "LoopSignal": {
+      "additionalProperties": false,
       "properties": {
+        "count": {
+          "type": "integer"
+        },
         "kind": {
+          "type": "string"
+        },
+        "recommendation": {
           "type": "string"
         },
         "service": {
           "type": "string"
         },
-        "count": {
-          "type": "integer"
-        },
-        "window_sec": {
-          "type": "integer"
-        },
         "summary": {
           "type": "string"
         },
-        "recommendation": {
-          "type": "string"
+        "window_sec": {
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "kind",
         "service",
@@ -542,21 +538,23 @@
         "window_sec",
         "summary",
         "recommendation"
-      ]
+      ],
+      "type": "object"
     },
     "MachineRef": {
+      "additionalProperties": false,
       "properties": {
-        "name": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer"
-        },
         "listening": {
           "type": "boolean"
         },
         "listening_known": {
           "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
         },
         "unit": {
           "oneOf": [
@@ -569,18 +567,21 @@
           ]
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "name",
         "port",
         "listening",
         "listening_known",
         "unit"
-      ]
+      ],
+      "type": "object"
     },
     "NextAction": {
+      "additionalProperties": false,
       "properties": {
+        "command": {
+          "type": "string"
+        },
         "priority": {
           "type": "integer"
         },
@@ -592,54 +593,54 @@
         },
         "summary": {
           "type": "string"
-        },
-        "command": {
-          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "priority",
         "safety",
         "summary",
         "command"
-      ]
+      ],
+      "type": "object"
     },
     "NodeState": {
+      "additionalProperties": false,
       "properties": {
-        "name": {
+        "borrowed_from": {
           "type": "string"
         },
-        "kind": {
-          "type": "string"
-        },
-        "mode": {
-          "type": "string"
-        },
-        "lifecycle": {
-          "type": "string"
-        },
-        "ready": {
+        "code_stale": {
           "type": "boolean"
         },
-        "pid": {
-          "type": "integer"
-        },
-        "run_id": {
+        "compose_project": {
           "type": "string"
         },
         "container": {
           "type": "string"
         },
-        "compose_project": {
+        "exit_code": {
+          "type": "integer"
+        },
+        "first_error": {
           "type": "string"
         },
-        "state": {
+        "kind": {
           "type": "string"
         },
-        "status": {
+        "lifecycle": {
           "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "oom_killed": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": "integer"
         },
         "ports": {
           "items": {
@@ -653,52 +654,40 @@
           },
           "type": "array"
         },
+        "ready": {
+          "type": "boolean"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "state_strategy": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
         "urls": {
           "items": {
             "type": "string"
           },
           "type": "array"
-        },
-        "borrowed_from": {
-          "type": "string"
-        },
-        "exit_code": {
-          "type": "integer"
-        },
-        "oom_killed": {
-          "type": "boolean"
-        },
-        "first_error": {
-          "type": "string"
-        },
-        "code_stale": {
-          "type": "boolean"
-        },
-        "state_strategy": {
-          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "name",
         "kind",
         "lifecycle",
         "ready"
-      ]
+      ],
+      "type": "object"
     },
     "Port": {
+      "additionalProperties": false,
       "properties": {
-        "host": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer"
-        },
         "bind_address": {
-          "type": "string"
-        },
-        "source": {
           "type": "string"
         },
         "bind_addresses": {
@@ -707,50 +696,25 @@
           },
           "type": "array"
         },
-        "ip_version": {
-          "type": "string"
-        },
-        "url": {
-          "type": "string"
-        },
-        "pid": {
-          "type": "integer"
-        },
-        "ppid": {
-          "type": "integer"
-        },
-        "process": {
-          "type": "string"
-        },
-        "display_name": {
-          "type": "string"
-        },
-        "name": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "command": {
           "type": "string"
         },
         "cwd": {
           "type": "string"
         },
-        "cwd_in_trash": {
-          "type": "boolean"
-        },
         "cwd_gone": {
           "type": "boolean"
         },
-        "project_root": {
+        "cwd_in_trash": {
+          "type": "boolean"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "docker": {
           "oneOf": [
             {
-              "type": "string"
+              "$ref": "#/$defs/Docker"
             },
             {
               "type": "null"
@@ -770,53 +734,13 @@
         "group_source": {
           "oneOf": [
             {
-              "type": "string",
               "enum": [
                 "auto",
                 "file",
                 "manual",
                 "start"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "session": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/Session"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "type": {
-          "type": "string",
-          "enum": [
-            "user",
-            "docker"
-          ]
-        },
-        "user": {
-          "type": "string"
-        },
-        "run": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/Run"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "stats": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/Stats"
+              ],
+              "type": "string"
             },
             {
               "type": "null"
@@ -833,15 +757,66 @@
             }
           ]
         },
-        "docker": {
+        "host": {
+          "type": "string"
+        },
+        "ip_version": {
+          "type": "string"
+        },
+        "name": {
           "oneOf": [
             {
-              "$ref": "#/$defs/Docker"
+              "type": "string"
             },
             {
               "type": "null"
             }
           ]
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "ppid": {
+          "type": "integer"
+        },
+        "process": {
+          "type": "string"
+        },
+        "project_root": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Run"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Session"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": "string"
         },
         "started_at": {
           "oneOf": [
@@ -852,10 +827,31 @@
               "type": "null"
             }
           ]
+        },
+        "stats": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Stats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "enum": [
+            "user",
+            "docker"
+          ],
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "host",
         "port",
@@ -882,10 +878,27 @@
         "health",
         "docker",
         "started_at"
-      ]
+      ],
+      "type": "object"
     },
     "PortConflict": {
+      "additionalProperties": false,
       "properties": {
+        "holder_cmd": {
+          "type": "string"
+        },
+        "holder_container": {
+          "type": "string"
+        },
+        "holder_pid": {
+          "type": "integer"
+        },
+        "holder_scope": {
+          "type": "string"
+        },
+        "holder_worktree": {
+          "type": "string"
+        },
         "port": {
           "type": "integer"
         },
@@ -894,40 +907,19 @@
         },
         "source": {
           "type": "string"
-        },
-        "holder_pid": {
-          "type": "integer"
-        },
-        "holder_cmd": {
-          "type": "string"
-        },
-        "holder_scope": {
-          "type": "string"
-        },
-        "holder_worktree": {
-          "type": "string"
-        },
-        "holder_container": {
-          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "port",
         "holder_scope"
-      ]
+      ],
+      "type": "object"
     },
     "PortHolder": {
+      "additionalProperties": false,
       "properties": {
-        "port": {
-          "type": "integer"
-        },
         "bind_address": {
           "type": "string"
-        },
-        "pid": {
-          "type": "integer"
         },
         "command": {
           "type": "string"
@@ -935,38 +927,47 @@
         "cwd": {
           "type": "string"
         },
+        "group": {
+          "type": "string"
+        },
         "kind": {
-          "type": "string",
           "enum": [
             "oberth_run",
             "previous_run",
             "worktree_listener",
             "unknown"
-          ]
-        },
-        "group": {
+          ],
           "type": "string"
         },
         "name": {
           "type": "string"
         },
+        "pid": {
+          "type": "integer"
+        },
+        "port": {
+          "type": "integer"
+        },
         "run_id": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "port",
         "pid",
         "command",
         "kind"
-      ]
+      ],
+      "type": "object"
     },
     "ProbeOutcome": {
+      "additionalProperties": false,
       "properties": {
-        "target": {
+        "error": {
           "type": "string"
+        },
+        "latency_ms": {
+          "type": "integer"
         },
         "ok": {
           "type": "boolean"
@@ -974,22 +975,19 @@
         "status_code": {
           "type": "integer"
         },
-        "latency_ms": {
-          "type": "integer"
-        },
-        "error": {
+        "target": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "target",
         "ok",
         "latency_ms"
-      ]
+      ],
+      "type": "object"
     },
     "Resources": {
+      "additionalProperties": false,
       "properties": {
         "cpu_percent": {
           "type": "number"
@@ -1001,48 +999,21 @@
           "type": "integer"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "cpu_percent",
         "memory_rss_bytes",
         "services"
-      ]
+      ],
+      "type": "object"
     },
     "RootCause": {
+      "additionalProperties": false,
       "properties": {
-        "id": {
+        "command": {
           "type": "string"
-        },
-        "service": {
-          "type": "string"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "severity": {
-          "type": "string"
-        },
-        "summary": {
-          "type": "string"
-        },
-        "optional": {
-          "type": "boolean"
         },
         "dependents": {
           "type": "integer"
-        },
-        "isolated_leaf": {
-          "type": "boolean"
-        },
-        "focus_relation": {
-          "type": "string"
-        },
-        "impacted": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "evidence": {
           "items": {
@@ -1053,23 +1024,56 @@
         "first_error": {
           "type": "string"
         },
-        "command": {
+        "focus_relation": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "impacted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "isolated_leaf": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "service": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "summary": {
           "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "id",
         "service",
         "kind",
         "severity",
         "summary"
-      ]
+      ],
+      "type": "object"
     },
     "RouteEntry": {
+      "additionalProperties": false,
       "properties": {
         "host": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "slug": {
           "type": "string"
         },
         "target": {
@@ -1077,30 +1081,24 @@
         },
         "worktree_id": {
           "type": "string"
-        },
-        "slug": {
-          "type": "string"
-        },
-        "node": {
-          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "host",
         "target",
         "worktree_id",
         "slug",
         "node"
-      ]
+      ],
+      "type": "object"
     },
     "Run": {
+      "additionalProperties": false,
       "properties": {
-        "id": {
+        "group": {
           "type": "string"
         },
-        "group": {
+        "id": {
           "type": "string"
         },
         "name": {
@@ -1110,22 +1108,22 @@
           "type": "integer"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "id",
         "group",
         "name",
         "root_pid"
-      ]
+      ],
+      "type": "object"
     },
     "SenseAllResult": {
+      "additionalProperties": false,
       "properties": {
-        "schema": {
-          "type": "string"
-        },
         "proxy_port": {
           "type": "integer"
+        },
+        "schema": {
+          "type": "string"
         },
         "worktrees": {
           "items": {
@@ -1134,50 +1132,19 @@
           "type": "array"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "schema",
         "worktrees"
-      ]
+      ],
+      "type": "object"
     },
     "Service": {
+      "additionalProperties": false,
       "properties": {
-        "name": {
-          "type": "string"
-        },
-        "prepare": {
-          "type": "string"
-        },
-        "prepare_inputs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "cmd": {
           "type": "string"
         },
-        "cwd": {
-          "type": "string"
-        },
-        "sources": {
-          "oneOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "ready_timeout": {
-          "type": "string"
-        },
-        "port": {
+        "code_changed_files": {
           "oneOf": [
             {
               "type": "integer"
@@ -1187,8 +1154,94 @@
             }
           ]
         },
-        "port_auto": {
-          "type": "boolean"
+        "code_changed_since_start": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code_head": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code_hint": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "depends_on": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executable_changed_since_start": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executable_modified_at": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executable_path": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "health": {
           "oneOf": [
@@ -1210,6 +1263,123 @@
             }
           ]
         },
+        "icon": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_exit": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ServiceExit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log_path": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_hash": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_runtime_mismatch": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "pid": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port_actual": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port_auto": {
+          "type": "boolean"
+        },
+        "port_holder": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PortHolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prepare": {
+          "type": "string"
+        },
+        "prepare_inputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ready_timeout": {
+          "type": "string"
+        },
+        "run_id": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running": {
+          "type": "boolean"
+        },
         "runtime_cmd": {
           "oneOf": [
             {
@@ -1230,16 +1400,6 @@
             }
           ]
         },
-        "manifest_hash": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "runtime_spec_hash": {
           "oneOf": [
             {
@@ -1250,151 +1410,13 @@
             }
           ]
         },
-        "manifest_runtime_mismatch": {
-          "type": "boolean"
-        },
-        "code_head": {
+        "sources": {
           "oneOf": [
             {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_changed_since_start": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_changed_files": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "code_hint": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_path": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_modified_at": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "executable_changed_since_start": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "description": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "icon": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "color": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "optional": {
-          "type": "boolean"
-        },
-        "depends_on": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "state_refs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "running": {
-          "type": "boolean"
-        },
-        "port_actual": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "pid": {
-          "oneOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "run_id": {
-          "oneOf": [
-            {
-              "type": "string"
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             {
               "type": "null"
@@ -1411,15 +1433,21 @@
             }
           ]
         },
-        "log_path": {
+        "starting": {
           "oneOf": [
             {
-              "type": "string"
+              "$ref": "#/$defs/ServiceStarting"
             },
             {
               "type": "null"
             }
           ]
+        },
+        "state_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "stats": {
           "oneOf": [
@@ -1430,40 +1458,8 @@
               "type": "null"
             }
           ]
-        },
-        "last_exit": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ServiceExit"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "port_holder": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/PortHolder"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "starting": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ServiceStarting"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "name",
         "prepare_inputs",
@@ -1484,32 +1480,17 @@
         "run_id",
         "started_at",
         "log_path"
-      ]
+      ],
+      "type": "object"
     },
     "ServiceExit": {
+      "additionalProperties": false,
       "properties": {
-        "code": {
-          "type": "integer"
-        },
-        "reason": {
-          "type": "string",
-          "enum": [
-            "exited",
-            "crashed",
-            "port_occupied",
-            "start_failed",
-            "stopped",
-            "ready_timeout",
-            "dependency_timeout",
-            "dependency_not_ready",
-            "ended_unobserved"
-          ]
-        },
         "at": {
           "type": "string"
         },
-        "run_id": {
-          "type": "string"
+        "code": {
+          "type": "integer"
         },
         "port_hint": {
           "type": "integer"
@@ -1523,41 +1504,38 @@
               "type": "null"
             }
           ]
+        },
+        "reason": {
+          "enum": [
+            "exited",
+            "crashed",
+            "port_occupied",
+            "start_failed",
+            "stopped",
+            "ready_timeout",
+            "dependency_timeout",
+            "dependency_not_ready",
+            "ended_unobserved"
+          ],
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "code",
         "reason",
         "at",
         "run_id"
-      ]
+      ],
+      "type": "object"
     },
     "ServiceStarting": {
+      "additionalProperties": false,
       "properties": {
-        "phase": {
-          "type": "string",
-          "enum": [
-            "waiting_dependency",
-            "prepare",
-            "spawning"
-          ]
-        },
-        "started_at": {
-          "type": "string"
-        },
-        "ready_timeout": {
-          "type": "string"
-        },
         "elapsed_ms": {
           "type": "integer"
-        },
-        "waiting_on": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "last_prepare_ms": {
           "oneOf": [
@@ -1568,10 +1546,28 @@
               "type": "null"
             }
           ]
+        },
+        "phase": {
+          "enum": [
+            "waiting_dependency",
+            "prepare",
+            "spawning"
+          ],
+          "type": "string"
+        },
+        "ready_timeout": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "waiting_on": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "phase",
         "started_at",
@@ -1579,31 +1575,31 @@
         "elapsed_ms",
         "waiting_on",
         "last_prepare_ms"
-      ]
+      ],
+      "type": "object"
     },
     "Session": {
+      "additionalProperties": false,
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "tool": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "worktree": {
-          "type": "string"
-        },
         "branch": {
           "type": "string"
         },
         "detected": {
           "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "worktree": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "id",
         "tool",
@@ -1611,12 +1607,17 @@
         "worktree",
         "branch",
         "detected"
-      ]
+      ],
+      "type": "object"
     },
     "StateUnitStatus": {
+      "additionalProperties": false,
       "properties": {
-        "name": {
-          "type": "string"
+        "checkpoints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "driver": {
           "type": "string"
@@ -1624,31 +1625,28 @@
         "mode": {
           "type": "string"
         },
-        "strategy": {
+        "name": {
           "type": "string"
         },
         "path": {
           "type": "string"
         },
-        "volume": {
+        "strategy": {
           "type": "string"
         },
-        "checkpoints": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+        "volume": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "name",
         "driver",
         "mode"
-      ]
+      ],
+      "type": "object"
     },
     "StaticPortRef": {
+      "additionalProperties": false,
       "properties": {
         "file": {
           "type": "string"
@@ -1659,46 +1657,44 @@
         "port": {
           "type": "integer"
         },
-        "snippet": {
-          "type": "string"
-        },
         "rewritable": {
           "type": "boolean"
+        },
+        "snippet": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "file",
         "line",
         "port",
         "snippet",
         "rewritable"
-      ]
+      ],
+      "type": "object"
     },
     "Stats": {
+      "additionalProperties": false,
       "properties": {
+        "connections": {
+          "type": "integer"
+        },
         "cpu_percent": {
           "type": "number"
         },
         "memory_rss_bytes": {
           "type": "integer"
         },
+        "state": {
+          "type": "string"
+        },
         "thread_count": {
           "type": "integer"
         },
         "uptime": {
           "type": "string"
-        },
-        "state": {
-          "type": "string"
-        },
-        "connections": {
-          "type": "integer"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "cpu_percent",
         "memory_rss_bytes",
@@ -1706,24 +1702,20 @@
         "uptime",
         "state",
         "connections"
-      ]
+      ],
+      "type": "object"
     },
     "VerifyReceipt": {
+      "additionalProperties": false,
       "properties": {
-        "ok": {
-          "type": "boolean"
-        },
-        "worktree_id": {
-          "type": "string"
+        "git_dirty_tracked": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "health": {
           "type": "string"
-        },
-        "probes": {
-          "items": {
-            "$ref": "#/$defs/ProbeOutcome"
-          },
-          "type": "array"
         },
         "node_errors": {
           "additionalProperties": {
@@ -1731,9 +1723,12 @@
           },
           "type": "object"
         },
-        "git_dirty_tracked": {
+        "ok": {
+          "type": "boolean"
+        },
+        "probes": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/ProbeOutcome"
           },
           "type": "array"
         },
@@ -1745,36 +1740,39 @@
         },
         "summary": {
           "type": "string"
+        },
+        "worktree_id": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "ok",
         "worktree_id",
         "health",
         "summary"
-      ]
+      ],
+      "type": "object"
     },
     "WorktreeMeta": {
+      "additionalProperties": false,
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "root": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "slug": {
-          "type": "string"
-        },
         "branch": {
+          "type": "string"
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "id": {
           "type": "string"
         },
         "is_linked": {
           "type": "boolean"
+        },
+        "manifest_present": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
         },
         "parent_id": {
           "type": "string"
@@ -1782,66 +1780,33 @@
         "parent_root": {
           "type": "string"
         },
-        "compose_file": {
+        "root": {
           "type": "string"
         },
-        "manifest_present": {
-          "type": "boolean"
+        "slug": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "id",
         "root",
         "name",
         "slug",
         "manifest_present"
-      ]
+      ],
+      "type": "object"
     },
     "WorktreeSummary": {
+      "additionalProperties": false,
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "root": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "slug": {
+        "active_project": {
           "type": "string"
         },
         "branch": {
           "type": "string"
         },
-        "is_linked": {
-          "type": "boolean"
-        },
         "exists": {
           "type": "boolean"
-        },
-        "health": {
-          "type": "string"
-        },
-        "running_nodes": {
-          "type": "integer"
-        },
-        "total_nodes": {
-          "type": "integer"
-        },
-        "ports": {
-          "items": {
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "urls": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "has_compose": {
           "type": "boolean"
@@ -1849,12 +1814,43 @@
         "has_manifest": {
           "type": "boolean"
         },
-        "active_project": {
+        "health": {
           "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "is_linked": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "root": {
+          "type": "string"
+        },
+        "running_nodes": {
+          "type": "integer"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "total_nodes": {
+          "type": "integer"
+        },
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "id",
         "root",
@@ -1864,37 +1860,37 @@
         "health",
         "running_nodes",
         "total_nodes"
-      ]
+      ],
+      "type": "object"
     },
     "protocolEnvelope": {
+      "additionalProperties": false,
       "properties": {
-        "berth_state": {
-          "$ref": "#/$defs/BerthState"
-        },
-        "sense_all": {
-          "$ref": "#/$defs/SenseAllResult"
-        },
         "action_receipt": {
           "$ref": "#/$defs/ActionReceipt"
         },
-        "verify_receipt": {
-          "$ref": "#/$defs/VerifyReceipt"
+        "berth_state": {
+          "$ref": "#/$defs/BerthState"
         },
-        "kernel_health": {
-          "$ref": "#/$defs/HealthStatus"
+        "group": {
+          "$ref": "#/$defs/Group"
         },
         "kernel_event": {
           "$ref": "#/$defs/Event"
         },
+        "kernel_health": {
+          "$ref": "#/$defs/HealthStatus"
+        },
         "port": {
           "$ref": "#/$defs/Port"
         },
-        "group": {
-          "$ref": "#/$defs/Group"
+        "sense_all": {
+          "$ref": "#/$defs/SenseAllResult"
+        },
+        "verify_receipt": {
+          "$ref": "#/$defs/VerifyReceipt"
         }
       },
-      "additionalProperties": false,
-      "type": "object",
       "required": [
         "berth_state",
         "sense_all",
@@ -1904,7 +1900,12 @@
         "kernel_event",
         "port",
         "group"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$id": "https://github.com/sheathedsharp/option-berth/engine/docs/schema/protocol.schema.json",
+  "$ref": "#/$defs/protocolEnvelope",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "protocol_version": "5.0.0"
 }

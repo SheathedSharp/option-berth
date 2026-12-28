@@ -1,21 +1,22 @@
 # Packages covered by the race gate. Paths are relative to engine/.
 # This file is the single source for .github/workflows/ci.yml and
 # scripts/release.py; do not duplicate the list in either caller.
-./internal/attn/...
-./internal/claims
 ./internal/agenthooks
+./internal/attn/...
+./internal/berth
+./internal/claims
 ./internal/cmd
-./internal/runtimesvc/...
 ./internal/doctor
 ./internal/git
 ./internal/groups
+./internal/kernel
 ./internal/killer
+./internal/mcp
 ./internal/ports
 ./internal/runs
 ./internal/runtimecore
-./internal/runtimecheck
-./internal/scanner
 ./internal/servicefacts
 ./internal/spawn
 ./internal/state
+./internal/statebranch
 ./internal/store

@@ -17,6 +17,7 @@ import (
 var (
 	kernelProxyPort   int
 	kernelNoProxy     bool
+	kernelDetach      bool
 	kernelIdleTimeout time.Duration
 )
 
@@ -31,6 +32,19 @@ var kernelRunCmd = &cobra.Command{
 	Short: "Run the Berth Kernel in the foreground until signalled or idle-exited",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if kernelDetach {
+			c := kernel.NewClient("")
+			h, err := c.EnsureRunning(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if flagJSON {
+				return writeJSONTo(cmd.OutOrStdout(), h)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s Berth Kernel running detached (pid=%d, proxy=127.0.0.1:%d)\n",
+				display.GlyphOK(), h.PID, h.ProxyPort)
+			return nil
+		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		srv, err := kernel.Start(ctx, kernel.Options{
@@ -154,6 +168,7 @@ var kernelLogCmd = &cobra.Command{
 func init() {
 	kernelRunCmd.Flags().IntVar(&kernelProxyPort, "proxy-port", 0, "Preferred *.localhost reverse proxy port (default 17000 or BERTH_PROXY_PORT)")
 	kernelRunCmd.Flags().BoolVar(&kernelNoProxy, "no-proxy", false, "Disable the *.localhost HTTP reverse proxy")
+	kernelRunCmd.Flags().BoolVarP(&kernelDetach, "detach", "d", false, "Launch the Berth Kernel in the background and return once healthy")
 	kernelRunCmd.Flags().DurationVar(&kernelIdleTimeout, "idle-timeout", kernel.DefaultIdleTimeout, "Auto-exit after this idle duration when 0 berths are active (<0 disables)")
 
 	kernelCmd.AddCommand(kernelRunCmd, kernelStatusCmd, kernelStopCmd, kernelPathCmd, kernelLogCmd)

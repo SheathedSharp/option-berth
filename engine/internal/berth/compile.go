@@ -855,6 +855,8 @@ func compileOptionalOverlay(root string) (string, []GraphNode, []StateMount) {
 			}
 			if svc.Port > 0 {
 				n.Ports = []PortSpec{{HostPort: svc.Port, Protocol: "tcp"}}
+			} else if svc.PortAuto {
+				n.Ports = []PortSpec{{HostPort: 0, Protocol: "tcp", EnvVar: "BERTH_PORT"}}
 			}
 			if svc.Health != "" {
 				parsed := groups.ParseHealth(svc.Health)

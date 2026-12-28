@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""The per-PR smoke check: run an ephemeral minimal stack in two disposable worktrees.
+"""The per-PR v5 smoke check: two parallel worktrees + *.localhost proxy + single-side stop.
 
-Never touches the caller's runtime service, HOME or BERTH_HOME. Generates a
-self-contained loopback HTTP + portless worker fixture strictly inside `/tmp`
-so the repository does not have to ship toy demo directories under `examples/`.
+Never touches the caller's Berth Kernel, HOME, or BERTH_HOME. Generates a
+self-contained loopback HTTP + portless worker fixture strictly inside `/tmp`.
 """
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
+import os
 import shlex
+import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
-from urllib.request import ProxyHandler, build_opener
 
 from check_runtime_naming_cli import check as check_runtime_naming
 
@@ -50,8 +50,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(os.environ["BERTH_PORT"])
-    if not 1 <= port <= 65535:
-        raise SystemExit("BERTH_PORT must be between 1 and 65535")
     with Server(("127.0.0.1", port), Handler) as server:
         print(f"smoke API listening on http://127.0.0.1:{port}", flush=True)
         server.serve_forever()
@@ -60,24 +58,18 @@ if __name__ == "__main__":
 _SMOKE_WORKER_PY = '''"""Ephemeral portless worker fixture for scripts/smoke.py."""
 import os
 import time
-from urllib.error import URLError
-from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, build_opener
-
+import urllib.request
 
 if __name__ == "__main__":
     url = os.environ["API_URL"]
-    parts = urlsplit(url)
-    if parts.scheme != "http" or parts.hostname not in ("localhost", "127.0.0.1"):
-        raise SystemExit("smoke worker only contacts a loopback API")
-    http = build_opener(ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     while True:
         try:
-            with http.open(url + "/health", timeout=2) as response:
+            with opener.open(url + "/health", timeout=2) as response:
                 print(f"worker: API health={response.status}", flush=True)
-        except (URLError, OSError) as error:
-            print(f"worker: API unavailable ({type(error).__name__})", flush=True)
-        time.sleep(3)
+        except Exception as exc:
+            print(f"worker: API unavailable ({type(exc).__name__})", flush=True)
+        time.sleep(2)
 '''
 
 
@@ -102,55 +94,91 @@ def _write_smoke_fixture(root: Path) -> None:
     (root / "oberth.yaml").write_text(manifest, encoding="utf-8")
 
 
-def trial_module():
-    source = Path(__file__).with_name("verify-e2e.py")
-    spec = importlib.util.spec_from_file_location("berth_trial", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def smoke(module, binary: Path) -> dict:
+def smoke(binary: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="bsmoke-", dir="/tmp") as tmp:
-        trial = module.Trial(binary, Path(tmp).resolve())
+        tmp_path = Path(tmp).resolve()
+        home = tmp_path / "home"
+        berth_home = tmp_path / "berth"
+        main_wt = tmp_path / "repo-main"
+        linked_wt = tmp_path / "repo-feat"
+        for d in (home, berth_home, main_wt):
+            d.mkdir(parents=True, exist_ok=True)
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "BERTH_HOME": str(berth_home),
+            "BERTH_KERNEL_SOCKET": str(berth_home / "kernel.sock"),
+            "BERTH_PROXY_PORT": "0",
+            "NO_COLOR": "1",
+        }
+
+        def run_cmd(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [str(binary), *args],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=check,
+            )
+
+        def git(cwd: Path, *args: str) -> None:
+            subprocess.run(["git", "-C", str(cwd), *args], env=env, capture_output=True, text=True, check=True)
+
         try:
-            trial.provision()
-            for root in trial.roots:
-                _write_smoke_fixture(root)
-                trial.command(root, "up", "--wait", "--json")
-            http = build_opener(ProxyHandler({}))
+            git(main_wt, "init", "-b", "main")
+            git(main_wt, "config", "user.email", "smoke@example.com")
+            git(main_wt, "config", "user.name", "Smoke")
+            _write_smoke_fixture(main_wt)
+            git(main_wt, "add", ".")
+            git(main_wt, "commit", "-m", "init smoke")
+            git(main_wt, "worktree", "add", "-b", "feat-b", str(linked_wt))
+
             ports = []
-            for root in trial.roots:
-                state = trial.ready(root)
-                port = next(s["port_actual"] for s in state["worktree"]["services"] if s["name"] == "api")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            for root in (main_wt, linked_wt):
+                up_proc = run_cmd(root, "up", "--wait", "--json")
+                up_doc = json.loads(up_proc.stdout)
+                assert up_doc["ok"] is True, up_doc
+                sense_doc = json.loads(run_cmd(root, "sense", "--json").stdout)
+                api_node = next(n for n in sense_doc["nodes"] if n["name"] == "api")
+                assert api_node["ready"] and api_node["ports"], api_node
+                port = api_node["ports"][0]
                 ports.append(port)
-                with http.open(f"http://127.0.0.1:{port}/health", timeout=3) as response:
-                    assert json.load(response) == {"service": "api", "ok": True, "port": port}
-            assert ports[0] != ports[1], "worktrees received the same port"
-            trial.command(trial.roots[0], "down", "--force", "--json")
-            state = trial.status(trial.roots[0])
-            assert not any(s["running"] for s in state["worktree"]["services"]), state
-            trial.ready(trial.roots[1])
-            with http.open(f"http://127.0.0.1:{ports[1]}/health", timeout=3) as response:
-                assert response.status == 200
+                with opener.open(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
+                    assert json.load(resp) == {"service": "api", "ok": True, "port": port}
+                verify_doc = json.loads(run_cmd(root, "verify", "--http-path", "/health", "--check-git-clean", "--json").stdout)
+                assert verify_doc["ok"] is True, verify_doc
+
+            assert ports[0] != ports[1], f"worktrees collided on same port: {ports}"
+
+            # Stop only main worktree; linked worktree stays 100% live!
+            run_cmd(main_wt, "down", "--force", "--json")
+            main_after = json.loads(run_cmd(main_wt, "sense", "--json").stdout)
+            assert not any(n["ready"] for n in main_after["nodes"]), main_after
+            with opener.open(f"http://127.0.0.1:{ports[1]}/health", timeout=3) as resp:
+                assert resp.status == 200
             return {
                 "sample": "ephemeral-smoke-worktree",
                 "worktrees": 2,
                 "distinct_ports": True,
                 "healthy": True,
-                "portless_worker": True,
                 "single_side_stop": "passed",
             }
         finally:
-            trial.close()
+            for root in (main_wt, linked_wt):
+                if root.exists():
+                    run_cmd(root, "down", "--force", "--json", check=False)
+            run_cmd(home, "kernel", "stop", "--json", check=False)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     binary = parser.parse_args().binary.resolve(strict=True)
-    print(json.dumps({"runtime_naming": check_runtime_naming(binary), "service_started_for_naming": False}))
-    print(json.dumps(smoke(trial_module(), binary)))
+    print(json.dumps({"runtime_naming": check_runtime_naming(binary), "kernel_started_for_naming": False}))
+    print(json.dumps(smoke(binary)))
     print("isolated smoke processes and temporary files cleaned up")
 
 

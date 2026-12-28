@@ -19,6 +19,7 @@ var (
 	applyEphemeral  bool
 	applyBuild      bool
 	applyForce      bool
+	applyWait       bool
 	applyNoWait     bool
 	applyWaitDur    time.Duration
 	applyAdHocName  string
@@ -97,6 +98,7 @@ func bindUpFlags(c *cobra.Command) {
 	c.Flags().StringVar(&applyParent, "from", "", "Alias for --parent")
 	c.Flags().BoolVar(&applyEphemeral, "ephemeral", false, "Start stateful services clean instead of CoW-branching from parent")
 	c.Flags().BoolVar(&applyBuild, "build", false, "Rebuild container images on Compose up")
+	c.Flags().BoolVar(&applyWait, "wait", true, "Wait for TCP/HTTP readiness before returning")
 	c.Flags().BoolVar(&applyNoWait, "no-wait", false, "Return without waiting for TCP readiness")
 	c.Flags().DurationVar(&applyWaitDur, "wait-timeout", 35*time.Second, "Maximum readiness wait duration")
 	c.Flags().StringVar(&applyAdHocName, "name", "", "Name for an ad-hoc supervised native command")
@@ -129,7 +131,7 @@ func runApply(cmd *cobra.Command, action berth.ApplyAction, cpName string) error
 		CheckpointName: cpName,
 		Build:          applyBuild,
 		Force:          applyForce,
-		Wait:           !applyNoWait,
+		Wait:           applyWait && !applyNoWait,
 		WaitTimeout:    applyWaitDur,
 		AdHocName:      applyAdHocName,
 		AdHocCmd:       applyAdHocCmd,

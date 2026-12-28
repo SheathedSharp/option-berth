@@ -35,11 +35,20 @@ func marshalProtocolSchema() []byte {
 	r := &jsonschema.Reflector{DoNotReference: false}
 	sc := r.Reflect(&protocolEnvelope{})
 	sc.ID = "https://github.com/sheathedsharp/option-berth/engine/docs/schema/protocol.schema.json"
+	raw, err := json.Marshal(sc)
+	if err != nil {
+		panic(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		panic(err)
+	}
+	doc["protocol_version"] = kernel.ProtocolVersion
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(sc); err != nil {
+	if err := enc.Encode(doc); err != nil {
 		panic(err)
 	}
 	return buf.Bytes()

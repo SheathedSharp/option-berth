@@ -99,11 +99,25 @@ func InjectFrameworkPort(framework, cmd string, port int) string {
 	}
 }
 
-// BuildNativeEnv merges os.Environ() with service-declared env, allocated PORT,
+// BuildNativeEnv merges os.Environ() with service-declared env, allocated PORT /
+// BERTH_PORT, `${<svc>.url}` / `${port}` / `${worktree}` interpolation,
 // cascaded remapped URLs, borrowed parent endpoints, and tracked-DB redirects.
 func BuildNativeEnv(
 	baseEnv map[string]string,
 	allocatedPort int,
+	portRemap map[int]int,
+	borrowedEndpoints map[string]int,
+	borrowedOrigPorts map[string]int,
+	shieldRedirects map[string]string,
+) []string {
+	return buildNativeEnvWithGraph("", baseEnv, allocatedPort, nil, portRemap, borrowedEndpoints, borrowedOrigPorts, shieldRedirects)
+}
+
+func buildNativeEnvWithGraph(
+	worktreeRoot string,
+	baseEnv map[string]string,
+	allocatedPort int,
+	allocatedByNode map[string][]int,
 	portRemap map[int]int,
 	borrowedEndpoints map[string]int,
 	borrowedOrigPorts map[string]int,
@@ -119,14 +133,40 @@ func BuildNativeEnv(
 		merged[k] = v
 	}
 	if allocatedPort > 0 {
-		merged["PORT"] = strconv.Itoa(allocatedPort)
+		pStr := strconv.Itoa(allocatedPort)
+		merged["PORT"] = pStr
+		merged["BERTH_PORT"] = pStr
 	}
-	// Apply localhost port cascades and borrowed service endpoints.
+	// Apply template references (${port}, ${url}, ${<svc>.port}, ${<svc>.url}, ${worktree}),
+	// localhost port cascades, borrowed service endpoints, and tracked-DB shields.
 	for k, v := range merged {
 		if k == "PATH" || k == "HOME" || strings.HasPrefix(k, "BERTH_") {
 			continue
 		}
 		updated := v
+		if worktreeRoot != "" {
+			updated = strings.ReplaceAll(updated, "${worktree}", worktreeRoot)
+		}
+		if allocatedPort > 0 {
+			pStr := strconv.Itoa(allocatedPort)
+			updated = strings.ReplaceAll(updated, "${port}", pStr)
+			updated = strings.ReplaceAll(updated, "${url}", "http://127.0.0.1:"+pStr)
+		}
+		for svc, ps := range allocatedByNode {
+			if len(ps) > 0 && ps[0] > 0 {
+				pStr := strconv.Itoa(ps[0])
+				updated = strings.ReplaceAll(updated, "${"+svc+".port}", pStr)
+				updated = strings.ReplaceAll(updated, "${"+svc+".url}", "http://127.0.0.1:"+pStr)
+			}
+		}
+		for bSvc, parentPort := range borrowedEndpoints {
+			if parentPort <= 0 {
+				continue
+			}
+			pStr := strconv.Itoa(parentPort)
+			updated = strings.ReplaceAll(updated, "${"+bSvc+".port}", pStr)
+			updated = strings.ReplaceAll(updated, "${"+bSvc+".url}", "http://127.0.0.1:"+pStr)
+		}
 		for oldP, newP := range portRemap {
 			if oldP <= 0 || newP <= 0 || oldP == newP {
 				continue
@@ -169,6 +209,7 @@ func SpawnNativeNode(
 	graph BerthGraph,
 	node GraphNode,
 	allocatedPort int,
+	allocatedByNode map[string][]int,
 	portRemap map[int]int,
 	borrowedEndpoints map[string]int,
 	borrowedOrigPorts map[string]int,
@@ -188,7 +229,7 @@ func SpawnNativeNode(
 		return NativeRunRecord{}, err
 	}
 	logPath := filepath.Join(logDir, sanitizeComposeIdent(node.Name)+".log")
-	env := BuildNativeEnv(node.Env, allocatedPort, portRemap, borrowedEndpoints, borrowedOrigPorts, shieldRedirects)
+	env := buildNativeEnvWithGraph(graph.Root, node.Env, allocatedPort, allocatedByNode, portRemap, borrowedEndpoints, borrowedOrigPorts, shieldRedirects)
 
 	handle, err := spawn.Spawn(ctx, spawn.Request{
 		Argv:     argv,

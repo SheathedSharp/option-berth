@@ -199,7 +199,7 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 			continue
 		}
 		for _, ps := range n.Ports {
-			if ps.HostPort <= 0 {
+			if ps.HostPort <= 0 && ps.EnvVar == "" {
 				continue
 			}
 			alloc, aErr := AllocatePort(ps.HostPort, usedPorts)
@@ -208,7 +208,7 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 				return receipt, aErr
 			}
 			allocatedByNode[n.Name] = append(allocatedByNode[n.Name], alloc)
-			if alloc != ps.HostPort {
+			if ps.HostPort > 0 && alloc != ps.HostPort {
 				portRemap[ps.HostPort] = alloc
 			}
 		}
@@ -281,8 +281,8 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 		receipt.ActiveNodes = append(receipt.ActiveNodes, activeCompose...)
 	}
 
-	// 2. Execute OS-supervised native nodes (only those selected when compose is absent or explicitly targeted).
-	activeNative := selectNativeNodesToStart(graph, modes, req.Only, len(activeCompose) > 0)
+	// 2. Execute OS-supervised native nodes in dependency order.
+	activeNative := topoSortNodes(selectNativeNodesToStart(graph, modes, req.Only, len(activeCompose) > 0))
 	for _, node := range activeNative {
 		// Idempotent re-up: stop any previous supervised run of the same node before respawning.
 		if prev, ok := findNativeRun(rec.NativeRuns, node.Name); ok && processAliveFn(prev.PID) {
@@ -292,7 +292,7 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 		if ps := allocatedByNode[node.Name]; len(ps) > 0 {
 			allocPort = ps[0]
 		}
-		runRec, spErr := SpawnNativeNode(ctx, graph, node, allocPort, portRemap, borrowedEndpoints, borrowedOrigPorts, matRes.ShieldRedirects)
+		runRec, spErr := SpawnNativeNode(ctx, graph, node, allocPort, allocatedByNode, portRemap, borrowedEndpoints, borrowedOrigPorts, matRes.ShieldRedirects)
 		if spErr != nil {
 			receipt.Error = spErr.Error()
 			_ = SaveRecord(rec)
@@ -372,7 +372,7 @@ func applyAdHocNative(ctx context.Context, graph BerthGraph, req ApplyRequest, r
 	if req.AdHocPort > 0 {
 		node.Ports = []PortSpec{{HostPort: req.AdHocPort, Protocol: "tcp"}}
 	}
-	runRec, err := SpawnNativeNode(ctx, graph, node, allocPort, portRemap, nil, nil, nil)
+	runRec, err := SpawnNativeNode(ctx, graph, node, allocPort, nil, portRemap, nil, nil, nil)
 	if err != nil {
 		receipt.Error = err.Error()
 		return receipt, err
@@ -710,6 +710,40 @@ func collectOccupiedPorts(ctx context.Context, selfWorktreeID string) map[int]bo
 	}
 	_ = ctx
 	return used
+}
+
+func topoSortNodes(nodes []GraphNode) []GraphNode {
+	if len(nodes) <= 1 {
+		return nodes
+	}
+	byName := make(map[string]GraphNode, len(nodes))
+	for _, n := range nodes {
+		byName[n.Name] = n
+	}
+	visited := map[string]bool{}
+	visiting := map[string]bool{}
+	var out []GraphNode
+	var visit func(name string)
+	visit = func(name string) {
+		if visited[name] || visiting[name] {
+			return
+		}
+		n, ok := byName[name]
+		if !ok {
+			return
+		}
+		visiting[name] = true
+		for _, dep := range n.DependsOn {
+			visit(dep)
+		}
+		visiting[name] = false
+		visited[name] = true
+		out = append(out, n)
+	}
+	for _, n := range nodes {
+		visit(n.Name)
+	}
+	return out
 }
 
 func findNativeRun(list []NativeRunRecord, name string) (NativeRunRecord, bool) {
