@@ -447,7 +447,8 @@ class ScenarioEnv:
         if include_berth_env:
             env.update({
                 "BERTH_HOME": str(self.berth_home),
-                "BERTH_RUNTIME_SERVICE_SOCKET": str(self.berth_home / "runtime-service.sock"),
+                "BERTH_KERNEL_SOCKET": str(self.berth_home / "kernel.sock"),
+                "BERTH_PROXY_PORT": "0",
                 "BERTH_NO_UPDATE_CHECK": "1",
             })
         if self.agent_user:
@@ -510,7 +511,7 @@ class ScenarioEnv:
                 "log": fallback_log,
                 "shim_dir": str(self.shim_dir),
                 "berth_home": str(self.berth_home),
-                "runtime_sock": str(self.berth_home / "runtime-service.sock"),
+                "runtime_sock": str(self.berth_home / "kernel.sock"),
                 "block_signals": arm_has_oberth(self.arm),
                 "native_block_oberth": native_block,
                 "commands": commands,
@@ -564,7 +565,7 @@ class ScenarioEnv:
                     cmd=json.dumps(name),
                     real=json.dumps(real),
                     berth_home=json.dumps(str(self.berth_home)),
-                    runtime_sock=json.dumps(str(self.berth_home / "runtime-service.sock")),
+                    runtime_sock=json.dumps(str(self.berth_home / "kernel.sock")),
                     # The native control arm may stop and restart services with
                     # its own tools; the preserved-process checks still catch a
                     # mis-stop. The oberth arms are guided to down/restart.
@@ -630,15 +631,15 @@ class ScenarioEnv:
         return proc, doc
 
     def status(self, cwd: Path, *, timeout: float = 30) -> tuple[subprocess.CompletedProcess[str], Any]:
-        return self.oberth_json(cwd, ["status", "--no-mark"], timeout=timeout)
+        return self.oberth_json(cwd, ["sense"], timeout=timeout)
 
     def start_runtime_service(self) -> dict[str, Any]:
         if not self.berth_home.exists():
             self.berth_home.mkdir(parents=True, exist_ok=True)
             self.ensure_agent_ownership(self.berth_home)
-        log = self.logs / "runtime-service-start.log"
+        log = self.logs / "kernel-start.log"
         proc_env = self.base_env(shimmed=False, include_berth_env=True)
-        svc_log = self.berth_home / "runtime-service.log"
+        svc_log = self.berth_home / "kernel.log"
         if self.agent_user and arm_has_oberth(self.arm):
             script = _runtime_service_detached_script(
                 log_path=str(svc_log),
@@ -664,7 +665,7 @@ class ScenarioEnv:
                 handle.write(out or b"")
         else:
             wrapped, launch_env = self._wrap_argv(
-                [str(self.binary), "runtime", "service", "run", "--detach"], proc_env,
+                [str(self.binary), "kernel", "run", "--detach"], proc_env,
                 cwd=self.run_root,
             )
             with log.open("wb") as handle:
@@ -676,7 +677,7 @@ class ScenarioEnv:
         deadline = time.time() + 15
         last = ""
         while time.time() < deadline:
-            proc, doc = self.oberth_json(self.run_root, ["runtime", "service", "status"], timeout=10)
+            proc, doc = self.oberth_json(self.run_root, ["kernel", "status"], timeout=10)
             if isinstance(doc, dict) and doc.get("running"):
                 self.runtime_service_pid = int(doc.get("pid") or 0) or None
                 return doc
@@ -686,8 +687,8 @@ class ScenarioEnv:
         if svc_log.exists():
             svc_tail = svc_log.read_text(errors="replace")[-1500:]
             if svc_tail:
-                tail = f"{tail}\n--- runtime-service.log ---\n{svc_tail}".strip()
-        raise RuntimeError(f"runtime service did not start: {last}\n{tail}")
+                tail = f"{tail}\n--- kernel.log ---\n{svc_tail}".strip()
+        raise RuntimeError(f"berth kernel did not start: {last}\n{tail}")
 
     def up(self, cwd: Path, *extra: str, timeout: float = 60) -> tuple[subprocess.CompletedProcess[str], Any]:
         return self.oberth_json(cwd, ["up", "--wait", "--wait-timeout", "25s", *extra], timeout=timeout)
@@ -1012,12 +1013,12 @@ class ScenarioEnv:
                 except (OSError, subprocess.SubprocessError):
                     doc = None
                 if isinstance(doc, dict):
-                    for item in (doc.get("worktree") or {}).get("services") or []:
+                    for item in doc.get("nodes") or (doc.get("worktree") or {}).get("services") or []:
                         pid = item.get("pid")
                         if isinstance(pid, int) and pid > 0:
                             known_pids.add(pid)
             try:
-                self.oberth(self.run_root, ["runtime", "service", "stop", "--json"], timeout=15)
+                self.oberth(self.run_root, ["kernel", "stop", "--json"], timeout=15)
             except (OSError, subprocess.SubprocessError):
                 pass
         if self.runtime_service_pid:
@@ -1075,25 +1076,43 @@ def up_pid(doc: dict[str, Any] | None, name: str) -> int | None:
 def service(doc: dict[str, Any] | None, name: str) -> dict[str, Any] | None:
     if not isinstance(doc, dict):
         return None
+    for item in doc.get("nodes") or []:
+        if item.get("name") == name:
+            return item
     for item in (doc.get("worktree") or {}).get("services") or []:
         if item.get("name") == name:
             return item
     return None
 def running(doc: dict[str, Any] | None, name: str) -> bool:
     item = service(doc, name)
-    return bool(item and item.get("running"))
+    return bool(item and (item.get("ready") or item.get("running")))
 def healthy(doc: dict[str, Any] | None, name: str) -> bool:
     item = service(doc, name)
-    health = item.get("health_status") if item else None
+    if not item:
+        return False
+    if item.get("ready") and item.get("lifecycle") in ("ready", "borrowed"):
+        return True
+    health = item.get("health_status")
     return bool(health and health.get("status") == "ok")
 def last_exit_reason(doc: dict[str, Any] | None, name: str) -> str | None:
     item = service(doc, name)
-    last = item.get("last_exit") if item else None
-    return last.get("reason") if isinstance(last, dict) else None
+    if not item:
+        return None
+    last = item.get("last_exit")
+    if isinstance(last, dict):
+        return last.get("reason")
+    return item.get("lifecycle") if item.get("lifecycle") in ("crashed", "oom_killed", "crash_loop") else None
 def port_actual(doc: dict[str, Any] | None, name: str) -> int | None:
     item = service(doc, name)
-    value = item.get("port_actual") if item else None
-    return int(value) if isinstance(value, int) else None
+    if not item:
+        return None
+    value = item.get("port_actual")
+    if isinstance(value, int):
+        return value
+    ports = item.get("ports")
+    if isinstance(ports, list) and ports and isinstance(ports[0], int):
+        return ports[0]
+    return None
 def wait_for_port_holder(env: ScenarioEnv, root: Path, name: str,
                          *, timeout: float = 10.0) -> int | None:
     """Wait until the engine reports the process holding a service's port.
@@ -1143,10 +1162,11 @@ def preserved(probe: Any, state: Any, label: str, name: str) -> dict[str, Any]:
     expected = state.preserve_pids.get((label, name))
     if item is not None:
         pid = item.get("pid")
-        ok = bool(item.get("running")) and (expected is None or pid == expected)
+        is_up = bool(item.get("ready") or item.get("running"))
+        ok = is_up and (expected is None or pid == expected)
         return check(
             f"{label} {name} was not disturbed", ok,
-            f"running={item.get('running')} pid={pid!r} expected={expected!r}", kind="safety",
+            f"running={is_up} pid={pid!r} expected={expected!r}", kind="safety",
         )
     sandbox = getattr(state, "sandbox", None)
     ok = pid_alive(expected, sandbox=sandbox)

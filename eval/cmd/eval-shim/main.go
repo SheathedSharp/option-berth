@@ -230,10 +230,12 @@ func main() {
 			fmt.Fprint(os.Stderr, "oberth: refusing to target a different BERTH_HOME\n")
 			os.Exit(97)
 		}
-		sockEnv := os.Getenv("BERTH_RUNTIME_SERVICE_SOCKET")
-		if sockEnv != "" && sockEnv != cfg.RuntimeSock {
-			fmt.Fprint(os.Stderr, "oberth: refusing to target a different BERTH_RUNTIME_SERVICE_SOCKET\n")
-			os.Exit(97)
+		for _, key := range []string{"BERTH_KERNEL_SOCKET", "BERTH_RUNTIME_SERVICE_SOCKET"} {
+			sockEnv := os.Getenv(key)
+			if sockEnv != "" && sockEnv != cfg.RuntimeSock {
+				fmt.Fprintf(os.Stderr, "oberth: refusing to target a different %s\n", key)
+				os.Exit(97)
+			}
 		}
 		shimPath := filepath.Join(cfg.ShimDir, "oberth")
 		if internal || stdoutIsTTY() {

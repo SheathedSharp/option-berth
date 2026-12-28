@@ -56,10 +56,10 @@ _RETRY_STATUSES = {429, 502, 503, 504}
 _USER_AGENT = "option-berth-eval-judge/1.0"
 
 _ARM_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"mcp__option-berth__oberth_([a-z0-9_]+)", re.I), r"[runtime-mcp:\1]"),
+    (re.compile(r"mcp__option-berth__(?:oberth|berth)_([a-z0-9_]+)", re.I), r"[runtime-mcp:\1]"),
     (re.compile(r"\boberth\+attn\b", re.I), "[runtime-tool]"),
     (re.compile(r"\boption-berth\b", re.I), "[runtime-tool]"),
-    (re.compile(r"oberth_([a-z0-9_]+)", re.I), r"[runtime-tool:\1]"),
+    (re.compile(r"\b(?:oberth|berth)_(sense|apply|verify|inspect|logs|up|restart|down|[a-z0-9_]+)\b", re.I), r"[runtime-tool:\1]"),
     (re.compile(r"\boberth\b", re.I), "[runtime-tool]"),
     (re.compile(r"BERTH_HOME=[^\s'\"]+"), "RUNTIME_HOME=[redacted]"),
     (re.compile(r"/\.b-[A-Za-z0-9_-]+/"), "/[bin]/"),

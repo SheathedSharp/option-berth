@@ -175,7 +175,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 "  'uid': os.getuid(),\n"
                 "  'HOME': os.environ.get('HOME'),\n"
                 "  'BERTH_HOME': os.environ.get('BERTH_HOME'),\n"
-                "  'BERTH_RUNTIME_SERVICE_SOCKET': os.environ.get('BERTH_RUNTIME_SERVICE_SOCKET'),\n"
+                "  'BERTH_KERNEL_SOCKET': os.environ.get('BERTH_KERNEL_SOCKET'),\n"
                 "  'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR'),\n"
                 "  'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS'),\n"
                 "  'SUDO_COMMAND': os.environ.get('SUDO_COMMAND'),\n"
@@ -195,8 +195,8 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             self.assertEqual(observed["HOME"], str(env.home))
             self.assertEqual(observed["BERTH_HOME"], str(env.berth_home))
             self.assertEqual(
-                observed["BERTH_RUNTIME_SERVICE_SOCKET"],
-                str(env.berth_home / "runtime-service.sock"),
+                observed["BERTH_KERNEL_SOCKET"],
+                str(env.berth_home / "kernel.sock"),
             )
             for scrubbed in (
                 "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
@@ -581,7 +581,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
             probe = (
                 "import json, os\n"
                 "print(json.dumps({k: os.environ.get(k) for k in ("
-                "'BERTH_HOME','BERTH_RUNTIME_SERVICE_SOCKET','BERTH_NO_UPDATE_CHECK',"
+                "'BERTH_HOME','BERTH_KERNEL_SOCKET','BERTH_NO_UPDATE_CHECK',"
                 "'SUDO_COMMAND','SUDO_USER','XDG_RUNTIME_DIR'"
                 ")}))\n"
             )
@@ -653,7 +653,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
                 seen = json.loads(inspected.stdout)
                 for needle in (
-                    "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+                    "BERTH_HOME", "BERTH_KERNEL_SOCKET",
                     "BERTH_NO_UPDATE_CHECK", str(env.shim_dir), lib._SUDO_ENV_BOOTSTRAP_VAR,
                 ):
                     self.assertNotIn(needle, seen["child_env"], seen["child_env"])
