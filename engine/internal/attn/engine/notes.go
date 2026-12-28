@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
+	"github.com/sheathedsharp/option-berth/engine/internal/kernel"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
-	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 )
 
 const (
@@ -316,12 +316,12 @@ func (s NoteStore) withLock(root string, fn func() error) error {
 	path := filepath.Join(dir, WorktreeID(root)+".lock")
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for {
-		lock, err := runtimesvc.AcquireLock(path)
+		lock, err := kernel.AcquireLock(path)
 		if err == nil {
 			runErr := fn()
 			return errors.Join(runErr, lock.Release())
 		}
-		if !runtimesvc.IsAlreadyRunning(err) {
+		if !kernel.IsAlreadyRunning(err) {
 			return err
 		}
 		if time.Now().After(deadline) {

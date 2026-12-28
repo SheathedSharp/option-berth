@@ -45,7 +45,7 @@ type HealthStatus struct {
 // Server is the single-writer, event-driven Berth Kernel.
 type Server struct {
 	opts      Options
-	lock      *instanceLock
+	lock      *InstanceLock
 	ln        net.Listener
 	httpSrv   *http.Server
 	proxy     *Proxy

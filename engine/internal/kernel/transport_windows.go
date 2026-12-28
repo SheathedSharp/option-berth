@@ -18,16 +18,27 @@ import (
 
 var errAlreadyRunning = errors.New("berth kernel already running")
 
-type instanceLock struct {
+// InstanceLock holds an exclusive advisory file lock on disk.
+type InstanceLock struct {
 	file *os.File
 	path string
+}
+
+// AcquireLock takes a non-blocking exclusive advisory lock on path.
+func AcquireLock(path string) (*InstanceLock, error) {
+	return acquireLock(path)
+}
+
+// IsAlreadyRunning reports whether err indicates another process holds the lock.
+func IsAlreadyRunning(err error) bool {
+	return errors.Is(err, errAlreadyRunning)
 }
 
 func lockRange() *windows.Overlapped {
 	return &windows.Overlapped{Offset: 0, OffsetHigh: 1 << 30}
 }
 
-func acquireLock(path string) (*instanceLock, error) {
+func acquireLock(path string) (*InstanceLock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -51,16 +62,17 @@ func acquireLock(path string) (*instanceLock, error) {
 	_, _ = f.Seek(0, 0)
 	_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + "\n")
 	_ = f.Sync()
-	return &instanceLock{file: f, path: path}, nil
+	return &InstanceLock{file: f, path: path}, nil
 }
 
-func (l *instanceLock) Release() {
+func (l *InstanceLock) Release() error {
 	if l == nil || l.file == nil {
-		return
+		return nil
 	}
 	_ = windows.UnlockFileEx(windows.Handle(l.file.Fd()), 0, 1, 0, lockRange())
-	_ = l.file.Close()
+	err := l.file.Close()
 	l.file = nil
+	return err
 }
 
 func listenIPC(pipePath string) (net.Listener, error) {
