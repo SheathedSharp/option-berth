@@ -8,7 +8,7 @@ import (
 
 // jsonlWriter serializes one compact JSON object per line to the MCP stream.
 type jsonlWriter struct {
-	mu sync.Mutex
+	mu  sync.Mutex
 	enc *json.Encoder
 }
 

@@ -1,442 +1,270 @@
 package cmd
 
 import (
-	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/berth"
 	"github.com/sheathedsharp/option-berth/engine/internal/buildinfo"
-	"github.com/sheathedsharp/option-berth/engine/internal/config"
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/kernel"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
-	"github.com/sheathedsharp/option-berth/engine/internal/ports"
-	"github.com/sheathedsharp/option-berth/engine/internal/versioncheck"
 	"github.com/spf13/cobra"
 )
 
-// loadedConfig holds the parsed config for the duration of a command run.
-// Populated by PersistentPreRun; never nil after Execute starts.
-var loadedConfig = &config.Config{}
-
-var versionFlag bool
-
-// The first screen opens with the brand: the mark, then the wordmark beside it.
-// The mark is generated into mark_gen.go from the same 24x24 outline the client
-// draws and the brand SVGs export, so it cannot drift from the logo. The
-// wordmark is an outline font a terminal cannot reproduce, so it is set in the
-// terminal's own type instead of being redrawn in blocks.
-const wordmark = "option-berth"
-
-// taglineLines is the one-line positioning statement, wrapped so it sits beside
-// the mark instead of running past it.
-var taglineLines = []string{
-	"Local service runtime for coding agents",
-	"across Git worktrees.",
-}
-
-// logoLines is the logo: the mark with the wordmark, tagline and any extra
-// identity lines beside it. The mark is taller than the text, so its last rows
-// stand alone.
-func logoLines(extra ...string) []string {
-	rail := strings.Split(strings.TrimSuffix(markRail, "\n"), "\n")
-	token := strings.Split(strings.TrimSuffix(markToken, "\n"), "\n")
-	text := make([]string, 0, 1+len(taglineLines)+len(extra))
-	text = append(text, display.Bold(wordmark))
-	text = append(text, dimmed(taglineLines)...)
-	text = append(text, extra...)
-	width := 0
-	for _, row := range rail {
-		if w := display.DisplayWidth(row); w > width {
-			width = w
-		}
-	}
-	lines := make([]string, len(rail))
-	for i, row := range rail {
-		// The two layers are padded to the same width so a cell's shape is
-		// read from the same column in both. Only the rows that carry text get
-		// padded on the screen — padding the rest would leave trailing spaces.
-		tokenRow := ""
-		if i < len(token) {
-			tokenRow = token[i]
-		}
-		if i < len(text) {
-			lines[i] = paintMarkRow(display.PadDisplay(row, width),
-				display.PadDisplay(tokenRow, width)) + "   " + text[i]
-			continue
-		}
-		lines[i] = strings.TrimRight(paintMarkRow(row, tokenRow), " ")
-	}
-	return lines
-}
-
-// markLayer says which of the mark's two shapes owns a cell. The generator
-// emits one layer per shape, each with a space wherever the other owns the
-// cell, so a cell never belongs to both.
-type markLayer int
-
 const (
-	layerNone markLayer = iota
-	layerRail
-	layerToken
+	commandGroupBerth      = "berth"
+	commandGroupOperations = "operations"
+	commandGroupAgents     = "agents"
 )
 
-func (l markLayer) paint(s string) string {
-	switch l {
-	case layerRail:
-		return display.Ink(s)
-	case layerToken:
-		return display.Accent(s)
-	default:
-		return s
-	}
+var (
+	flagJSON    bool
+	flagProject string
+	flagNoColor bool
+)
+
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
+type exitCodeError struct {
+	code int
+	err  error
 }
 
-func cellAt(rail, token []rune, i int) (rune, markLayer) {
-	if i < len(rail) && rail[i] != ' ' {
-		return rail[i], layerRail
+func (e exitCodeError) Error() string {
+	if e.err == nil {
+		return ""
 	}
-	if i < len(token) && token[i] != ' ' {
-		return token[i], layerToken
-	}
-	return ' ', layerNone
+	return e.err.Error()
+}
+func (e exitCodeError) Unwrap() error { return e.err }
+
+type hintError struct {
+	Code    string `json:"code"`
+	Message string `json:"error"`
+	Hint    string `json:"hint,omitempty"`
 }
 
-// paintMarkRow draws one row, grouping a run of cells that belong to the same
-// shape under a single colour sequence rather than one escape per cell.
-func paintMarkRow(rail, token string) string {
-	r, t := []rune(rail), []rune(token)
-	var out strings.Builder
-	for i := 0; i < len(r); {
-		_, layer := cellAt(r, t, i)
-		j := i + 1
-		for j < len(r) {
-			if _, next := cellAt(r, t, j); next != layer {
-				break
-			}
-			j++
-		}
-		source := r
-		if layer == layerToken {
-			source = t
-		}
-		out.WriteString(layer.paint(string(source[i:j])))
-		i = j
+func (e hintError) Error() string {
+	if e.Hint != "" {
+		return e.Message + " (" + e.Hint + ")"
 	}
-	return out.String()
+	return e.Message
 }
 
-func dimmed(lines []string) []string {
-	out := make([]string, len(lines))
-	for i, line := range lines {
-		out[i] = display.Dim(line)
-	}
-	return out
-}
-
-// logoBlock is the logo as one string, on the screen's two-space margin.
-// `oberth --help` opens with it too, so both screens start the same way.
-func logoBlock(extra ...string) string {
-	lines := logoLines(extra...)
-	for i := range lines {
-		lines[i] = "  " + lines[i]
-	}
-	return strings.Join(lines, "\n")
-}
-
-// signpostRow is one command on the first screen: what to type and why.
-type signpostRow struct{ cmd, what string }
-
-// signpost renders one titled group with its descriptions in a single column.
-// The width is shared by every group on the screen, so every command column
-// lines up as one block.
-func signpost(w io.Writer, title string, width int, rows []signpostRow) {
-	fmt.Fprintln(w, "  "+title)
-	for _, row := range rows {
-		fmt.Fprintf(w, "    %s  %s\n", display.Bold(display.PadDisplay(row.cmd, width)), display.Dim(row.what))
-	}
-}
-
-// signpostWidth is the widest command on the first screen. It is computed over
-// every group before any is printed, so the alignment cannot depend on which
-// group happens to be rendered first.
-func signpostWidth(groups ...[]signpostRow) int {
-	width := 0
-	for _, rows := range groups {
-		for _, row := range rows {
-			if n := display.DisplayWidth(row.cmd); n > width {
-				width = n
-			}
-		}
-	}
-	return width
-}
-
-// agentReads is the reading pattern `oberth --help` hands a coding agent, and
-// the reason it is on the help screen at all: an agent pays for every byte it
-// reads, so the cheapest shape of each answer is part of the interface, not a
-// tip. These are the three reads a session starts with — the runtime facts, the
-// operation that waits for real readiness, and the one line that explains a
-// failure. The last row has no description: it is already as long as the
-// column allows, and its flags say what it does.
-var agentReads = []struct{ cmd, what string }{
-	{"oberth mcp", "preferred stdio MCP server (5 tools, delta reads, shared alerts)"},
-	{"oberth status --json --brief", "CLI fallback: runtime facts only; narrow with --only <service>"},
-	{"oberth up --wait --json", "CLI fallback: start and wait until really ready"},
-	{"oberth logs <service> --once --json --run current --first-error", ""},
-}
-
-// agentHelp is the block `oberth --help` ends with. The width is the widest
-// command that carries a description, so the descriptions line up and the long
-// row stands alone without trailing spaces.
-func agentHelp() string {
-	width := 0
-	for _, r := range agentReads {
-		if r.what != "" && len(r.cmd) > width {
-			width = len(r.cmd)
-		}
-	}
-	var b strings.Builder
-	b.WriteString("For agents:\n")
-	for _, r := range agentReads {
-		if r.what == "" {
-			b.WriteString("  " + r.cmd + "\n")
-			continue
-		}
-		b.WriteString("  " + display.PadDisplay(r.cmd, width) + "  " + r.what + "\n")
-	}
-	return b.String()
-}
-
-// installAgentHelp appends the agent reading block to the root help screen and
-// leaves every other command's help exactly as cobra renders it. The block is a
-// reading pattern, not a second command list: the grouped layers above it stay
-// the only place commands are enumerated, and a subcommand's own --help is
-// still the manual for that command.
-func applyDisplayPreferences(cmd *cobra.Command, cfg *config.Config) {
-	if cfg != nil {
-		off := cfg.Color != nil && !*cfg.Color
-		if nc, _ := cmd.Flags().GetBool("no-color"); nc {
-			off = true
-		}
-		if off {
-			display.NoColor = true
-		}
-		display.ConfigureBrand(display.BrandOptions{
-			Theme:      cfg.Display.Theme,
-			LogoRail:   cfg.Display.LogoRail,
-			LogoAccent: cfg.Display.LogoAccent,
-		})
-	} else if nc, _ := cmd.Flags().GetBool("no-color"); nc {
-		display.NoColor = true
-	}
-}
-
-func installAgentHelp() {
-	base := rootCmd.HelpFunc()
-	rootCmd.SetHelpFunc(func(c *cobra.Command, args []string) {
-		if c != rootCmd {
-			base(c, args)
-			return
-		}
-		// Cobra runs HelpFunc before PersistentPreRunE, so apply config.yaml
-		// display preferences and --no-color here too.
-		cfg, _ := config.Load()
-		applyDisplayPreferences(c, cfg)
-		display.ResolveBrandTheme()
-		c.Long = logoBlock()
-		out := c.OutOrStdout()
-		var rendered bytes.Buffer
-		c.SetOut(&rendered)
-		base(c, args)
-		c.SetOut(out)
-		fmt.Fprint(out, withAgentHelp(rendered.String()))
-	})
-}
-
-// withAgentHelp splices the block in above cobra's trailing pointer to
-// `[command] --help`, so the screen still ends by sending the reader to the
-// manual. The trailing line is located rather than recomposed: the rest of the
-// screen is cobra's, and only that one line must stay last.
-func withAgentHelp(text string) string {
-	const pointer = "\nUse \""
-	if i := strings.LastIndex(text, pointer); i >= 0 {
-		return text[:i] + "\n" + agentHelp() + text[i:]
-	}
-	return text + "\n" + agentHelp()
+func failHint(code, msg, hint string) error {
+	return hintError{Code: code, Message: msg, Hint: hint}
 }
 
 var rootCmd = &cobra.Command{
 	Use:   "oberth",
-	Short: "Manage services for the current worktree",
+	Short: "Option-Berth v5 — Zero-config Worktree Berth Microkernel for parallel AI coding agents",
+	Long: "Option-Berth v5 turns every Git worktree into a zero-config, isolated Berth:\n" +
+		"  • Automatic conflict-free port remapping + built-in *.localhost HTTP/WS reverse proxy\n" +
+		"  • CoW state branching (APFS/reflink SQLite shield, Docker volumes, Postgres/Redis)\n" +
+		"  • Selective service borrowing (`oberth up --only web --borrow-deps`)\n" +
+		"  • 3-primitive MCP server (`berth_sense`, `berth_apply`, `berth_verify`) + cross-worktree guard",
+	SilenceUsage:  true,
+	SilenceErrors: true,
+	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		if flagNoColor || os.Getenv("NO_COLOR") != "" {
+			display.NoColor = true
+		}
+		return checkRetiredEnv()
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if versionFlag {
-			// Keep the shell-facing version probe deliberately small. Detailed
-			// build identity remains available through `version --json`.
-			fmt.Printf("option-berth %s\n", buildinfo.VersionValue())
-			return nil
-		}
-		if ran, err := maybeRunFirstRunOnboarding(cmd); ran || err != nil {
-			return err
-		}
-		display.ResolveBrandTheme()
-		printWelcome(cmd.OutOrStdout(), collectWelcomeSnapshot(cmd.Context()))
-		return nil
+		return runSense(cmd, args)
 	},
 }
 
-// versionLine is the build identity under the tagline: what this binary is,
-// and — when a check has run — whether it is the latest release. An unknown
-// answer never reads as "latest"; when a check actually failed it says so and
-// names the command that answers it. A build that never checked (no terminal,
-// opted out, development build) has nothing to report and stays quiet.
-func versionLine(state versioncheck.State) string {
-	current := state.Current
-	if current == "" {
-		current = buildinfo.VersionValue()
-	}
-	line := display.Bold(current)
-	switch state.Relation() {
-	case versioncheck.Same:
-		line += " " + display.Green("(latest)")
-	case versioncheck.Behind:
-		line += " " + display.Yellow("(latest version "+state.Latest+")")
-	case versioncheck.Unknown:
-		if state.Error != "" {
-			line += " " + display.Dim("(update check unavailable — oberth version --check)")
-		}
-	}
-	return line
-}
-
-// printUpgrade is the one action the signpost offers when this build is behind:
-// the install/upgrade command for this platform (detecting Homebrew when
-// applicable), and the runtime service restart that picks up the new build.
-func printUpgrade(w io.Writer, latest string) {
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "  "+display.Yellow("Upgrade to "+latest+":"))
-	fmt.Fprintf(w, "    %s\n", display.Bold(currentUpgradeCommand()))
-	fmt.Fprintf(w, "    %s  %s\n", display.Bold("oberth runtime service restart"), display.Dim("# pick up the new build"))
-}
-
-// upgradeCommand is the published install entry point for goos. It is the same
-// command docs/install.md gives, so a reader can compare the two.
-func upgradeCommand(goos string) string {
-	if goos == "windows" {
-		return "irm https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.ps1 | iex"
-	}
-	return "curl -fsSL https://raw.githubusercontent.com/SheathedSharp/option-berth/main/install.sh | sh"
-}
-
-// The help is grouped by what the reader is trying to do, not by which part of
-// the engine does it: observe runtime facts, operate services, integrate coding
-// agents & Attention, or maintain the local installation. The four layers match
-// docs/cli.md and are pinned by the contract test.
-const (
-	commandGroupFacts      = "facts"
-	commandGroupOperations = "operations"
-	commandGroupAgents     = "agents"
-	commandGroupInfra      = "infra"
-)
-
 func init() {
 	rootCmd.AddGroup(
-		&cobra.Group{ID: commandGroupFacts, Title: "Observe:"},
-		&cobra.Group{ID: commandGroupOperations, Title: "Operate:"},
-		&cobra.Group{ID: commandGroupAgents, Title: "Agents:"},
-		&cobra.Group{ID: commandGroupInfra, Title: "System:"},
+		&cobra.Group{ID: commandGroupBerth, Title: "Berth Lifecycle:"},
+		&cobra.Group{ID: commandGroupOperations, Title: "State & Kernel:"},
+		&cobra.Group{ID: commandGroupAgents, Title: "Agents & Diagnostics:"},
 	)
-	// cobra's built-in help command would otherwise land in a lone
-	// "Additional Commands" section, which breaks the layer grouping the
-	// contract test pins. It is setup tooling, so it belongs with the rest of
-	// Runtime and setup.
-	rootCmd.SetHelpCommandGroupID(commandGroupInfra)
-	rootCmd.SetCompletionCommandGroupID(commandGroupInfra)
-	installAgentHelp()
-	rootCmd.PersistentFlags().Bool("no-color", false, "Disable colored output")
-	rootCmd.Flags().BoolVarP(&versionFlag, "version", "v", false,
-		"Print the version and exit")
-	rootCmd.PersistentFlags().BoolVar(&noRuntimeServiceFlag, "no-runtime-service", false,
-		"Never talk to the oberth runtime service; scan directly instead")
-
-	// Error rendering is ours (docs/cli.md: one shape, and a --json caller gets
-	// JSON on stderr). cobra would otherwise print its own "Error: …" followed
-	// by the whole usage block.
-	rootCmd.SilenceErrors = true
-	rootCmd.SilenceUsage = true
-	rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		// pflag errors have no exported type; wrapping them here is what lets
-		// Execute tell "you used the command wrong" (exit 2) from a failure.
-		return usageError{err}
-	})
-
-	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		if versionFlag {
-			return nil
-		}
-		// Errors are rendered in Execute, after this command has returned and
-		// its flags are out of reach — so the JSON answer and active command
-		// path are captured here. --json is a per-command flag, never a
-		// persistent one.
-		activeCommandPath = cmd.CommandPath()
-		if f := cmd.Flags().Lookup("json"); f != nil {
-			jsonMode = f.Value.String() == "true"
-		}
-
-		if err := paths.RejectRetiredRuntimeServiceEnvironment(os.Getenv); err != nil {
-			return usageError{err}
-		}
-		if err := config.CheckRuntimeServiceConfigNames(config.Path()); err != nil {
-			return usageError{err}
-		}
-
-		cfg, warnings := config.Load()
-		for _, warning := range warnings {
-			fmt.Fprintln(os.Stderr, warning)
-		}
-		loadedConfig = cfg
-
-		// color: false in the config turns ANSI off, and so does an explicit
-		// --no-color. Color is never forced ON: that would corrupt piped output.
-		applyDisplayPreferences(cmd, cfg)
-
-		ports.RegisterServices(cfg.Services)
-
-		// The footer's release check runs beside the command, not before it:
-		// by the time the result is written, the answer is usually waiting.
-		startUpdateProbe(cmd)
-		return nil
-	}
+	rootCmd.PersistentFlags().BoolVar(&flagJSON, "json", false, "Output structured JSON")
+	rootCmd.PersistentFlags().StringVarP(&flagProject, "project", "C", "", "Target worktree directory (defaults to current working directory)")
+	rootCmd.PersistentFlags().BoolVar(&flagNoColor, "no-color", false, "Disable ANSI colors")
 }
 
-// errSilent asks for a non-zero exit without a further message: the command
-// has already reported the failure itself, as `--json` output does.
-var errSilent = errors.New("")
-
-// Execute runs the CLI and exits with the status docs/cli.md documents:
-// 0 ok, 1 failure, 2 usage, 130 interrupted.
+// Execute runs the root CLI and exits with stable process exit codes:
+// 0 = success, 1 = runtime failure / failed check, 2 = invalid usage / retired env.
 func Execute() {
-	if err := rejectRetiredRuntimeCommand(os.Args[1:]); err != nil {
-		for _, arg := range os.Args[1:] {
-			if arg == "--json" || arg == "--json=true" {
-				jsonMode = true
-			}
-			if arg == "--json=false" {
-				jsonMode = false
-			}
-		}
-		os.Exit(reportError(os.Stderr, usageError{err}))
-	}
+	rootCmd.Version = buildinfo.Version
 	err := rootCmd.Execute()
 	if err == nil {
-		printUpdateNotice()
 		return
 	}
-	code := reportError(os.Stderr, err)
-	if code == exitOK {
-		code = exitFail
+	code := 1
+	var ue usageError
+	var ec exitCodeError
+	var he hintError
+	switch {
+	case errors.As(err, &ec):
+		code = ec.code
+	case errors.As(err, &ue):
+		code = 2
+	case strings.Contains(err.Error(), "unknown flag") || strings.Contains(err.Error(), "unknown command"):
+		code = 2
+	}
+	if err.Error() != "" {
+		if flagJSON {
+			payload := map[string]any{"ok": false, "error": err.Error()}
+			if errors.As(err, &he) {
+				payload["code"] = he.Code
+				payload["error"] = he.Message
+				if he.Hint != "" {
+					payload["hint"] = he.Hint
+				}
+			}
+			enc := json.NewEncoder(os.Stderr)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(payload)
+		} else {
+			fmt.Fprintln(os.Stderr, "error:", err.Error())
+		}
 	}
 	os.Exit(code)
+}
+
+func checkRetiredEnv() error {
+	if err := paths.RejectRetiredRuntimeServiceEnvironment(os.Getenv); err != nil {
+		return exitCodeError{code: 2, err: err}
+	}
+	return nil
+}
+
+func resolveWorktreeRoot(flagVal string) (string, error) {
+	dir := strings.TrimSpace(flagVal)
+	if dir == "" {
+		dir = strings.TrimSpace(flagProject)
+	}
+	if dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		dir = wd
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", usageError{fmt.Errorf("resolve worktree %q: %w", dir, err)}
+	}
+	return abs, nil
+}
+
+func nearestConfig(dir string) (*groups.Config, error) {
+	cur := filepath.Clean(dir)
+	for {
+		for _, name := range append([]string{"berth.yaml"}, groups.ConfigNames()...) {
+			cand := filepath.Join(cur, name)
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return groups.Load(cand)
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return nil, failHint("not_found", fmt.Sprintf("no oberth.yaml found at or above %s", dir), "add an optional oberth.yaml or run zero-config `oberth up`")
+}
+
+func printJSON(v any) error {
+	return writeJSONTo(rootCmd.OutOrStdout(), v)
+}
+
+func writeJSONTo(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func shortPath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
+// runViaKernelOrLocal routes through a live Berth Kernel when available (auto-starting
+// on mutating actions unless BERTH_NO_KERNEL=1), falling back seamlessly to in-process
+// execution inside restricted sandboxes.
+func senseViaKernelOrLocal(ctx context.Context, req berth.SenseRequest) (berth.BerthState, error) {
+	c := kernel.NewClient("")
+	pCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	h, err := c.Health(pCtx)
+	cancel()
+	if err == nil && h.OK {
+		if st, kErr := c.Sense(ctx, req); kErr == nil {
+			return st, nil
+		}
+	}
+	return berth.Sense(ctx, req)
+}
+
+func senseAllViaKernelOrLocal(ctx context.Context, baseDir string) (berth.SenseAllResult, error) {
+	c := kernel.NewClient("")
+	pCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	h, err := c.Health(pCtx)
+	cancel()
+	if err == nil && h.OK {
+		if res, kErr := c.SenseAll(ctx, baseDir, h.ProxyPort); kErr == nil {
+			return res, nil
+		}
+	}
+	return berth.SenseAll(ctx, baseDir, 0)
+}
+
+func applyViaKernelOrLocal(ctx context.Context, req berth.ApplyRequest) (berth.ActionReceipt, error) {
+	c := kernel.NewClient("")
+	if !kernel.AutoStartDisabled() {
+		if req.Action != berth.ActionDown {
+			if h, err := c.EnsureRunning(ctx); err == nil && h.OK {
+				return c.Apply(ctx, req)
+			}
+		} else {
+			pCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			h, err := c.Health(pCtx)
+			cancel()
+			if err == nil && h.OK {
+				return c.Apply(ctx, req)
+			}
+		}
+	}
+	return berth.Apply(ctx, req)
+}
+
+func verifyViaKernelOrLocal(ctx context.Context, req berth.VerifyRequest) (berth.VerifyReceipt, error) {
+	c := kernel.NewClient("")
+	pCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	h, err := c.Health(pCtx)
+	cancel()
+	if err == nil && h.OK {
+		if res, kErr := c.Verify(ctx, req); kErr == nil {
+			return res, nil
+		}
+	}
+	return berth.Verify(ctx, req)
 }

@@ -25,9 +25,9 @@ class AreasTests(unittest.TestCase):
             "README.zh.md",
             "CONTRIBUTING.md",
             "skills/option-berth/SKILL.md",
-            "skills/option-berth/references/operations.md",
+            "skills/option-berth/references/berth-v5.md",
             "engine/internal/skill/bundle/SKILL.md",
-            "engine/internal/skill/bundle/references/operations.md",
+            "engine/internal/skill/bundle/references/berth-v5.md",
             ".claude-plugin/marketplace.json",
         ):
             with self.subTest(path=path):

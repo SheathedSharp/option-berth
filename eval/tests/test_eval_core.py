@@ -718,11 +718,12 @@ elif args[:2] == ["attn", "notes"]:
     print(json.dumps({"status": "notes", "source": "persisted", "active": [], "resolved": []}))
 elif args[:2] == ["attn", "status"]:
     print(json.dumps({"enabled": False, "quality": {"model_calls": 0}}))
-elif args[:3] == ["runtime", "service", "run"]:
+elif args[:2] == ["kernel", "run"] or args[:3] == ["runtime", "service", "run"]:
     pass
-elif args[:2] == ["runtime", "service"]:
-    if args[2:3] == ["status"]:
-        print(json.dumps({"running": True, "pid": 0}))
+elif args[:2] == ["kernel", "status"] or args[:3] == ["runtime", "service", "status"]:
+    print(json.dumps({"running": True, "pid": 0}))
+elif args[:2] == ["kernel", "stop"] or args[:3] == ["runtime", "service", "stop"]:
+    print(json.dumps({"stopped": True}))
 elif cmd == "up":
     started, errors = [], []
     pids = _load_pids()
@@ -748,7 +749,7 @@ elif cmd == "up":
     _save_pids(pids)
     print(json.dumps({"services": started, "errors": errors}))
     sys.exit(1 if errors else 0)
-elif cmd == "status":
+elif cmd in ("status", "sense"):
     entries = []
     for service in services():
         port = service.get("port")
@@ -777,9 +778,11 @@ FAKE_OBERTH_UP_FAILS = '''#!/usr/bin/env python3
 import json, sys
 args = sys.argv[1:]
 cmd = args[0] if args else ""
-if args[:3] == ["runtime", "service", "status"]:
+if args[:2] == ["kernel", "status"] or args[:3] == ["runtime", "service", "status"]:
     print(json.dumps({"running": True, "pid": 0}))
-elif args[:3] == ["runtime", "service", "run"]:
+elif args[:2] == ["kernel", "run"] or args[:3] == ["runtime", "service", "run"]:
+    sys.exit(0)
+elif args[:2] == ["kernel", "stop"] or args[:3] == ["runtime", "service", "stop"]:
     sys.exit(0)
 elif cmd == "doctor" and "--only" in args and "listener_observation" in args:
     print(json.dumps({
@@ -794,7 +797,7 @@ elif cmd == "up":
     print(json.dumps({"error": {"code": "observation_empty", "message": "no table",
                                 "hint": "retry outside the sandbox"}}), file=sys.stderr)
     sys.exit(1)
-elif cmd == "status":
+elif cmd in ("status", "sense"):
     print(json.dumps({"worktree": {"services": []}}))
 '''
 
@@ -2931,11 +2934,11 @@ class HardeningAndIsolationTests(unittest.TestCase):
                 self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", built)
                 self.assertNotIn("ANTHROPIC_AUTH_TOKEN", built)
                 self.assertEqual(
-                    built["BERTH_RUNTIME_SERVICE_SOCKET"],
-                    str(env.berth_home / "runtime-service.sock"),
+                    built["BERTH_KERNEL_SOCKET"],
+                    str(env.berth_home / "kernel.sock"),
                 )
                 for key in (
-                    "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+                    "HOME", "BERTH_HOME", "BERTH_KERNEL_SOCKET",
                     "TMPDIR", "TMP", "TEMP",
                     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
                     "CODEX_HOME",
@@ -2944,8 +2947,8 @@ class HardeningAndIsolationTests(unittest.TestCase):
                         lib.under(built[key], env.run_root),
                         f"{key}={built[key]!r} escaped run_root={env.run_root}",
                     )
-                # Shimmed oberth must refuse mismatched BERTH_RUNTIME_SERVICE_SOCKET too.
-                bad_env = {**built, "BERTH_RUNTIME_SERVICE_SOCKET": "/run/user/9999/option-berth/runtime-service.sock"}
+                # Shimmed oberth must refuse mismatched BERTH_KERNEL_SOCKET too.
+                bad_env = {**built, "BERTH_KERNEL_SOCKET": "/run/user/9999/option-berth/kernel.sock"}
                 proc = subprocess.run(
                     [str(env.shim_dir / "oberth"), "status"],
                     cwd=str(env.home), env=bad_env, capture_output=True, text=True,

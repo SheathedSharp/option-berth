@@ -1,21 +1,58 @@
-// Command gen-schema writes the checked-in JSON Schemas to disk: the runtime service
-// protocol schema, generated from the Go types in internal/state and
-// internal/runtimesvc/rpc, and the oberth.yaml manifest schema, generated from
-// internal/groups. It is driven by a //go:generate directive in
-// internal/runtimesvc/rpc/schema.go; CI fails when a checked-in file differs from
-// what this command produces.
+// Command gen-schema writes the checked-in Option-Berth v5 JSON Schemas to disk:
+// protocol.schema.json (Berth Kernel HTTP/SSE + BerthState/Receipt models),
+// manifest.schema.json (optional oberth.yaml/berth.yaml schema), and
+// mcp.schema.json (3-primitive MCP contract: berth_sense, berth_apply, berth_verify).
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/invopop/jsonschema"
+	"github.com/sheathedsharp/option-berth/engine/internal/berth"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/kernel"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
-	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
+
+type protocolEnvelope struct {
+	BerthState    berth.BerthState     `json:"berth_state"`
+	SenseAll      berth.SenseAllResult `json:"sense_all"`
+	ActionReceipt berth.ActionReceipt  `json:"action_receipt"`
+	VerifyReceipt berth.VerifyReceipt  `json:"verify_receipt"`
+	KernelHealth  kernel.HealthStatus  `json:"kernel_health"`
+	KernelEvent   kernel.Event         `json:"kernel_event"`
+	Port          state.Port           `json:"port"`
+	Group         state.Group          `json:"group"`
+}
+
+func marshalProtocolSchema() []byte {
+	r := &jsonschema.Reflector{DoNotReference: false}
+	sc := r.Reflect(&protocolEnvelope{})
+	sc.ID = "https://github.com/sheathedsharp/option-berth/engine/docs/schema/protocol.schema.json"
+	raw, err := json.Marshal(sc)
+	if err != nil {
+		panic(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		panic(err)
+	}
+	doc["protocol_version"] = kernel.ProtocolVersion
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
 
 func main() {
 	out := flag.String("o", filepath.Join("docs", "schema", "protocol.schema.json"),
@@ -34,7 +71,7 @@ func main() {
 	if mcpSchema == "" {
 		mcpSchema = filepath.Join(filepath.Dir(*out), "mcp.schema.json")
 	}
-	if err := run(*out, rpc.Marshal()); err != nil {
+	if err := run(*out, marshalProtocolSchema()); err != nil {
 		fmt.Fprintln(os.Stderr, "gen-schema:", err)
 		os.Exit(1)
 	}

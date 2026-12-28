@@ -36,7 +36,7 @@ type NormalizedEvent struct {
 	Raw            map[string]any
 }
 
-var oberthMCPTool = regexp.MustCompile(`(?i)(mcp[_\-.].*option[-_]berth|(^|[_\-.])oberth_(inspect|logs|up|restart|down)$)`)
+var oberthMCPTool = regexp.MustCompile(`(?i)(mcp[_\-.].*option[-_]berth|(^|[_\-.])(oberth_(inspect|logs|up|restart|down)|berth_(sense|apply|verify))$)`)
 
 // NormalizeHookEvent parses stdin JSON from any supported host.
 func NormalizeHookEvent(raw []byte, fallbackCwd string) (NormalizedEvent, error) {
@@ -213,7 +213,8 @@ func IsOberthToolOrCommand(ev NormalizedEvent) bool {
 		return true
 	}
 	switch tool {
-	case "oberth_inspect", "oberth_logs", "oberth_up", "oberth_restart", "oberth_down":
+	case "berth_sense", "berth_apply", "berth_verify",
+		"oberth_inspect", "oberth_logs", "oberth_up", "oberth_restart", "oberth_down":
 		return true
 	}
 	cmd := strings.TrimSpace(ev.Command)
@@ -222,12 +223,16 @@ func IsOberthToolOrCommand(ev NormalizedEvent) bool {
 	}
 	lower := strings.ToLower(cmd)
 	for _, verb := range []string{
+		"oberth sense",
 		"oberth status",
 		"oberth logs",
 		"oberth up",
+		"oberth fork",
 		"oberth restart",
+		"oberth checkpoint",
+		"oberth reset",
 		"oberth down",
-		"oberth runtime inspect",
+		"oberth verify",
 	} {
 		if strings.Contains(lower, verb) {
 			return true

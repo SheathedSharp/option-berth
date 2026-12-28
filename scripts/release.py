@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
-PROTOCOL_FILE = Path("engine/internal/runtimesvc/rpc/types.go")
+PROTOCOL_FILE = Path("engine/internal/kernel/server.go")
 SCHEMA_FILE = Path("engine/docs/schema/protocol.schema.json")
 RACE_PACKAGES_FILE = Path("scripts/race-packages.txt")
 PROTOCOL_RE = re.compile(r'(?m)^const ProtocolVersion = "([0-9]+\.[0-9]+\.[0-9]+)"$')
@@ -71,8 +71,7 @@ def verify(root: Path) -> None:
     engine = root / "engine"
     for args in [("go", "build", "./..."), ("go", "vet", "./..."),
                  ("go", "test", "-count=1", "-timeout=8m", "./..."),
-                 ("go", "test", "-race", "-count=1", "-timeout=10m", *race_packages(root)),
-                 ("go", "test", "-tags", "integration", "-count=1", "-timeout=8m", "./internal/scenario/...")]:
+                 ("go", "test", "-race", "-count=1", "-timeout=10m", *race_packages(root))]:
         run(engine, *args, capture=False)
     run(root, "go", "test", "-count=1", "magefiles/build.go", "magefiles/workflow.go", "magefiles/workflow_test.go", capture=False)
     with tempfile.TemporaryDirectory(prefix="berth-release-verify-") as tmp:

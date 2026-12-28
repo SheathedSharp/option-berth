@@ -123,8 +123,9 @@ def _runtime_service_detached_script(
         "os.dup2(_lf, 2)\n"
         + _DETACHED_CLOSE_FDS
         + f"os.environ['BERTH_HOME'] = {json.dumps(berth_home)}\n"
-        "os.environ['BERTH_RUNTIME_SERVICE_DETACHED'] = '1'\n"
-        f"os.execv({json.dumps(real_binary)}, [{json.dumps(shim_oberth)}, 'runtime', 'service', 'run'])\n"
+        + f"os.environ['BERTH_KERNEL_SOCKET'] = {json.dumps(os.path.join(berth_home, 'kernel.sock'))}\n"
+        + "os.environ['BERTH_PROXY_PORT'] = '0'\n"
+        + f"os.execv({json.dumps(real_binary)}, [{json.dumps(shim_oberth)}, 'kernel', 'run'])\n"
     )
 
 
@@ -424,7 +425,7 @@ _SUDO_UNSET_ENV_KEYS = (
     "SUDO_GID",
 )
 _SUDO_ENV_OVERRIDE_KEYS = frozenset({
-    "HOME", "BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET",
+    "HOME", "BERTH_HOME", "BERTH_KERNEL_SOCKET", "BERTH_PROXY_PORT", "BERTH_RUNTIME_SERVICE_SOCKET",
     "BERTH_NO_UPDATE_CHECK", "NO_COLOR", "PATH",
     "TMPDIR", "TMP", "TEMP",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",

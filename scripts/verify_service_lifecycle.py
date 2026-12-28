@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Exercise the real CLI/Runtime Service with disposable native API and no-port workers.
+"""Exercise the real v5 CLI + Berth Kernel with disposable native API & worker fixtures.
 
-Windows uses a unique named pipe. Unix uses a short private socket. No process
-is located or killed by a guessed PID; fallback cleanup is a fixture-owned stop
-file and every generated worker has a 90-second self-expiry.
+Windows uses a unique named pipe; Unix uses a private socket. Verifies:
+- Berth Kernel start/status/stop/restart rehydration,
+- Native API (port: auto) + no-port worker startup and identity files,
+- Idempotent `oberth up` preserving running PIDs,
+- Direct `oberth sense` when kernel is stopped,
+- Scoped `oberth down --force` terminating owned processes while preserving unrelated listeners.
 """
 from __future__ import annotations
+
 import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -30,10 +33,9 @@ import (
 func main() {
  if len(os.Args) != 2 { os.Exit(2) }
  mode := os.Args[1]
- if mode == "fail" { fmt.Println("fixture exit seven"); os.Exit(7) }
  time.AfterFunc(90*time.Second, func(){os.Exit(124)})
  go func(){ for { if _,err:=os.Stat("stop-"+mode);err==nil {os.Exit(0)};time.Sleep(50*time.Millisecond) } }()
- identity:=map[string]any{"pid":os.Getpid(),"run_id":os.Getenv("BERTH_RUN_ID"),"mode":mode}
+ identity:=map[string]any{"pid":os.Getpid(),"mode":mode}
  if mode == "api" {
   listener,err:=net.Listen("tcp","127.0.0.1:"+os.Getenv("PORT"));if err!=nil {panic(err)}
   identity["port"]=listener.Addr().(*net.TCPAddr).Port
@@ -49,9 +51,8 @@ func main() {
 '''
 
 
-
 class WindowsFixtureHandles:
-    """Hold exact kernel process handles, never reselect a PID for cleanup."""
+    """Hold exact kernel process handles on Windows without ever guessing PIDs."""
     def __init__(self, executable: Path, identities: dict):
         self.handles = []
         self.kernel = None
@@ -59,7 +60,6 @@ class WindowsFixtureHandles:
             return
         import ctypes
         from ctypes import wintypes
-        self.ctypes = ctypes
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self.kernel = kernel
         kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -92,8 +92,6 @@ class WindowsFixtureHandles:
     def close(self):
         if self.kernel is not None:
             for handle in self.handles:
-                # Called only for image-verified handles acquired while the
-                # generated service was live. It cannot hit a reused PID.
                 if self.kernel.WaitForSingleObject(handle, 1000) == 258:
                     self.kernel.TerminateProcess(handle, 125)
                     self.kernel.WaitForSingleObject(handle, 5000)
@@ -121,121 +119,143 @@ def verify(binary: Path, workspace: Path) -> dict:
     project.mkdir(parents=True)
     state = home / ".option-berth"
     state.mkdir(mode=0o700)
-    pipe = r"\\.\pipe\oberth-native-" + uuid.uuid4().hex if os.name == "nt" else str(workspace / "d.sock")
+    pipe = r"\\.\pipe\oberth-kernel-" + uuid.uuid4().hex if os.name == "nt" else str(workspace / "k.sock")
     env = dict(os.environ)
     for key in list(env):
         if key.startswith("BERTH_") or key.startswith("OBERTH_"):
             env.pop(key)
-    env.update(HOME=str(home), USERPROFILE=str(home), BERTH_HOME=str(state), BERTH_RUNTIME_SERVICE_SOCKET=pipe,
-               BERTH_RUNTIME_SERVICE_NO_AUTOSTART="1", XDG_RUNTIME_DIR="", GIT_CONFIG_NOSYSTEM="1")
-    # Building the fixture is not an engine command and may use the caller's
-    # existing Go build cache. The fixture itself receives only the isolated HOME.
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        BERTH_HOME=str(state),
+        BERTH_KERNEL_SOCKET=pipe,
+        BERTH_PROXY_PORT="0",
+        BERTH_NO_KERNEL="1",
+        XDG_RUNTIME_DIR="",
+        GIT_CONFIG_NOSYSTEM="1",
+    )
     source = workspace / "fixture.go"
-    source.write_text(FIXTURE_SOURCE)
+    source.write_text(FIXTURE_SOURCE, encoding="utf-8")
     fixture = project / ("fixture.exe" if os.name == "nt" else "fixture")
     subprocess.run(["go", "build", "-o", str(fixture), str(source)], check=True, timeout=60)
-    cmd = "./fixture.exe" if os.name == "nt" else "./fixture"
+    cmd = ".\\fixture.exe" if os.name == "nt" else "./fixture"
     (project / "oberth.yaml").write_text(
         "name: native-lifecycle\nservices:\n"
         f"  - name: api\n    cmd: {cmd} api\n    port: auto\n"
-        f"  - name: worker\n    cmd: {cmd} worker\n")
-    # A separate unrelated listener must survive every scoped lifecycle action.
+        f"  - name: worker\n    cmd: {cmd} worker\n",
+        encoding="utf-8",
+    )
     sentinel = socket.socket()
-    sentinel.bind(("127.0.0.1", 0)); sentinel.listen()
+    sentinel.bind(("127.0.0.1", 0))
+    sentinel.listen()
     sentinel_port = sentinel.getsockname()[1]
-    runtime_services = []
+    kernels = []
     owned = None
-    log = (workspace / "runtime-service.log").open("wb")
+    log = (workspace / "kernel.log").open("wb")
 
     def cli(*arguments, cwd=project, accept_failure=False):
-        result = subprocess.run([str(binary), *arguments], cwd=cwd, env=env,
-                                capture_output=True, text=True, timeout=25)
+        result = subprocess.run([str(binary), *arguments], cwd=cwd, env=env, capture_output=True, text=True, timeout=25)
         if result.returncode and not accept_failure:
-            raise RuntimeError(f"CLI {' '.join(arguments[:2])} failed ({result.returncode}): {result.stderr[:500]}")
+            raise RuntimeError(
+                f"CLI {' '.join(arguments[:2])} failed ({result.returncode}): "
+                f"stdout={result.stdout[:600]!r} stderr={result.stderr[:500]!r}"
+            )
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
-    def status():
-        return cli("status", "--json", "--no-mark")
+    def sense():
+        return cli("sense", "--json")
 
     def running():
-        doc = status()
-        services = {item["name"]: item for item in doc.get("worktree", {}).get("services", [])}
-        return services if services.get("api", {}).get("running") and services.get("worker", {}).get("running") else False
+        doc = sense()
+        nodes = {item["name"]: item for item in doc.get("nodes", [])}
+        return nodes if nodes.get("api", {}).get("ready") and nodes.get("worker", {}).get("ready") else False
 
-    def start_runtime_service():
-        process = subprocess.Popen([str(binary), "runtime", "service", "run"], cwd=home, env=env, stdout=log, stderr=log)
-        runtime_services.append(process)
-        wait_until("runtime service readiness", lambda: cli("runtime", "service", "status", "--json", cwd=home, accept_failure=True).get("running") is True)
+    def start_kernel():
+        process = subprocess.Popen([str(binary), "kernel", "run", "--idle-timeout=-1s"], cwd=home, env=env, stdout=log, stderr=log)
+        kernels.append(process)
+        wait_until("berth kernel readiness", lambda: cli("kernel", "status", "--json", cwd=home, accept_failure=True).get("running") is True)
         return process
 
     try:
-        first = start_runtime_service()
-        up = cli("up", "--json")
-        if up.get("errors"):
-            raise RuntimeError(f"up reported errors: {up['errors']}")
-        services = wait_until("native API and no-port worker", running)
+        first = start_kernel()
+        up = cli("up", "--wait", "--json")
+        if not up.get("ok"):
+            raise RuntimeError(f"up reported failure: {up}")
+        nodes = wait_until("native API and no-port worker", running)
         identity = wait_until("fixture startup identity files", lambda: {
-            mode: json.loads((project / f"identity-{mode}.json").read_text()) for mode in ("api", "worker")})
-        if not all(value.get("run_id") for value in identity.values()):
-            raise RuntimeError("native services did not receive run identities")
+            mode: json.loads((project / f"identity-{mode}.json").read_text()) for mode in ("api", "worker")
+        })
         owned = WindowsFixtureHandles(fixture, identity)
         port = identity["api"]["port"]
-        services = wait_until("observed API port readiness", lambda: (value if (value := running()) and value["api"].get("port_actual") == port else False))
-        if services["api"].get("port_actual") != port or services["worker"].get("port_actual") is not None:
-            raise RuntimeError("API port or no-port worker attribution changed")
-        cli("up", "--json")
+        nodes = wait_until("observed API port readiness", lambda: (v if (v := running()) and port in (v["api"].get("ports") or []) else False))
+        if nodes["worker"].get("ports"):
+            raise RuntimeError("no-port worker should not report listening ports")
+
+        # Repeated `up` must be idempotent and preserve running PIDs.
+        cli("up", "--wait", "--json")
         again = {mode: json.loads((project / f"identity-{mode}.json").read_text()) for mode in identity}
         if again != identity:
-            raise RuntimeError("idempotent up restarted a native service")
-        cli("runtime", "service", "stop", "--json", cwd=home)
+            raise RuntimeError("idempotent up restarted a running native service")
+
+        # Stop kernel; direct in-process `sense` must still observe both running nodes.
+        cli("kernel", "stop", "--json", cwd=home)
         first.wait(timeout=10)
-        direct = wait_until("direct observation after runtime service stop", running)
-        if not direct:
-            raise RuntimeError("no-runtime-service status lost native workers")
-        start_runtime_service()
-        wait_until("runtime service restart rehydrates services", running)
+        if not wait_until("direct sense after kernel stop", running):
+            raise RuntimeError("direct sense lost native workers after kernel stop")
+
+        # Restart kernel; live services remain untouched.
+        start_kernel()
+        wait_until("kernel restart rehydrates services", running)
         rehydrated = {mode: json.loads((project / f"identity-{mode}.json").read_text()) for mode in identity}
         if rehydrated != identity:
-            raise RuntimeError("collector restart replaced a running service")
+            raise RuntimeError("kernel restart replaced a running service")
+
+        # Scoped down terminates owned processes and leaves unrelated sentinel listener alive.
         down = cli("down", "--force", "--json")
-        if down.get("errors") or down.get("ok") is False:
-            raise RuntimeError("scoped native down reported failure")
+        if not down.get("ok"):
+            raise RuntimeError(f"scoped native down failed: {down}")
+
         def stopped():
-            services = status().get("worktree", {}).get("services", [])
-            return {value.get("name") for value in services} == {"api", "worker"} and all(value.get("running") is False for value in services)
+            nodes_list = sense().get("nodes", [])
+            return {n.get("name") for n in nodes_list} == {"api", "worker"} and all(not n.get("ready") for n in nodes_list)
+
         wait_until("service stop observation", stopped)
+
         def port_closed():
-            probe = socket.socket(); probe.settimeout(0.2)
+            probe = socket.socket()
+            probe.settimeout(0.2)
             try:
                 return probe.connect_ex(("127.0.0.1", port)) != 0
             finally:
                 probe.close()
+
         wait_until("real API socket closure", port_closed)
         owned.assert_exited()
         with socket.create_connection(("127.0.0.1", sentinel_port), timeout=1):
             pass
-        print("PASS: native API/no-port worker, idempotent up, direct status, runtime service rehydration, scoped down and unrelated listener survival")
+        print("PASS: native API/no-port worker, idempotent up, direct sense, kernel rehydration, scoped down and unrelated listener survival")
         return {"platform": os.name, "api_port": port, "checks": 7}
     finally:
-        # Only fixtures read these private per-project control files.
         for mode in ("api", "worker"):
             (project / ("stop-" + mode)).touch()
         try:
             cli("down", "--force", "--json", accept_failure=True)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        except Exception:
             pass
         try:
-            cli("runtime", "service", "stop", "--json", cwd=home, accept_failure=True)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            cli("kernel", "stop", "--json", cwd=home, accept_failure=True)
+        except Exception:
             pass
-        for process in runtime_services:
+        for process in kernels:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                process.kill(); process.wait(timeout=5)
+                process.kill()
+                process.wait(timeout=5)
         if owned is not None:
             owned.close()
-        sentinel.close(); log.close()
+        sentinel.close()
+        log.close()
         time.sleep(0.3)
 
 

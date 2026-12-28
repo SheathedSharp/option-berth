@@ -42,17 +42,21 @@ import (
 // File names inside Dir. Each is exported as a constant so a caller that needs
 // to recognise a file (doctor, the corruption path) does not retype the string.
 const (
-	DirName    = ".option-berth"
-	ConfigFile = "config.yaml"
-	DBFile     = "option-berth.db"
-	SocketFile = "runtime-service.sock"
-	LockFile   = "runtime-service.lock"
-	LogFile    = "runtime-service.log"
-	RunsFile   = "runs.json"
+	DirName          = ".option-berth"
+	ConfigFile       = "config.yaml"
+	DBFile           = "option-berth.db"
+	SocketFile       = "runtime-service.sock"
+	LockFile         = "runtime-service.lock"
+	LogFile          = "runtime-service.log"
+	KernelSocketFile = "kernel.sock"
+	KernelLockFile   = "kernel.lock"
+	KernelLogFile    = "kernel.log"
+	RunsFile         = "runs.json"
 
-	LogsDir     = "logs"
-	DraftsDir   = "drafts"
-	ProfilesDir = "profiles"
+	LogsDir       = "logs"
+	DraftsDir     = "drafts"
+	ProfilesDir   = "profiles"
+	BerthsDirName = "berths"
 	// PrepareDir holds the content fingerprints that let `up` skip a prepare
 	// step whose declared inputs have not changed. It is a cache, not a
 	// declaration: deleting it only makes the next start slower.
@@ -108,6 +112,8 @@ const (
 	// SocketEnv points the runtime service somewhere specific, for a socket on a tmpfs
 	// or a caller that already knows where to look.
 	SocketEnv = "BERTH_RUNTIME_SERVICE_SOCKET"
+	// KernelSocketEnv overrides the Berth Kernel socket path.
+	KernelSocketEnv = "BERTH_KERNEL_SOCKET"
 	// DBEnv points the database somewhere specific.
 	DBEnv = "BERTH_DB"
 	// LogDirEnv relocates the per-service logs `oberth start` writes.
@@ -118,6 +124,9 @@ const (
 // no directory of its own, so the socket-related helpers below have to special
 // case it.
 const WindowsPipe = `\\.\pipe\option-berth-runtime-service`
+
+// KernelWindowsPipe is the named pipe the Berth Kernel listens on under Windows.
+const KernelWindowsPipe = `\\.\pipe\option-berth-kernel`
 
 // Dir is the directory option-berth owns: $BERTH_HOME if set, else ~/.option-berth.
 //
@@ -147,6 +156,50 @@ func EnsureDir() (string, error) {
 	}
 	return dir, nil
 }
+
+// BerthsDir is `$BERTH_HOME/berths`, storing per-worktree ephemeral compose
+// overlays, tracked-DB CoW shields, and berth runtime metadata.
+func BerthsDir() string {
+	return filepath.Join(Dir(), BerthsDirName)
+}
+
+// BerthDir returns `$BERTH_HOME/berths/<worktreeID>`, failing closed on empty
+// or path-traversal IDs.
+func BerthDir(worktreeID string) string {
+	clean := filepath.Base(strings.TrimSpace(worktreeID))
+	if clean == "" || clean == "." || clean == ".." || clean == string(filepath.Separator) {
+		return filepath.Join(BerthsDir(), "unknown")
+	}
+	return filepath.Join(BerthsDir(), clean)
+}
+
+// KernelSocket returns the local IPC address for the Berth Kernel.
+func KernelSocket() string {
+	if override := strings.TrimSpace(os.Getenv(KernelSocketEnv)); override != "" {
+		return override
+	}
+	if runtime.GOOS == "windows" {
+		return KernelWindowsPipe
+	}
+	if override := strings.TrimSpace(os.Getenv(HomeEnv)); override != "" {
+		return filepath.Join(override, KernelSocketFile)
+	}
+	if dir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); dir != "" {
+		return filepath.Join(dir, "option-berth", KernelSocketFile)
+	}
+	return filepath.Join(Dir(), KernelSocketFile)
+}
+
+// KernelLock sits beside KernelSocket (or inside Dir for named pipes).
+func KernelLock(socket string) string {
+	if strings.HasPrefix(socket, `\\`) || filepath.Dir(socket) == "." {
+		return filepath.Join(Dir(), KernelLockFile)
+	}
+	return filepath.Join(filepath.Dir(socket), KernelLockFile)
+}
+
+// KernelLogPath is the Berth Kernel's log file inside Dir.
+func KernelLogPath() string { return filepath.Join(Dir(), KernelLogFile) }
 
 // Socket is the address the runtime service listens on.
 //

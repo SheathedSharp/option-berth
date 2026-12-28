@@ -320,6 +320,17 @@ func HasComposeFile(root string) bool {
 	return ok
 }
 
+// FindComposeFile returns the slash-separated relative path of the project's
+// primary Compose file (root or shallow nested deployment directory), or ""
+// when none exists.
+func FindComposeFile(root string) string {
+	rel, _, ok := readComposeFile(root)
+	if !ok {
+		return ""
+	}
+	return rel
+}
+
 // readComposeFile locates the project's primary compose file (preferring root
 // files in Docker Compose's own order, then shallow nested deployment files up
 // to depth 3) and returns its slash-separated relative path and bytes.

@@ -159,6 +159,7 @@ type Registry struct {
 func NewRegistry() *Registry {
 	r := &Registry{drivers: make(map[string]Provider)}
 	r.Register(NewFSDriver())
+	r.Register(NewSQLiteDriver())
 	r.Register(NewRedisDriver())
 	r.Register(NewPostgresDriver())
 	return r

@@ -453,15 +453,20 @@ def preflight(
             )
         _, status_doc = env.status(project)
         if isinstance(status_doc, dict):
+            cov = status_doc.get("coverage")
+            if cov not in (None, "observable"):
+                raise PreflightError(
+                    f"preflight sense coverage is not observable: {cov!r}"
+                )
             obs = status_doc.get("observation")
             if isinstance(obs, dict) and obs.get("state") not in (None, "observable"):
                 raise PreflightError(
                     f"preflight status observation is not observable: {json.dumps(obs)[:400]}"
                 )
-        services = (status_doc.get("worktree") or {}).get("services") if isinstance(status_doc, dict) else []
-        if not services or not services[0].get("running"):
+        nodes = (status_doc.get("nodes") or (status_doc.get("worktree") or {}).get("services") or []) if isinstance(status_doc, dict) else []
+        if not nodes or not (nodes[0].get("ready") or nodes[0].get("running")):
             raise PreflightError(
-                f"preflight service did not appear in status: up={json.dumps(doc)[:1200]} "
+                f"preflight service did not appear in sense/status: up={json.dumps(doc)[:1200]} "
                 f"status={json.dumps(status_doc)[:1200]}"
             )
     finally:
@@ -494,9 +499,10 @@ def _assert_listener_observation_ok(doctor: subprocess.CompletedProcess[str]) ->
             f"  {json.dumps(lo or doc)[:800]}"
         )
     detail = str(lo.get("detail") or "")
-    if "cli: observable" not in detail or "runtime_service: observable" not in detail:
+    has_host = ("kernel: observable" in detail) or ("runtime_service: observable" in detail)
+    if "cli: observable" not in detail or not has_host:
         raise PreflightError(
-            "preflight listener_observation requires both CLI and runtime_service observability, "
+            "preflight listener_observation requires both CLI and kernel observability, "
             f"got detail={detail!r}"
         )
 

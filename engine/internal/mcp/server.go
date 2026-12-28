@@ -7,31 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/sheathedsharp/option-berth/engine/internal/attn"
+	"github.com/sheathedsharp/option-berth/engine/internal/berth"
 )
 
 const defaultMaxMessageBytes = 4 << 20
 
-// ToolUsage describes one completed MCP tool call for optional local usage
-// accounting. Nothing here carries logs, commands, or raw secrets.
-type ToolUsage struct {
-	Tool            string
-	Scope           string
-	WorktreeRoot    string
-	Delta           bool
-	LogsMode        string
-	ServicesCount   int
-	RootCauses      int
-	ImpactedCount   int
-	AlertsDelivered int
-	BytesSaved      int64
-}
+var errLineTooLong = errors.New("mcp: line exceeds max message size")
 
-// Options configures the MCP stdio server.
+// Options configures the v5 3-primitive MCP stdio server.
 type Options struct {
 	Backend         Backend
 	PinnedWorktree  string
@@ -40,15 +29,12 @@ type Options struct {
 	Version         string
 	ErrOut          io.Writer
 	MaxMessageBytes int
-	AlertPolicy     *attn.DeliveryPolicy
-	OnToolCall      func(ToolUsage)
 }
 
-// Server is a bidirectional MCP stdio server.
+// Server is a compact bidirectional MCP stdio server exposing berth_sense,
+// berth_apply, and berth_verify.
 type Server struct {
-	opts    Options
-	alerts  *alertSession
-	inspect *inspectSession
+	opts Options
 
 	initialized atomic.Bool
 	clientRoots atomic.Bool
@@ -66,12 +52,13 @@ type Server struct {
 	pendingMu sync.Mutex
 	pending   map[string]chan Message
 	nextSrvID atomic.Uint64
-
-	resources *resourceHub
 }
 
-// NewServer builds a server from options.
+// NewServer constructs an MCP stdio server.
 func NewServer(opts Options) *Server {
+	if opts.Backend == nil {
+		opts.Backend = NewKernelBackend("")
+	}
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
@@ -81,30 +68,27 @@ func NewServer(opts Options) *Server {
 	if opts.MaxMessageBytes <= 0 {
 		opts.MaxMessageBytes = defaultMaxMessageBytes
 	}
-	s := &Server{
+	return &Server{
 		opts:     opts,
-		alerts:   newAlertSession(),
-		inspect:  newInspectSession(),
 		inflight: map[string]context.CancelFunc{},
 		pending:  map[string]chan Message{},
 	}
-	s.resources = newResourceHub(s)
-	return s
 }
 
-// Serve runs until EOF, ctx cancellation, or a fatal read error.
+// Serve processes JSON-RPC 2.0 frames over stdio until EOF or context cancel.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
 	s.serveCtx = serveCtx
 	s.out = newJSONLWriter(w)
 	reader := bufio.NewReader(r)
+
 	shutdown := func() {
 		serveCancel()
 		s.cancelAllInflight()
 		s.wg.Wait()
-		s.resources.shutdown()
 	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -119,7 +103,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				return nil
 			}
 			if errors.Is(err, errLineTooLong) {
-				_ = s.writeResponse(nil, &JSONRPCError{Code: ErrInvalid, Message: "message exceeds max size"})
+				_ = s.writeError(nil, &JSONRPCError{Code: ErrInvalid, Message: "message exceeds max size"})
 				continue
 			}
 			shutdown()
@@ -131,7 +115,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		}
 		var msg Message
 		if err := json.Unmarshal(line, &msg); err != nil {
-			_ = s.writeResponse(nil, &JSONRPCError{Code: ErrParse, Message: "Parse error"})
+			_ = s.writeError(nil, &JSONRPCError{Code: ErrParse, Message: "Parse error"})
 			continue
 		}
 		if len(msg.Method) > 0 && len(msg.ID) == 0 {
@@ -145,18 +129,13 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		if len(msg.ID) == 0 {
 			continue
 		}
-		idKey := string(msg.ID)
 		if msg.Method == "initialize" {
 			result, rpcErr := s.handleInitialize(msg.Params)
-			s.wg.Add(1)
-			go func(id json.RawMessage, result any, rpcErr *JSONRPCError) {
-				defer s.wg.Done()
-				if rpcErr != nil {
-					_ = s.writeResponse(id, rpcErr)
-					return
-				}
-				_ = s.writeResult(id, result)
-			}(msg.ID, result, rpcErr)
+			if rpcErr != nil {
+				_ = s.writeError(msg.ID, rpcErr)
+			} else {
+				_ = s.writeResult(msg.ID, result)
+			}
 			continue
 		}
 		if !s.initialized.Load() && msg.Method != "ping" {
@@ -164,9 +143,10 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			if msg.Method == "" {
 				code = ErrInvalid
 			}
-			_ = s.writeResponse(msg.ID, &JSONRPCError{Code: code, Message: "Server not initialized"})
+			_ = s.writeError(msg.ID, &JSONRPCError{Code: code, Message: "Server not initialized"})
 			continue
 		}
+		idKey := string(msg.ID)
 		reqCtx, cancel := context.WithCancel(serveCtx)
 		s.inflightMu.Lock()
 		s.inflight[idKey] = cancel
@@ -182,7 +162,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			}()
 			result, rpcErr := s.dispatch(reqCtx, m)
 			if rpcErr != nil {
-				_ = s.writeResponse(m.ID, rpcErr)
+				_ = s.writeError(m.ID, rpcErr)
 				return
 			}
 			_ = s.writeResult(m.ID, result)
@@ -190,283 +170,362 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	}
 }
 
-func (s *Server) dispatch(ctx context.Context, msg Message) (any, *JSONRPCError) {
-	switch msg.Method {
-	case "initialize":
-		return s.handleInitialize(msg.Params)
-	case "ping":
-		return map[string]any{}, nil
-	case "tools/list":
-		return s.handleToolsList(), nil
-	case "tools/call":
-		var params CallToolParams
-		if err := json.Unmarshal(msg.Params, &params); err != nil {
-			return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
-		}
-		res, err := s.handleToolsCall(ctx, params)
-		if err != nil {
-			return nil, &JSONRPCError{Code: ErrInternal, Message: err.Error()}
-		}
-		return res, nil
-	case "resources/list":
-		return s.resources.handleList(), nil
-	case "resources/templates/list":
-		return s.resources.handleTemplatesList(), nil
-	case "resources/read":
-		var p ReadResourceParams
-		if err := json.Unmarshal(msg.Params, &p); err != nil {
-			return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
-		}
-		res, err := s.resources.handleRead(ctx, p.URI)
-		if err != nil {
-			env := ClassifyError(err)
-			return nil, &JSONRPCError{Code: ErrParams, Message: env.Message, Data: env}
-		}
-		return res, nil
-	case "resources/subscribe":
-		var p ReadResourceParams
-		if err := json.Unmarshal(msg.Params, &p); err != nil {
-			return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
-		}
-		subBase := s.serveCtx
-		if subBase == nil {
-			subBase = context.Background()
-		}
-		if err := s.resources.subscribe(subBase, p.URI); err != nil {
-			return nil, &JSONRPCError{Code: ErrParams, Message: err.Error()}
-		}
-		return map[string]any{}, nil
-	case "resources/unsubscribe":
-		var p ReadResourceParams
-		if err := json.Unmarshal(msg.Params, &p); err != nil {
-			return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
-		}
-		s.resources.unsubscribe(p.URI)
-		return map[string]any{}, nil
-	default:
-		return nil, &JSONRPCError{Code: ErrNotFound, Message: "Method not found"}
+func (s *Server) handleInitialize(raw json.RawMessage) (InitializeResult, *JSONRPCError) {
+	var p InitializeParams
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
 	}
-}
-
-func (s *Server) handleInitialize(raw json.RawMessage) (any, *JSONRPCError) {
-	var params InitializeParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
-	}
-	ver := negotiateProtocol(params.ProtocolVersion)
-	s.initialized.Store(true)
-	if params.Capabilities.Roots != nil {
+	if p.Capabilities.Roots != nil {
 		s.clientRoots.Store(true)
 	}
-	return InitializeResult{
-		ProtocolVersion: ver,
-		Capabilities: ServerCapabilities{
-			Tools:     &ToolsCapability{ListChanged: false},
-			Resources: &ResourcesCapability{Subscribe: true, ListChanged: false},
-			Logging:   &struct{}{},
-		},
-		ServerInfo:   Implementation{Name: "option-berth", Version: s.opts.Version},
-		Instructions: serverInstructions(),
-	}, nil
-}
-
-func serverInstructions() string {
-	return "Call oberth_inspect once before changing runtime state (reports services, external_containers, port_conflicts, compose_hazards, and git worktrees). " +
-		"On Compose repos without oberth.yaml, operate directly with isolated `docker compose -p` after inspecting—do not author oberth.yaml to wrap Compose, and never kill external/sibling holders. " +
-		"For managed oberth.yaml projects: inspect → logs on failures → up/restart → inspect."
-}
-
-func negotiateProtocol(client string) string {
-	for _, v := range SupportedProtocolVersions {
-		if v == client {
-			return v
+	proto := ProtocolVersionLatest
+	for _, supported := range SupportedProtocolVersions {
+		if p.ProtocolVersion == supported {
+			proto = supported
+			break
 		}
 	}
-	return ProtocolVersionLatest
+	s.initialized.Store(true)
+	return InitializeResult{
+		ProtocolVersion: proto,
+		Capabilities: ServerCapabilities{
+			Tools:     &ToolsCapability{ListChanged: false},
+			Resources: &ResourcesCapability{Subscribe: false, ListChanged: false},
+		},
+		ServerInfo:   Implementation{Name: "option-berth", Version: s.opts.Version},
+		Instructions: "Use berth_sense to observe live topology/errors/port conflicts, berth_apply for isolated up/fork/restart/checkpoint/reset/down (never kill sibling containers or edit tracked files for port collisions), and berth_verify for single-shot HTTP/Git/sibling proof.",
+	}, nil
 }
 
 func (s *Server) handleNotification(ctx context.Context, msg Message) {
 	switch msg.Method {
 	case "notifications/initialized":
 		if s.clientRoots.Load() {
-			s.startRefreshRoots(ctx)
+			go s.refreshRoots(ctx)
 		}
 	case "notifications/roots/list_changed":
-		s.startRefreshRoots(ctx)
+		if s.clientRoots.Load() {
+			go s.refreshRoots(ctx)
+		}
 	case "notifications/cancelled":
 		var p CancelledParams
+		if json.Unmarshal(msg.Params, &p) == nil && len(p.RequestID) > 0 {
+			s.inflightMu.Lock()
+			if cancel, ok := s.inflight[string(p.RequestID)]; ok {
+				cancel()
+			}
+			s.inflightMu.Unlock()
+		}
+	}
+}
+
+func (s *Server) dispatch(ctx context.Context, msg Message) (any, *JSONRPCError) {
+	switch msg.Method {
+	case "ping":
+		return map[string]any{}, nil
+	case "tools/list":
+		return listToolsResult(s.opts.ReadOnly), nil
+	case "tools/call":
+		var params CallToolParams
+		if err := json.Unmarshal(msg.Params, &params); err != nil {
+			return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
+		}
+		return s.handleToolCall(ctx, params), nil
+	case "resources/list":
+		return map[string]any{"resources": mcpResources()}, nil
+	case "resources/templates/list":
+		return map[string]any{"resourceTemplates": mcpResourceTemplates()}, nil
+	case "resources/read":
+		var p ReadResourceParams
 		if err := json.Unmarshal(msg.Params, &p); err != nil {
-			return
+			return nil, &JSONRPCError{Code: ErrParams, Message: "Invalid params"}
 		}
-		idKey := string(p.RequestID)
-		s.inflightMu.Lock()
-		if cancel, ok := s.inflight[idKey]; ok {
-			cancel()
+		res, err := s.handleResourceRead(ctx, p.URI)
+		if err != nil {
+			env := ClassifyError(err)
+			return nil, &JSONRPCError{Code: ErrParams, Message: env.Message, Data: env}
 		}
-		s.inflightMu.Unlock()
+		return res, nil
+	default:
+		return nil, &JSONRPCError{Code: ErrNotFound, Message: "Method not found"}
 	}
 }
 
-func (s *Server) cachedRoots() []string {
+func (s *Server) handleToolCall(ctx context.Context, params CallToolParams) CallToolResult {
+	switch params.Name {
+	case "berth_sense":
+		return s.callSense(ctx, params.Arguments)
+	case "berth_apply":
+		if s.opts.ReadOnly {
+			return toolErrorResult(&CodedError{Code: "read_only", Message: "berth_apply is disabled in --read-only mode"})
+		}
+		return s.callApply(ctx, params.Arguments)
+	case "berth_verify":
+		return s.callVerify(ctx, params.Arguments)
+	default:
+		return toolErrorResult(&CodedError{
+			Code:    "unknown_tool",
+			Message: "unknown tool: " + params.Name,
+			Hint:    "use berth_sense, berth_apply, or berth_verify",
+		})
+	}
+}
+
+func (s *Server) callSense(ctx context.Context, raw json.RawMessage) CallToolResult {
+	var args struct {
+		Worktree      string `json:"worktree"`
+		All           bool   `json:"all"`
+		SinceRevision string `json:"since_revision"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return toolErrorResult(&CodedError{Code: "invalid_params", Message: "invalid berth_sense arguments: " + err.Error()})
+		}
+	}
+	if args.All {
+		baseDir := strings.TrimSpace(args.Worktree)
+		if baseDir == "" {
+			baseDir, _ = s.resolveWorktree(ctx, "")
+		}
+		res, err := s.opts.Backend.SenseAll(ctx, baseDir)
+		if err != nil {
+			return toolErrorResult(err)
+		}
+		return toolOKResult(res)
+	}
+	root, err := s.resolveWorktree(ctx, args.Worktree)
+	if err != nil {
+		return toolErrorResult(err)
+	}
+	st, err := s.opts.Backend.Sense(ctx, berth.SenseRequest{
+		WorktreeRoot:  root,
+		SinceRevision: strings.TrimSpace(args.SinceRevision),
+	})
+	if err != nil {
+		return toolErrorResult(err)
+	}
+	if args.SinceRevision != "" && st.Revision == strings.TrimSpace(args.SinceRevision) {
+		return toolOKResult(map[string]any{
+			"unchanged": true,
+			"revision":  st.Revision,
+			"health":    st.Health,
+		})
+	}
+	return toolOKResult(st)
+}
+
+func (s *Server) callApply(ctx context.Context, raw json.RawMessage) CallToolResult {
+	var args struct {
+		Action     string   `json:"action"`
+		Worktree   string   `json:"worktree"`
+		Only       []string `json:"only"`
+		BorrowDeps bool     `json:"borrow_deps"`
+		Parent     string   `json:"parent"`
+		Ephemeral  bool     `json:"ephemeral"`
+		Checkpoint string   `json:"checkpoint"`
+		Build      bool     `json:"build"`
+		Force      bool     `json:"force"`
+		Wait       *bool    `json:"wait"`
+		Name       string   `json:"name"`
+		Cmd        string   `json:"cmd"`
+		Port       int      `json:"port"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return toolErrorResult(&CodedError{Code: "invalid_params", Message: "invalid berth_apply arguments: " + err.Error()})
+	}
+	root, err := s.resolveWorktree(ctx, args.Worktree)
+	if err != nil {
+		return toolErrorResult(err)
+	}
+	wait := true
+	if args.Wait != nil {
+		wait = *args.Wait
+	}
+	parent := strings.TrimSpace(args.Parent)
+	if parent != "" && !filepath.IsAbs(parent) {
+		if resolved, rErr := s.resolveWorktree(ctx, parent); rErr == nil {
+			parent = resolved
+		}
+	}
+	receipt, err := s.opts.Backend.Apply(ctx, berth.ApplyRequest{
+		WorktreeRoot:   root,
+		Action:         berth.ApplyAction(strings.ToLower(strings.TrimSpace(args.Action))),
+		Only:           args.Only,
+		BorrowDeps:     args.BorrowDeps,
+		ParentWorktree: parent,
+		Ephemeral:      args.Ephemeral,
+		CheckpointName: args.Checkpoint,
+		Build:          args.Build,
+		Force:          args.Force,
+		Wait:           wait,
+		AdHocName:      args.Name,
+		AdHocCmd:       args.Cmd,
+		AdHocPort:      args.Port,
+	})
+	if err != nil {
+		if receipt.Error == "" {
+			receipt.Error = err.Error()
+		}
+		return CallToolResult{
+			Content:           []ContentBlock{{Type: "text", Text: compactString(receipt)}},
+			StructuredContent: receipt,
+			IsError:           true,
+		}
+	}
+	return toolOKResult(receipt)
+}
+
+func (s *Server) callVerify(ctx context.Context, raw json.RawMessage) CallToolResult {
+	var args struct {
+		Worktree      string   `json:"worktree"`
+		URLs          []string `json:"urls"`
+		HTTPPath      string   `json:"http_path"`
+		CheckGitClean bool     `json:"check_git_clean"`
+		CheckSiblings bool     `json:"check_siblings"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return toolErrorResult(&CodedError{Code: "invalid_params", Message: "invalid berth_verify arguments: " + err.Error()})
+		}
+	}
+	root, err := s.resolveWorktree(ctx, args.Worktree)
+	if err != nil {
+		return toolErrorResult(err)
+	}
+	receipt, err := s.opts.Backend.Verify(ctx, berth.VerifyRequest{
+		WorktreeRoot:  root,
+		URLs:          args.URLs,
+		HTTPPath:      args.HTTPPath,
+		CheckGitClean: args.CheckGitClean,
+		CheckSiblings: args.CheckSiblings,
+	})
+	if err != nil {
+		return toolErrorResult(err)
+	}
+	return toolOKResult(receipt)
+}
+
+func (s *Server) resolveWorktree(ctx context.Context, explicit string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit != "" && !filepath.IsAbs(explicit) {
+		base := s.opts.PinnedWorktree
+		if base == "" {
+			base = s.opts.DefaultWorktree
+		}
+		if all, err := s.opts.Backend.SenseAll(ctx, base); err == nil {
+			if matched, ok, mErr := MatchKnownWorktree(explicit, all.Worktrees); mErr != nil {
+				return "", mErr
+			} else if ok {
+				return matched, nil
+			}
+		}
+	}
 	s.rootsMu.RLock()
-	defer s.rootsMu.RUnlock()
-	out := make([]string, len(s.roots))
-	copy(out, s.roots)
-	return out
-}
-
-func (s *Server) setRoots(paths []string) {
-	s.rootsMu.Lock()
-	s.roots = append(s.roots[:0], paths...)
-	s.rootsMu.Unlock()
-}
-
-func (s *Server) startRefreshRoots(ctx context.Context) {
-	if !s.clientRoots.Load() || s.out == nil {
-		return
-	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		s.refreshRoots(ctx)
-	}()
+	roots := append([]string(nil), s.roots...)
+	s.rootsMu.RUnlock()
+	return ResolveWorktree(explicit, s.opts.PinnedWorktree, roots, s.opts.DefaultWorktree)
 }
 
 func (s *Server) refreshRoots(ctx context.Context) {
-	if !s.clientRoots.Load() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	id := s.allocServerID()
+	idNum := s.nextSrvID.Add(1)
+	idRaw, _ := json.Marshal(idNum)
+	idKey := string(idRaw)
 	ch := make(chan Message, 1)
 	s.pendingMu.Lock()
-	s.pending[id] = ch
+	s.pending[idKey] = ch
 	s.pendingMu.Unlock()
 	defer func() {
 		s.pendingMu.Lock()
-		delete(s.pending, id)
+		delete(s.pending, idKey)
 		s.pendingMu.Unlock()
 	}()
-	req := Message{JSONRPC: "2.0", ID: json.RawMessage(id), Method: "roots/list"}
-	if err := s.out.write(req); err != nil {
-		return
-	}
+	_ = s.out.write(Message{JSONRPC: "2.0", ID: idRaw, Method: "roots/list"})
 	select {
+	case <-reqCtx.Done():
 	case resp := <-ch:
-		if resp.Error != nil || len(resp.Result) == 0 {
-			return
+		if resp.Error == nil && len(resp.Result) > 0 {
+			var res ListRootsResult
+			if json.Unmarshal(resp.Result, &res) == nil {
+				s.rootsMu.Lock()
+				s.roots = RootsFromMCP(res.Roots)
+				s.rootsMu.Unlock()
+			}
 		}
-		var result ListRootsResult
-		if err := json.Unmarshal(resp.Result, &result); err != nil {
-			return
-		}
-		s.setRoots(RootsFromMCP(result.Roots))
-	case <-ctx.Done():
 	}
 }
 
-func (s *Server) allocServerID() string {
-	n := s.nextSrvID.Add(1)
-	return `"oberth-srv-` + itoa64(n) + `"`
-}
-
-func itoa64(n uint64) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [32]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
-}
-
-func (s *Server) deliverPending(msg Message) bool {
-	if len(msg.ID) == 0 {
-		return false
-	}
-	idKey := string(msg.ID)
+func (s *Server) deliverPending(msg Message) {
 	s.pendingMu.Lock()
-	ch, ok := s.pending[idKey]
+	ch, ok := s.pending[string(msg.ID)]
 	s.pendingMu.Unlock()
-	if !ok {
-		return false
+	if ok {
+		select {
+		case ch <- msg:
+		default:
+		}
 	}
-	select {
-	case ch <- msg:
-	default:
-	}
-	return true
-}
-
-func (s *Server) writeResult(id json.RawMessage, result any) error {
-	b, err := json.Marshal(result)
-	if err != nil {
-		return s.writeResponse(id, &JSONRPCError{Code: ErrInternal, Message: "marshal result"})
-	}
-	return s.out.write(Message{JSONRPC: "2.0", ID: id, Result: b})
-}
-
-func (s *Server) writeResponse(id json.RawMessage, rpcErr *JSONRPCError) error {
-	if id == nil {
-		return s.out.write(Message{JSONRPC: "2.0", Error: rpcErr})
-	}
-	return s.out.write(Message{JSONRPC: "2.0", ID: id, Error: rpcErr})
-}
-
-func (s *Server) notify(method string, params any) {
-	if s.out == nil {
-		return
-	}
-	b, err := json.Marshal(params)
-	if err != nil {
-		return
-	}
-	_ = s.out.write(Message{JSONRPC: "2.0", Method: method, Params: b})
-}
-
-func (s *Server) notifyProgress(token any, p StartProgress) {
-	s.notify("notifications/progress", ProgressParams{
-		ProgressToken: token, Progress: p.Progress, Total: p.Total, Message: p.Message,
-	})
 }
 
 func (s *Server) cancelAllInflight() {
 	s.inflightMu.Lock()
-	defer s.inflightMu.Unlock()
 	for _, cancel := range s.inflight {
 		cancel()
 	}
+	s.inflightMu.Unlock()
 }
 
-var errLineTooLong = errors.New("line too long")
+func (s *Server) writeResult(id json.RawMessage, result any) error {
+	raw, err := compactMarshal(result)
+	if err != nil {
+		return s.writeError(id, &JSONRPCError{Code: ErrInternal, Message: err.Error()})
+	}
+	return s.out.write(Message{JSONRPC: "2.0", ID: id, Result: raw})
+}
+
+func (s *Server) writeError(id json.RawMessage, rpcErr *JSONRPCError) error {
+	return s.out.write(Message{JSONRPC: "2.0", ID: id, Error: rpcErr})
+}
+
+func toolOKResult(payload any) CallToolResult {
+	return CallToolResult{
+		Content:           []ContentBlock{{Type: "text", Text: compactString(payload)}},
+		StructuredContent: payload,
+	}
+}
+
+func toolErrorResult(err error) CallToolResult {
+	env := ClassifyError(err)
+	return CallToolResult{
+		Content:           []ContentBlock{{Type: "text", Text: compactString(env)}},
+		StructuredContent: env,
+		IsError:           true,
+	}
+}
 
 func readLineLimited(r *bufio.Reader, max int) ([]byte, error) {
-	var buf bytes.Buffer
+	var buf []byte
 	for {
-		b, err := r.ReadByte()
+		part, isPrefix, err := r.ReadLine()
 		if err != nil {
-			if errors.Is(err, io.EOF) && buf.Len() > 0 {
-				return buf.Bytes(), nil
+			if len(buf) > 0 && errors.Is(err, io.EOF) {
+				return buf, nil
 			}
 			return nil, err
 		}
-		if b == '\n' {
-			return buf.Bytes(), nil
-		}
-		if buf.Len() >= max {
-			for b != '\n' {
-				b, err = r.ReadByte()
+		if len(buf)+len(part) > max {
+			for isPrefix {
+				_, isPrefix, err = r.ReadLine()
 				if err != nil {
-					return nil, errLineTooLong
+					break
 				}
 			}
 			return nil, errLineTooLong
 		}
-		buf.WriteByte(b)
+		buf = append(buf, part...)
+		if !isPrefix {
+			return buf, nil
+		}
 	}
 }

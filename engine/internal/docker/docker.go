@@ -33,10 +33,12 @@ type container struct {
 }
 
 // portMapping is one published pair from `docker ps`'s Ports column: the port
-// on the host, and the port it forwards to inside the container.
+// on the host, the port it forwards to inside the container, and the transport
+// protocol ("tcp" or "udp").
 type portMapping struct {
 	hostPort int
 	toPort   int
+	protocol string
 }
 
 // EnrichPorts marks the rows Docker publishes. It asks Docker inline, bounded
@@ -535,6 +537,7 @@ type ObservedContainer struct {
 	State             string `json:"state,omitempty"`
 	Status            string `json:"status,omitempty"`
 	Ports             []int  `json:"ports,omitempty"`
+	UDPPorts          []int  `json:"udp_ports,omitempty"`
 	ComposeService    string `json:"compose_service,omitempty"`
 	ComposeProject    string `json:"compose_project,omitempty"`
 	ComposeWorkingDir string `json:"compose_working_dir,omitempty"`
@@ -567,16 +570,23 @@ func toObservedContainers(listed []container) []ObservedContainer {
 	out := make([]ObservedContainer, 0, len(listed))
 	for _, c := range listed {
 		seen := make(map[int]struct{}, len(c.portMappings))
+		seenUDP := make(map[int]struct{}, len(c.portMappings))
 		var hostPorts []int
+		var udpPorts []int
 		for _, m := range c.portMappings {
 			if m.hostPort <= 0 {
 				continue
 			}
-			if _, ok := seen[m.hostPort]; ok {
-				continue
+			if _, ok := seen[m.hostPort]; !ok {
+				seen[m.hostPort] = struct{}{}
+				hostPorts = append(hostPorts, m.hostPort)
 			}
-			seen[m.hostPort] = struct{}{}
-			hostPorts = append(hostPorts, m.hostPort)
+			if m.protocol == "udp" {
+				if _, ok := seenUDP[m.hostPort]; !ok {
+					seenUDP[m.hostPort] = struct{}{}
+					udpPorts = append(udpPorts, m.hostPort)
+				}
+			}
 		}
 		out = append(out, ObservedContainer{
 			Name:              strings.TrimPrefix(strings.TrimSpace(c.name), "/"),
@@ -584,6 +594,7 @@ func toObservedContainers(listed []container) []ObservedContainer {
 			State:             strings.TrimSpace(c.state),
 			Status:            strings.TrimSpace(c.status),
 			Ports:             hostPorts,
+			UDPPorts:          udpPorts,
 			ComposeService:    strings.TrimSpace(c.composeService),
 			ComposeProject:    strings.TrimSpace(c.composeProject),
 			ComposeWorkingDir: strings.TrimSpace(c.composeWorkingDir),
@@ -742,10 +753,14 @@ func parsePortEntry(entry string) (portMapping, bool) {
 	if err != nil {
 		return portMapping{}, false
 	}
-	containerPortText, _, _ := strings.Cut(containerSide, "/")
+	containerPortText, protoText, _ := strings.Cut(containerSide, "/")
 	containerPort, err := strconv.Atoi(containerPortText)
 	if err != nil {
 		return portMapping{}, false
 	}
-	return portMapping{hostPort: hostPort, toPort: containerPort}, true
+	proto := strings.ToLower(strings.TrimSpace(protoText))
+	if proto == "" {
+		proto = "tcp"
+	}
+	return portMapping{hostPort: hostPort, toPort: containerPort, protocol: proto}, true
 }

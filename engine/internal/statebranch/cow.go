@@ -64,6 +64,45 @@ func CloneTree(src, dst string) (CloneReport, error) {
 	}, nil
 }
 
+// CloneFile creates a copy-on-write clone of a single regular file (e.g. a
+// SQLite database) using platform CoW when available, falling back cleanly to
+// a regular file copy while reporting the honest physical strategy.
+func CloneFile(src, dst string) (CloneReport, error) {
+	start := time.Now()
+	info, err := os.Stat(src)
+	if err != nil {
+		return CloneReport{}, fmt.Errorf("stat clone source file %s: %w", src, err)
+	}
+	if info.IsDir() {
+		return CloneTree(src, dst)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return CloneReport{}, fmt.Errorf("create parent for %s: %w", dst, err)
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		if err := os.Remove(dst); err != nil {
+			return CloneReport{}, fmt.Errorf("clear destination file %s: %w", dst, err)
+		}
+	}
+
+	strategy, err := tryPlatformCoWClone(src, dst)
+	if err != nil {
+		_ = os.Remove(dst)
+		if copyErr := copySingleFile(src, dst, info.Mode().Perm()); copyErr != nil {
+			return CloneReport{}, fmt.Errorf("clone file %s -> %s: cow failed (%v), regular copy failed: %w", src, dst, err, copyErr)
+		}
+		strategy = StrategyRegularCopy
+	}
+	// Ensure owner-writable so a read-only tracked DB file can be opened RW in the berth.
+	_ = os.Chmod(dst, info.Mode().Perm()|0o200)
+	return CloneReport{
+		Strategy:   strategy,
+		Files:      1,
+		Bytes:      info.Size(),
+		DurationMs: time.Since(start).Milliseconds(),
+	}, nil
+}
+
 // copyTreeRegular performs a clean recursive copy preserving file permissions
 // and relative symlinks, without crossing device or special files.
 func copyTreeRegular(src, dst string) error {

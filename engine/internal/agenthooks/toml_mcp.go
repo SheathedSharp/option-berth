@@ -12,7 +12,7 @@ import (
 var (
 	tomlTableHeader      = regexp.MustCompile(`^\s*\[([^\[\]]+)\]\s*(?:#.*)?$`)
 	tomlArrayTableHeader = regexp.MustCompile(`^\s*\[\[([^\[\]]+)\]\]\s*(?:#.*)?$`)
-	codexMCPEnvVars      = []string{"BERTH_HOME", "BERTH_RUNTIME_SERVICE_SOCKET"}
+	codexMCPEnvVars      = []string{"BERTH_HOME", "BERTH_KERNEL_SOCKET"}
 )
 
 func parseTomlTableKey(line string) (string, bool) {

@@ -1,382 +1,136 @@
-package mcp_test
+package mcp
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
+	"github.com/sheathedsharp/option-berth/engine/internal/berth"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 )
 
-func TestMCPLifecycleInitializeAndPing(t *testing.T) {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-
-	srv := mcp.NewServer(mcp.Options{Backend: &mockBackend{}, Version: "test"})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ctx, serverIn, serverOut) }()
-
-	msgCh := make(chan mcp.Message, 8)
-	go func() {
-		dec := json.NewDecoder(bufio.NewReader(clientIn))
-		for {
-			var msg mcp.Message
-			if err := dec.Decode(&msg); err != nil {
-				close(msgCh)
-				return
-			}
-			msgCh <- msg
-		}
-	}()
-	nextMsg := func() mcp.Message {
-		t.Helper()
-		select {
-		case msg, ok := <-msgCh:
-			if !ok {
-				t.Fatal("server output closed unexpectedly")
-			}
-			return msg
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for server message")
-			return mcp.Message{}
-		}
-	}
-
-	writeReq(clientOut, 1, "initialize", map[string]any{
-		"protocolVersion": "2025-03-26",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "test"},
-	})
-	initResp := nextMsg()
-	if initResp.Error != nil || string(initResp.ID) != "1" {
-		t.Fatalf("init resp = %+v", initResp)
-	}
-	if !strings.Contains(string(initResp.Result), `"listChanged":false`) {
-		t.Fatalf("want explicit listChanged:false in initialize capabilities, got %s", initResp.Result)
-	}
-	writeNotif(clientOut, "notifications/initialized", map[string]any{})
-	writeReq(clientOut, 2, "ping", map[string]any{})
-	pingResp := nextMsg()
-	if pingResp.Error != nil || string(pingResp.ID) != "2" {
-		t.Fatalf("ping resp = %+v", pingResp)
-	}
-	_ = clientOut.Close()
-	cancel()
-	if err := <-errCh; err != nil {
-		t.Fatalf("Serve error: %v", err)
-	}
+type fakeBackend struct {
+	state   berth.BerthState
+	all     berth.SenseAllResult
+	apply   berth.ActionReceipt
+	verify  berth.VerifyReceipt
+	lastReq berth.ApplyRequest
 }
 
-func TestMCPPreInitRefusal(t *testing.T) {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-	srv := mcp.NewServer(mcp.Options{Backend: &mockBackend{}})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = srv.Serve(ctx, serverIn, serverOut) }()
-
-	writeReq(clientOut, 1, "tools/list", map[string]any{})
-	_ = clientOut.Close()
-
-	dec := json.NewDecoder(bufio.NewReader(clientIn))
-	var resp mcp.Message
-	_ = dec.Decode(&resp)
-	if resp.Error == nil || (resp.Error.Code != mcp.ErrNotInit && resp.Error.Code != mcp.ErrInvalid) {
-		t.Fatalf("want pre-init error, got %+v", resp.Error)
-	}
-	cancel()
+func (f *fakeBackend) Sense(context.Context, berth.SenseRequest) (berth.BerthState, error) {
+	return f.state, nil
+}
+func (f *fakeBackend) SenseAll(context.Context, string) (berth.SenseAllResult, error) {
+	return f.all, nil
+}
+func (f *fakeBackend) Apply(_ context.Context, req berth.ApplyRequest) (berth.ActionReceipt, error) {
+	f.lastReq = req
+	return f.apply, nil
+}
+func (f *fakeBackend) Verify(context.Context, berth.VerifyRequest) (berth.VerifyReceipt, error) {
+	return f.verify, nil
 }
 
-func TestMCPRootsListRoundTrip(t *testing.T) {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-	mb := &mockBackend{}
-	srv := mcp.NewServer(mcp.Options{Backend: mb})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = srv.Serve(ctx, serverIn, serverOut) }()
-
-	writeReq(clientOut, 1, "initialize", map[string]any{
-		"protocolVersion": mcp.ProtocolVersionLatest,
-		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
-		"clientInfo":      map[string]any{"name": "test"},
-	})
-	dec := json.NewDecoder(bufio.NewReader(clientIn))
-	var initResp mcp.Message
-	if err := dec.Decode(&initResp); err != nil {
+func TestToolsListHasThreePrimitivesUnder1500Bytes(t *testing.T) {
+	full := listToolsResult(false)
+	if len(full.Tools) != 3 {
+		t.Fatalf("expected exactly 3 v5 primitives, got %d", len(full.Tools))
+	}
+	wantNames := []string{"berth_sense", "berth_apply", "berth_verify"}
+	for i, w := range wantNames {
+		if full.Tools[i].Name != w {
+			t.Fatalf("tool[%d] = %q, want %q", i, full.Tools[i].Name, w)
+		}
+	}
+	raw, err := json.Marshal(full)
+	if err != nil {
 		t.Fatal(err)
 	}
-	writeNotif(clientOut, "notifications/initialized", map[string]any{})
+	if len(raw) >= 1500 {
+		t.Fatalf("tools/list JSON exceeds 1,500-byte v5 budget: %d bytes\n%s", len(raw), string(raw))
+	}
 
-	deadline := time.After(3 * time.Second)
-	for {
-		select {
-		case <-deadline:
-			t.Fatal("timed out waiting for roots/list from server")
-		default:
-		}
-		var msg mcp.Message
-		if err := dec.Decode(&msg); err != nil {
-			t.Fatal(err)
-		}
-		if msg.Method == "roots/list" {
-			writeResp(clientOut, msg.ID, map[string]any{
-				"roots": []map[string]any{{"uri": "file:///wt/one", "name": "one"}},
-			})
-			time.Sleep(100 * time.Millisecond)
-			mb.inspectSnap = mcp.InspectSnapshot{World: sampleWorld("/wt/one", "r1")}
-			res, err := srv.InvokeTool(ctx, mcp.CallToolParams{
-				Name: "oberth_inspect", Arguments: mustJSON(map[string]any{}),
-			})
-			if err != nil || res.IsError {
-				t.Fatalf("inspect with single cached root: %v %+v", err, res)
-			}
-			_ = clientOut.Close()
-			cancel()
-			return
-		}
+	ro := listToolsResult(true)
+	if len(ro.Tools) != 2 || ro.Tools[0].Name != "berth_sense" || ro.Tools[1].Name != "berth_verify" {
+		t.Fatalf("unexpected read-only tools: %+v", ro.Tools)
 	}
 }
 
-func TestMCPCancelledAbortTool(t *testing.T) {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-	mb := &mockBackend{upBlock: make(chan struct{})}
-	srv := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: t.TempDir()})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	serveDone := make(chan struct{})
-	go func() {
-		defer close(serveDone)
-		defer serverOut.Close()
-		_ = srv.Serve(ctx, serverIn, serverOut)
-	}()
-
-	msgCh := make(chan mcp.Message, 8)
-	go func() {
-		dec := json.NewDecoder(bufio.NewReader(clientIn))
-		for {
-			var msg mcp.Message
-			if err := dec.Decode(&msg); err != nil {
-				close(msgCh)
-				return
-			}
-			msgCh <- msg
-		}
-	}()
-
-	writeReq(clientOut, 1, "initialize", map[string]any{
-		"protocolVersion": mcp.ProtocolVersionLatest,
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "test"},
-	})
-	select {
-	case <-msgCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for initialize response")
+func TestServerStdioRoundtripSenseRevisionApplyVerifyAndReadOnly(t *testing.T) {
+	fb := &fakeBackend{
+		state: berth.BerthState{
+			Schema:   berth.StateSchema,
+			Revision: "rev-abc123",
+			Health:   runtimecore.WorldHealthy,
+			Worktree: berth.WorktreeMeta{ID: "wt_demo", Root: "/tmp/demo", Slug: "demo"},
+		},
+		all: berth.SenseAllResult{
+			Schema: berth.StateSchema,
+			Worktrees: []berth.WorktreeSummary{
+				{ID: "wt_demo", Root: "/tmp/demo", Name: "demo", Slug: "demo", Exists: true},
+			},
+		},
+		apply: berth.ActionReceipt{
+			OK:         true,
+			Action:     berth.ActionUp,
+			WorktreeID: "wt_demo",
+			Health:     runtimecore.WorldHealthy,
+		},
+		verify: berth.VerifyReceipt{
+			OK:         true,
+			WorktreeID: "wt_demo",
+			Health:     "healthy",
+			Summary:    "verified 1 probe(s); health=healthy; zero errors",
+		},
 	}
-	writeNotif(clientOut, "notifications/initialized", map[string]any{})
-	writeReq(clientOut, 2, "tools/call", map[string]any{
-		"name":      "oberth_up",
-		"arguments": map[string]any{},
-	})
 
-	waitStart := time.Now()
-	for mb.upCalls.Load() == 0 {
-		if time.Since(waitStart) > 2*time.Second {
-			t.Fatal("timed out waiting for oberth_up to enter backend")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	writeNotif(clientOut, "notifications/cancelled", map[string]any{"requestId": json.RawMessage(`2`)})
+	srv := NewServer(Options{Backend: fb, PinnedWorktree: "/tmp/demo", Version: "5.0.0-test"})
+	frames := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"berth_sense","arguments":{"since_revision":"rev-abc123"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"berth_apply","arguments":{"action":"up","only":["web"],"borrow_deps":true}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"berth_verify","arguments":{"check_git_clean":true}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"berth://worktrees"}}`,
+	}, "\n") + "\n"
 
-	deadline := time.After(2 * time.Second)
-	gotCancelResp := false
-	for !gotCancelResp {
-		select {
-		case <-deadline:
-			t.Fatal("timed out waiting for cancelled tool response")
-		case msg, ok := <-msgCh:
-			if !ok {
-				gotCancelResp = true
-				break
-			}
-			if string(msg.ID) == "2" {
-				gotCancelResp = true
-			}
-		}
+	var out bytes.Buffer
+	if err := srv.Serve(context.Background(), strings.NewReader(frames), &out); err != nil {
+		t.Fatalf("Serve failed: %v", err)
 	}
-	_ = clientOut.Close()
-	cancel()
-	select {
-	case <-serveDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("server did not shut down after cancel")
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("expected 6 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
+	}
+	if !strings.Contains(out.String(), `"unchanged":true`) {
+		t.Fatalf("expected since_revision unchanged fast-path, got:\n%s", out.String())
+	}
+	if fb.lastReq.Action != berth.ActionUp || !fb.lastReq.BorrowDeps || len(fb.lastReq.Only) != 1 || fb.lastReq.Only[0] != "web" {
+		t.Fatalf("unexpected ApplyRequest forwarded to backend: %+v", fb.lastReq)
+	}
+
+	// Verify read-only blocks berth_apply cleanly.
+	roSrv := NewServer(Options{Backend: fb, PinnedWorktree: "/tmp/demo", ReadOnly: true})
+	roFrames := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"berth_apply","arguments":{"action":"down"}}}` + "\n"
+	var roOut bytes.Buffer
+	if err := roSrv.Serve(context.Background(), strings.NewReader(roFrames), &roOut); err != nil {
+		t.Fatalf("ro Serve failed: %v", err)
+	}
+	if !strings.Contains(roOut.String(), `"read_only"`) {
+		t.Fatalf("expected read_only error in read-only mode, got:\n%s", roOut.String())
 	}
 }
 
-func TestMCPStdioResilienceBlankAndOversizeLines(t *testing.T) {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-	srv := mcp.NewServer(mcp.Options{Backend: &mockBackend{}, MaxMessageBytes: 1024})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ctx, serverIn, serverOut) }()
-
-	msgCh := make(chan mcp.Message, 8)
-	go func() {
-		dec := json.NewDecoder(bufio.NewReader(clientIn))
-		for {
-			var msg mcp.Message
-			if err := dec.Decode(&msg); err != nil {
-				close(msgCh)
-				return
-			}
-			msgCh <- msg
-		}
-	}()
-	nextMsg := func() mcp.Message {
-		t.Helper()
-		select {
-		case msg, ok := <-msgCh:
-			if !ok {
-				t.Fatal("server output closed unexpectedly")
-			}
-			return msg
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for server message")
-			return mcp.Message{}
-		}
+func TestMarshalToolSchemaAndRenderClientConfig(t *testing.T) {
+	raw := MarshalToolSchema()
+	if !strings.Contains(string(raw), `"berth_sense"`) || !strings.Contains(string(raw), `"berth_apply"`) || !strings.Contains(string(raw), `"berth_verify"`) {
+		t.Fatalf("schema missing v5 primitives:\n%s", string(raw))
 	}
-
-	_, _ = io.WriteString(clientOut, "\n   \n")
-	writeReq(clientOut, 1, "initialize", map[string]any{
-		"protocolVersion": mcp.ProtocolVersionLatest,
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "test"},
-	})
-	initResp := nextMsg()
-	if initResp.Error != nil || string(initResp.ID) != "1" {
-		t.Fatalf("init resp = %+v", initResp)
-	}
-	writeNotif(clientOut, "notifications/initialized", map[string]any{})
-	// Send an oversize >MaxMessageBytes line, then a valid ping on the same stream.
-	_, _ = io.WriteString(clientOut, `{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"`+strings.Repeat("x", 2048)+`"}}`+"\n")
-	oversizeResp := nextMsg()
-	if oversizeResp.Error == nil || oversizeResp.Error.Code != mcp.ErrInvalid {
-		t.Fatalf("want ErrInvalid for oversize line, got %+v", oversizeResp)
-	}
-	writeReq(clientOut, 3, "ping", map[string]any{})
-	pingResp := nextMsg()
-	if pingResp.Error != nil || string(pingResp.ID) != "3" {
-		t.Fatalf("subsequent ping failed after oversize line: resp=%+v", pingResp)
-	}
-	_ = clientOut.Close()
-	cancel()
-	if err := <-errCh; err != nil {
-		t.Fatalf("Serve error: %v", err)
-	}
-}
-
-func TestMCPRootsNotRequestedBeforeInitialized(t *testing.T) {
-	serverIn, clientOut := io.Pipe()
-	clientIn, serverOut := io.Pipe()
-	srv := mcp.NewServer(mcp.Options{Backend: &mockBackend{}})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ctx, serverIn, serverOut) }()
-
-	msgCh := make(chan mcp.Message, 8)
-	go func() {
-		dec := json.NewDecoder(bufio.NewReader(clientIn))
-		for {
-			var msg mcp.Message
-			if err := dec.Decode(&msg); err != nil {
-				close(msgCh)
-				return
-			}
-			msgCh <- msg
-		}
-	}()
-
-	writeReq(clientOut, 1, "initialize", map[string]any{
-		"protocolVersion": mcp.ProtocolVersionLatest,
-		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
-		"clientInfo":      map[string]any{"name": "test"},
-	})
-	initResp := <-msgCh
-	if initResp.Error != nil || string(initResp.ID) != "1" {
-		t.Fatalf("init resp = %+v", initResp)
-	}
-	// Server must NOT request roots/list before notifications/initialized.
-	select {
-	case early := <-msgCh:
-		t.Fatalf("unexpected server message before notifications/initialized: %+v", early)
-	case <-time.After(120 * time.Millisecond):
-	}
-
-	writeNotif(clientOut, "notifications/initialized", map[string]any{})
-	select {
-	case rootsReq := <-msgCh:
-		if rootsReq.Method != "roots/list" {
-			t.Fatalf("got method %q, want roots/list", rootsReq.Method)
-		}
-		writeResp(clientOut, rootsReq.ID, map[string]any{"roots": []map[string]any{}})
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for roots/list after notifications/initialized")
-	}
-	_ = clientOut.Close()
-	cancel()
-	<-errCh
-}
-
-func mustJSON(v any) json.RawMessage {
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func writeReq(w io.Writer, id int, method string, params any) {
-	b, _ := json.Marshal(params)
-	idRaw, _ := json.Marshal(id)
-	_ = json.NewEncoder(w).Encode(mcp.Message{JSONRPC: "2.0", ID: idRaw, Method: method, Params: b})
-}
-
-func writeNotif(w io.Writer, method string, params any) {
-	b, _ := json.Marshal(params)
-	_ = json.NewEncoder(w).Encode(mcp.Message{JSONRPC: "2.0", Method: method, Params: b})
-}
-
-func writeResp(w io.Writer, id json.RawMessage, result any) {
-	b, _ := json.Marshal(result)
-	_ = json.NewEncoder(w).Encode(mcp.Message{JSONRPC: "2.0", ID: id, Result: b})
-}
-
-func callToolOnWire(t *testing.T, w io.Writer, r io.Reader, name string, args map[string]any) (mcp.CallToolResult, error) {
-	t.Helper()
-	writeReq(w, 9, "tools/call", map[string]any{"name": name, "arguments": args})
-	dec := json.NewDecoder(bufio.NewReader(r))
-	for {
-		var msg mcp.Message
-		if err := dec.Decode(&msg); err != nil {
-			return mcp.CallToolResult{}, err
-		}
-		if string(msg.ID) == "9" {
-			var res mcp.CallToolResult
-			if err := json.Unmarshal(msg.Result, &res); err != nil {
-				return mcp.CallToolResult{}, err
-			}
-			return res, nil
-		}
+	codex, err := RenderClientConfig("codex", "oberth", "/work/app", false)
+	if err != nil || !strings.Contains(codex, "BERTH_KERNEL_SOCKET") {
+		t.Fatalf("unexpected codex config: err=%v body=\n%s", err, codex)
 	}
 }

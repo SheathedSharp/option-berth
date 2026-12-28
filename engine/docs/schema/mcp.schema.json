@@ -4,154 +4,68 @@
   "protocol_version": "2025-06-18",
   "tools": [
     {
-      "name": "oberth_inspect",
-      "description": "Inspect runtime world (services, external_containers, port_conflicts, compose_hazards, diagnosis); scope='worktrees' lists checkouts.",
+      "name": "berth_sense",
+      "description": "Observe worktree nodes, first_error, port conflicts, CoW state; all=true lists worktrees.",
       "inputSchema": {
         "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "scope": {
-            "type": "string",
-            "enum": [
-              "worktree",
-              "worktrees"
-            ]
-          },
-          "worktree": {
-            "type": "string"
-          },
-          "services": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "detail": {
-            "type": "string",
-            "enum": [
-              "compact",
-              "delta",
-              "full"
-            ]
-          },
-          "since_revision": {
-            "type": "string"
-          },
-          "gone": {
-            "type": "boolean"
-          }
-        }
-      },
-      "annotations": {
-        "title": "Inspect",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "oberth_logs",
-      "description": "Read bounded service logs (default mode='first_error', or 'tail').",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "service": {
-            "type": "string"
-          },
-          "worktree": {
-            "type": "string"
-          },
-          "run": {
-            "type": "string",
-            "description": "current (default), previous, or run_id"
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "first_error",
-              "tail"
-            ]
-          },
-          "lines": {
-            "type": "integer"
-          },
-          "max_bytes": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "service"
-        ]
-      },
-      "annotations": {
-        "title": "Logs",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "oberth_up",
-      "description": "Start declared services and wait for readiness (default wait=true).",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false,
         "properties": {
           "worktree": {
             "type": "string"
-          },
-          "services": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "no_deps": {
-            "type": "boolean"
-          },
-          "wait": {
-            "type": "boolean"
-          },
-          "wait_timeout": {
-            "type": "string"
-          },
-          "allow_outside_home": {
-            "type": "boolean"
-          }
-        }
-      },
-      "annotations": {
-        "title": "Up",
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "oberth_restart",
-      "description": "Restart specific services, all=true, or one run_id (mutually exclusive).",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "worktree": {
-            "type": "string"
-          },
-          "services": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           },
           "all": {
             "type": "boolean"
           },
-          "run_id": {
+          "since_revision": {
             "type": "string"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "berth_apply",
+      "description": "Run up/fork/restart/checkpoint/reset/down (port remap, CoW state, borrow_deps).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "up",
+              "fork",
+              "restart",
+              "checkpoint",
+              "reset",
+              "down"
+            ]
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "only": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "borrow_deps": {
+            "type": "boolean"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "checkpoint": {
+            "type": "string"
+          },
+          "build": {
+            "type": "boolean"
           },
           "force": {
             "type": "boolean"
@@ -159,66 +73,81 @@
           "wait": {
             "type": "boolean"
           },
-          "wait_timeout": {
+          "name": {
             "type": "string"
           },
-          "allow_outside_home": {
-            "type": "boolean"
+          "cmd": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
           }
-        }
+        },
+        "required": [
+          "action"
+        ]
       },
       "annotations": {
-        "title": "Restart",
         "readOnlyHint": false,
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false
+        "idempotentHint": true
       }
     },
     {
-      "name": "oberth_down",
-      "description": "Stop all running services for a worktree (or identity).",
+      "name": "berth_verify",
+      "description": "Verify HTTP/TCP probes, node errors, git cleanliness, siblings.",
       "inputSchema": {
         "type": "object",
-        "additionalProperties": false,
         "properties": {
           "worktree": {
             "type": "string"
           },
-          "identity": {
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "http_path": {
             "type": "string"
           },
-          "force": {
+          "check_git_clean": {
+            "type": "boolean"
+          },
+          "check_siblings": {
             "type": "boolean"
           }
         }
       },
       "annotations": {
-        "title": "Down",
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "idempotentHint": true,
-        "openWorldHint": false
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
       }
     }
   ],
   "read_only_tools": [
-    "oberth_inspect",
-    "oberth_logs"
+    "berth_sense",
+    "berth_verify"
   ],
   "resources": [
     {
-      "uri": "oberth://worktrees",
-      "name": "worktrees",
-      "description": "Known oberth worktrees",
+      "uri": "berth://worktrees",
+      "name": "Worktrees",
+      "description": "All Git worktrees and active berths with ports, health, and URLs.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "berth://berth/state",
+      "name": "Active Berth State",
+      "description": "Canonical BerthState for the default/pinned worktree.",
       "mimeType": "application/json"
     }
   ],
   "resource_templates": [
     {
-      "uriTemplate": "oberth://worktree/{identity}/world",
-      "name": "worktree world",
-      "description": "Runtime world JSON for one worktree identity",
+      "uriTemplate": "berth://berth/state?worktree={path}",
+      "name": "Worktree Berth State",
+      "description": "Canonical BerthState for an explicit worktree path.",
       "mimeType": "application/json"
     }
   ]

@@ -113,10 +113,11 @@ if cmd == "oberth" and os.environ.get("BERTH_HOME") != $berth_home:
     sys.stderr.write("oberth: refusing to target a different BERTH_HOME\\n")
     sys.exit(97)
 if cmd == "oberth":
-    sock_env = os.environ.get("BERTH_RUNTIME_SERVICE_SOCKET", "")
-    if sock_env and sock_env != $runtime_sock:
-        sys.stderr.write("oberth: refusing to target a different BERTH_RUNTIME_SERVICE_SOCKET\\n")
-        sys.exit(97)
+    for _k in ("BERTH_KERNEL_SOCKET", "BERTH_RUNTIME_SERVICE_SOCKET"):
+        sock_env = os.environ.get(_k, "")
+        if sock_env and sock_env != $runtime_sock:
+            sys.stderr.write("oberth: refusing to target a different " + _k + "\\n")
+            sys.exit(97)
     if is_internal_hook:
         os.execv(real, [real] + sys.argv[1:])
 # A captured oberth call is forwarded through this process so its stdout can be
