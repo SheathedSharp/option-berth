@@ -92,7 +92,7 @@ func compilePortSchema(t *testing.T) *jsonschema.Schema {
 	if err := c.AddResource("protocol.schema.json", doc); err != nil {
 		t.Fatal(err)
 	}
-	sch, err := c.Compile("protocol.schema.json#/definitions/Port")
+	sch, err := c.Compile("protocol.schema.json#/$defs/Port")
 	if err != nil {
 		t.Fatal(err)
 	}

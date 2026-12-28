@@ -266,7 +266,7 @@ func compileDefinition(t *testing.T, name string) *jsonschema.Schema {
 	if addErr := compiler.AddResource("protocol.schema.json", document); addErr != nil {
 		t.Fatalf("add protocol.schema.json: %v", addErr)
 	}
-	sch, compileErr := compiler.Compile("protocol.schema.json#/definitions/" + name)
+	sch, compileErr := compiler.Compile("protocol.schema.json#/$defs/" + name)
 	if compileErr != nil {
 		t.Fatalf("compile %s: %v", name, compileErr)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/kernel"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
 type protocolEnvelope struct {
@@ -26,6 +27,8 @@ type protocolEnvelope struct {
 	VerifyReceipt berth.VerifyReceipt  `json:"verify_receipt"`
 	KernelHealth  kernel.HealthStatus  `json:"kernel_health"`
 	KernelEvent   kernel.Event         `json:"kernel_event"`
+	Port          state.Port           `json:"port"`
+	Group         state.Group          `json:"group"`
 }
 
 func marshalProtocolSchema() []byte {
