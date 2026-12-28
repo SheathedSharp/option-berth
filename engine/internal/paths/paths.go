@@ -50,9 +50,10 @@ const (
 	LogFile    = "runtime-service.log"
 	RunsFile   = "runs.json"
 
-	LogsDir     = "logs"
-	DraftsDir   = "drafts"
-	ProfilesDir = "profiles"
+	LogsDir       = "logs"
+	DraftsDir     = "drafts"
+	ProfilesDir   = "profiles"
+	BerthsDirName = "berths"
 	// PrepareDir holds the content fingerprints that let `up` skip a prepare
 	// step whose declared inputs have not changed. It is a cache, not a
 	// declaration: deleting it only makes the next start slower.
@@ -146,6 +147,22 @@ func EnsureDir() (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// BerthsDir is `$BERTH_HOME/berths`, storing per-worktree ephemeral compose
+// overlays, tracked-DB CoW shields, and berth runtime metadata.
+func BerthsDir() string {
+	return filepath.Join(Dir(), BerthsDirName)
+}
+
+// BerthDir returns `$BERTH_HOME/berths/<worktreeID>`, failing closed on empty
+// or path-traversal IDs.
+func BerthDir(worktreeID string) string {
+	clean := filepath.Base(strings.TrimSpace(worktreeID))
+	if clean == "" || clean == "." || clean == ".." || clean == string(filepath.Separator) {
+		return filepath.Join(BerthsDir(), "unknown")
+	}
+	return filepath.Join(BerthsDir(), clean)
 }
 
 // Socket is the address the runtime service listens on.

@@ -1,0 +1,280 @@
+package berth
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/killer"
+	"github.com/sheathedsharp/option-berth/engine/internal/paths"
+	"github.com/sheathedsharp/option-berth/engine/internal/runs"
+	"github.com/sheathedsharp/option-berth/engine/internal/spawn"
+)
+
+// portAllocatorStart / portAllocatorEnd bound conflict-free ephemeral port
+// selection when a service's default host port is already occupied.
+const (
+	portAllocatorStart = 18000
+	portAllocatorEnd   = 28000
+)
+
+// isPortBindable verifies with a real loopback TCP listen that port is free on
+// this host rather than guessing from a partial listener table.
+var isPortBindable = func(port int) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// AllocatePort chooses preferred when free and not in reserved; otherwise it
+// deterministically scans for an unoccupied, loopback-bindable host port.
+func AllocatePort(preferred int, reserved map[int]bool) (int, error) {
+	if preferred > 0 && !reserved[preferred] && isPortBindable(preferred) {
+		reserved[preferred] = true
+		return preferred, nil
+	}
+	// Try a clean deterministic offset first (e.g., 3000 -> 13000) for readability.
+	if preferred > 0 && preferred+10000 < 60000 {
+		for offset := 10000; offset <= 30000; offset += 1000 {
+			cand := preferred + offset
+			if cand < 65000 && !reserved[cand] && isPortBindable(cand) {
+				reserved[cand] = true
+				return cand, nil
+			}
+		}
+	}
+	for p := portAllocatorStart; p <= portAllocatorEnd; p++ {
+		if !reserved[p] && isPortBindable(p) {
+			reserved[p] = true
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free TCP port available in %d-%d", portAllocatorStart, portAllocatorEnd)
+}
+
+// InjectFrameworkPort appends standard framework port flags when a native dev
+// server's port has been remapped away from its default.
+func InjectFrameworkPort(framework, cmd string, port int) string {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" || port <= 0 {
+		return cmd
+	}
+	pStr := strconv.Itoa(port)
+	// Strip existing explicit port flags before injecting the allocated port.
+	cleaned := cliPortFlagRe.ReplaceAllString(cmd, "")
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	isPkgRun := strings.HasPrefix(cleaned, "npm run ") ||
+		strings.HasPrefix(cleaned, "pnpm run ") ||
+		strings.HasPrefix(cleaned, "yarn run ") ||
+		strings.HasPrefix(cleaned, "bun run ")
+
+	sep := " "
+	if isPkgRun && !strings.Contains(cleaned, " -- ") {
+		sep = " -- "
+	}
+	switch strings.ToLower(strings.TrimSpace(framework)) {
+	case "vite":
+		return cleaned + sep + "--port " + pStr + " --strictPort"
+	case "next":
+		return cleaned + sep + "-p " + pStr
+	case "nuxt", "astro", "uvicorn", "flask":
+		return cleaned + sep + "--port " + pStr
+	case "django":
+		return cleaned + " 127.0.0.1:" + pStr
+	default:
+		return cmd
+	}
+}
+
+// BuildNativeEnv merges os.Environ() with service-declared env, allocated PORT,
+// cascaded remapped URLs, borrowed parent endpoints, and tracked-DB redirects.
+func BuildNativeEnv(
+	baseEnv map[string]string,
+	allocatedPort int,
+	portRemap map[int]int,
+	borrowedEndpoints map[string]int,
+	borrowedOrigPorts map[string]int,
+	shieldRedirects map[string]string,
+) []string {
+	merged := map[string]string{}
+	for _, entry := range os.Environ() {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			merged[k] = v
+		}
+	}
+	for k, v := range baseEnv {
+		merged[k] = v
+	}
+	if allocatedPort > 0 {
+		merged["PORT"] = strconv.Itoa(allocatedPort)
+	}
+	// Apply localhost port cascades and borrowed service endpoints.
+	for k, v := range merged {
+		if k == "PATH" || k == "HOME" || strings.HasPrefix(k, "BERTH_") {
+			continue
+		}
+		updated := v
+		for oldP, newP := range portRemap {
+			if oldP <= 0 || newP <= 0 || oldP == newP {
+				continue
+			}
+			oldStr, newStr := strconv.Itoa(oldP), strconv.Itoa(newP)
+			updated = strings.ReplaceAll(updated, "localhost:"+oldStr, "localhost:"+newStr)
+			updated = strings.ReplaceAll(updated, "127.0.0.1:"+oldStr, "127.0.0.1:"+newStr)
+		}
+		for bSvc, parentPort := range borrowedEndpoints {
+			if parentPort <= 0 {
+				continue
+			}
+			if origP := borrowedOrigPorts[bSvc]; origP > 0 {
+				updated = strings.ReplaceAll(updated, fmt.Sprintf("%s:%d", bSvc, origP), fmt.Sprintf("127.0.0.1:%d", parentPort))
+			}
+		}
+		for origPath, shieldPath := range shieldRedirects {
+			if origPath != "" && shieldPath != "" {
+				updated = strings.ReplaceAll(updated, origPath, shieldPath)
+			}
+		}
+		merged[k] = updated
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
+}
+
+// SpawnNativeNode launches a detached, OS-supervised native process owned by
+// the berth and records its log path under `$BERTH_HOME/berths/<wt_id>/logs/`.
+func SpawnNativeNode(
+	ctx context.Context,
+	graph BerthGraph,
+	node GraphNode,
+	allocatedPort int,
+	portRemap map[int]int,
+	borrowedEndpoints map[string]int,
+	borrowedOrigPorts map[string]int,
+	shieldRedirects map[string]string,
+) (NativeRunRecord, error) {
+	cmdText := node.Cmd
+	if allocatedPort > 0 && (len(node.Ports) == 0 || node.Ports[0].HostPort != allocatedPort) {
+		cmdText = InjectFrameworkPort(node.Framework, cmdText, allocatedPort)
+	}
+	argv := shellCommandArgv(cmdText)
+	cwd := node.Cwd
+	if strings.TrimSpace(cwd) == "" {
+		cwd = graph.Root
+	}
+	logDir := filepath.Join(paths.BerthDir(graph.WorktreeID), "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return NativeRunRecord{}, err
+	}
+	logPath := filepath.Join(logDir, sanitizeComposeIdent(node.Name)+".log")
+	env := BuildNativeEnv(node.Env, allocatedPort, portRemap, borrowedEndpoints, borrowedOrigPorts, shieldRedirects)
+
+	handle, err := spawn.Spawn(ctx, spawn.Request{
+		Argv:     argv,
+		Cwd:      cwd,
+		Env:      env,
+		Group:    graph.Name,
+		Name:     node.Name,
+		PortHint: allocatedPort,
+		Detach:   true,
+		LogPath:  logPath,
+	})
+	if err != nil {
+		return NativeRunRecord{}, fmt.Errorf("spawn native node %q: %w", node.Name, err)
+	}
+	// Mirror into runs registry so existing process-tree attribution stays aligned.
+	_ = runs.Add(runs.Entry{
+		ID:        handle.ID,
+		PID:       handle.PID,
+		Group:     graph.Name,
+		Name:      node.Name,
+		Cmd:       cmdText,
+		Argv:      argv,
+		Cwd:       cwd,
+		PortHint:  allocatedPort,
+		LogPath:   handle.LogPath,
+		LogOffset: handle.LogOffset,
+		StartedAt: handle.StartedAt.UTC().Format(time.RFC3339),
+	})
+
+	var portsList []int
+	if allocatedPort > 0 {
+		portsList = []int{allocatedPort}
+	}
+	return NativeRunRecord{
+		Name:      node.Name,
+		RunID:     handle.ID,
+		PID:       handle.PID,
+		Cmd:       cmdText,
+		Argv:      argv,
+		Cwd:       cwd,
+		Ports:     portsList,
+		LogPath:   handle.LogPath,
+		LogOffset: handle.LogOffset,
+		StartedAt: handle.StartedAt.UTC(),
+	}, nil
+}
+
+// StopNativeRuns terminates every OS-supervised process tree owned by this
+// berth record (verifying birth time to prevent PID recycling kills) and removes
+// their run entries cleanly.
+func StopNativeRuns(ctx context.Context, list []NativeRunRecord, force bool) []string {
+	var stopped []string
+	var targets []killer.Target
+	for _, r := range list {
+		if r.PID <= 0 {
+			continue
+		}
+		targets = append(targets, killer.Target{
+			PID:       r.PID,
+			StartedAt: r.StartedAt,
+			Name:      r.Name,
+		})
+	}
+	if len(targets) > 0 {
+		results := killer.KillPorts(ctx, targets, killer.Options{
+			Tree:  true,
+			Force: force,
+			Grace: 3 * time.Second,
+		})
+		for _, res := range results {
+			if res.OK {
+				stopped = append(stopped, fmt.Sprintf("%s(pid=%d)", res.Name, res.PID))
+			}
+		}
+	}
+	for _, r := range list {
+		if r.PID > 0 {
+			_ = runs.Remove(r.PID)
+		}
+	}
+	return stopped
+}
+
+func shellCommandArgv(cmd string) []string {
+	if runtime.GOOS == "windows" {
+		return []string{"cmd.exe", "/C", cmd}
+	}
+	return []string{"sh", "-c", cmd}
+}
