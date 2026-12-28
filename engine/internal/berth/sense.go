@@ -86,10 +86,22 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 
 	localContainers, siblingContainers := partitionContainers(graph, rec, containers)
 	ownedPIDs := collectOwnedRuns(graph, rec)
+	activeProj := ""
+	if hasRec && rec != nil {
+		activeProj = strings.TrimSpace(rec.ComposeProject)
+	}
+	ownedPIDSet := map[int]bool{}
+	for _, nr := range ownedPIDs {
+		if nr.PID > 0 {
+			ownedPIDSet[nr.PID] = true
+		}
+	}
 
 	// Build NodeState rows from BerthGraph + live reality.
 	nodes := make([]NodeState, 0, len(graph.Nodes))
 	matchedContainers := map[string]bool{}
+	matchedServiceReady := map[string]bool{}
+	matchedRuns := map[string]bool{}
 	activeLocalPorts := map[int]bool{}
 
 	for _, gn := range graph.Nodes {
@@ -120,8 +132,8 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 			}
 		}
 
-		// Match Compose container.
-		if c, ok := matchLocalContainer(gn.Name, localContainers); ok {
+		// Match Compose container (preferring this berth's active project over stale exited containers).
+		if c, ok := matchLocalContainer(gn.Name, activeProj, localContainers); ok {
 			matchedContainers[c.Name] = true
 			ns.Container = c.Name
 			ns.ComposeProject = c.ComposeProject
@@ -129,16 +141,24 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 			ns.Status = c.Status
 			ns.Ports = append([]int(nil), c.Ports...)
 			sort.Ints(ns.Ports)
+			udpSet := collectUDPPorts(gn.Ports, c.UDPPorts)
+			if len(udpSet) > 0 {
+				for p := range udpSet {
+					ns.UDPPorts = append(ns.UDPPorts, p)
+				}
+				sort.Ints(ns.UDPPorts)
+			}
 			if isRunningState(c.State) {
 				ns.Lifecycle = LifecycleReady
 				ns.Ready = true
+				matchedServiceReady[gn.Name] = true
 				for _, p := range ns.Ports {
 					activeLocalPorts[p] = true
 					ns.RawAddrs = append(ns.RawAddrs, fmt.Sprintf("127.0.0.1:%d", p))
 				}
 				if req.ProxyPort > 0 {
 					for _, p := range ns.Ports {
-						if isHTTPPort(p) {
+						if !udpSet[p] && isHTTPPort(p) {
 							ns.URLs = append(ns.URLs, fmt.Sprintf("http://%s.%s.localhost:%d", sanitizeComposeIdent(gn.Name), graph.Slug, req.ProxyPort))
 							break
 						}
@@ -153,6 +173,7 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 
 		// Match OS-supervised native run.
 		if runRec, ok := ownedPIDs[gn.Name]; ok {
+			matchedRuns[gn.Name] = true
 			ns.RunID = runRec.RunID
 			ns.PID = runRec.PID
 			alive := processAliveFn(runRec.PID)
@@ -172,6 +193,11 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 				for _, p := range livePorts {
 					activeLocalPorts[p] = true
 					ns.RawAddrs = append(ns.RawAddrs, fmt.Sprintf("127.0.0.1:%d", p))
+				}
+				for _, p := range runRec.Ports {
+					if p > 0 {
+						activeLocalPorts[p] = true
+					}
 				}
 				if req.ProxyPort > 0 && len(livePorts) > 0 {
 					ns.URLs = []string{fmt.Sprintf("http://%s.%s.localhost:%d", sanitizeComposeIdent(gn.Name), graph.Slug, req.ProxyPort)}
@@ -200,9 +226,69 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 		nodes = append(nodes, ns)
 	}
 
-	// Include any extra containers owned by this worktree that were not in the compiled graph.
+	// Include any berth-managed ad-hoc native runs not already in graph.Nodes
+	// so Sense reports them truthfully and never flags their ports as external conflicts.
+	extraRunNames := make([]string, 0, len(ownedPIDs))
+	for name := range ownedPIDs {
+		if !matchedRuns[name] {
+			extraRunNames = append(extraRunNames, name)
+		}
+	}
+	sort.Strings(extraRunNames)
+	for _, name := range extraRunNames {
+		runRec := ownedPIDs[name]
+		ns := NodeState{
+			Name:  runRec.Name,
+			Kind:  NodeNative,
+			Mode:  ModeIsolate,
+			RunID: runRec.RunID,
+			PID:   runRec.PID,
+		}
+		alive := processAliveFn(runRec.PID)
+		livePorts := findPortsForPID(allPorts, runRec.PID)
+		if len(livePorts) == 0 && alive && len(runRec.Ports) > 0 {
+			for _, p := range runRec.Ports {
+				if p > 0 {
+					livePorts = append(livePorts, p)
+				}
+			}
+		}
+		sort.Ints(livePorts)
+		ns.Ports = livePorts
+		if alive {
+			ns.Lifecycle = LifecycleReady
+			ns.Ready = true
+			for _, p := range livePorts {
+				activeLocalPorts[p] = true
+				ns.RawAddrs = append(ns.RawAddrs, fmt.Sprintf("127.0.0.1:%d", p))
+			}
+			for _, p := range runRec.Ports {
+				if p > 0 {
+					activeLocalPorts[p] = true
+				}
+			}
+			if req.ProxyPort > 0 {
+				for _, p := range livePorts {
+					if isHTTPPort(p) {
+						ns.URLs = []string{fmt.Sprintf("http://%s.%s.localhost:%d", sanitizeComposeIdent(ns.Name), graph.Slug, req.ProxyPort)}
+						break
+					}
+				}
+			}
+		} else {
+			ns.Lifecycle = LifecycleCrashed
+			ns.FirstError = readFirstErrorFromFile(runRec.LogPath, runRec.LogOffset)
+		}
+		nodes = append(nodes, ns)
+	}
+
+	// Include any extra containers owned by this worktree that were not in the compiled graph,
+	// skipping stale exited pre-berth containers already superseded by a live berth service.
 	for _, c := range localContainers {
 		if matchedContainers[c.Name] {
+			continue
+		}
+		if !isRunningState(c.State) && activeProj != "" && c.ComposeProject != activeProj && matchedServiceReady[c.ComposeService] {
 			continue
 		}
 		ns := NodeState{
@@ -214,8 +300,10 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 			State:          c.State,
 			Status:         c.Status,
 			Ports:          append([]int(nil), c.Ports...),
+			UDPPorts:       append([]int(nil), c.UDPPorts...),
 		}
 		sort.Ints(ns.Ports)
+		sort.Ints(ns.UDPPorts)
 		if isRunningState(c.State) {
 			ns.Lifecycle = LifecycleReady
 			ns.Ready = true
@@ -255,14 +343,20 @@ func Sense(ctx context.Context, req SenseRequest) (BerthState, error) {
 	}
 
 	// Detect declared port conflicts against host listeners & sibling berths,
-	// skipping nodes already cleanly running (e.g. remapped) or borrowed.
+	// skipping nodes already cleanly running (e.g. remapped), borrowed, or
+	// intentionally left in observe mode (such as `--only` unselected nodes or
+	// optional native scripts in an active Compose repo).
 	resolvedNodes := map[string]bool{}
+	hasObservedCompose := activeProj != ""
 	for _, n := range nodes {
 		if n.Lifecycle == LifecycleReady || n.Lifecycle == LifecycleBorrowed {
 			resolvedNodes[n.Name] = true
 		}
+		if n.Kind == NodeCompose && (n.Container != "" || n.Lifecycle == LifecycleReady || n.Lifecycle == LifecycleCrashed || n.Lifecycle == LifecycleOOMKilled) {
+			hasObservedCompose = true
+		}
 	}
-	conflicts := detectPortConflicts(graph, allPorts, activeLocalPorts, resolvedNodes, siblingPorts, allRecords)
+	conflicts := detectPortConflicts(graph, rec, allPorts, activeLocalPorts, resolvedNodes, ownedPIDSet, hasObservedCompose, siblingPorts, allRecords)
 	conflictByService := map[string]PortConflict{}
 	for _, pc := range conflicts {
 		if pc.Service != "" {
@@ -393,6 +487,14 @@ func SenseAll(ctx context.Context, baseDir string, proxyPort int) (SenseAllResul
 				}
 			}
 		}
+		activeProjRunning := map[string]bool{}
+		if activeProj != "" {
+			for _, c := range containers {
+				if c.ComposeProject == activeProj && isRunningState(c.State) && c.ComposeService != "" {
+					activeProjRunning[c.ComposeService] = true
+				}
+			}
+		}
 		for _, c := range containers {
 			if containerBelongsToWorktree(c, r, activeProj) {
 				if activeProj == "" && c.ComposeProject != "" {
@@ -403,6 +505,9 @@ func SenseAll(ctx context.Context, baseDir string, proxyPort int) (SenseAllResul
 					for _, p := range c.Ports {
 						portSet[p] = true
 					}
+				} else if activeProj != "" && c.ComposeProject != activeProj && activeProjRunning[c.ComposeService] {
+					// Superseded exited pre-berth container for a service now healthy in this berth.
+					continue
 				} else {
 					failedCount++
 				}
@@ -604,9 +709,12 @@ func reduceBerthDiagnosis(bs *BerthState) {
 
 func detectPortConflicts(
 	graph BerthGraph,
+	rec *BerthRecord,
 	allPorts []state.Port,
 	activeLocalPorts map[int]bool,
 	resolvedNodes map[string]bool,
+	ownedPIDSet map[int]bool,
+	hasObservedCompose bool,
 	siblingPorts map[int]docker.ObservedContainer,
 	allRecords []BerthRecord,
 ) []PortConflict {
@@ -627,6 +735,12 @@ func detectPortConflicts(
 	seen := map[string]bool{}
 	for _, n := range graph.Nodes {
 		if resolvedNodes[n.Name] {
+			continue
+		}
+		if rec != nil && rec.NodeModes != nil && rec.NodeModes[n.Name] == ModeObserve {
+			continue
+		}
+		if n.Kind == NodeNative && n.Optional && graph.ComposeFile != "" && hasObservedCompose {
 			continue
 		}
 		for _, ps := range n.Ports {
@@ -658,7 +772,7 @@ func detectPortConflicts(
 			if !up {
 				continue
 			}
-			if listenerBelongsToRoot(row, graph.Root) {
+			if ownedPIDSet[row.PID] || listenerBelongsToRoot(row, graph.Root) {
 				continue
 			}
 			seen[key] = true
@@ -732,25 +846,64 @@ func containerBelongsToWorktree(c docker.ObservedContainer, root, activeProj str
 	return groups.Under(groups.Canonical(wd), groups.Canonical(root))
 }
 
-func matchLocalContainer(serviceName string, local []docker.ObservedContainer) (docker.ObservedContainer, bool) {
-	// Prefer non-running containers first if both exist, else exact service match.
-	var fallback *docker.ObservedContainer
+func matchLocalContainer(serviceName, activeProj string, local []docker.ObservedContainer) (docker.ObservedContainer, bool) {
+	// Tier 1: containers belonging to this berth's active managed project
+	// (prefer running over exited inside the same project).
+	if activeProj != "" {
+		var activeExited *docker.ObservedContainer
+		for i := range local {
+			c := local[i]
+			if c.ComposeProject != activeProj {
+				continue
+			}
+			if c.ComposeService == serviceName || c.Name == serviceName {
+				if isRunningState(c.State) {
+					return c, true
+				}
+				if activeExited == nil {
+					cp := c
+					activeExited = &cp
+				}
+			}
+		}
+		if activeExited != nil {
+			return *activeExited, true
+		}
+	}
+	// Tier 2: any running container matching this service in this worktree.
+	var exitedFallback *docker.ObservedContainer
 	for i := range local {
 		c := local[i]
 		if c.ComposeService == serviceName || c.Name == serviceName {
-			if !isRunningState(c.State) {
+			if isRunningState(c.State) {
 				return c, true
 			}
-			if fallback == nil {
+			if exitedFallback == nil {
 				cp := c
-				fallback = &cp
+				exitedFallback = &cp
 			}
 		}
 	}
-	if fallback != nil {
-		return *fallback, true
+	// Tier 3: exited container from pre-berth project (surfaces pre-existing crashes).
+	if exitedFallback != nil {
+		return *exitedFallback, true
 	}
 	return docker.ObservedContainer{}, false
+}
+
+func collectUDPPorts(declared []PortSpec, observedUDP []int) map[int]bool {
+	out := map[int]bool{}
+	for _, p := range observedUDP {
+		if p > 0 {
+			out[p] = true
+		}
+	}
+	for _, ps := range declared {
+		if strings.EqualFold(strings.TrimSpace(ps.Protocol), "udp") && ps.HostPort > 0 {
+			out[ps.HostPort] = true
+		}
+	}
+	return out
 }
 
 func collectOwnedRuns(graph BerthGraph, rec *BerthRecord) map[string]NativeRunRecord {

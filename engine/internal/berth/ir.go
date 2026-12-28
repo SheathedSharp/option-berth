@@ -167,6 +167,7 @@ type NodeState struct {
 	State          string        `json:"state,omitempty"`
 	Status         string        `json:"status,omitempty"`
 	Ports          []int         `json:"ports,omitempty"`
+	UDPPorts       []int         `json:"udp_ports,omitempty"`
 	RawAddrs       []string      `json:"raw_addrs,omitempty"`
 	URLs           []string      `json:"urls,omitempty"`
 	BorrowedFrom   string        `json:"borrowed_from,omitempty"`

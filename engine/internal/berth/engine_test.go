@@ -455,3 +455,332 @@ func TestAdHocNativeLifecycleAndSenseAll(t *testing.T) {
 	}
 	_ = fmt.Sprintf("verified %s", rec.WorktreeID)
 }
+
+func TestApplyUpIdempotentKeepsOwnPortsAndRemapsSiblingUDP(t *testing.T) {
+	isolateBerthEnv(t)
+	repo := t.TempDir()
+	compose := `
+services:
+  db:
+    image: postgres:14
+    ports:
+      - "5432:5432"
+  zerotier:
+    image: zyclonite/zerotier:1.14.2
+    ports:
+      - "9993:9993/udp"
+`
+	if err := os.WriteFile(filepath.Join(repo, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origComposeConfig := composeConfigRunner
+	origUp := composeUpFn
+	origBindable := isPortBindable
+	origSubnets := listNetworkSubnetsFn
+	t.Cleanup(func() {
+		composeConfigRunner = origComposeConfig
+		composeUpFn = origUp
+		isPortBindable = origBindable
+		listNetworkSubnetsFn = origSubnets
+	})
+	composeConfigRunner = func(context.Context, string, string) ([]byte, error) {
+		return nil, os.ErrNotExist
+	}
+	listNetworkSubnetsFn = func(context.Context, string) ([]string, error) { return nil, nil }
+
+	var liveContainers []docker.ObservedContainer
+	// Primary sibling already holds 5432/tcp and 9993/udp.
+	liveContainers = []docker.ObservedContainer{
+		{Name: "primary-db-1", ComposeProject: "oe-primary", ComposeService: "db", ComposeWorkingDir: "/tmp/primary", State: "running", Ports: []int{5432}},
+		{Name: "primary-zt-1", ComposeProject: "oe-primary", ComposeService: "zerotier", ComposeWorkingDir: "/tmp/primary", State: "running", Ports: []int{9993}, UDPPorts: []int{9993}},
+	}
+	occupiedByOurBerth := map[int]bool{}
+	isPortBindable = func(port int) bool {
+		if port == 5432 || occupiedByOurBerth[port] {
+			return false
+		}
+		return true
+	}
+	composeUpFn = func(_ context.Context, project, workdir, _ string, _ []string, _ bool) ([]byte, error) {
+		occupiedByOurBerth[15432] = true
+		occupiedByOurBerth[19993] = true
+		// Replace any previous containers for this project.
+		kept := liveContainers[:0]
+		for _, c := range liveContainers {
+			if c.ComposeProject != project {
+				kept = append(kept, c)
+			}
+		}
+		liveContainers = append(kept,
+			docker.ObservedContainer{Name: project + "-db-1", ComposeProject: project, ComposeService: "db", ComposeWorkingDir: workdir, State: "running", Ports: []int{15432}},
+			docker.ObservedContainer{Name: project + "-zerotier-1", ComposeProject: project, ComposeService: "zerotier", ComposeWorkingDir: workdir, State: "running", Ports: []int{19993}, UDPPorts: []int{19993}},
+		)
+		return []byte("ok"), nil
+	}
+
+	origList := listContainersFn
+	origScan := scanHostPortsFn
+	origProbe := probeObservationFn
+	t.Cleanup(func() {
+		listContainersFn = origList
+		scanHostPortsFn = origScan
+		probeObservationFn = origProbe
+	})
+	listContainersFn = func(context.Context) ([]docker.ObservedContainer, error) { return liveContainers, nil }
+	scanHostPortsFn = func(context.Context) ([]ports.ListeningPort, string, error) {
+		out := []ports.ListeningPort{{Port: 5432, PID: 1001, Command: "docker-proxy"}}
+		for p := range occupiedByOurBerth {
+			out = append(out, ports.ListeningPort{Port: p, PID: 2001, Command: "docker-proxy"})
+		}
+		return out, "", nil
+	}
+	probeObservationFn = func(context.Context) ports.ProbeResult {
+		return ports.ProbeResult{State: ports.ObservationObservable}
+	}
+
+	first, err := Apply(context.Background(), ApplyRequest{WorktreeRoot: repo, Action: ActionUp, ProxyPort: 17000})
+	if err != nil || !first.OK {
+		t.Fatalf("first Apply(up) failed: %v %+v", err, first)
+	}
+	if first.RemappedPorts[5432] != 15432 || first.RemappedPorts[9993] != 19993 {
+		t.Fatalf("expected 5432->15432 and 9993->19993, got %+v", first.RemappedPorts)
+	}
+	if _, hasUDPURL := first.URLs["zerotier"]; hasUDPURL {
+		t.Fatalf("UDP-only service zerotier must not receive an HTTP URL: %+v", first.URLs)
+	}
+
+	// Second idempotent Apply(up) must keep 15432 and 19993 instead of cascading to 16432/20993.
+	second, err := Apply(context.Background(), ApplyRequest{WorktreeRoot: repo, Action: ActionUp, ProxyPort: 17000})
+	if err != nil || !second.OK {
+		t.Fatalf("second Apply(up) failed: %v %+v", err, second)
+	}
+	if second.RemappedPorts[5432] != 15432 || second.RemappedPorts[9993] != 19993 {
+		t.Fatalf("second Apply(up) drifted ports: got %+v, want 5432->15432, 9993->19993", second.RemappedPorts)
+	}
+}
+
+func TestSenseActiveBerthSupersedesStaleExitedPreBerthContainer(t *testing.T) {
+	isolateBerthEnv(t)
+	repo := t.TempDir()
+	compose := `
+services:
+  enclosed:
+    image: corentinth/enclosed:latest
+    ports:
+      - "8787:8787"
+`
+	if err := os.WriteFile(filepath.Join(repo, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origComposeConfig := composeConfigRunner
+	t.Cleanup(func() { composeConfigRunner = origComposeConfig })
+	composeConfigRunner = func(context.Context, string, string) ([]byte, error) {
+		return nil, os.ErrNotExist
+	}
+
+	graph, err := Compile(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	berthProj := "berth-" + graph.WorktreeID
+	if err := SaveRecord(&BerthRecord{
+		WorktreeID:     graph.WorktreeID,
+		Root:           graph.Root,
+		Name:           graph.Name,
+		Slug:           graph.Slug,
+		ComposeProject: berthProj,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stubObservation(t,
+		[]docker.ObservedContainer{
+			{
+				Name:              "oe-preberth-enclosed-1",
+				ComposeProject:    "oe-preberth",
+				ComposeService:    "enclosed",
+				ComposeWorkingDir: graph.Root,
+				State:             "exited",
+				Status:            "Exited (137) 26 seconds ago",
+			},
+			{
+				Name:              berthProj + "-enclosed-1",
+				ComposeProject:    berthProj,
+				ComposeService:    "enclosed",
+				ComposeWorkingDir: graph.Root,
+				State:             "running",
+				Status:            "Up 5 seconds",
+				Ports:             []int{18787},
+			},
+		},
+		[]ports.ListeningPort{
+			{Port: 8787, PID: 36, Process: "python3", Command: "python3 holder.py", Cwd: "/tmp/external"},
+			{Port: 18787, PID: 99, Process: "docker-proxy"},
+		},
+		nil,
+		nil,
+	)
+
+	st, err := Sense(context.Background(), SenseRequest{WorktreeRoot: repo, ProxyPort: 17000})
+	if err != nil {
+		t.Fatalf("Sense failed: %v", err)
+	}
+	if st.Health != runtimecore.WorldHealthy {
+		t.Fatalf("expected WorldHealthy when active berth container is running, got %s (nodes=%+v, diag=%+v)", st.Health, st.Nodes, st.Diagnosis)
+	}
+	if len(st.Nodes) != 1 || st.Nodes[0].Container != berthProj+"-enclosed-1" || !st.Nodes[0].Ready {
+		t.Fatalf("expected only active berth node, got %+v", st.Nodes)
+	}
+}
+
+func TestSenseSurfacesAdHocNativeRunsWithoutSelfPortConflict(t *testing.T) {
+	isolateBerthEnv(t)
+	repo := t.TempDir()
+	compose := `
+services:
+  enclosed:
+    image: corentinth/enclosed:latest
+    ports:
+      - "8787:8787"
+`
+	if err := os.WriteFile(filepath.Join(repo, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origComposeConfig := composeConfigRunner
+	origAlive := processAliveFn
+	t.Cleanup(func() {
+		composeConfigRunner = origComposeConfig
+		processAliveFn = origAlive
+	})
+	composeConfigRunner = func(context.Context, string, string) ([]byte, error) { return nil, os.ErrNotExist }
+	processAliveFn = func(pid int) bool { return pid == 2402 || pid == 2505 }
+
+	graph, err := Compile(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRecord(&BerthRecord{
+		WorktreeID: graph.WorktreeID,
+		Root:       graph.Root,
+		Name:       graph.Name,
+		Slug:       graph.Slug,
+		NativeRuns: []NativeRunRecord{
+			{Name: "enclosed-server", RunID: "r1", PID: 2402, Ports: []int{8787}},
+			{Name: "enclosed-client", RunID: "r2", PID: 2505, Ports: []int{3000}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate wrapper script spawning a child node PID (9999) listening on 8787 with different Cwd.
+	stubObservation(t,
+		nil,
+		[]ports.ListeningPort{
+			{Port: 8787, PID: 9999, Process: "node", Command: "node dist/index.cjs", Cwd: "/tmp/other"},
+			{Port: 3000, PID: 9998, Process: "node", Command: "vite", Cwd: "/tmp/other"},
+		},
+		nil,
+		nil,
+	)
+
+	st, err := Sense(context.Background(), SenseRequest{WorktreeRoot: repo, ProxyPort: 17000})
+	if err != nil {
+		t.Fatalf("Sense failed: %v", err)
+	}
+	if st.Health != runtimecore.WorldHealthy {
+		t.Fatalf("expected WorldHealthy with live ad-hoc runs, got %s (conflicts=%+v, nodes=%+v)", st.Health, st.PortConflicts, st.Nodes)
+	}
+	if len(st.PortConflicts) != 0 {
+		t.Fatalf("expected 0 port conflicts for own ad-hoc server, got %+v", st.PortConflicts)
+	}
+	found := map[string]bool{}
+	for _, n := range st.Nodes {
+		if n.Ready {
+			found[n.Name] = true
+		}
+	}
+	if !found["enclosed-server"] || !found["enclosed-client"] {
+		t.Fatalf("expected both ad-hoc native runs surfaced in nodes[], got %+v", st.Nodes)
+	}
+}
+
+func TestComposeRepoSkipsOptionalNativeConflictAndPartialOnlySucceeds(t *testing.T) {
+	isolateBerthEnv(t)
+	repo := t.TempDir()
+	compose := `
+services:
+  postgres:
+    image: postgres:15
+  zerotier:
+    image: zyclonite/zerotier:1.14.2
+    ports:
+      - "9993:9993/udp"
+  ztnet:
+    image: sinamics/ztnet:latest
+    ports:
+      - "3000:3000"
+`
+	if err := os.WriteFile(filepath.Join(repo, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "package.json"), []byte(`{"scripts":{"dev":"next dev"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origComposeConfig := composeConfigRunner
+	origUp := composeUpFn
+	origSubnets := listNetworkSubnetsFn
+	t.Cleanup(func() {
+		composeConfigRunner = origComposeConfig
+		composeUpFn = origUp
+		listNetworkSubnetsFn = origSubnets
+	})
+	composeConfigRunner = func(context.Context, string, string) ([]byte, error) { return nil, os.ErrNotExist }
+	listNetworkSubnetsFn = func(context.Context, string) ([]string, error) { return nil, nil }
+
+	var liveContainers []docker.ObservedContainer
+	composeUpFn = func(_ context.Context, project, workdir, _ string, services []string, _ bool) ([]byte, error) {
+		for _, svc := range services {
+			liveContainers = append(liveContainers, docker.ObservedContainer{
+				Name: project + "-" + svc + "-1", ComposeProject: project, ComposeService: svc, ComposeWorkingDir: workdir, State: "running",
+			})
+		}
+		return []byte("ok"), nil
+	}
+
+	origList := listContainersFn
+	origScan := scanHostPortsFn
+	origProbe := probeObservationFn
+	t.Cleanup(func() {
+		listContainersFn = origList
+		scanHostPortsFn = origScan
+		probeObservationFn = origProbe
+	})
+	listContainersFn = func(context.Context) ([]docker.ObservedContainer, error) { return liveContainers, nil }
+	scanHostPortsFn = func(context.Context) ([]ports.ListeningPort, string, error) {
+		return []ports.ListeningPort{
+			{Port: 3000, PID: 195, Process: "python3", Command: "python3 holder.py", Cwd: "/tmp/external"},
+			{Port: 9993, PID: 196, Process: "zerotier-one", Command: "zerotier-one", Cwd: "/tmp/external"},
+		}, "", nil
+	}
+	probeObservationFn = func(context.Context) ports.ProbeResult {
+		return ports.ProbeResult{State: ports.ObservationObservable}
+	}
+
+	// `--only postgres` must report OK=true and Health=healthy even though unselected zerotier/ztnet/dev have external port holders.
+	rec, err := Apply(context.Background(), ApplyRequest{
+		WorktreeRoot: repo,
+		Action:       ActionUp,
+		Only:         []string{"postgres"},
+		ProxyPort:    17000,
+	})
+	if err != nil || !rec.OK || rec.Health != runtimecore.WorldHealthy {
+		t.Fatalf("Apply(up --only postgres) = %+v (err=%v), want OK=true health=healthy", rec, err)
+	}
+	if len(rec.RootCauses) != 0 {
+		t.Fatalf("expected 0 root causes for unselected ModeObserve services, got %+v", rec.RootCauses)
+	}
+}

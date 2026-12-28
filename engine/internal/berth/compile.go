@@ -123,6 +123,11 @@ func Compile(ctx context.Context, rawRoot string) (BerthGraph, error) {
 		graph.Sources = append(graph.Sources, s)
 	}
 	for _, n := range nativeNodes {
+		// When a repo already declares a Compose stack, auto-discovered native
+		// dev scripts are optional alternatives rather than co-required nodes.
+		if graph.ComposeFile != "" {
+			n.Optional = true
+		}
 		// Do not clobber a Compose service with the exact same name unless absent.
 		if _, exists := nodeByName[n.Name]; !exists {
 			addNode(n)

@@ -200,9 +200,15 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 		}
 	}
 
-	// Gather currently occupied host ports + sibling berth allocations so our
-	// allocator never collides with external host squatters or sibling worktrees.
-	usedPorts := collectOccupiedPorts(ctx, graph.WorktreeID)
+	// Gather currently occupied host ports + sibling berth allocations + other
+	// running Docker containers (including UDP ports), excluding this berth's own
+	// live ports so idempotent re-up never cascades remaps.
+	selfProject := "berth-" + graph.WorktreeID
+	if hadPrev && prevRec != nil && strings.TrimSpace(prevRec.ComposeProject) != "" {
+		selfProject = strings.TrimSpace(prevRec.ComposeProject)
+	}
+	selfPorts := collectSelfPorts(ctx, selfProject, prevRec)
+	usedPorts := collectOccupiedPorts(ctx, graph.WorktreeID, selfProject, selfPorts)
 	portRemap := map[int]int{}
 	allocatedByNode := map[string][]int{}
 
@@ -221,7 +227,7 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 			if ps.HostPort <= 0 && ps.EnvVar == "" {
 				continue
 			}
-			alloc, aErr := AllocatePort(ps.HostPort, usedPorts)
+			alloc, aErr := AllocatePortWithSelf(ps.HostPort, usedPorts, selfPorts)
 			if aErr != nil {
 				receipt.Error = aErr.Error()
 				return receipt, aErr
@@ -376,7 +382,25 @@ func applyAdHocNative(ctx context.Context, graph BerthGraph, req ApplyRequest, r
 	if name == "" {
 		name = "app"
 	}
-	usedPorts := collectOccupiedPorts(ctx, graph.WorktreeID)
+	rec, ok, _ := LoadRecord(graph.WorktreeID)
+	if !ok || rec == nil {
+		rec = &BerthRecord{
+			WorktreeID:      graph.WorktreeID,
+			Root:            graph.Root,
+			Name:            graph.Name,
+			Slug:            graph.Slug,
+			Branch:          graph.Branch,
+			PortAllocations: map[string][]int{},
+		}
+	}
+	if rec.PortAllocations == nil {
+		rec.PortAllocations = map[string][]int{}
+	}
+	if prev, exists := findNativeRun(rec.NativeRuns, name); exists && processAliveFn(prev.PID) {
+		_ = StopNativeRuns(ctx, []NativeRunRecord{prev}, false)
+	}
+	selfProject := firstNonEmpty(rec.ComposeProject, "berth-"+graph.WorktreeID)
+	usedPorts := collectOccupiedPorts(ctx, graph.WorktreeID, selfProject, nil)
 	allocPort := 0
 	portRemap := map[int]int{}
 	if req.AdHocPort > 0 {
@@ -404,23 +428,6 @@ func applyAdHocNative(ctx context.Context, graph BerthGraph, req ApplyRequest, r
 	if err != nil {
 		receipt.Error = err.Error()
 		return receipt, err
-	}
-	rec, ok, _ := LoadRecord(graph.WorktreeID)
-	if !ok || rec == nil {
-		rec = &BerthRecord{
-			WorktreeID:      graph.WorktreeID,
-			Root:            graph.Root,
-			Name:            graph.Name,
-			Slug:            graph.Slug,
-			Branch:          graph.Branch,
-			PortAllocations: map[string][]int{},
-		}
-	}
-	if rec.PortAllocations == nil {
-		rec.PortAllocations = map[string][]int{}
-	}
-	if prev, exists := findNativeRun(rec.NativeRuns, name); exists && processAliveFn(prev.PID) {
-		_ = StopNativeRuns(ctx, []NativeRunRecord{prev}, false)
 	}
 	if allocPort > 0 {
 		rec.PortAllocations[name] = []int{allocPort}
@@ -607,6 +614,14 @@ func resolveNodeModes(
 		}
 	}
 
+	hasComposeNodes := false
+	for _, n := range graph.Nodes {
+		if n.Kind == NodeCompose {
+			hasComposeNodes = true
+			break
+		}
+	}
+
 	for _, n := range graph.Nodes {
 		// 1. Explicit per-node override always wins.
 		if explicit, ok := req.NodeModes[n.Name]; ok && explicit != "" {
@@ -621,6 +636,10 @@ func resolveNodeModes(
 			} else {
 				modes[n.Name] = ModeObserve
 			}
+		} else if hasComposeNodes && graph.ManifestPath == "" && n.Kind == NodeNative && n.Optional {
+			// Do not allocate phantom ports or register dead proxy routes for
+			// optional package.json/Procfile scripts when Compose owns the stack.
+			modes[n.Name] = ModeObserve
 		} else {
 			modes[n.Name] = defaultActiveMode(n, req.Ephemeral)
 		}
@@ -715,15 +734,65 @@ func loadComposeSpecForVirt(ctx context.Context, root, relCompose string) ([]byt
 	return os.ReadFile(filepath.Join(root, filepath.FromSlash(relCompose)))
 }
 
-func collectOccupiedPorts(ctx context.Context, selfWorktreeID string) map[int]bool {
+func collectSelfPorts(ctx context.Context, selfProject string, prevRec *BerthRecord) map[int]bool {
+	selfPorts := map[int]bool{}
+	if prevRec != nil {
+		for _, nr := range prevRec.NativeRuns {
+			if nr.PID > 0 && processAliveFn(nr.PID) {
+				for _, p := range nr.Ports {
+					if p > 0 {
+						selfPorts[p] = true
+					}
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(selfProject) != "" {
+		cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if listed, err := listContainersFn(cCtx); err == nil {
+			for _, c := range listed {
+				if c.ComposeProject == selfProject && isRunningState(c.State) {
+					for _, p := range c.Ports {
+						if p > 0 {
+							selfPorts[p] = true
+						}
+					}
+				}
+			}
+		}
+		cancel()
+	}
+	return selfPorts
+}
+
+func collectOccupiedPorts(ctx context.Context, selfWorktreeID, selfProject string, selfPorts map[int]bool) map[int]bool {
 	used := map[int]bool{}
 	if raw, _, err := scanHostPortsFn(ctx); err == nil {
 		for _, p := range state.FromListeningAll(raw) {
-			if p.Port > 0 {
+			if p.Port > 0 && !selfPorts[p.Port] {
 				used[p.Port] = true
 			}
 		}
 	}
+	// Include published TCP & UDP ports from all other running Docker containers
+	// so sibling/external UDP bindings (e.g. ZeroTier 9993/udp) are remapped cleanly.
+	cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	if listed, err := listContainersFn(cCtx); err == nil {
+		for _, c := range listed {
+			if !isRunningState(c.State) {
+				continue
+			}
+			if selfProject != "" && c.ComposeProject == selfProject {
+				continue
+			}
+			for _, p := range c.Ports {
+				if p > 0 && !selfPorts[p] {
+					used[p] = true
+				}
+			}
+		}
+	}
+	cancel()
 	if recs, err := ListRecords(); err == nil {
 		for _, r := range recs {
 			if r.WorktreeID == selfWorktreeID {
@@ -731,12 +800,13 @@ func collectOccupiedPorts(ctx context.Context, selfWorktreeID string) map[int]bo
 			}
 			for _, ps := range r.PortAllocations {
 				for _, p := range ps {
-					used[p] = true
+					if p > 0 && !selfPorts[p] {
+						used[p] = true
+					}
 				}
 			}
 		}
 	}
-	_ = ctx
 	return used
 }
 

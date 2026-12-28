@@ -42,7 +42,23 @@ var isPortBindable = func(port int) bool {
 // AllocatePort chooses preferred when free and not in reserved; otherwise it
 // deterministically scans for an unoccupied, loopback-bindable host port.
 func AllocatePort(preferred int, reserved map[int]bool) (int, error) {
-	if preferred > 0 && !reserved[preferred] && isPortBindable(preferred) {
+	return AllocatePortWithSelf(preferred, reserved, nil)
+}
+
+// AllocatePortWithSelf behaves like AllocatePort while permitting reuse of
+// ports already bound by this same berth's live containers or native runs so
+// idempotent re-up never cascades port remaps.
+func AllocatePortWithSelf(preferred int, reserved, selfPorts map[int]bool) (int, error) {
+	canUse := func(port int) bool {
+		if port <= 0 || port > 65535 || reserved[port] {
+			return false
+		}
+		if selfPorts[port] {
+			return true
+		}
+		return isPortBindable(port)
+	}
+	if preferred > 0 && canUse(preferred) {
 		reserved[preferred] = true
 		return preferred, nil
 	}
@@ -50,14 +66,14 @@ func AllocatePort(preferred int, reserved map[int]bool) (int, error) {
 	if preferred > 0 && preferred+10000 < 60000 {
 		for offset := 10000; offset <= 30000; offset += 1000 {
 			cand := preferred + offset
-			if cand < 65000 && !reserved[cand] && isPortBindable(cand) {
+			if cand < 65000 && canUse(cand) {
 				reserved[cand] = true
 				return cand, nil
 			}
 		}
 	}
 	for p := portAllocatorStart; p <= portAllocatorEnd; p++ {
-		if !reserved[p] && isPortBindable(p) {
+		if canUse(p) {
 			reserved[p] = true
 			return p, nil
 		}
