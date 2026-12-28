@@ -188,6 +188,16 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 	receipt.StateUnits = matRes.Units
 	receipt.Notes = append(receipt.Notes, matRes.Notes...)
 
+	prevRec, hadPrev, _ := LoadRecord(graph.WorktreeID)
+	reusableNative := map[string]NativeRunRecord{}
+	if hadPrev && prevRec != nil && req.Action == ActionUp {
+		for _, nr := range prevRec.NativeRuns {
+			if nr.PID > 0 && processAliveFn(nr.PID) {
+				reusableNative[nr.Name] = nr
+			}
+		}
+	}
+
 	// Gather currently occupied host ports + sibling berth allocations so our
 	// allocator never collides with external host squatters or sibling worktrees.
 	usedPorts := collectOccupiedPorts(ctx, graph.WorktreeID)
@@ -196,6 +206,13 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 
 	for _, n := range graph.Nodes {
 		if modes[n.Name] == ModeBorrow || modes[n.Name] == ModeObserve {
+			continue
+		}
+		if prev, ok := reusableNative[n.Name]; ok && len(prev.Ports) > 0 {
+			allocatedByNode[n.Name] = append([]int(nil), prev.Ports...)
+			for _, p := range prev.Ports {
+				usedPorts[p] = true
+			}
 			continue
 		}
 		for _, ps := range n.Ports {
@@ -214,7 +231,6 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 		}
 	}
 
-	prevRec, hadPrev, _ := LoadRecord(graph.WorktreeID)
 	rec := &BerthRecord{
 		WorktreeID:        graph.WorktreeID,
 		Root:              graph.Root,
@@ -284,7 +300,12 @@ func applyUpOrFork(ctx context.Context, graph BerthGraph, req ApplyRequest) (Act
 	// 2. Execute OS-supervised native nodes in dependency order.
 	activeNative := topoSortNodes(selectNativeNodesToStart(graph, modes, req.Only, len(activeCompose) > 0))
 	for _, node := range activeNative {
-		// Idempotent re-up: stop any previous supervised run of the same node before respawning.
+		// Idempotent `up`: keep an already-alive supervised run of this node intact.
+		if prev, ok := reusableNative[node.Name]; ok && prev.Cmd == node.Cmd {
+			rec.NativeRuns = upsertNativeRun(rec.NativeRuns, prev)
+			receipt.ActiveNodes = append(receipt.ActiveNodes, node.Name)
+			continue
+		}
 		if prev, ok := findNativeRun(rec.NativeRuns, node.Name); ok && processAliveFn(prev.PID) {
 			_ = StopNativeRuns(ctx, []NativeRunRecord{prev}, false)
 		}

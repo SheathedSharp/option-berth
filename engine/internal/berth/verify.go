@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"time"
@@ -171,8 +172,12 @@ func runSingleProbe(ctx context.Context, client *http.Client, target string) Pro
 	start := time.Now()
 	if strings.HasPrefix(target, "tcp://") {
 		addr := strings.TrimPrefix(target, "tcp://")
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || !isLoopbackHost(host) {
+			return ProbeOutcome{Target: target, OK: false, Error: "refusing non-loopback TCP probe host"}
+		}
 		d := net.Dialer{Timeout: 2 * time.Second}
-		conn, err := d.DialContext(ctx, "tcp", addr)
+		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
 		ms := time.Since(start).Milliseconds()
 		if err != nil {
 			return ProbeOutcome{Target: target, OK: false, LatencyMs: ms, Error: err.Error()}
@@ -180,7 +185,17 @@ func runSingleProbe(ctx context.Context, client *http.Client, target string) Pro
 		_ = conn.Close()
 		return ProbeOutcome{Target: target, OK: true, LatencyMs: ms}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	parsed, err := url.Parse(target)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || !isLoopbackHost(parsed.Hostname()) {
+		return ProbeOutcome{Target: target, OK: false, Error: "refusing non-loopback HTTP probe URL"}
+	}
+	safeURL := &url.URL{
+		Scheme:   parsed.Scheme,
+		Host:     parsed.Host,
+		Path:     parsed.Path,
+		RawQuery: parsed.RawQuery,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, safeURL.String(), nil)
 	if err != nil {
 		return ProbeOutcome{Target: target, OK: false, Error: err.Error()}
 	}
@@ -197,6 +212,17 @@ func runSingleProbe(ctx context.Context, client *http.Client, target string) Pro
 		out.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
 	return out
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "127.0.0.1" || h == "localhost" || h == "::1" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
 
 func readDirtyTrackedFiles(ctx context.Context, root string) []string {

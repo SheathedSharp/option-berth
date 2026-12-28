@@ -89,7 +89,7 @@ func Run(ctx context.Context, opts Options) Report {
 		return selected[id]
 	}
 
-	var checks []Check
+	checks := make([]Check, 0)
 	if want("listener_observation") {
 		checks = append(checks, checkListenerObservation(ctx, opts.SocketPath))
 	}

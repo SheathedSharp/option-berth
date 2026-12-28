@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -363,17 +364,25 @@ func findBerthCheckpoint(list []CheckpointRecord, name string) (CheckpointRecord
 	return CheckpointRecord{}, false
 }
 
+var validDockerVolumeRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+
 func defaultDockerVolumeExists(ctx context.Context, name string) bool {
+	if !validDockerVolumeRe.MatchString(name) {
+		return false
+	}
 	cCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cCtx, "docker", "volume", "inspect", name)
+	cmd := exec.CommandContext(cCtx, "docker", "volume", "inspect", "--", name)
 	return cmd.Run() == nil
 }
 
 func defaultDockerVolumeCopy(ctx context.Context, srcVol, dstVol string) error {
+	if !validDockerVolumeRe.MatchString(srcVol) || !validDockerVolumeRe.MatchString(dstVol) {
+		return fmt.Errorf("invalid docker volume name (%q -> %q)", srcVol, dstVol)
+	}
 	cCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(cCtx, "docker", "volume", "create", dstVol).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(cCtx, "docker", "volume", "create", "--", dstVol).CombinedOutput(); err != nil {
 		return fmt.Errorf("create volume %s: %w (%s)", dstVol, err, strings.TrimSpace(string(out)))
 	}
 	cmd := exec.CommandContext(cCtx,
@@ -390,7 +399,10 @@ func defaultDockerVolumeCopy(ctx context.Context, srcVol, dstVol string) error {
 }
 
 func defaultDockerVolumeRemove(ctx context.Context, name string) error {
+	if !validDockerVolumeRe.MatchString(name) {
+		return fmt.Errorf("invalid docker volume name %q", name)
+	}
 	cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return exec.CommandContext(cCtx, "docker", "volume", "rm", "-f", name).Run()
+	return exec.CommandContext(cCtx, "docker", "volume", "rm", "-f", "--", name).Run()
 }

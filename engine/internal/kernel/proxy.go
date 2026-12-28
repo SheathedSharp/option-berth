@@ -37,9 +37,20 @@ type RouteEntry struct {
 type Proxy struct {
 	mu     sync.RWMutex
 	routes map[string]RouteEntry // lowercase host (no port) -> route
+	hub    *EventHub
 	srv    *http.Server
 	ln     net.Listener
 	port   int
+}
+
+// AttachEventHub exposes real-time SSE events at `http://127.0.0.1:<port>/_berth/events`.
+func (p *Proxy) AttachEventHub(hub *EventHub) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.hub = hub
+	p.mu.Unlock()
 }
 
 // StartProxy binds 127.0.0.1:<preferredPort> (falling back to an ephemeral
@@ -246,6 +257,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"routes":     p.Routes(),
 			})
 			return
+		}
+		if r.URL.Path == "/_berth/events" {
+			p.mu.RLock()
+			hub := p.hub
+			p.mu.RUnlock()
+			if hub != nil {
+				hub.ServeSSE(w, r)
+				return
+			}
 		}
 	}
 

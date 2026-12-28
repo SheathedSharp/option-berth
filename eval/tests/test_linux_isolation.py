@@ -330,19 +330,19 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     for secret in ("ELF", "Python", "script", "OBERTH_EVAL_SHIM"):
                         self.assertNotIn(secret, combined, combined)
             doctor = env.run(
-                ["oberth", "doctor", "--only", "cli_on_path", "--json"],
+                ["oberth", "doctor", "--only", "listener_observation", "--json"],
                 cwd=env.run_root,
                 shimmed=True,
                 timeout=30,
             )
             self.assertEqual(doctor.returncode, 0, doctor.stderr)
             doc = json.loads(doctor.stdout)
-            cli_rows = [row for row in doc.get("checks", []) if row.get("id") == "cli_on_path"]
+            cli_rows = [row for row in doc.get("checks", []) if row.get("id") == "listener_observation"]
             self.assertEqual(len(cli_rows), 1, doc)
             self.assertEqual(cli_rows[0].get("status"), "ok", cli_rows[0])
 
             # Confirm oberth itself resolves its socket inside env.berth_home.
-            sock_proc = env.oberth(env.run_root, ["runtime", "service", "path"], timeout=15)
+            sock_proc = env.oberth(env.run_root, ["kernel", "path"], timeout=15)
             self.assertEqual(sock_proc.returncode, 0, sock_proc.stderr)
             self.assertIn(str(env.berth_home), sock_proc.stdout)
             self.assertNotIn("/run/user/", sock_proc.stdout)
@@ -454,10 +454,10 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     self.assertEqual(lo_rows[0].get("status"), "ok", lo_rows[0])
                     lo_detail = str(lo_rows[0].get("detail") or "")
                     self.assertIn("cli: observable", lo_detail)
-                    self.assertIn("runtime_service: observable", lo_detail)
+                    self.assertIn("kernel: observable", lo_detail)
                     probe_cmds = frozenset({"ss", "ps", "lsof", "netstat", "pgrep", "git", "docker"})
                     before_actions = len(lib.read_actions(env.actions_log))
-                    env.run(["oberth", "status", "--no-mark", "--json"], cwd=project, shimmed=True)
+                    env.run(["oberth", "sense", "--json"], cwd=project, shimmed=True)
                     env.run(
                         ["oberth", "doctor", "--only", "listener_observation", "--json"],
                         cwd=project, shimmed=True,
@@ -474,7 +474,7 @@ class LinuxUnprivilegedIsolationTests(unittest.TestCase):
                     shim_oberth = str(env.shim_dir / "oberth")
                     real_bin = str(env.binary)
                     self.assertIn(shim_oberth, rs_ps.stdout)
-                    self.assertNotIn(f"{real_bin} runtime", rs_ps.stdout)
+                    self.assertNotIn(f"{real_bin} kernel", rs_ps.stdout)
                     sibling = env.home / "work" / "iso-app-wt"
                     wt_add = env.run(
                         ["git", "worktree", "add", "--detach", "-q", str(sibling), "HEAD"],

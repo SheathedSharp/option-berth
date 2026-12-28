@@ -2,15 +2,10 @@ package kernel
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -23,10 +18,9 @@ import (
 // NoKernelEnv disables automatic kernel startup when set to "1" or "true".
 const NoKernelEnv = "BERTH_NO_KERNEL"
 
-// Client talks to the single-writer Berth Kernel over local IPC.
+// Client talks to the single-writer Berth Kernel over local IPC (newline-delimited JSON).
 type Client struct {
 	socketPath string
-	httpClient *http.Client
 }
 
 // NewClient creates a client bound to socketPath (defaults to paths.KernelSocket()).
@@ -34,15 +28,7 @@ func NewClient(socketPath string) *Client {
 	if strings.TrimSpace(socketPath) == "" {
 		socketPath = paths.KernelSocket()
 	}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialIPC(ctx, socketPath)
-		},
-	}
-	return &Client{
-		socketPath: socketPath,
-		httpClient: &http.Client{Transport: tr},
-	}
+	return &Client{socketPath: socketPath}
 }
 
 // AutoStartDisabled reports whether BERTH_NO_KERNEL disables background kernel launch.
@@ -54,7 +40,7 @@ func AutoStartDisabled() bool {
 // Health pings the running Berth Kernel.
 func (c *Client) Health(ctx context.Context) (HealthStatus, error) {
 	var out HealthStatus
-	if err := c.doJSON(ctx, http.MethodGet, "/v5/health", nil, &out); err != nil {
+	if err := c.call(ctx, "health", nil, &out); err != nil {
 		return HealthStatus{}, err
 	}
 	return out, nil
@@ -105,7 +91,7 @@ func (c *Client) EnsureRunning(ctx context.Context) (HealthStatus, error) {
 
 func (c *Client) Sense(ctx context.Context, req berth.SenseRequest) (berth.BerthState, error) {
 	var out berth.BerthState
-	if err := c.doJSON(ctx, http.MethodPost, "/v5/sense", req, &out); err != nil {
+	if err := c.call(ctx, "sense", req, &out); err != nil {
 		return berth.BerthState{}, err
 	}
 	return out, nil
@@ -114,7 +100,7 @@ func (c *Client) Sense(ctx context.Context, req berth.SenseRequest) (berth.Berth
 func (c *Client) SenseAll(ctx context.Context, baseDir string, proxyPort int) (berth.SenseAllResult, error) {
 	var out berth.SenseAllResult
 	body := map[string]any{"base_dir": baseDir, "proxy_port": proxyPort}
-	if err := c.doJSON(ctx, http.MethodPost, "/v5/sense-all", body, &out); err != nil {
+	if err := c.call(ctx, "sense_all", body, &out); err != nil {
 		return berth.SenseAllResult{}, err
 	}
 	return out, nil
@@ -122,7 +108,7 @@ func (c *Client) SenseAll(ctx context.Context, baseDir string, proxyPort int) (b
 
 func (c *Client) Apply(ctx context.Context, req berth.ApplyRequest) (berth.ActionReceipt, error) {
 	var out berth.ActionReceipt
-	if err := c.doJSON(ctx, http.MethodPost, "/v5/apply", req, &out); err != nil {
+	if err := c.call(ctx, "apply", req, &out); err != nil {
 		return berth.ActionReceipt{}, err
 	}
 	return out, nil
@@ -130,7 +116,7 @@ func (c *Client) Apply(ctx context.Context, req berth.ApplyRequest) (berth.Actio
 
 func (c *Client) Verify(ctx context.Context, req berth.VerifyRequest) (berth.VerifyReceipt, error) {
 	var out berth.VerifyReceipt
-	if err := c.doJSON(ctx, http.MethodPost, "/v5/verify", req, &out); err != nil {
+	if err := c.call(ctx, "verify", req, &out); err != nil {
 		return berth.VerifyReceipt{}, err
 	}
 	return out, nil
@@ -140,11 +126,7 @@ func (c *Client) Protected(ctx context.Context, activeRoot string) ([]berth.Prot
 	var out struct {
 		Targets []berth.ProtectedTarget `json:"targets"`
 	}
-	path := "/v5/protected"
-	if strings.TrimSpace(activeRoot) != "" {
-		path += "?active_root=" + url.QueryEscape(activeRoot)
-	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+	if err := c.call(ctx, "protected", map[string]any{"active_root": activeRoot}, &out); err != nil {
 		return nil, err
 	}
 	return out.Targets, nil
@@ -152,78 +134,100 @@ func (c *Client) Protected(ctx context.Context, activeRoot string) ([]berth.Prot
 
 func (c *Client) Shutdown(ctx context.Context) error {
 	var out map[string]any
-	return c.doJSON(ctx, http.MethodPost, "/v5/shutdown", nil, &out)
+	return c.call(ctx, "shutdown", nil, &out)
 }
 
-// StreamEvents subscribes to `GET /v5/events` and invokes onEvent until ctx cancels.
+// StreamEvents subscribes to live kernel events over IPC until ctx cancels.
 func (c *Client) StreamEvents(ctx context.Context, onEvent func(Event)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://berth-kernel/v5/events", nil)
+	conn, err := dialIPC(ctx, c.socketPath)
 	if err != nil {
 		return err
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
+	defer conn.Close()
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
+
+	reqBytes, _ := json.Marshal(rpcRequest{Method: "events"})
+	reqBytes = append(reqBytes, '\n')
+	if _, err := conn.Write(reqBytes); err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("kernel events HTTP %d", resp.StatusCode)
-	}
-	scanner := bufio.NewScanner(resp.Body)
+
+	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 16*1024), 512*1024)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "" {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
 			continue
 		}
 		var ev Event
-		if err := json.Unmarshal([]byte(payload), &ev); err == nil {
+		if err := json.Unmarshal([]byte(line), &ev); err == nil {
 			onEvent(ev)
 		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return scanner.Err()
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, in any, out any) error {
-	var body io.Reader
-	if in != nil {
-		raw, err := json.Marshal(in)
+func (c *Client) call(ctx context.Context, method string, params any, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, err := dialIPC(ctx, c.socketPath)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	}
+
+	var rawParams json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(raw)
+		rawParams = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://berth-kernel"+path, body)
+	reqBytes, err := json.Marshal(rpcRequest{Method: method, Params: rawParams})
 	if err != nil {
 		return err
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
+	if _, err := conn.Write(append(reqBytes, '\n')); err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	rawResp, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var errPayload struct {
-			Error string `json:"error"`
+
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 16*1024), 8<<20)
+	if !scanner.Scan() {
+		if sErr := scanner.Err(); sErr != nil {
+			return sErr
 		}
-		if json.Unmarshal(rawResp, &errPayload) == nil && errPayload.Error != "" {
-			return errors.New(errPayload.Error)
-		}
-		return fmt.Errorf("kernel %s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(rawResp)))
+		return errors.New("berth kernel closed connection without response")
 	}
-	if out != nil && len(rawResp) > 0 {
-		return json.Unmarshal(rawResp, out)
+	var resp struct {
+		OK     bool            `json:"ok"`
+		Result json.RawMessage `json:"result,omitempty"`
+		Error  string          `json:"error,omitempty"`
+	}
+	if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+		return err
+	}
+	if !resp.OK {
+		if resp.Error != "" {
+			return errors.New(resp.Error)
+		}
+		return fmt.Errorf("kernel %s failed", method)
+	}
+	if out != nil && len(resp.Result) > 0 {
+		return json.Unmarshal(resp.Result, out)
 	}
 	return nil
 }

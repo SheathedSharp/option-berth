@@ -1,12 +1,11 @@
 package kernel
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -17,11 +16,11 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 )
 
-// ProtocolVersion is the Berth Kernel HTTP/SSE/IPC wire protocol version.
+// ProtocolVersion is the Berth Kernel IPC/SSE wire protocol version.
 const ProtocolVersion = "5.0.0"
 
 // DefaultIdleTimeout shuts the Berth Kernel down cleanly when zero active
-// berths and zero SSE subscribers remain for this duration.
+// berths and zero event subscribers remain for this duration.
 const DefaultIdleTimeout = 15 * time.Minute
 
 // Options configures a Berth Kernel Server instance.
@@ -34,7 +33,7 @@ type Options struct {
 	IdleTimeout        time.Duration // <0 disables idle auto-exit; 0 uses DefaultIdleTimeout
 }
 
-// HealthStatus is returned by `GET /v5/health`.
+// HealthStatus is returned by the kernel `health` RPC.
 type HealthStatus struct {
 	OK           bool         `json:"ok"`
 	PID          int          `json:"pid"`
@@ -45,21 +44,34 @@ type HealthStatus struct {
 	Routes       []RouteEntry `json:"routes,omitempty"`
 }
 
-// Server is the single-writer, event-driven Berth Kernel.
+type rpcRequest struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResponse struct {
+	OK     bool   `json:"ok"`
+	Result any    `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Server is the single-writer, event-driven Berth Kernel serving newline-delimited
+// JSON-RPC over a user-only local socket (0600 Unix socket / Windows SDDL pipe)
+// plus loopback `*.localhost` reverse proxy and SSE (`/_berth/events`).
 type Server struct {
 	opts      Options
 	lock      *InstanceLock
 	ln        net.Listener
-	httpSrv   *http.Server
 	proxy     *Proxy
 	hub       *EventHub
 	startedAt time.Time
 
-	applyMu    sync.Mutex // Serializes mutations so parallel agents never race port/state allocation
+	applyMu    sync.Mutex
 	stateMu    sync.RWMutex
 	liveStates map[string]berth.BerthState
 	lastActive time.Time
 
+	ctx      context.Context
 	cancel   context.CancelFunc
 	done     chan struct{}
 	stopOnce sync.Once
@@ -86,19 +98,21 @@ func Start(parentCtx context.Context, opts Options) (*Server, error) {
 	}
 	ln, err := listenIPC(opts.SocketPath)
 	if err != nil {
-		lk.Release()
+		_ = lk.Release()
 		return nil, err
 	}
 
+	hub := NewEventHub()
 	var proxy *Proxy
 	if !opts.DisableProxy {
 		proxy, err = StartProxy(opts.ProxyPort)
 		if err != nil {
 			_ = ln.Close()
 			cleanupIPC(opts.SocketPath)
-			lk.Release()
+			_ = lk.Release()
 			return nil, err
 		}
+		proxy.AttachEventHub(hub)
 	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -107,35 +121,18 @@ func Start(parentCtx context.Context, opts Options) (*Server, error) {
 		lock:       lk,
 		ln:         ln,
 		proxy:      proxy,
-		hub:        NewEventHub(),
+		hub:        hub,
 		startedAt:  time.Now().UTC(),
 		liveStates: map[string]berth.BerthState{},
 		lastActive: time.Now(),
+		ctx:        ctx,
 		cancel:     cancel,
 		done:       make(chan struct{}),
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v5/health", s.handleHealth)
-	mux.HandleFunc("/v5/sense", s.handleSense)
-	mux.HandleFunc("/v5/sense-all", s.handleSenseAll)
-	mux.HandleFunc("/v5/apply", s.handleApply)
-	mux.HandleFunc("/v5/verify", s.handleVerify)
-	mux.HandleFunc("/v5/protected", s.handleProtected)
-	mux.HandleFunc("/v5/events", s.handleEvents)
-	mux.HandleFunc("/v5/shutdown", s.handleShutdown)
-
-	s.httpSrv = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
 	s.syncProxyRoutes()
 
-	go func() {
-		defer close(s.done)
-		_ = s.httpSrv.Serve(ln)
-	}()
+	go s.acceptLoop()
 
 	if !opts.DisableDockerWatch {
 		go watchDockerEvents(ctx, s.onDockerEvent)
@@ -162,31 +159,225 @@ func (s *Server) ProxyPort() int {
 	return s.proxy.Port()
 }
 
-// Done is closed once the kernel HTTP listener has exited.
+// Done is closed once the kernel IPC listener has exited.
 func (s *Server) Done() <-chan struct{} { return s.done }
 
-// Stop gracefully shuts down the HTTP server, proxy, Docker watcher, and releases the lock.
+// Stop gracefully shuts down the IPC listener, proxy, Docker watcher, and releases the lock.
 func (s *Server) Stop(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
 	s.stopOnce.Do(func() {
 		s.cancel()
+		if s.ln != nil {
+			_ = s.ln.Close()
+		}
 		if ctx == nil {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 		}
-		if s.httpSrv != nil {
-			_ = s.httpSrv.Shutdown(ctx)
-		}
 		if s.proxy != nil {
 			_ = s.proxy.Close(ctx)
 		}
 		cleanupIPC(s.opts.SocketPath)
-		s.lock.Release()
+		_ = s.lock.Release()
 	})
 	return nil
+}
+
+func (s *Server) acceptLoop() {
+	defer close(s.done)
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		go s.serveConn(conn)
+	}
+}
+
+func (s *Server) serveConn(conn net.Conn) {
+	defer conn.Close()
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 16*1024), 4<<20)
+	enc := json.NewEncoder(conn)
+	enc.SetEscapeHTML(false)
+
+	if !scanner.Scan() {
+		return
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+		_ = enc.Encode(rpcResponse{OK: false, Error: "invalid request JSON: " + err.Error()})
+		return
+	}
+	s.touchActivity()
+
+	if req.Method == "events" {
+		s.streamEventsToConn(conn, enc)
+		return
+	}
+
+	result, err := s.dispatchRPC(s.ctx, req)
+	if err != nil {
+		_ = enc.Encode(rpcResponse{OK: false, Error: err.Error()})
+		return
+	}
+	_ = enc.Encode(rpcResponse{OK: true, Result: result})
+}
+
+func (s *Server) streamEventsToConn(conn net.Conn, enc *json.Encoder) {
+	ch := s.hub.Subscribe()
+	defer s.hub.Unsubscribe(ch)
+
+	hello := Event{
+		Type:      "kernel.connected",
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Message:   "subscribed to berth kernel event stream",
+	}
+	if err := enc.Encode(hello); err != nil {
+		return
+	}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := enc.Encode(ev); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) dispatchRPC(ctx context.Context, req rpcRequest) (any, error) {
+	switch req.Method {
+	case "health":
+		recs, _ := berth.ListRecords()
+		var routes []RouteEntry
+		if s.proxy != nil {
+			routes = s.proxy.Routes()
+		}
+		return HealthStatus{
+			OK:           true,
+			PID:          os.Getpid(),
+			Socket:       s.opts.SocketPath,
+			ProxyPort:    s.ProxyPort(),
+			StartedAt:    s.startedAt.Format(time.RFC3339),
+			ActiveBerths: len(recs),
+			Routes:       routes,
+		}, nil
+
+	case "sense":
+		var p berth.SenseRequest
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return nil, err
+			}
+		}
+		if p.ProxyPort <= 0 {
+			p.ProxyPort = s.ProxyPort()
+		}
+		st, err := berth.Sense(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.stateMu.Lock()
+		s.liveStates[st.Worktree.ID] = st
+		s.stateMu.Unlock()
+		s.syncProxyRoutes()
+		return st, nil
+
+	case "sense_all":
+		var p struct {
+			BaseDir   string `json:"base_dir"`
+			ProxyPort int    `json:"proxy_port"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		if p.ProxyPort <= 0 {
+			p.ProxyPort = s.ProxyPort()
+		}
+		return berth.SenseAll(ctx, p.BaseDir, p.ProxyPort)
+
+	case "apply":
+		var p berth.ApplyRequest
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, err
+		}
+		if p.ProxyPort <= 0 {
+			p.ProxyPort = s.ProxyPort()
+		}
+		s.applyMu.Lock()
+		receipt, err := berth.Apply(ctx, p)
+		if receipt.WorktreeID != "" {
+			if p.Action == berth.ActionDown {
+				s.stateMu.Lock()
+				delete(s.liveStates, receipt.WorktreeID)
+				s.stateMu.Unlock()
+			} else if st, sErr := berth.Sense(ctx, berth.SenseRequest{
+				WorktreeRoot: receipt.Root,
+				ProxyPort:    s.ProxyPort(),
+			}); sErr == nil {
+				s.stateMu.Lock()
+				s.liveStates[st.Worktree.ID] = st
+				s.stateMu.Unlock()
+			}
+		}
+		s.syncProxyRoutes()
+		s.applyMu.Unlock()
+
+		s.hub.Publish(Event{
+			Type:       "berth.applied",
+			WorktreeID: receipt.WorktreeID,
+			Slug:       receipt.Slug,
+			Action:     string(receipt.Action),
+			Health:     string(receipt.Health),
+			Payload:    receipt,
+		})
+		if err != nil && receipt.Error == "" {
+			receipt.Error = err.Error()
+		}
+		return receipt, nil
+
+	case "verify":
+		var p berth.VerifyRequest
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return nil, err
+			}
+		}
+		if p.ProxyPort <= 0 {
+			p.ProxyPort = s.ProxyPort()
+		}
+		return berth.Verify(ctx, p)
+
+	case "protected":
+		var p struct {
+			ActiveRoot string `json:"active_root"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		targets := berth.CollectProtectedTargets(ctx, p.ActiveRoot)
+		return map[string]any{"targets": targets}, nil
+
+	case "shutdown":
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			_ = s.Stop(context.Background())
+		}()
+		return map[string]any{"ok": true}, nil
+
+	default:
+		return nil, fmt.Errorf("unknown kernel RPC method %q", req.Method)
+	}
 }
 
 func (s *Server) touchActivity() {
@@ -252,178 +443,4 @@ func (s *Server) idleReaper(ctx context.Context, idleLimit time.Duration) {
 			}
 		}
 	}
-}
-
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	s.touchActivity()
-	recs, _ := berth.ListRecords()
-	var routes []RouteEntry
-	if s.proxy != nil {
-		routes = s.proxy.Routes()
-	}
-	writeJSON(w, http.StatusOK, HealthStatus{
-		OK:           true,
-		PID:          os.Getpid(),
-		Socket:       s.opts.SocketPath,
-		ProxyPort:    s.ProxyPort(),
-		StartedAt:    s.startedAt.Format(time.RFC3339),
-		ActiveBerths: len(recs),
-		Routes:       routes,
-	})
-}
-
-func (s *Server) handleSense(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	s.touchActivity()
-	var req berth.SenseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.ProxyPort <= 0 {
-		req.ProxyPort = s.ProxyPort()
-	}
-	st, err := berth.Sense(r.Context(), req)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.stateMu.Lock()
-	s.liveStates[st.Worktree.ID] = st
-	s.stateMu.Unlock()
-	s.syncProxyRoutes()
-	writeJSON(w, http.StatusOK, st)
-}
-
-func (s *Server) handleSenseAll(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	s.touchActivity()
-	var req struct {
-		BaseDir   string `json:"base_dir"`
-		ProxyPort int    `json:"proxy_port"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	if req.ProxyPort <= 0 {
-		req.ProxyPort = s.ProxyPort()
-	}
-	res, err := berth.SenseAll(r.Context(), req.BaseDir, req.ProxyPort)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	s.touchActivity()
-	var req berth.ApplyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.ProxyPort <= 0 {
-		req.ProxyPort = s.ProxyPort()
-	}
-
-	s.applyMu.Lock()
-	receipt, err := berth.Apply(r.Context(), req)
-	if receipt.WorktreeID != "" {
-		if req.Action == berth.ActionDown {
-			s.stateMu.Lock()
-			delete(s.liveStates, receipt.WorktreeID)
-			s.stateMu.Unlock()
-		} else if st, sErr := berth.Sense(r.Context(), berth.SenseRequest{
-			WorktreeRoot: receipt.Root,
-			ProxyPort:    s.ProxyPort(),
-		}); sErr == nil {
-			s.stateMu.Lock()
-			s.liveStates[st.Worktree.ID] = st
-			s.stateMu.Unlock()
-		}
-	}
-	s.syncProxyRoutes()
-	s.applyMu.Unlock()
-
-	s.hub.Publish(Event{
-		Type:       "berth.applied",
-		WorktreeID: receipt.WorktreeID,
-		Slug:       receipt.Slug,
-		Action:     string(receipt.Action),
-		Health:     string(receipt.Health),
-		Payload:    receipt,
-	})
-
-	if err != nil && receipt.Error == "" {
-		receipt.Error = err.Error()
-	}
-	writeJSON(w, http.StatusOK, receipt)
-}
-
-func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	s.touchActivity()
-	var req berth.VerifyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.ProxyPort <= 0 {
-		req.ProxyPort = s.ProxyPort()
-	}
-	receipt, err := berth.Verify(r.Context(), req)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, receipt)
-}
-
-func (s *Server) handleProtected(w http.ResponseWriter, r *http.Request) {
-	s.touchActivity()
-	activeRoot := r.URL.Query().Get("active_root")
-	targets := berth.CollectProtectedTargets(r.Context(), activeRoot)
-	writeJSON(w, http.StatusOK, map[string]any{"targets": targets})
-}
-
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	s.touchActivity()
-	s.hub.ServeSSE(w, r)
-}
-
-func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		_ = s.Stop(context.Background())
-	}()
-}
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeJSONError(w http.ResponseWriter, code int, err error) {
-	if err == nil {
-		err = errors.New("unknown error")
-	}
-	writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
 }
