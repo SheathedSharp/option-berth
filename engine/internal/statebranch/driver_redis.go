@@ -302,54 +302,18 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 	if rec.Mode == ModeShared || rec.Mode == ModeReadonly {
 		return RewindResult{}, fmt.Errorf("cannot rewind redis %q in mode %q", rec.Resource, rec.Mode)
 	}
-	if rec.Compute == ComputeShared {
-		if urlStr := rec.Bindings["url"]; urlStr != "" {
-			if hostPort, pass, ok := parseRedisEndpoint(urlStr); ok {
-				dbIdx, _ := strconv.Atoi(rec.ProviderData["db_index"])
-				if err := redisFlushDB(ctx, hostPort, pass, dbIdx); err != nil {
-					return RewindResult{}, fmt.Errorf("flush shared redis DB %d for %q: %w", dbIdx, rec.Resource, err)
-				}
+	if rec.Compute != ComputeShared || req.TargetName != "base" {
+		return RewindResult{}, errUseUnitRewind
+	}
+	if urlStr := rec.Bindings["url"]; urlStr != "" {
+		if hostPort, pass, ok := parseRedisEndpoint(urlStr); ok {
+			dbIdx, _ := strconv.Atoi(rec.ProviderData["db_index"])
+			if err := redisFlushDB(ctx, hostPort, pass, dbIdx); err != nil {
+				return RewindResult{}, fmt.Errorf("flush shared redis DB %d for %q: %w", dbIdx, rec.Resource, err)
 			}
-		}
-		rec.UpdatedAt = time.Now().UTC()
-		return RewindResult{Record: rec}, nil
-	}
-
-	wasRunning, err := rec.stopProcess(ctx)
-	if err != nil {
-		return RewindResult{}, err
-	}
-	rec.clearProcess()
-	if req.TargetPath == "" {
-		_ = os.RemoveAll(rec.DataDir)
-		if err := os.MkdirAll(rec.DataDir, 0o700); err != nil {
-			return RewindResult{}, err
-		}
-	} else {
-		rep, err := CloneTree(req.TargetPath, rec.DataDir)
-		if err != nil {
-			return RewindResult{}, fmt.Errorf("rewind redis data for %q: %w", rec.Resource, err)
-		}
-		rec.StorageStrategy = rep.Strategy
-	}
-	if req.TargetConfigDelta != nil {
-		rec.ConfigDelta = cloneStringMap(req.TargetConfigDelta)
-		baseCfg := resolveManifestPath(req.Resource.Source.ConfigFile, req.ManifestDir)
-		if err := d.writeOverrideConfig(baseCfg, rec.ConfigPath, rec.DataDir, rec.Port, rec.ConfigDelta); err != nil {
-			return RewindResult{}, err
-		}
-	}
-	if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-		err := d.startChildRedis(ctx, req.Resource.Options, &rec)
-		if err != nil {
-			rec.State = StateStopped
-			rec.Detail = err.Error()
-			return RewindResult{Record: rec}, err
 		}
 	}
 	rec.UpdatedAt = time.Now().UTC()
-	rec.LastActiveAt = rec.UpdatedAt
-	d.refreshDelta(&rec)
 	return RewindResult{Record: rec}, nil
 }
 

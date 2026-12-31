@@ -327,55 +327,21 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 	if rec.Mode == ModeShared || rec.Mode == ModeReadonly {
 		return RewindResult{}, fmt.Errorf("cannot rewind postgres %q in mode %q", rec.Resource, rec.Mode)
 	}
-	if rec.Compute == ComputeShared {
-		masterURL := rec.ProviderData["master_url"]
-		branchDB := rec.ProviderData["branch_db"]
-		templateDB := rec.ProviderData["template_db"]
-		if !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-			if err := d.dropLogicalDB(ctx, req.Resource.Options, masterURL, branchDB); err != nil {
-				return RewindResult{}, err
-			}
-			if err := d.createLogicalDB(ctx, req.Resource.Options, masterURL, branchDB, templateDB, rec.Mode == ModeEphemeral); err != nil {
-				return RewindResult{}, err
-			}
-		}
-		rec.UpdatedAt = time.Now().UTC()
-		return RewindResult{Record: rec}, nil
+	if rec.Compute != ComputeShared || req.TargetName != "base" {
+		return RewindResult{}, errUseUnitRewind
 	}
-
-	wasRunning, err := d.stopPG(ctx, req.Resource.Options, &rec)
-	if err != nil {
-		return RewindResult{}, fmt.Errorf("stop postgres before rewind: %w", err)
-	}
-	if req.TargetPath != "" {
-		if err := CheckPGDataSafeToClone(req.TargetPath); err != nil {
+	masterURL := rec.ProviderData["master_url"]
+	branchDB := rec.ProviderData["branch_db"]
+	templateDB := rec.ProviderData["template_db"]
+	if !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
+		if err := d.dropLogicalDB(ctx, req.Resource.Options, masterURL, branchDB); err != nil {
 			return RewindResult{}, err
 		}
-		rep, err := CloneTree(req.TargetPath, rec.DataDir)
-		if err != nil {
-			return RewindResult{}, fmt.Errorf("rewind PGDATA for %q: %w", rec.Resource, err)
-		}
-		_ = os.Chmod(rec.DataDir, 0o700)
-		rec.StorageStrategy = rep.Strategy
-	}
-	if req.TargetConfigDelta != nil {
-		rec.ConfigDelta = cloneStringMap(req.TargetConfigDelta)
-	}
-	baseCfg := resolveManifestPath(req.Resource.Source.ConfigFile, req.ManifestDir)
-	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, rec.DataDir, rec.Port, rec.ConfigDelta); err != nil {
-		return RewindResult{}, err
-	}
-	if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-		err := d.startPG(ctx, req.Resource.Options, &rec)
-		if err != nil {
-			rec.State = StateStopped
-			rec.Detail = err.Error()
-			return RewindResult{Record: rec}, err
+		if err := d.createLogicalDB(ctx, req.Resource.Options, masterURL, branchDB, templateDB, rec.Mode == ModeEphemeral); err != nil {
+			return RewindResult{}, err
 		}
 	}
 	rec.UpdatedAt = time.Now().UTC()
-	rec.LastActiveAt = rec.UpdatedAt
-	d.refreshDelta(&rec)
 	return RewindResult{Record: rec}, nil
 }
 

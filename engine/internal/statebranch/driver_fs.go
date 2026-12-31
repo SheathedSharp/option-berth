@@ -214,46 +214,7 @@ func (d *FSDriver) Status(_ context.Context, req StatusRequest) (StatusResult, e
 }
 
 func (d *FSDriver) Rewind(_ context.Context, req RewindRequest) (RewindResult, error) {
-	rec := req.Record
-	if rec.Mode == ModeShared || rec.Mode == ModeReadonly {
-		return RewindResult{}, fmt.Errorf("cannot rewind %q in mode %q", rec.Resource, rec.Mode)
-	}
-	if req.TargetPath == "" {
-		// Rewind ephemeral branch to empty directory.
-		if err := os.RemoveAll(rec.DataDir); err != nil {
-			return RewindResult{}, err
-		}
-		if err := os.MkdirAll(rec.DataDir, 0o700); err != nil {
-			return RewindResult{}, err
-		}
-	} else {
-		rep, err := CloneTree(req.TargetPath, rec.DataDir)
-		if err != nil {
-			return RewindResult{}, fmt.Errorf("rewind %q from %s: %w", rec.Resource, req.TargetName, err)
-		}
-		rec.StorageStrategy = rep.Strategy
-	}
-	if req.TargetConfigDelta != nil {
-		rec.ConfigDelta = cloneStringMap(req.TargetConfigDelta)
-		if rec.ConfigPath != "" {
-			baseFile := resolveManifestPath(req.Resource.Source.ConfigFile, req.ManifestDir)
-			format := configFormatFromOptions(req.Resource.Options, ConfigFormatKV)
-			if _, err := RenderConfigOverlay(format, baseFile, rec.ConfigPath, rec.ConfigDelta); err != nil {
-				return RewindResult{}, err
-			}
-		}
-	}
-	if rec.BaseSnapshotDir != "" {
-		_, delta, _ := DiffTrees(rec.BaseSnapshotDir, rec.DataDir)
-		rec.DeltaBytes = delta
-	} else {
-		sz, _ := MeasureDirBytes(rec.DataDir)
-		rec.DeltaBytes = sz
-	}
-	rec.BudgetStatus = EvaluateBudget(rec.DeltaBytes, rec.MaxDeltaBytes)
-	rec.UpdatedAt = time.Now().UTC()
-	rec.LastActiveAt = rec.UpdatedAt
-	return RewindResult{Record: rec}, nil
+	return RewindResult{}, errUseUnitRewind
 }
 
 func (d *FSDriver) Destroy(_ context.Context, req DestroyRequest) (DestroyResult, error) {

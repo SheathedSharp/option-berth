@@ -13,6 +13,8 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 )
 
+var errUseUnitRewind = errors.New("use Manager.RewindUnit to validate and stage state changes")
+
 type rewindStep struct {
 	provider Provider
 	request  RewindRequest
