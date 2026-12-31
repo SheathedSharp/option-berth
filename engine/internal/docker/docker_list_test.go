@@ -1,6 +1,9 @@
 package docker
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestToObservedContainersParsesPortsAndLabels(t *testing.T) {
 	raw := []byte(
@@ -21,5 +24,21 @@ func TestToObservedContainersParsesPortsAndLabels(t *testing.T) {
 	exited := got[1]
 	if exited.Name != "app_api" || exited.State != "exited" || exited.Status != "Exited (137) 10 seconds ago" || exited.ComposeService != "ztnet" {
 		t.Fatalf("unexpected exited container: %+v", exited)
+	}
+}
+
+func TestObservedIPv6OnlyPublications(t *testing.T) {
+	raw := []byte("app\timage\t[::]:8080->80/tcp, :::8443->443/tcp, [::1]:5353->53/udp, 2001:db8::2:8080->80/tcp\tweb\tproject\t/repo\n")
+	got := toObservedContainers(parsePS(raw))
+	if len(got) != 1 || !slices.Equal(got[0].Ports, []int{8080, 8443, 5353}) {
+		t.Fatalf("IPv6 publications: %+v", got)
+	}
+}
+
+func TestInvalidPublishedEndpoints(t *testing.T) {
+	for _, entry := range []string{"::->80/tcp", "[::1:8080->80/tcp", "127.0.0.1:0->80/tcp", "127.0.0.1:65536->80/tcp", "[::]:8080->0/tcp", "[::]:8080->-1/tcp", "[::]:8080->65536/tcp", "bad:8080->80/tcp"} {
+		if _, ok := parsePortEntry(entry); ok {
+			t.Errorf("accepted %q", entry)
+		}
 	}
 }

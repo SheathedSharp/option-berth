@@ -280,6 +280,8 @@ from its ledger; without one, the CLI pins the recorded root PID and start time 
 runs without a recorded start. `--no-escalate` cannot combine with run names, and one invocation
 cannot mix run names with ports or PIDs.
 
+When a Docker forwarder holds a TCP port, oberth checks the published addresses and destination ports. If it cannot identify a unique container mapping, the stop request returns `ambiguous` and leaves the forwarder running. Check the bindings with `docker ps` before retrying.
+
 Human output uses plain terms (`stopped (SIGTERM)`, `stopped (SIGKILL)`, `stopped container`) and
 shows the manifest service name when `down` stops a portless run rather than the interpreter name.
 Released addresses print `released <url>`. `--json` keeps the wire `method` enum

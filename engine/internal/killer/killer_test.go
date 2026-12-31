@@ -742,3 +742,16 @@ func TestRecycledPIDTargetIsRefused(t *testing.T) {
 		t.Fatalf("signals = %+v, want an unknown start time to keep the kill", unknown.signals)
 	}
 }
+
+func TestUnresolvedDockerForwarderStopsNothing(t *testing.T) {
+	m := newMachine(npmTree())
+	row := listener(3000, 200)
+	row.Process = "com.docke"
+	got := m.stop([]ports.ListeningPort{row}, []Target{{Port: 3000}}, Options{Force: true, Tree: true})
+	if len(got) != 1 || got[0].OK || got[0].Code != CodeAmbiguous || got[0].Method != state.MethodNone {
+		t.Fatalf("unresolved Docker listener: %+v", got)
+	}
+	if len(m.signals) > 0 || len(m.stopped) > 0 {
+		t.Fatalf("signals=%v, docker stops=%v", m.signals, m.stopped)
+	}
+}

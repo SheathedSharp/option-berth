@@ -216,6 +216,8 @@ run id 解析（即 `status` 在 `worktree.ad_hoc_runs` 中公布的名字）。
 时，宿主从账本钉住代际；无宿主时，CLI 自己钉住记录的根 PID 与启动时间，并拒绝没有记录启动时间
 的运行。`--no-escalate` 不能与运行名联用，单次请求也不能混用运行名与端口/PID。
 
+当 Docker 转发器持有 TCP 端口时，oberth 会核对发布地址和目标端口。如果无法确定唯一的容器映射，停止请求会返回 `ambiguous`，转发器继续运行。请先用 `docker ps` 检查绑定地址，再重试。
+
 人读结果使用读者词汇（`stopped (SIGTERM)`、`stopped (SIGKILL)`、`stopped container`），
 `down` 停无端口 run 时显示清单服务名而非进程表解释器名。释放的地址显示为 `released <url>`。
 `--json` 保持 wire 的 `method` 枚举（`sigterm`、`sigkill`、`docker_stop`、`none`）。旧版

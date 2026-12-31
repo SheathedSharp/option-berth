@@ -82,3 +82,34 @@ func TestAContainerPortHeldByTheForwarderStopsTheContainer(t *testing.T) {
 		t.Errorf("a forwarder-held port was planned as a process signal: %+v", got)
 	}
 }
+
+func TestPublishedAddressChoosesOnlyMatchingTCPContainer(t *testing.T) {
+	const raw = "v6\timage\t[::1]:3000->443/tcp\tweb\tdev\t/dev\n" +
+		"v4\timage\t127.0.0.1:3000->80/tcp\tweb\tmain\t/main\n" +
+		"dns\timage\t127.0.0.1:3000->53/udp\tdns\tmain\t/main\n"
+	for _, tc := range []struct {
+		bind, want string
+		target     int
+	}{
+		{"::1", "v6", 443}, {"127.0.0.1", "v4", 80}, {"127.0.0.2", "", 0}, {"", "", 0},
+	} {
+		rows := []ports.ListeningPort{listeningOn3000("docker-proxy")}
+		rows[0].BindAddress = tc.bind
+		docker.EnrichFromPS(rows, []byte(raw))
+		if rows[0].DockerContainer != tc.want || rows[0].DockerContainerPort != tc.target {
+			t.Errorf("%q: got %q -> %d", tc.bind, rows[0].DockerContainer, rows[0].DockerContainerPort)
+		}
+	}
+}
+
+func TestAmbiguousDockerForwarderRefusesStop(t *testing.T) {
+	rows := []ports.ListeningPort{listeningOn3000("docker-proxy")}
+	rows[0].BindAddresses = []string{"127.0.0.1", "::1"}
+	docker.EnrichFromPS(rows, []byte(cachedPS+"other\timage\t[::1]:3000->443/tcp\tweb\tdev\t/dev\n"))
+	if rows[0].DockerContainer != "" {
+		t.Errorf("attributed a shared forwarder to %s", rows[0].DockerContainer)
+	}
+	if got := planKill(t, rows); got.OK {
+		t.Errorf("ambiguous stop accepted: %+v", got)
+	}
+}
