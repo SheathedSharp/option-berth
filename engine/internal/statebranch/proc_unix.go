@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
-	"time"
 )
 
 var stopSignals = []os.Signal{syscall.SIGTERM, os.Kill}
@@ -30,32 +29,4 @@ func processExists(pid int) (bool, error) {
 		return true, nil
 	}
 	return err == nil, err
-}
-
-// StopManagedProcess sends SIGTERM and waits up to grace before SIGKILL.
-func StopManagedProcess(pid int, grace time.Duration) error {
-	if pid <= 1 || !IsProcessAlive(pid) {
-		return nil
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return nil
-	}
-	_ = proc.Signal(syscall.SIGTERM)
-	deadline := time.Now().Add(grace)
-	for time.Now().Before(deadline) {
-		if !IsProcessAlive(pid) {
-			return nil
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	_ = proc.Signal(syscall.SIGKILL)
-	killDeadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(killDeadline) {
-		if !IsProcessAlive(pid) {
-			return nil
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return nil
 }
