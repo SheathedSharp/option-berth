@@ -402,25 +402,36 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 	if cfg == nil {
 		return UnitRecord{}, errors.New("manifest config is nil")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	wtID, _ := worktreeIdentity(worktreeRoot, cfg.Dir)
+	// A sibling fork reads its source without acquiring the source unit lock.
+	inventory, err := m.lockInventory(ctx, false)
+	if err != nil {
+		return UnitRecord{}, err
+	}
+	defer inventory.Release()
 	lk, err := m.lockUnit(ctx, wtID)
 	if err != nil {
 		return UnitRecord{}, fmt.Errorf("lock state unit %s: %w", wtID, err)
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(wtID)
+	unit, pending, err := m.readUnitFile(wtID)
 	if err != nil {
-		return UnitRecord{}, fmt.Errorf("no state branch exists for worktree %s", wtID)
+		return UnitRecord{}, fmt.Errorf("read state branch for worktree %s: %w", wtID, err)
+	}
+	if pending != nil {
+		return m.recoverRewind(ctx, cfg, wtID, unit, pending)
+	}
+	if _, err := m.validateUnit(wtID, unit, ""); err != nil {
+		return UnitRecord{}, err
 	}
 	target = strings.TrimSpace(target)
 	branches, err := m.checkpointBranches(ctx, cfg, unit, target != "base")
 	if err != nil {
 		return UnitRecord{}, err
-	}
-	type rewindStep struct {
-		provider Provider
-		request  RewindRequest
 	}
 	steps := make([]rewindStep, 0, len(branches))
 	for _, branch := range branches {
@@ -455,21 +466,7 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 		}
 		steps = append(steps, rewindStep{provider: branch.provider, request: req})
 	}
-	for _, step := range steps {
-		req := step.request
-		rres, err := step.provider.Rewind(ctx, req)
-		if err != nil {
-			return UnitRecord{}, fmt.Errorf("rewind %q to %q: %w", req.Resource.Name, req.TargetName, err)
-		}
-		if err := m.recordBranch(&unit, req.Resource.Name, rres.Record); err != nil {
-			return UnitRecord{}, err
-		}
-	}
-	recomputeUnitTotals(&unit)
-	if err := m.saveUnit(unit); err != nil {
-		return UnitRecord{}, err
-	}
-	return unit, nil
+	return m.runRewind(ctx, unit, steps)
 }
 
 // DiffUnit inspects minimal config and data deltas across the worktree's
@@ -1016,18 +1013,33 @@ func UnitBindings(u UnitRecord) map[string]map[string]string {
 }
 
 func (m *Manager) loadUnit(worktreeID string) (UnitRecord, error) {
+	unit, pending, err := m.readUnitFile(worktreeID)
+	if err == nil && pending != nil {
+		return UnitRecord{}, fmt.Errorf("unfinished rewind for %s; run oberth state rewind to recover before continuing", worktreeID)
+	}
+	return unit, err
+}
+
+// The recovery intent is internal to unit.json. It is never a second source
+// of process or branch records and does not change the CLI JSON contract.
+type unitFile struct {
+	UnitRecord
+	Pending *rewindIntent `json:"pending_rewind,omitempty"`
+}
+
+func (m *Manager) readUnitFile(worktreeID string) (UnitRecord, *rewindIntent, error) {
 	data, err := os.ReadFile(filepath.Join(m.UnitDir(worktreeID), unitMetaFile))
 	if err != nil {
-		return UnitRecord{}, err
+		return UnitRecord{}, nil, err
 	}
-	var u UnitRecord
-	if err := json.Unmarshal(data, &u); err != nil {
-		return UnitRecord{}, err
+	var file unitFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return UnitRecord{}, nil, err
 	}
-	if u.Branches == nil {
-		return UnitRecord{}, fmt.Errorf("missing branches in unit %s", worktreeID)
+	if file.Branches == nil {
+		return UnitRecord{}, nil, fmt.Errorf("missing branches in unit %s", worktreeID)
 	}
-	return u, nil
+	return file.UnitRecord, file.Pending, nil
 }
 
 func (m *Manager) saveUnit(unit UnitRecord) error {

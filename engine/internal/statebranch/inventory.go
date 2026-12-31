@@ -55,6 +55,14 @@ func (m *Manager) inspectUnit(id string) (UnitRecord, error) {
 	if err != nil {
 		return UnitRecord{}, err
 	}
+	return m.validateUnit(id, u, "")
+}
+
+func (m *Manager) validateUnit(id string, u UnitRecord, staging string) (UnitRecord, error) {
+	dir := m.UnitDir(id)
+	if err := requireDirectory(dir); err != nil {
+		return UnitRecord{}, err
+	}
 	if u.WorktreeID != id || groups.WorktreeToken(u.WorktreeRoot) != id {
 		return UnitRecord{}, fmt.Errorf("checkout identity mismatch at %s", dir)
 	}
@@ -66,6 +74,9 @@ func (m *Manager) inspectUnit(id string) (UnitRecord, error) {
 		return UnitRecord{}, err
 	}
 	for _, entry := range entries {
+		if entry.Name() == staging && entry.IsDir() {
+			continue
+		}
 		if _, ok := u.Branches[entry.Name()]; !ok && (entry.IsDir() || entry.Type()&os.ModeSymlink != 0) {
 			return UnitRecord{}, fmt.Errorf("unrecorded branch %q in %s", entry.Name(), dir)
 		}
