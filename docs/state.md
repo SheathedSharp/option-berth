@@ -130,6 +130,10 @@ state_branch:
   gc_interval: 5m
 ```
 
+A resource's `budget.idle_suspend` takes precedence over the host setting. Set the host value to `0` to suspend only resources that opt in. Run `oberth state fork` again after changing a resource budget.
+
+At the next check after the budget expires, Runtime Service looks for active dependent services and open sessions on dedicated PostgreSQL and Redis branches. Even an idle pooled connection restarts the timer. PostgreSQL needs `psql` on PATH and access to `pg_stat_activity` and the data directory setting. Redis needs `INFO`. If a check fails, the engine stays up and Runtime Service logs the reason. These checks sample current use. They cannot prevent an external client from connecting between the final check and shutdown.
+
 `oberth worktrees` joins active and orphaned state branch counts (`state_branches`, `state_delta_bytes`) onto each worktree row at read time.
 
 ## Open external provider protocol
