@@ -121,13 +121,15 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 
 	unit, err := m.loadUnit(wtID)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return UnitRecord{}, err
+	}
 	now := time.Now().UTC()
 	if err != nil {
 		unit = UnitRecord{
 			WorktreeID:   wtID,
 			WorktreeRoot: canonicalRoot,
 			ProjectName:  cfg.Name,
-			Exists:       pathExists(canonicalRoot),
 			Branches:     make(map[string]BranchRecord),
 			CreatedAt:    now,
 			UpdatedAt:    now,
@@ -138,7 +140,10 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 	unit.WorktreeRoot = canonicalRoot
 	unit.ProjectName = cfg.Name
-	unit.Exists = pathExists(canonicalRoot)
+	unit.Exists, err = checkoutExists(canonicalRoot)
+	if err != nil {
+		return UnitRecord{}, err
+	}
 
 	for _, res := range selected {
 		prov, err := m.Registry.Resolve(res, cfg.Dir)
@@ -248,16 +253,21 @@ func (m *Manager) StatusUnit(ctx context.Context, worktreeRoot string, cfg *grou
 	}
 	wtID, canonicalRoot := worktreeIdentity(worktreeRoot, manifestDir)
 	unit, err := m.loadUnit(wtID)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return UnitRecord{}, err
+	}
 	if err != nil {
 		unit = UnitRecord{
 			WorktreeID:   wtID,
 			WorktreeRoot: canonicalRoot,
 			ProjectName:  projectName,
-			Exists:       pathExists(canonicalRoot),
 			Branches:     make(map[string]BranchRecord),
 		}
 	}
-	unit.Exists = pathExists(unit.WorktreeRoot)
+	unit.Exists, err = checkoutExists(unit.WorktreeRoot)
+	if err != nil {
+		return UnitRecord{}, err
+	}
 	if unit.Branches == nil {
 		unit.Branches = make(map[string]BranchRecord)
 	}
@@ -676,7 +686,15 @@ func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 // orphaned branch clones, followed by pruning unreferenced golden bases.
 // Existing worktrees and master data are NEVER touched.
 func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, error) {
-	units, err := m.ListAllUnits()
+	if err := requireDirectory(m.BranchesRoot); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, baseErr := os.Lstat(m.BasesRoot); errors.Is(baseErr, os.ErrNotExist) {
+				return PruneReport{DryRun: dryRun}, nil
+			}
+		}
+		return PruneReport{}, fmt.Errorf("cannot inspect state branch inventory: %w", err)
+	}
+	units, err := m.readUnits()
 	if err != nil {
 		return PruneReport{}, err
 	}
@@ -728,15 +746,16 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 
 	if m.BasePool != nil {
 		baseItems, err := m.BasePool.PruneUnreferencedCtx(ctx, referencedBases, dryRun)
-		if err == nil {
-			for _, bi := range baseItems {
-				rep.Items = append(rep.Items, bi)
-				if bi.Removed {
-					rep.RemovedBases++
-					rep.ReclaimedBytes += bi.ReclaimedB
-				} else if dryRun {
-					rep.ReclaimedBytes += bi.ReclaimedB
-				}
+		if err != nil {
+			return rep, err
+		}
+		for _, bi := range baseItems {
+			rep.Items = append(rep.Items, bi)
+			if bi.Removed {
+				rep.RemovedBases++
+				rep.ReclaimedBytes += bi.ReclaimedB
+			} else if dryRun {
+				rep.ReclaimedBytes += bi.ReclaimedB
 			}
 		}
 	}
@@ -875,23 +894,26 @@ func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now ti
 // ListAllUnits lists every recorded Worktree State Unit on disk, refreshing
 // `Exists` against the real filesystem at read time.
 func (m *Manager) ListAllUnits() ([]UnitRecord, error) {
-	entries, err := os.ReadDir(m.BranchesRoot)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(m.BranchesRoot); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	return m.readUnits()
+}
+
+func (m *Manager) readUnits() ([]UnitRecord, error) {
+	entries, err := os.ReadDir(m.BranchesRoot)
 	if err != nil {
 		return nil, err
 	}
 	var out []UnitRecord
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "wt_") {
+		if !strings.HasPrefix(entry.Name(), "wt_") {
 			continue
 		}
-		u, err := m.loadUnit(entry.Name())
+		u, err := m.inspectUnit(entry.Name())
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("inspect state unit %s before continuing: %w", entry.Name(), err)
 		}
-		u.Exists = pathExists(u.WorktreeRoot)
 		recomputeUnitTotals(&u)
 		out = append(out, u)
 	}
@@ -925,7 +947,7 @@ func (m *Manager) loadUnit(worktreeID string) (UnitRecord, error) {
 		return UnitRecord{}, err
 	}
 	if u.Branches == nil {
-		u.Branches = make(map[string]BranchRecord)
+		return UnitRecord{}, fmt.Errorf("missing branches in unit %s", worktreeID)
 	}
 	return u, nil
 }
@@ -1059,14 +1081,6 @@ func budgetMax(b *groups.StateBudget) int64 {
 		return 0
 	}
 	return b.MaxDeltaBytes
-}
-
-func pathExists(p string) bool {
-	if strings.TrimSpace(p) == "" {
-		return false
-	}
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 func findCheckpoint(rec BranchRecord, name string) (CheckpointRecord, bool) {
