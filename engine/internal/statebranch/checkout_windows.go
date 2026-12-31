@@ -11,7 +11,9 @@ func directoryIdentity(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	const flags = windows.FILE_FLAG_BACKUP_SEMANTICS | windows.FILE_FLAG_OPEN_REPARSE_POINT
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, share, nil, windows.OPEN_EXISTING, flags, 0)
 	if err != nil {
 		return "", err
 	}
@@ -20,7 +22,9 @@ func directoryIdentity(path string) (string, error) {
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return "", err
 	}
-	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != windows.FILE_ATTRIBUTE_DIRECTORY || (info.FileIndexHigh == 0 && info.FileIndexLow == 0) {
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != windows.FILE_ATTRIBUTE_DIRECTORY ||
+		(info.FileIndexHigh == 0 && info.FileIndexLow == 0) ||
+		(info.CreationTime.HighDateTime == 0 && info.CreationTime.LowDateTime == 0) {
 		return "", fmt.Errorf("cannot identify checkout directory %s", path)
 	}
 	return fmt.Sprintf("windows:%d:%d:%d:%d", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow, info.CreationTime.Nanoseconds()), nil
