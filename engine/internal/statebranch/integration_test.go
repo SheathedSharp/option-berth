@@ -437,6 +437,27 @@ func TestIntegrationPostgresDedicatedLifecycle(t *testing.T) {
 		t.Fatalf("wtB rows = %q", got)
 	}
 
+	// A failed clone still restarts the postmaster. The persisted record must
+	// identify that child without advertising a checkpoint that never finished.
+	blocker := filepath.Join(brA.BranchDir, "checkpoints")
+	if err := os.WriteFile(blocker, []byte("block clone"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.CheckpointUnit(ctx, wtA, cfgA, "failed"); err == nil {
+		t.Fatal("checkpoint succeeded despite blocked parent")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := mgr.loadUnit(unitA.WorktreeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := saved.Branches["db"]
+	if live, err := postgresRunning(ctx, restarted); err != nil || !live || restarted.PID == brA.PID || len(restarted.Checkpoints) != 0 {
+		t.Fatalf("failed checkpoint: live=%t pid=%d checkpoints=%d err=%v", live, restarted.PID, len(restarted.Checkpoints), err)
+	}
+
 	// 4. Checkpoint (must refresh restarted postmaster PID in unit.json!) -> mutate -> Rewind.
 	unitA, _, err = mgr.CheckpointUnit(ctx, wtA, cfgA, "cp1")
 	if err != nil {

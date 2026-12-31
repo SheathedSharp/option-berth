@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -329,6 +330,8 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 	if err != nil {
 		return UnitRecord{}, "", fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
 	}
+	progress := unit
+	progress.Branches = maps.Clone(unit.Branches)
 	now := time.Now().UTC()
 	for _, res := range cfg.State {
 		rec, ok := unit.Branches[res.Name]
@@ -350,16 +353,17 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 			Branch:       &cpRec,
 			Label:        label,
 		})
+		// A checkpoint can restart Postgres even when cloning fails. Persist
+		// its new identity without publishing an incomplete checkpoint set.
+		if cpRec.PID != rec.PID || !cpRec.ProcessStartedAt.Equal(rec.ProcessStartedAt) || cpRec.State != rec.State {
+			rec = cpRec
+			progress.Branches[res.Name] = rec
+			if saveErr := m.saveUnit(progress); saveErr != nil {
+				return UnitRecord{}, "", errors.Join(err, saveErr)
+			}
+		}
 		if err != nil {
 			return UnitRecord{}, "", fmt.Errorf("checkpoint %q on %q: %w", label, res.Name, err)
-		}
-		if st, sErr := prov.Status(ctx, StatusRequest{
-			Resource:    res,
-			ManifestDir: cfg.Dir,
-			Record:      rec,
-		}); sErr == nil {
-			rec.PID = st.Record.PID
-			rec.State = st.Record.State
 		}
 		rec.Checkpoints = upsertCheckpoint(rec.Checkpoints, CheckpointRecord{
 			Name:        label,

@@ -53,23 +53,18 @@ func (d *PostgresDriver) Capabilities() Capabilities {
 func (d *PostgresDriver) Snapshot(ctx context.Context, req SnapshotRequest) (SnapshotResult, error) {
 	if req.Branch != nil && req.Branch.DataDir != "" {
 		// Quiesce dedicated branch cleanly before CoW checkpoint so checkpoint is crash-free.
-		livePID := activePGPid(*req.Branch)
-		wasRunning := livePID > 0
-		if wasRunning {
-			if err := d.stopPG(ctx, req.Resource.Options, req.Branch.DataDir, livePID); err != nil {
-				return SnapshotResult{}, fmt.Errorf("stop postgres before checkpoint: %w", err)
-			}
+		wasRunning, err := d.stopPG(ctx, req.Resource.Options, req.Branch)
+		if err != nil {
+			return SnapshotResult{}, fmt.Errorf("stop postgres before checkpoint: %w", err)
 		}
 		rep, cloneErr := CloneTree(req.Branch.DataDir, req.TargetDir)
-		var restartErr error
 		if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-			_, restartErr = d.startPG(ctx, req.Resource.Options, req.Branch.DataDir, req.Branch.LogPath, req.Branch.Port)
+			if err := d.startPG(ctx, req.Resource.Options, req.Branch); err != nil {
+				return SnapshotResult{}, errors.Join(cloneErr, fmt.Errorf("restart postgres after checkpoint: %w", err))
+			}
 		}
 		if cloneErr != nil {
 			return SnapshotResult{}, cloneErr
-		}
-		if restartErr != nil {
-			return SnapshotResult{}, fmt.Errorf("restart postgres after checkpoint: %w", restartErr)
 		}
 		return SnapshotResult{Path: req.TargetDir, Strategy: rep.Strategy, Bytes: rep.Bytes}, nil
 	}
@@ -274,22 +269,20 @@ func (d *PostgresDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult,
 		rec.State = StateReady
 		rec.Detail = "prepared CoW PGDATA and minimal oberth.override.conf (process start skipped by option)"
 	} else {
-		pid, err := d.startPG(ctx, req.Resource.Options, dataDir, rec.LogPath, port)
+		err := d.startPG(ctx, req.Resource.Options, &rec)
 		if err != nil {
 			rec.State = StateStopped
 			rec.Detail = err.Error()
 			rec.Hint = "ensure pg_ctl is on PATH, or use compute: shared with source.url"
 			return ForkResult{Record: rec}, err
 		}
-		rec.PID = pid
-		rec.State = StateRunning
 	}
 
 	d.refreshDelta(&rec)
 	return ForkResult{Record: rec}, nil
 }
 
-func (d *PostgresDriver) Status(_ context.Context, req StatusRequest) (StatusResult, error) {
+func (d *PostgresDriver) Status(ctx context.Context, req StatusRequest) (StatusResult, error) {
 	rec := req.Record
 	if rec.Mode == ModeShared || rec.Mode == ModeReadonly || rec.Compute == ComputeShared {
 		rec.State = StateReady
@@ -305,15 +298,18 @@ func (d *PostgresDriver) Status(_ context.Context, req StatusRequest) (StatusRes
 		rec.Detail = "branch PGDATA missing on disk"
 		return StatusResult{Record: rec}, nil
 	}
-	if pid := activePGPid(rec); pid > 0 {
-		rec.PID = pid
+	live, err := postgresRunning(ctx, rec)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	if live {
 		rec.State = StateRunning
 	} else if rec.State == StateSuspended {
-		rec.PID = 0
+		rec.clearProcess()
 	} else if strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
 		rec.State = StateReady
 	} else {
-		rec.PID = 0
+		rec.clearProcess()
 		rec.State = StateStopped
 	}
 	d.refreshDelta(&rec)
@@ -341,13 +337,9 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 		return RewindResult{Record: rec}, nil
 	}
 
-	livePID := activePGPid(rec)
-	wasRunning := livePID > 0
-	if wasRunning {
-		if err := d.stopPG(ctx, req.Resource.Options, rec.DataDir, livePID); err != nil {
-			return RewindResult{}, fmt.Errorf("stop postgres before rewind: %w", err)
-		}
-		rec.PID = 0
+	wasRunning, err := d.stopPG(ctx, req.Resource.Options, &rec)
+	if err != nil {
+		return RewindResult{}, fmt.Errorf("stop postgres before rewind: %w", err)
 	}
 	if req.TargetPath != "" {
 		if err := CheckPGDataSafeToClone(req.TargetPath); err != nil {
@@ -368,14 +360,12 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 		return RewindResult{}, err
 	}
 	if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-		pid, err := d.startPG(ctx, req.Resource.Options, rec.DataDir, rec.LogPath, rec.Port)
+		err := d.startPG(ctx, req.Resource.Options, &rec)
 		if err != nil {
 			rec.State = StateStopped
 			rec.Detail = err.Error()
 			return RewindResult{Record: rec}, err
 		}
-		rec.PID = pid
-		rec.State = StateRunning
 	}
 	rec.UpdatedAt = time.Now().UTC()
 	rec.LastActiveAt = rec.UpdatedAt
@@ -385,10 +375,9 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 
 func (d *PostgresDriver) Suspend(ctx context.Context, req SuspendRequest) (BranchRecord, error) {
 	rec := req.Record
-	if pid := activePGPid(rec); pid > 0 {
-		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, pid)
+	if _, err := d.stopPG(ctx, req.Resource.Options, &rec); err != nil {
+		return rec, err
 	}
-	rec.PID = 0
 	rec.State = StateSuspended
 	rec.UpdatedAt = time.Now().UTC()
 	d.refreshDelta(&rec)
@@ -401,8 +390,11 @@ func (d *PostgresDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRe
 		rec.State = StateReady
 		return rec, nil
 	}
-	if pid := activePGPid(rec); pid > 0 {
-		rec.PID = pid
+	live, err := postgresRunning(ctx, rec)
+	if err != nil {
+		return rec, err
+	}
+	if live {
 		rec.State = StateRunning
 		return rec, nil
 	}
@@ -430,14 +422,12 @@ func (d *PostgresDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRe
 	if strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
 		rec.State = StateReady
 	} else {
-		pid, err := d.startPG(ctx, req.Resource.Options, rec.DataDir, rec.LogPath, port)
+		err := d.startPG(ctx, req.Resource.Options, &rec)
 		if err != nil {
 			rec.State = StateStopped
 			rec.Detail = err.Error()
 			return rec, err
 		}
-		rec.PID = pid
-		rec.State = StateRunning
 	}
 	rec.UpdatedAt = time.Now().UTC()
 	rec.LastActiveAt = rec.UpdatedAt
@@ -446,8 +436,8 @@ func (d *PostgresDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRe
 
 func (d *PostgresDriver) Destroy(ctx context.Context, req DestroyRequest) (DestroyResult, error) {
 	rec := req.Record
-	if pid := activePGPid(rec); pid > 0 {
-		_ = d.stopPG(ctx, req.Resource.Options, rec.DataDir, pid)
+	if _, err := d.stopPG(ctx, req.Resource.Options, &rec); err != nil {
+		return DestroyResult{}, err
 	}
 	if rec.Compute == ComputeShared && rec.Mode != ModeShared && rec.Mode != ModeReadonly {
 		if !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
@@ -629,37 +619,54 @@ func (d *PostgresDriver) initEmptyPGData(ctx context.Context, opts map[string]st
 	return nil
 }
 
-func (d *PostgresDriver) startPG(ctx context.Context, opts map[string]string, dataDir, logPath string, port int) (int, error) {
-	bin := strings.TrimSpace(opts["pg_ctl_bin"])
-	if bin == "" {
-		var err error
-		bin, err = exec.LookPath("pg_ctl")
-		if err != nil {
-			return 0, fmt.Errorf("pg_ctl not found on PATH: %w", err)
-		}
+func pgCtl(opts map[string]string) string {
+	if bin := strings.TrimSpace(opts["pg_ctl_bin"]); bin != "" {
+		return bin
 	}
-	cmd := exec.CommandContext(ctx, bin, "-D", dataDir, "-l", logPath, "-w", "start")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return 0, fmt.Errorf("pg_ctl start failed: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	if err := WaitTCPReady(ctx, port, 8*time.Second); err != nil {
-		return 0, err
-	}
-	return readPGPid(dataDir), nil
+	return "pg_ctl"
 }
 
-func (d *PostgresDriver) stopPG(ctx context.Context, opts map[string]string, dataDir string, pid int) error {
-	bin := strings.TrimSpace(opts["pg_ctl_bin"])
-	if bin == "" {
-		bin, _ = exec.LookPath("pg_ctl")
+func (d *PostgresDriver) startPG(ctx context.Context, opts map[string]string, rec *BranchRecord) error {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if bin != "" && dataDir != "" {
-		cmd := exec.CommandContext(ctx, bin, "-D", dataDir, "-m", "fast", "-w", "stop")
-		if err := cmd.Run(); err == nil {
-			return nil
+	cmd := exec.CommandContext(ctx, pgCtl(opts), "-D", rec.DataDir, "-l", rec.LogPath, "-w", "start")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("pg_ctl start failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	pid, err := readPGPid(rec.DataDir)
+	if err != nil {
+		return err
+	}
+	if err := rec.recordProcess(ctx, pid); err != nil {
+		return err
+	}
+	if err := WaitTCPReady(ctx, rec.Port, 8*time.Second); err != nil {
+		_, stopErr := d.stopPG(context.WithoutCancel(ctx), opts, rec)
+		return errors.Join(err, stopErr)
+	}
+	return nil
+}
+
+func (d *PostgresDriver) stopPG(ctx context.Context, opts map[string]string, rec *BranchRecord) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	live, err := postgresRunning(ctx, *rec)
+	if err != nil {
+		return false, err
+	}
+	if live {
+		cmd := exec.CommandContext(ctx, pgCtl(opts), "-D", rec.DataDir, "-m", "fast", "-w", "stop")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return false, fmt.Errorf("pg_ctl stop failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		if err := rec.waitForExit(ctx, time.Second); err != nil {
+			return false, err
 		}
 	}
-	return StopManagedProcess(pid, 4*time.Second)
+	rec.clearProcess()
+	return live, nil
 }
 
 func (d *PostgresDriver) createLogicalDB(ctx context.Context, opts map[string]string, masterURL, branchDB, templateDB string, empty bool) error {
@@ -732,29 +739,41 @@ func (d *PostgresDriver) refreshDelta(rec *BranchRecord) {
 	rec.BudgetStatus = EvaluateBudget(rec.DeltaBytes, rec.MaxDeltaBytes)
 }
 
-func readPGPid(dataDir string) int {
+func readPGPid(dataDir string) (int, error) {
 	raw, err := os.ReadFile(filepath.Join(dataDir, "postmaster.pid"))
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) == 0 {
-		return 0
+	line, _, _ := strings.Cut(string(raw), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || pid <= 1 {
+		return 0, fmt.Errorf("invalid postmaster.pid in %s; inspect PGDATA before retrying", dataDir)
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(lines[0]))
-	return pid
+	return pid, nil
 }
 
-func activePGPid(rec BranchRecord) int {
-	if rec.DataDir != "" {
-		if pid := readPGPid(rec.DataDir); pid > 0 && IsProcessAlive(pid) {
-			return pid
-		}
+func postgresRunning(ctx context.Context, rec BranchRecord) (bool, error) {
+	live, err := rec.processRunning(ctx)
+	if err != nil {
+		return false, err
 	}
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
-		return rec.PID
+	if rec.DataDir == "" && !live {
+		return false, nil
 	}
-	return 0
+	if rec.DataDir == "" {
+		return false, errors.New("missing PGDATA for a live branch process")
+	}
+	pid, err := readPGPid(rec.DataDir)
+	if errors.Is(err, os.ErrNotExist) && !live {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("verify postgres process: %w", err)
+	}
+	if pid != rec.PID {
+		return false, fmt.Errorf("postmaster.pid %d differs from recorded PID %d; inspect PGDATA before retrying", pid, rec.PID)
+	}
+	return live, nil
 }
 
 func buildDedicatedPGURL(sourceURL string, port int, dbName string) string {

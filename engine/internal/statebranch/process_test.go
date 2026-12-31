@@ -7,6 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,5 +97,31 @@ func TestRedisStopsOnlyRecordedChild(t *testing.T) {
 	}
 	if _, err := driver.Destroy(t.Context(), DestroyRequest{Record: rec}); err != nil {
 		t.Fatalf("retry after exit: %v", err)
+	}
+}
+
+func TestPostgresRejectsUnverifiedStop(t *testing.T) {
+	rec := branchChild(t)
+	rec.DataDir = t.TempDir()
+	path := filepath.Join(rec.DataDir, "postmaster.pid")
+	driver := NewPostgresDriver()
+	options := map[string]string{"pg_ctl_bin": filepath.Join(t.TempDir(), "missing-pg-ctl")}
+	for _, value := range []string{"", "invalid", strconv.Itoa(rec.PID + 1), strconv.Itoa(rec.PID)} {
+		if value != "" {
+			if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := driver.stopPG(t.Context(), options, &rec)
+		if err == nil || !IsProcessAlive(rec.PID) || rec.State != StateRunning {
+			t.Fatalf("pidfile %q: stop changed the running process or record: %v", value, err)
+		}
+		if called := strings.Contains(err.Error(), "pg_ctl stop failed"); called != (value == strconv.Itoa(rec.PID)) {
+			t.Fatalf("pidfile %q: unexpected pg_ctl invocation: %v", value, err)
+		}
+	}
+	rec.ProcessStartedAt = time.Time{}
+	if _, err := driver.Status(t.Context(), StatusRequest{Record: rec}); err == nil {
+		t.Fatal("adopted postmaster.pid without launch evidence")
 	}
 }

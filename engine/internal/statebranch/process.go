@@ -96,17 +96,28 @@ func (rec BranchRecord) stopProcess(ctx context.Context) (bool, error) {
 		} else if err != nil {
 			return true, fmt.Errorf("signal PID %d: %w", rec.PID, err)
 		}
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-				return true, ctx.Err()
-			case <-time.After(40 * time.Millisecond):
-			}
-			if live, err := rec.processRunning(ctx); !live || err != nil {
-				return true, err
-			}
+		if err := rec.waitForExit(ctx, 3*time.Second); !errors.Is(err, errStillRunning) || signal == os.Kill {
+			return true, err
 		}
 	}
-	return true, fmt.Errorf("PID %d did not exit; inspect the branch log before retrying", rec.PID)
+	return true, errStillRunning
+}
+
+var errStillRunning = errors.New("process did not exit")
+
+func (rec BranchRecord) waitForExit(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if live, err := rec.processRunning(ctx); !live || err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("PID %d: %w; inspect the branch log before retrying", rec.PID, errStillRunning)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
 }
