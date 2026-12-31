@@ -22,9 +22,13 @@ func lockRange() *windows.Overlapped {
 	return &windows.Overlapped{Offset: lockOffsetLow, OffsetHigh: lockOffsetHigh}
 }
 
-func tryLockFile(f *os.File) error {
+func tryLockFile(f *os.File, shared bool) error {
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if !shared {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
 	err := windows.LockFileEx(windows.Handle(f.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		flags,
 		0, lockBytesLow, lockBytesHigh, lockRange())
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
 		return errLockBusy

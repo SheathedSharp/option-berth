@@ -89,6 +89,10 @@ When you run `oberth up` (or `oberth_up` over MCP), `oberth` automatically forks
 - `oberth state destroy [--worktree <path> | --identity <wt_...>] [--json]`: stop child engines and remove this worktree's owned branch workspace.
 - `oberth state prune [--dry-run] [--json]`: reclaim orphaned branches whose Git worktree directory no longer exists (`exists: false`) plus unreferenced golden base snapshots.
 
+Run `oberth state prune --dry-run` to preview cleanup. Both manual and automatic cleanup keep a deleted checkout's state while another worktree references it as a rewind target. If the parent directory is unavailable or the state records disagree with their ownership markers, cleanup stops. Restore access or check the reported records, then preview again.
+
+A provider must confirm removal with `{"destroyed":true}`. If it returns an error or does not confirm removal, oberth keeps that branch record for a retry. Resources already removed stay removed.
+
 ## Automatic cleanup and host governance
 
 In `~/.option-berth/config.yaml`:

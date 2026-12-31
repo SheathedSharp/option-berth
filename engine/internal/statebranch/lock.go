@@ -36,6 +36,17 @@ func inProcLockFor(cleanPath string) chan struct{} {
 // outside any directory deleted by DestroyUnit/PruneUnreferenced so its inode
 // remains stable across concurrent destroy/fork cycles on Unix and Windows.
 func acquireFileLock(ctx context.Context, lockPath string) (*fileLock, error) {
+	return lockFileMode(ctx, lockPath, false)
+}
+
+// Forks share this lock from base selection through unit publication. A prune
+// takes it exclusively before inventory and holds it through base removal.
+// Lock order: inventory, unit, base pool. No operation upgrades its own lock.
+func (m *Manager) lockInventory(ctx context.Context, shared bool) (*fileLock, error) {
+	return lockFileMode(ctx, filepath.Join(m.BranchesRoot, ".locks", "inventory.lock"), shared)
+}
+
+func lockFileMode(ctx context.Context, lockPath string, shared bool) (*fileLock, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -47,14 +58,20 @@ func acquireFileLock(ctx context.Context, lockPath string) (*fileLock, error) {
 		return nil, fmt.Errorf("create lock dir for %s: %w", cleanPath, err)
 	}
 
-	token := inProcLockFor(cleanPath)
-	select {
-	case token <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	var token chan struct{}
+	if !shared {
+		token = inProcLockFor(cleanPath)
+		select {
+		case token <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-
-	releaseToken := func() { <-token }
+	releaseToken := func() {
+		if token != nil {
+			<-token
+		}
+	}
 	backoff := 5 * time.Millisecond
 	const maxBackoff = 25 * time.Millisecond
 
@@ -78,7 +95,7 @@ func acquireFileLock(ctx context.Context, lockPath string) (*fileLock, error) {
 		}
 		markNotInheritable(f)
 
-		err = tryLockFile(f)
+		err = tryLockFile(f, shared)
 		if err == nil {
 			return &fileLock{path: cleanPath, file: f, token: token}, nil
 		}
