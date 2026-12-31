@@ -93,6 +93,12 @@ Run `oberth state prune --dry-run` to preview cleanup. Both manual and automatic
 
 A provider must confirm removal with `{"destroyed":true}`. If it returns an error or does not confirm removal, oberth keeps that branch record for a retry. Resources already removed stay removed.
 
+### When a dedicated instance cannot be verified
+
+For dedicated PostgreSQL and Redis branches, oberth compares the live process start time with the one saved at launch. PostgreSQL also requires a matching `postmaster.pid`. If a live PID lacks a matching start time, including after an upgrade from a version that recorded only the PID, oberth keeps the branch and reports the error. A failed `pg_ctl stop` also stops cleanup.
+
+Run `oberth state status --json` and check the branch data directory and port against the running server. Stop the original instance only after you identify it independently. A PID may now belong to another process. Retry the operation once the original instance has exited. Before replacing a running branch with `state fork --force` or `--from`, run `oberth state suspend`.
+
 ## Automatic cleanup and host governance
 
 In `~/.option-berth/config.yaml`:
