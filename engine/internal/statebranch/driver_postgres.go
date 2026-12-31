@@ -574,6 +574,11 @@ func (d *PostgresDriver) populateCleanPGData(ctx context.Context, res groups.Sta
 }
 
 func (d *PostgresDriver) writePGConfigOverlay(baseCfg, overridePath, dataDir string, port int, userDelta map[string]string) error {
+	return renderPGConfig(baseCfg, overridePath, overridePath, dataDir, port, userDelta)
+}
+
+// The staged PGDATA must include the final config path after installation.
+func renderPGConfig(baseCfg, output, overridePath, dataDir string, port int, userDelta map[string]string) error {
 	merged := make(map[string]string, len(userDelta)+4)
 	for k, v := range userDelta {
 		merged[k] = v
@@ -586,14 +591,20 @@ func (d *PostgresDriver) writePGConfigOverlay(baseCfg, overridePath, dataDir str
 		// never fail permissions under non-postgres users.
 		merged["unix_socket_directories"] = ""
 	}
-	if _, err := RenderConfigOverlay(ConfigFormatPostgres, baseCfg, overridePath, merged); err != nil {
+	if _, err := RenderConfigOverlay(ConfigFormatPostgres, baseCfg, output, merged); err != nil {
 		return err
 	}
 	// Wire our minimal override conf via postgresql.auto.conf inside the cloned PGDATA
 	// so master's postgresql.conf is never mutated.
 	autoPath := filepath.Join(dataDir, "postgresql.auto.conf")
 	includeLine := fmt.Sprintf("include_if_exists '%s'\n", escapePostgresSingleQuote(overridePath))
-	existing, _ := os.ReadFile(autoPath)
+	if info, err := os.Lstat(autoPath); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("expected regular file at %s", autoPath)
+	}
+	existing, err := os.ReadFile(autoPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if !strings.Contains(string(existing), includeLine) {
 		var b strings.Builder
 		b.Write(existing)

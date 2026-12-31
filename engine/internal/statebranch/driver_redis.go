@@ -492,7 +492,7 @@ func (d *RedisDriver) writeOverrideConfig(baseCfg, dstPath, dataDir string, port
 	merged["bind"] = "127.0.0.1"
 	merged["port"] = strconv.Itoa(port)
 	merged["dir"] = dataDir
-	merged["pidfile"] = filepath.Join(filepath.Dir(dstPath), "redis.pid")
+	merged["pidfile"] = filepath.Join(filepath.Dir(dataDir), "redis.pid")
 	_, err := RenderConfigOverlay(ConfigFormatRedis, baseCfg, dstPath, merged)
 	return err
 }
