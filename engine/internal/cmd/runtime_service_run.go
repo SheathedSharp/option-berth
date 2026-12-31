@@ -110,7 +110,7 @@ func runForegroundRuntimeService(ctx context.Context, persistent bool) error {
 		PrimaryFailures:         loadedConfig.RuntimeService.ResolvedObservePrimaryFailures(),
 		PrimaryCooldown:         loadedConfig.RuntimeService.ResolvedObservePrimaryCooldown(),
 		Logger:                  logger,
-		StateBranchGCEnabled:    loadedConfig.StateBranch.ResolvedAutoPruneGone() || loadedConfig.StateBranch.ResolvedIdleSuspend() > 0,
+		StateBranchGCEnabled:    true, // A resource may opt in even without a host budget.
 		StateBranchAutoPrune:    loadedConfig.StateBranch.ResolvedAutoPruneGone(),
 		StateBranchIdleSuspend:  loadedConfig.StateBranch.ResolvedIdleSuspend(),
 		StateBranchGCInterval:   loadedConfig.StateBranch.ResolvedGCInterval(),

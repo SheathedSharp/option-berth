@@ -130,6 +130,10 @@ state_branch:
   gc_interval: 5m
 ```
 
+资源的 `budget.idle_suspend` 优先于主机设置。将主机值设为 `0`，就只会自动挂起单独设置了预算的资源。修改资源预算后，重新运行 `oberth state fork`。
+
+预算到期后，Runtime Service 会在下一轮检查独立 PostgreSQL 和 Redis 分支的活跃依赖服务和现有连接。即使连接池中的连接暂时空闲，也会重新计时。PostgreSQL 需要能从 PATH 找到 `psql`，并能读取 `pg_stat_activity` 和数据目录设置。Redis 需要允许 `INFO`。检查失败时，Runtime Service 保留进程并记录原因。检查只能反映当时的使用情况，外部客户端仍可能在最后一次检查与停机之间接入。
+
 `oberth worktrees` 会在读取时同步连接每个工作树的活跃/孤儿状态分支数（`state_branches`）与增量字节（`state_delta_bytes`）。
 
 ## 开放外部 Provider 协议

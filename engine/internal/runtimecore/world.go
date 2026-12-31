@@ -679,7 +679,8 @@ func serviceDependsOnState(name, sbName string, group state.Group, path map[stri
 	return false
 }
 
-func stateBranchHasActiveDependent(sbName string, group state.Group, services []ServiceRuntime) bool {
+// StateBranchHasActiveDependent follows direct and transitive state references.
+func StateBranchHasActiveDependent(sbName string, group state.Group, services []ServiceRuntime) bool {
 	for _, sr := range services {
 		if !serviceNeedsState(sr) {
 			continue
@@ -707,7 +708,7 @@ func diagnoseStateBranches(group state.Group, services []ServiceRuntime, _ map[s
 				Command:  "oberth state status --json",
 			})
 		}
-		activeDep := stateBranchHasActiveDependent(sb.Name, group, services)
+		activeDep := StateBranchHasActiveDependent(sb.Name, group, services)
 		var isFault bool
 		severity := SeverityCritical
 		switch sb.State {

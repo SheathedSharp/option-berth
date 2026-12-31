@@ -170,7 +170,7 @@ func TestManagerKeepsUnverifiedBranch(t *testing.T) {
 			if _, err := mgr.SuspendUnit(t.Context(), root, cfg); err == nil {
 				t.Fatal("suspend accepted")
 			}
-			report, err := mgr.SuspendIdle(t.Context(), time.Now().Add(time.Hour), 0)
+			report, err := mgr.SuspendIdle(t.Context(), time.Now().Add(time.Hour), 0, noConsumers)
 			if err != nil || len(report.Items) != 1 || report.Items[0].Suspended || report.Items[0].Error == "" {
 				t.Fatalf("idle=%+v err=%v", report, err)
 			}

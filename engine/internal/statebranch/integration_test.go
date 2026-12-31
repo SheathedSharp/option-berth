@@ -552,10 +552,7 @@ func TestIntegrationPostgresDedicatedLifecycle(t *testing.T) {
 
 	// 6. Suspend -> verify PID stopped -> Wake -> verify data preserved.
 	pidBeforeSuspend := unitA.Branches["db"].PID
-	unitA, err = mgr.SuspendUnit(ctx, wtA, cfgA)
-	if err != nil {
-		t.Fatalf("SuspendUnit(A) failed: %v", err)
-	}
+	unitA = verifyIdleSuspend(t, mgr, cfgA, "db")
 	if unitA.Branches["db"].State != StateSuspended || IsProcessAlive(pidBeforeSuspend) {
 		t.Fatalf("wtA still alive after suspend: state=%q oldPID=%d", unitA.Branches["db"].State, pidBeforeSuspend)
 	}
@@ -877,10 +874,7 @@ func TestIntegrationRedisDedicatedLifecycle(t *testing.T) {
 
 	// 4. Suspend -> verify PID stopped -> Wake -> verify data persisted across restart.
 	pidBeforeSuspend := unitA.Branches["cache"].PID
-	unitA, err = mgr.SuspendUnit(ctx, wtA, cfgA)
-	if err != nil {
-		t.Fatalf("SuspendUnit(A) failed: %v", err)
-	}
+	unitA = verifyIdleSuspend(t, mgr, cfgA, "cache")
 	if unitA.Branches["cache"].State != StateSuspended || IsProcessAlive(pidBeforeSuspend) {
 		t.Fatalf("wtA still alive after suspend: state=%q oldPID=%d", unitA.Branches["cache"].State, pidBeforeSuspend)
 	}
@@ -911,4 +905,118 @@ func TestIntegrationRedisDedicatedLifecycle(t *testing.T) {
 	if got := testRedisCmd(t, masterAddr, 0, "GET", "branch_key"); got != "<nil>" {
 		t.Fatalf("master branch_key polluted: %q", got)
 	}
+}
+
+// The host budget is off throughout. Exercise the same re-fork path as up,
+// then hold an idle client across a due pass, release it and verify a new
+// full grace period before an automatic suspend.
+func verifyIdleSuspend(t *testing.T, mgr *Manager, cfg *groups.Config, name string) UnitRecord {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	for i := range cfg.State {
+		if cfg.State[i].Name == name {
+			cfg.State[i].Budget = &groups.StateBudget{IdleSuspend: "1m"}
+		}
+	}
+	u, err := mgr.ForkUnit(ctx, cfg.Dir, cfg, ForkOptions{Only: []string{name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := u.Branches[name]
+	if rec.IdleSuspend != "1m" {
+		t.Fatalf("re-fork idle budget = %q", rec.IdleSuspend)
+	}
+	now := rec.LastActiveAt.Add(time.Hour)
+	pass := func(at time.Time, check ConsumerCheck) SuspendIdleItem {
+		t.Helper()
+		rep, err := mgr.SuspendIdle(ctx, at, 0, check)
+		if err != nil || len(rep.Items) != 1 || rep.Items[0].WorktreeID != u.WorktreeID {
+			t.Fatalf("idle pass %+v: %v", rep, err)
+		}
+		return rep.Items[0]
+	}
+	if it := pass(now, func(context.Context, string, string) (bool, error) { return false, errors.New("scan failed") }); it.Suspended || it.Error == "" || !IsProcessAlive(rec.PID) {
+		t.Fatalf("failed scan: %+v", it)
+	}
+	// Simulate an unavailable endpoint without touching the running engine.
+	saved := rec
+	rec.Port = freeLoopbackPort(t)
+	u.Branches[name] = rec
+	if err := mgr.saveUnit(u); err != nil {
+		t.Fatal(err)
+	}
+	if it := pass(now, noConsumers); it.Error == "" || it.Suspended || !IsProcessAlive(saved.PID) {
+		t.Fatalf("failed engine probe: %+v", it)
+	}
+	rec = saved
+	u.Branches[name] = rec
+	if err := mgr.saveUnit(u); err != nil {
+		t.Fatal(err)
+	}
+	var closeSession func()
+	switch rec.Driver {
+	case "postgres":
+		cmd := exec.CommandContext(ctx, requireBinary(t, "psql"), "-X", "-qAt", rec.Bindings["url"])
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if cmd.ProcessState == nil {
+				cancel()
+				_ = cmd.Wait()
+			}
+		}()
+		if _, err := io.WriteString(stdin, "SELECT 1;\n"); err != nil {
+			t.Fatal(err)
+		}
+		if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "1" {
+			t.Fatalf("open postgres session: %v", err)
+		}
+		closeSession = func() {
+			_ = stdin.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	case "redis":
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", rec.Port), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := writeRESP(conn, "PING"); err != nil {
+			t.Fatal(err)
+		}
+		if pong, err := readRESPReply(bufio.NewReader(conn)); err != nil || pong != "PONG" {
+			t.Fatalf("open redis session: %v", err)
+		}
+		closeSession = func() { _ = conn.Close() }
+	default:
+		t.Fatalf("unknown engine %s", rec.Driver)
+	}
+	if it := pass(now, noConsumers); it.Suspended || it.Error != "" || !IsProcessAlive(rec.PID) {
+		t.Fatalf("connected client: %+v", it)
+	}
+	closeSession()
+	if rep, err := mgr.SuspendIdle(ctx, now.Add(59*time.Second), 0, noConsumers); err != nil || len(rep.Items) != 0 {
+		t.Fatalf("grace period: %+v %v", rep, err)
+	}
+	if it := pass(now.Add(time.Minute), noConsumers); !it.Suspended || it.Error != "" {
+		t.Fatalf("idle engine: %+v", it)
+	}
+	u, err = mgr.loadUnit(u.WorktreeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

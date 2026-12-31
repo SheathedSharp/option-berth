@@ -2,8 +2,12 @@ package runtimesvc
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 )
 
@@ -48,23 +52,7 @@ func (s *Server) watchStateBranches(ctx context.Context) {
 					"units", rep.RemovedUnits, "bases", rep.RemovedBases, "bytes", rep.ReclaimedBytes)
 			}
 		}
-		if s.opts.StateBranchIdleSuspend > 0 {
-			rep, err := mgr.SuspendIdle(ctx, time.Now().UTC(), s.opts.StateBranchIdleSuspend)
-			if err != nil {
-				s.logger.Debug("state branch idle suspend failed", "error", err)
-			}
-			suspended := 0
-			for _, item := range rep.Items {
-				if item.Error != "" {
-					s.logger.Warn("idle state branch suspend refused", "worktree", item.WorktreeID, "resource", item.Resource, "error", item.Error)
-				} else if item.Suspended {
-					suspended++
-				}
-			}
-			if suspended > 0 {
-				s.logger.Info("suspended idle state branch engines", "count", suspended)
-			}
-		}
+		s.suspendIdleBranches(ctx, mgr)
 	}
 
 	// Short initial delay so startup stays snappy; cancelled cleanly on shutdown.
@@ -91,4 +79,54 @@ func (s *Server) watchStateBranches(ctx context.Context) {
 			runPass()
 		}
 	}
+}
+
+func (s *Server) suspendIdleBranches(ctx context.Context, mgr *statebranch.Manager) {
+	rep, err := mgr.SuspendIdle(ctx, time.Now().UTC(), s.opts.StateBranchIdleSuspend, s.stateConsumerActive)
+	if err != nil {
+		s.logger.Debug("state branch idle suspend failed", "error", err)
+	}
+	suspended := 0
+	for _, item := range rep.Items {
+		if item.Error != "" {
+			s.logger.Warn("idle state branch suspend refused", "worktree", item.WorktreeID, "resource", item.Resource, "error", item.Error)
+		} else if item.Suspended {
+			suspended++
+		}
+	}
+	if suspended > 0 {
+		s.logger.Info("suspended idle state branch engines", "count", suspended)
+	}
+}
+
+func (s *Server) stateConsumerActive(ctx context.Context, id, name string) (bool, error) {
+	// Readiness scans propagate errors instead of serving the last good sample.
+	snap, err := s.loop.SnapshotForReadinessContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	return activeStateConsumer(snap, id, name)
+}
+
+func activeStateConsumer(snap state.Snapshot, id, name string) (bool, error) {
+	if o := snap.Observation; o != nil && (o.State != state.ObservationObservable || o.Narrow()) {
+		return false, errors.New("incomplete runtime observation")
+	}
+	for _, group := range snap.Groups {
+		identity := group.Identity
+		if identity == "" && group.RootDir != nil {
+			identity, _ = groups.WorktreeIdentityFor(*group.RootDir)
+		}
+		if identity != "" && identity != id {
+			continue
+		}
+		world := runtimecore.ReduceWorld(runtimecore.WorldInput{Group: group, Ports: snap.Ports})
+		if runtimecore.StateBranchHasActiveDependent(name, group, world.Services) {
+			if identity == "" {
+				return false, errors.New("cannot identify worktree of active state consumer")
+			}
+			return true, nil
+		}
+	}
+	return false, nil
 }

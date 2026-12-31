@@ -145,7 +145,7 @@ func TestConcurrentCheckpointsAndSuspendIdlePreserveUnitJSON(t *testing.T) {
 			if _, err := mgr.ForkUnit(ctx, wt, cfg, ForkOptions{}); err != nil {
 				errCh <- fmt.Errorf("concurrent ForkUnit: %w", err)
 			}
-			if _, err := mgr.SuspendIdle(ctx, time.Now().UTC().Add(time.Hour), time.Minute); err != nil {
+			if _, err := mgr.SuspendIdle(ctx, time.Now().UTC().Add(time.Hour), time.Minute, noConsumers); err != nil {
 				errCh <- fmt.Errorf("concurrent SuspendIdle: %w", err)
 			}
 		}()
@@ -356,5 +356,50 @@ func TestOwnerMarkerReplacementPreservesPreviousInode(t *testing.T) {
 		if err != nil || got.WorktreeID != want.WorktreeID || !got.CreatedAt.Equal(want.CreatedAt) {
 			t.Fatalf("read %s: got %+v, err %v; want %+v", path, got, err, want)
 		}
+	}
+}
+
+func noConsumers(context.Context, string, string) (bool, error) { return false, nil }
+
+func TestIdleBudgetPriorityAndManagedActivity(t *testing.T) {
+	mgr := NewManager(t.TempDir(), t.TempDir(), nil)
+	mgr.Registry.Register(&fakeSuspendProvider{})
+	root := t.TempDir()
+	cfg := &groups.Config{Dir: root, State: []groups.StateResource{{Name: "db", Driver: "fake-susp", Budget: &groups.StateBudget{IdleSuspend: "2m"}}}}
+	u, err := mgr.ForkUnit(t.Context(), root, cfg, ForkOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err = mgr.ForkUnit(t.Context(), root, cfg, ForkOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := u.Branches["db"]
+	start := rec.LastActiveAt
+	if _, due := idleDue(rec, start.Add(time.Minute), time.Second); due {
+		t.Fatal("host budget overrode resource")
+	}
+	active := func(_ context.Context, id, resource string) (bool, error) {
+		return id == u.WorktreeID && resource == "db", nil
+	}
+	rep, err := mgr.SuspendIdle(t.Context(), start.Add(2*time.Minute), 0, active)
+	if err != nil || len(rep.Items) != 1 || rep.Items[0].Error != "" || rep.Items[0].Suspended {
+		t.Fatalf("active: %+v %v", rep, err)
+	}
+	rep, err = mgr.SuspendIdle(t.Context(), start.Add(3*time.Minute), 0, noConsumers)
+	if err != nil || len(rep.Items) != 0 {
+		t.Fatalf("grace: %+v %v", rep, err)
+	}
+	cfg.State[0].Budget = nil
+	u, err = mgr.ForkUnit(t.Context(), root, cfg, ForkOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = u.Branches["db"]
+	if _, due := idleDue(rec, start.Add(time.Hour), time.Minute); !due || rec.IdleSuspend != "" {
+		t.Fatal("removed budget did not revert to host")
+	}
+	if _, due := idleDue(rec, start.Add(time.Hour), 0); due {
+		t.Fatal("disabled host budget")
 	}
 }

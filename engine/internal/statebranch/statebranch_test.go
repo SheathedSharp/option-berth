@@ -471,7 +471,7 @@ func TestBudgetEvaluationAndIdleSuspendSelection(t *testing.T) {
 	// Sanity-check SuspendIdle on empty manager.
 	tmp := t.TempDir()
 	mgr := NewManager(filepath.Join(tmp, "branches"), filepath.Join(tmp, "bases"), nil)
-	rep, err := mgr.SuspendIdle(context.Background(), time.Now().UTC(), 15*time.Minute)
+	rep, err := mgr.SuspendIdle(context.Background(), time.Now().UTC(), 15*time.Minute, noConsumers)
 	if err != nil || len(rep.Items) != 0 {
 		t.Fatalf("SuspendIdle(empty) = %+v err=%v", rep, err)
 	}
