@@ -720,6 +720,9 @@ func diagnoseStateBranches(group state.Group, services []ServiceRuntime, _ map[s
 		var isFault bool
 		severity := SeverityCritical
 		switch sb.State {
+		case "unknown":
+			isFault = activeDep
+			severity = SeverityHigh
 		case "broken":
 			isFault = true
 			if !activeDep {
@@ -733,7 +736,10 @@ func diagnoseStateBranches(group state.Group, services []ServiceRuntime, _ map[s
 		if !isFault {
 			continue
 		}
-		faulted[sb.Name] = sb
+		// An observation gap is actionable but cannot explain a service failure.
+		if sb.State != "unknown" {
+			faulted[sb.Name] = sb
+		}
 		node := stateBranchCauseNode(sb.Name)
 		summary := fmt.Sprintf("state branch %s (%s) is %s", sb.Name, sb.Driver, sb.State)
 		if sb.Detail != "" {
@@ -743,6 +749,9 @@ func diagnoseStateBranches(group state.Group, services []ServiceRuntime, _ map[s
 		switch sb.State {
 		case "suspended":
 			command = "oberth state wake"
+		case "unknown":
+			summary = "cannot verify state branch " + sb.Name + ": " + sb.Detail
+			command = "oberth state status --json"
 		case "broken":
 			command = "oberth state status --json"
 		}
