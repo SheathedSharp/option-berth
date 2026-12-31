@@ -131,3 +131,47 @@ func TestRewindRecoversInterruptedSwapBeforeAcceptingAnotherRequest(t *testing.T
 		}
 	}
 }
+
+func TestCommittedRewindOnlyCleansOwnedBackups(t *testing.T) {
+	mgr, cfg, unit := rewindFixture(t)
+	dir, err := os.MkdirTemp(mgr.UnitDir(unit.WorktreeID), ".rewind-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := &rewindIntent{Directory: filepath.Base(dir), Phase: "committed", Resources: []string{"first", "second"}}
+	tx := rewindTxn{manager: mgr, unit: unit, intent: pending}
+	if err := tx.save(); err != nil {
+		t.Fatal(err)
+	}
+	marker := OwnerMarker{WorktreeID: unit.WorktreeID, Worktree: unit.WorktreeRoot, Driver: "fs"}
+	if err := WriteOwnerMarker(dir, marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.RewindUnit(t.Context(), cfg.Dir, cfg, "base"); err == nil || !strings.Contains(err.Error(), "ownership mismatch") {
+		t.Fatalf("accepted foreign backup: %v", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	marker.Driver = "rewind"
+	if err := WriteOwnerMarker(dir, marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.RewindUnit(t.Context(), cfg.Dir, cfg, "base"); err == nil || !strings.Contains(err.Error(), "committed") {
+		t.Fatalf("cleanup: %v", err)
+	}
+	assertOldUnit(t, mgr, unit)
+}
+
+func TestRewindRejectsAmbiguousCopies(t *testing.T) {
+	root := t.TempDir()
+	path := rewindPath{filepath.Join(root, "live"), filepath.Join(root, "next"), filepath.Join(root, "old")}
+	for i, p := range []string{path.live, path.next, path.old} {
+		if err := os.Mkdir(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := path.checkCopies(true); (err == nil) != (i == 1) {
+			t.Fatalf("%d copies: %v", i+1, err)
+		}
+	}
+}

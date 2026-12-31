@@ -54,19 +54,39 @@ func (p rewindPath) install() error {
 	return os.Rename(p.next, p.live)
 }
 
-// A missing backup means either installation never began, or restoration
-// already completed. In both cases a second rollback must leave live alone.
+// A rename only moves one of the two copies. A missing or third copy
+// cannot be explained by a crash, so neither original nor backup is safe
+// to discard. Check all resources before attempting the first restore.
+func (p rewindPath) checkCopies(directory bool) error {
+	count := 0
+	for _, path := range []string{p.live, p.next, p.old} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if directory && !info.IsDir() || !directory && !info.Mode().IsRegular() {
+			return fmt.Errorf("unexpected rewind file type at %s", path)
+		}
+		count++
+	}
+	if count != 2 {
+		return fmt.Errorf("expected two copies at %s, found %d; inspect rewind files before retrying", p.live, count)
+	}
+	return nil
+}
+
+// After checkCopies, no backup means that installation never began or
+// restoration already completed. A second rollback must leave live alone.
 func (p rewindPath) restore() error {
 	if _, err := os.Lstat(p.old); errors.Is(err, os.ErrNotExist) {
-		_, err := os.Lstat(p.live)
-		return err
+		return nil
 	} else if err != nil {
 		return err
 	}
 	if _, err := os.Lstat(p.live); err == nil {
-		if _, err := os.Lstat(p.next); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("ambiguous rewind paths at %s; preserve all copies for inspection", p.live)
-		}
 		if err := os.Rename(p.live, p.next); err != nil {
 			return err
 		}

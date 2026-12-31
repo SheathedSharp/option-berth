@@ -131,6 +131,9 @@ func (tx *rewindTxn) apply(ctx context.Context) error {
 			tx.intent.Restart[name] = live
 		}
 	}
+	if err := tx.checkBackups(); err != nil {
+		return err
+	}
 	tx.intent.Phase = "switching"
 	if err := tx.save(); err != nil {
 		return err
@@ -243,16 +246,50 @@ func (tx *rewindTxn) start(ctx context.Context, step rewindStep) error {
 }
 
 func (tx *rewindTxn) cleanup() error {
-	if err := SafeRemoveOwnedDir(tx.manager.UnitDir(tx.unit.WorktreeID), tx.dir()); err != nil {
+	if err := requireDirectory(tx.dir()); err == nil {
+		if err := checkOwner(tx.dir(), tx.unit, "", "rewind"); err != nil {
+			return err
+		}
+		if err := SafeRemoveOwnedDir(tx.manager.UnitDir(tx.unit.WorktreeID), tx.dir()); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return tx.manager.saveUnit(tx.unit)
+}
+
+func (tx *rewindTxn) checkBackups() error {
+	entries, err := os.ReadDir(tx.dir())
+	if err != nil {
+		return err
+	}
+	if len(entries) != len(tx.steps)+1 { // one directory per branch plus ownership marker
+		return fmt.Errorf("incomplete rewind inventory in %s", tx.dir())
+	}
+	seen := make(map[string]bool)
+	for _, step := range tx.steps {
+		name := step.request.Resource.Name
+		if seen[name] {
+			return fmt.Errorf("duplicate rewind record for %q", name)
+		}
+		seen[name] = true
+		for i, path := range step.paths {
+			if err := path.checkCopies(i == 0); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (tx *rewindTxn) recover(ctx context.Context) error {
 	if tx.intent.Phase == "switching" {
 		if tx.intent.Starting != "" {
 			return fmt.Errorf("interrupted launch of %q; verify the child identity manually before restoring files", tx.intent.Starting)
+		}
+		if err := tx.checkBackups(); err != nil {
+			return err
 		}
 		for _, step := range tx.steps {
 			if _, err := os.Lstat(step.paths[0].old); err == nil {
@@ -308,12 +345,17 @@ func (m *Manager) recoverRewind(ctx context.Context, cfg *groups.Config, id stri
 		for _, name := range pending.Resources {
 			rec, ok := unit.Branches[name]
 			res, found := cfg.StateNamed(name)
-			if !ok || !found || !strings.EqualFold(rec.Driver, res.Driver) {
+			if !ok || !found || rec.Mode == ModeShared || rec.Mode == ModeReadonly || !strings.EqualFold(rec.Driver, res.Driver) {
 				return UnitRecord{}, fmt.Errorf("restore the manifest for %q before recovering the rewind", name)
 			}
 			prov, err := m.Registry.Resolve(res, cfg.Dir)
 			if err != nil || !localRewind(prov, rec) {
 				return UnitRecord{}, fmt.Errorf("cannot recover driver for %q", name)
+			}
+			if rec.Driver != "fs" {
+				if _, recorded := pending.Restart[name]; !recorded {
+					return UnitRecord{}, fmt.Errorf("missing restart decision for %q; inspect unit.json", name)
+				}
 			}
 			branchDir := filepath.Join(tx.dir(), name)
 			if err := requireDirectory(branchDir); err != nil {
