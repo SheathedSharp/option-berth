@@ -91,11 +91,19 @@ When you run `oberth up` (or `oberth_up` over MCP), `oberth` automatically forks
 
 A PostgreSQL or Redis branch with `compute: shared` uses a logical database. If the unit includes one, oberth rejects checkpoint creation and rewind to a named or latest checkpoint before changing any resource. This includes labels saved by older versions. Use `compute: dedicated` for new branches that need checkpoints.
 
-`oberth state rewind base` explicitly resets data. It recreates the PostgreSQL branch database or clears the Redis branch database. Check the target first. Preflight checks cannot undo a failure during copying or an external provider operation.
+`oberth state rewind base` resets a single logical database by recreating the PostgreSQL branch database or clearing the Redis branch database. An external provider handles its own single-resource rewind. Neither operation supports undo across resources. If a rewind includes one of these resources alongside another, oberth rejects the whole request before it changes any data.
 
 Run `oberth state prune --dry-run` to preview cleanup. Both manual and automatic cleanup keep a deleted checkout's state while another worktree references it as a rewind target. If the parent directory is unavailable or the state records disagree with their ownership markers, cleanup stops. Restore access or check the reported records, then preview again.
 
 A provider must confirm removal with `{"destroyed":true}`. If it returns an error or does not confirm removal, oberth keeps that branch record for a retry. Resources already removed stay removed.
+
+### Recover an interrupted rewind
+
+Stop application writes before rewinding. For filesystem branches and dedicated PostgreSQL and Redis instances, oberth prepares all data and configuration copies before switching paths. Keep enough space for both versions. If copying, switching or restarting fails, oberth tries to restore the old files and restart the previously running instances. Applications can observe intermediate changes during the switch.
+
+If oberth reports an unfinished rewind, run `oberth state rewind` in that worktree. This invocation only handles the interrupted operation. It restores the previous version if the switch was incomplete, or finishes cleanup if the new version was already committed. The command returns a nonzero exit code to indicate that it did not apply a new rewind. Check `oberth state status --json` and the data before requesting another rewind.
+
+If a launch stopped before oberth recorded the process identity, or if the copies or ownership markers disagree, automatic recovery stops. Preserve the reported directory and `unit.json` for inspection. Do not delete backups or stop a process based solely on its PID.
 
 ### When a dedicated instance cannot be verified
 
