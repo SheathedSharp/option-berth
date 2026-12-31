@@ -3,29 +3,26 @@
 package statebranch
 
 import (
+	"errors"
 	"os"
 	"os/exec"
-	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+var stopSignals = []os.Signal{os.Kill}
 
 func detachManagedCmd(_ *exec.Cmd) {}
 
-func IsProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
+func processExists(pid int) (bool, error) {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return false, nil
 	}
-	_, err := os.FindProcess(pid)
-	return err == nil
-}
-
-func StopManagedProcess(pid int, _ time.Duration) error {
-	if pid <= 0 {
-		return nil
-	}
-	proc, err := os.FindProcess(pid)
 	if err != nil {
-		return nil
+		return false, err
 	}
-	_ = proc.Kill()
-	return nil
+	defer windows.CloseHandle(h)
+	status, err := windows.WaitForSingleObject(h, 0)
+	return status == uint32(windows.WAIT_TIMEOUT), err
 }

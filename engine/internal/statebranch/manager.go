@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -157,25 +158,33 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 			return UnitRecord{}, err
 		}
 		existing, hasExisting := unit.Branches[res.Name]
-		// Reuse healthy existing branch unless ForceRecreate or explicit --from.
-		if hasExisting && !opts.ForceRecreate && siblingUnit == nil {
-			st, stErr := prov.Status(ctx, StatusRequest{
-				Resource:    res,
-				ManifestDir: cfg.Dir,
-				Record:      existing,
-			})
-			if stErr == nil {
-				rec := st.Record
+		if hasExisting {
+			if !strings.EqualFold(res.Driver, existing.Driver) {
+				return UnitRecord{}, fmt.Errorf("driver changed for %q; check the stored branch before retrying", res.Name)
+			}
+			st, err := prov.Status(ctx, StatusRequest{Resource: res, ManifestDir: cfg.Dir, Record: existing})
+			if err != nil {
+				return UnitRecord{}, fmt.Errorf("inspect %q before fork: %w", res.Name, err)
+			}
+			rec := st.Record
+			if opts.ForceRecreate || siblingUnit != nil {
+				if rec.State == StateRunning {
+					return UnitRecord{}, fmt.Errorf("suspend running state %q before replacing its data", res.Name)
+				}
+			} else {
 				if rec.State == StateSuspended {
 					if susp, ok := prov.(Suspender); ok {
-						if woken, wErr := susp.Wake(ctx, SuspendRequest{Resource: res, ManifestDir: cfg.Dir, Record: rec}); wErr == nil {
-							rec = woken
+						rec, err = susp.Wake(ctx, SuspendRequest{Resource: res, ManifestDir: cfg.Dir, Record: rec})
+						if err != nil {
+							return UnitRecord{}, fmt.Errorf("wake %q before fork: %w", res.Name, err)
 						}
 					}
 				}
 				if rec.State == StateReady || rec.State == StateRunning {
 					rec.LastActiveAt = time.Now().UTC()
-					unit.Branches[res.Name] = rec
+					if err := m.recordBranch(&unit, res.Name, rec); err != nil {
+						return UnitRecord{}, err
+					}
 					continue
 				}
 			}
@@ -237,7 +246,9 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 		if hasExisting && len(existing.Checkpoints) > 0 && !opts.ForceRecreate {
 			rec.Checkpoints = existing.Checkpoints
 		}
-		unit.Branches[res.Name] = rec
+		if err := m.recordBranch(&unit, res.Name, rec); err != nil {
+			return UnitRecord{}, err
+		}
 	}
 
 	recomputeUnitTotals(&unit)
@@ -304,6 +315,10 @@ func (m *Manager) StatusUnit(ctx context.Context, worktreeRoot string, cfg *grou
 			}
 			if st, err := prov.Status(ctx, StatusRequest{Resource: res, ManifestDir: cfg.Dir, Record: existing}); err == nil {
 				unit.Branches[res.Name] = st.Record
+			} else {
+				existing.State = StateBroken
+				existing.Detail = err.Error()
+				unit.Branches[res.Name] = existing
 			}
 		}
 	}
@@ -329,6 +344,8 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 	if err != nil {
 		return UnitRecord{}, "", fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
 	}
+	progress := unit
+	progress.Branches = maps.Clone(unit.Branches)
 	now := time.Now().UTC()
 	for _, res := range cfg.State {
 		rec, ok := unit.Branches[res.Name]
@@ -350,16 +367,17 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 			Branch:       &cpRec,
 			Label:        label,
 		})
+		// A checkpoint can restart Postgres even when cloning fails. Persist
+		// its new identity without publishing an incomplete checkpoint set.
+		if cpRec.PID != rec.PID || !cpRec.ProcessStartedAt.Equal(rec.ProcessStartedAt) || cpRec.State != rec.State {
+			rec = cpRec
+			progress.Branches[res.Name] = rec
+			if saveErr := m.saveUnit(progress); saveErr != nil {
+				return UnitRecord{}, "", errors.Join(err, saveErr)
+			}
+		}
 		if err != nil {
 			return UnitRecord{}, "", fmt.Errorf("checkpoint %q on %q: %w", label, res.Name, err)
-		}
-		if st, sErr := prov.Status(ctx, StatusRequest{
-			Resource:    res,
-			ManifestDir: cfg.Dir,
-			Record:      rec,
-		}); sErr == nil {
-			rec.PID = st.Record.PID
-			rec.State = st.Record.State
 		}
 		rec.Checkpoints = upsertCheckpoint(rec.Checkpoints, CheckpointRecord{
 			Name:        label,
@@ -437,7 +455,9 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 		if err != nil {
 			return UnitRecord{}, fmt.Errorf("rewind %q to %q: %w", res.Name, req.TargetName, err)
 		}
-		unit.Branches[res.Name] = rres.Record
+		if err := m.recordBranch(&unit, res.Name, rres.Record); err != nil {
+			return UnitRecord{}, err
+		}
 	}
 	recomputeUnitTotals(&unit)
 	if err := m.saveUnit(unit); err != nil {
@@ -518,24 +538,13 @@ func (m *Manager) SuspendUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 		return UnitRecord{}, err
 	}
 	for name, rec := range unit.Branches {
-		res, ok := resourceFromConfig(cfg, name, rec)
-		if !ok {
-			continue
-		}
-		prov, err := m.Registry.Resolve(res, manifestDir)
+		res, _ := resourceFromConfig(cfg, name, rec)
+		updated, err := m.suspendBranch(ctx, res, manifestDir, rec)
 		if err != nil {
-			continue
+			return UnitRecord{}, fmt.Errorf("suspend %q: %w", name, err)
 		}
-		if susp, ok := prov.(Suspender); ok {
-			updated, err := susp.Suspend(ctx, SuspendRequest{Resource: res, ManifestDir: manifestDir, Record: rec})
-			if err == nil {
-				unit.Branches[name] = updated
-			}
-		} else if rec.PID > 0 && IsProcessAlive(rec.PID) {
-			_ = StopManagedProcess(rec.PID, 3*time.Second)
-			rec.PID = 0
-			rec.State = StateSuspended
-			unit.Branches[name] = rec
+		if err := m.recordBranch(&unit, name, updated); err != nil {
+			return UnitRecord{}, err
 		}
 	}
 	recomputeUnitTotals(&unit)
@@ -543,6 +552,43 @@ func (m *Manager) SuspendUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 		return UnitRecord{}, err
 	}
 	return unit, nil
+}
+
+func (m *Manager) suspendBranch(ctx context.Context, res groups.StateResource, manifestDir string, rec BranchRecord) (BranchRecord, error) {
+	if !strings.EqualFold(res.Driver, rec.Driver) {
+		return rec, fmt.Errorf("driver changed for %q; check the stored branch before retrying", res.Name)
+	}
+	prov, err := m.Registry.Resolve(res, manifestDir)
+	if err != nil {
+		return rec, err
+	}
+	if susp, ok := prov.(Suspender); ok {
+		updated, err := susp.Suspend(ctx, SuspendRequest{Resource: res, ManifestDir: manifestDir, Record: rec})
+		if err != nil {
+			return rec, err
+		}
+		// The manager owns these coordinates even when an external provider
+		// returns only the lifecycle fields.
+		updated.WorktreeID, updated.WorktreeRoot = rec.WorktreeID, rec.WorktreeRoot
+		updated.Driver, updated.Resource, updated.BranchDir = rec.Driver, rec.Resource, rec.BranchDir
+		return updated, nil
+	}
+	if rec.PID != 0 || rec.State == StateRunning {
+		return rec, fmt.Errorf("provider %q cannot suspend a running branch", res.Driver)
+	}
+	return rec, nil
+}
+
+// Save a changed process identity before touching the next resource. A later
+// provider error must not strand a child or leave a stale PID in unit.json.
+func (m *Manager) recordBranch(unit *UnitRecord, name string, rec BranchRecord) error {
+	old := unit.Branches[name]
+	unit.Branches[name] = rec
+	if old.PID == rec.PID && old.ProcessStartedAt.Equal(rec.ProcessStartedAt) {
+		return nil
+	}
+	recomputeUnitTotals(unit)
+	return m.saveUnit(*unit)
 }
 
 // WakeUnit resumes suspended dedicated child engines in the worktree state unit.
@@ -575,7 +621,9 @@ func (m *Manager) WakeUnit(ctx context.Context, worktreeRoot string, cfg *groups
 			if err != nil {
 				return UnitRecord{}, fmt.Errorf("wake %q: %w", res.Name, err)
 			}
-			unit.Branches[res.Name] = updated
+			if err := m.recordBranch(&unit, res.Name, updated); err != nil {
+				return UnitRecord{}, err
+			}
 		}
 	}
 	recomputeUnitTotals(&unit)
@@ -896,28 +944,14 @@ func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now ti
 			IdleFor:    idleFor.Round(time.Second).String(),
 		}
 		res, _ := resourceFromConfig(nil, name, rec)
-		prov, err := m.Registry.Resolve(res, "")
-		if err == nil {
-			if susp, ok := prov.(Suspender); ok {
-				updated, sErr := susp.Suspend(ctx, SuspendRequest{Resource: res, Record: rec})
-				if sErr != nil {
-					item.Error = sErr.Error()
-				} else {
-					unit.Branches[name] = updated
-					item.Suspended = true
-					changed = true
-				}
-				items = append(items, item)
-				continue
-			}
+		updated, err := m.suspendBranch(ctx, res, "", rec)
+		if err != nil {
+			item.Error = err.Error()
+		} else {
+			unit.Branches[name] = updated
+			item.Suspended = true
+			changed = true
 		}
-		_ = StopManagedProcess(rec.PID, 3*time.Second)
-		rec.PID = 0
-		rec.State = StateSuspended
-		rec.UpdatedAt = now
-		unit.Branches[name] = rec
-		item.Suspended = true
-		changed = true
 		items = append(items, item)
 	}
 	if changed {

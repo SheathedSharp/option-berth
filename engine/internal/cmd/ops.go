@@ -766,9 +766,14 @@ func execDown(ctx context.Context, opts downExecOpts) (downExecResult, error) {
 	if stateTarget, stateCfg := resolveDownStateTarget(ctx, opts, local); stateTarget != "" {
 		mgr := statebranch.DefaultManager()
 		if opts.DestroyState {
-			stateDestroyedBytes, _ = mgr.DestroyUnit(ctx, stateTarget, stateCfg)
+			stateDestroyedBytes, err = mgr.DestroyUnit(ctx, stateTarget, stateCfg)
+			if err != nil {
+				return downExecResult{}, fmt.Errorf("down: destroy state: %w", err)
+			}
 		} else {
-			_, _ = mgr.SuspendUnit(ctx, stateTarget, stateCfg)
+			if _, err := mgr.SuspendUnit(ctx, stateTarget, stateCfg); err != nil {
+				return downExecResult{}, fmt.Errorf("down: suspend state: %w", err)
+			}
 		}
 	}
 

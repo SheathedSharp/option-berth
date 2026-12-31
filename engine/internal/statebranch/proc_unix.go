@@ -7,50 +7,26 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
-	"time"
 )
+
+var stopSignals = []os.Signal{syscall.SIGTERM, os.Kill}
 
 func detachManagedCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
-// IsProcessAlive reports whether pid exists and responds to signal 0.
-func IsProcessAlive(pid int) bool {
-	if pid <= 1 {
-		return false
-	}
+func processExists(pid int) (bool, error) {
 	proc, err := os.FindProcess(pid)
 	if err != nil {
-		return false
+		return false, err
 	}
+	defer proc.Release()
 	err = proc.Signal(syscall.Signal(0))
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// StopManagedProcess sends SIGTERM and waits up to grace before SIGKILL.
-func StopManagedProcess(pid int, grace time.Duration) error {
-	if pid <= 1 || !IsProcessAlive(pid) {
-		return nil
+	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+		return false, nil
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return nil
+	if errors.Is(err, syscall.EPERM) {
+		return true, nil
 	}
-	_ = proc.Signal(syscall.SIGTERM)
-	deadline := time.Now().Add(grace)
-	for time.Now().Before(deadline) {
-		if !IsProcessAlive(pid) {
-			return nil
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	_ = proc.Signal(syscall.SIGKILL)
-	killDeadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(killDeadline) {
-		if !IsProcessAlive(pid) {
-			return nil
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return nil
+	return err == nil, err
 }

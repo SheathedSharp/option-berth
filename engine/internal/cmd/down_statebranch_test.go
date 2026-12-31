@@ -168,3 +168,26 @@ func TestCLIDownDestroyStateDestroysUnitThroughExecDown(t *testing.T) {
 		t.Fatalf("unit dir still exists after --destroy-state: err=%v", err)
 	}
 }
+
+func TestDownReportsStateProviderFailure(t *testing.T) {
+	dir, cfg, _ := setupStateBranchDownProject(t, "down-error")
+	resetRouting(t)
+	startRuntimeServiceWhereTheCommandLooks(t)
+	mgr := statebranch.DefaultManager()
+	unit, err := mgr.ForkUnit(t.Context(), dir, cfg, statebranch.ForkOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mock-state-provider.sh"), []byte("#!/bin/sh\necho refused >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, destroy := range []bool{false, true} {
+		_, err := execDown(t.Context(), downExecOpts{WorktreeDir: dir, DestroyState: destroy})
+		if err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Fatalf("destroy=%t: lost provider failure: %v", destroy, err)
+		}
+		if _, err := os.Stat(unit.Branches["db"].BranchDir); err != nil {
+			t.Fatalf("lost branch after refusal: %v", err)
+		}
+	}
+}

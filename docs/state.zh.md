@@ -93,6 +93,12 @@ services:
 
 驱动必须返回 `{"destroyed":true}` 确认删除。驱动报错或未确认删除时，oberth 会保留该分支的记录以便重试。已经删除的资源不会自动恢复。
 
+### 无法确认独立实例时怎么办
+
+对于独立的 PostgreSQL 和 Redis 分支，oberth 会核对进程的实际启动时间与启动时保存的记录。PostgreSQL 还要核对 `postmaster.pid`。如果 PID 仍在使用，但启动时间不符，或旧版本只保存了 PID，oberth 会保留分支并报错。`pg_ctl stop` 失败也会中止清理。
+
+运行 `oberth state status --json`，用分支的数据目录和端口核对正在运行的服务。PID 可能已被其他进程复用，确认原实例的身份后才能手动停止它。原实例退出后再重试。要用 `state fork --force` 或 `--from` 替换正在运行的分支，请先执行 `oberth state suspend`。
+
 ## 自动回收与宿主机治理
 
 在 `~/.option-berth/config.yaml` 中可配置：
