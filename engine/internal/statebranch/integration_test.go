@@ -480,6 +480,13 @@ func TestIntegrationPostgresDedicatedLifecycle(t *testing.T) {
 		t.Fatalf("failed checkpoint: live=%t pid=%d checkpoints=%d err=%v", live, restarted.PID, len(restarted.Checkpoints), err)
 	}
 
+	// Rewind a filesystem resource alongside PostgreSQL. The old file and row
+	// must both survive a postmaster failure after all directories were swapped.
+	cfgA.State = append([]groups.StateResource{{Name: "files", Driver: "fs", Mode: groups.StateModeEphemeral}}, cfgA.State...)
+	if _, err := mgr.ForkUnit(ctx, wtA, cfgA, ForkOptions{Only: []string{"files"}}); err != nil {
+		t.Fatal(err)
+	}
+
 	// 4. Checkpoint (must refresh restarted postmaster PID in unit.json!) -> mutate -> Rewind.
 	unitA, _, err = mgr.CheckpointUnit(ctx, wtA, cfgA, "cp1")
 	if err != nil {
@@ -495,9 +502,37 @@ func TestIntegrationPostgresDedicatedLifecycle(t *testing.T) {
 		t.Fatalf("wtA row count before rewind = %q, want 3", got)
 	}
 
+	sentinel := filepath.Join(unitA.Branches["files"].DataDir, "live")
+	if err := os.WriteFile(sentinel, []byte("before rewind"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(unitA.Branches["db"].Checkpoints[0].Path, "postgresql.conf")
+	valid, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("invalid option for test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.RewindUnit(ctx, wtA, cfgA, "cp1"); err == nil || !strings.Contains(err.Error(), "pg_ctl start failed") {
+		t.Fatalf("expected postmaster failure during rewind: %v", err)
+	}
+	if raw, err := os.ReadFile(sentinel); err != nil || string(raw) != "before rewind" {
+		t.Fatalf("lost file after failed restart: %q, %v", raw, err)
+	}
+	if got := runPSQL(t, psqlBin, brA.Bindings["url"], "SELECT count(*) FROM items;"); got != "3" {
+		t.Fatalf("row count after failed restart = %q, want 3", got)
+	}
+	if err := os.WriteFile(config, valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	unitA, err = mgr.RewindUnit(ctx, wtA, cfgA, "cp1")
 	if err != nil {
 		t.Fatalf("RewindUnit(A, cp1) failed: %v", err)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("file survived successful retry: %v", err)
 	}
 	if unitA.Branches["db"].State != StateRunning || !IsProcessAlive(unitA.Branches["db"].PID) {
 		t.Fatalf("wtA not running after rewind: state=%q pid=%d", unitA.Branches["db"].State, unitA.Branches["db"].PID)
