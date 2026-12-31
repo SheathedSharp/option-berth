@@ -97,6 +97,14 @@ Run `oberth state prune --dry-run` to preview cleanup. Both manual and automatic
 
 A provider must confirm removal with `{"destroyed":true}`. If it returns an error or does not confirm removal, oberth keeps that branch record for a retry. Resources already removed stay removed.
 
+### When a checkout directory is replaced
+
+The `wt_` token identifies a path. When you first fork a state unit, oberth also records the directory's filesystem ID and creation time. Ordinary file edits keep that identity. Recreating the directory at the same path can keep the token but does not transfer control of the original branch. Neither `--force` nor `--identity` overrides this check.
+
+If you moved the original directory, put it back before managing its state. Keep a backup before upgrading older branches. If the marker lacks a directory identity, or the filesystem cannot supply it, oberth refuses to take over the existing branch. There is no automatic migration. Preserve the data and the marker for inspection. Do not copy a marker from another checkout.
+
+If a checkout reappears during cleanup, oberth stops before removing further resources. A provider call already in progress may still complete.
+
 ### Recover an interrupted rewind
 
 Stop application writes before rewinding. For filesystem branches and dedicated PostgreSQL and Redis instances, oberth prepares all data and configuration copies before switching paths. Keep enough space for both versions. If copying, switching or restarting fails, oberth tries to restore the old files and restart the previously running instances. Applications can observe intermediate changes during the switch.
