@@ -29,11 +29,7 @@ func WriteOwnerMarker(dir string, marker OwnerMarker) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(marker, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, OwnerMarkerFile), append(data, '\n'), 0o600)
+	return writeMetadata(dir, OwnerMarkerFile, marker)
 }
 
 // VerifyOwnerMarker confirms that dir exists and contains a valid ownership
