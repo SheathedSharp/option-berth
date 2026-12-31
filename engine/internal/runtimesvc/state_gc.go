@@ -52,8 +52,17 @@ func (s *Server) watchStateBranches(ctx context.Context) {
 			rep, err := mgr.SuspendIdle(ctx, time.Now().UTC(), s.opts.StateBranchIdleSuspend)
 			if err != nil {
 				s.logger.Debug("state branch idle suspend failed", "error", err)
-			} else if len(rep.Items) > 0 {
-				s.logger.Info("suspended idle state branch engines", "count", len(rep.Items))
+			}
+			suspended := 0
+			for _, item := range rep.Items {
+				if item.Error != "" {
+					s.logger.Warn("idle state branch suspend refused", "worktree", item.WorktreeID, "resource", item.Resource, "error", item.Error)
+				} else if item.Suspended {
+					suspended++
+				}
+			}
+			if suspended > 0 {
+				s.logger.Info("suspended idle state branch engines", "count", suspended)
 			}
 		}
 	}

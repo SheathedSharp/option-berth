@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 )
 
 func TestBranchChild(t *testing.T) {
@@ -123,5 +125,61 @@ func TestPostgresRejectsUnverifiedStop(t *testing.T) {
 	rec.ProcessStartedAt = time.Time{}
 	if _, err := driver.Status(t.Context(), StatusRequest{Record: rec}); err == nil {
 		t.Fatal("adopted postmaster.pid without launch evidence")
+	}
+}
+
+func TestManagerKeepsUnverifiedBranch(t *testing.T) {
+	for _, driver := range []string{"redis", "command"} {
+		t.Run(driver, func(t *testing.T) {
+			root := t.TempDir()
+			mgr := NewManager(t.TempDir(), t.TempDir(), nil)
+			mgr.Registry.Register(&fakeSuspendProvider{})
+			cfg := &groups.Config{Dir: root, State: []groups.StateResource{{Name: "db", Driver: "fake-susp"}}}
+			unit, err := mgr.ForkUnit(t.Context(), root, cfg, ForkOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := branchChild(t)
+			rec := unit.Branches["db"]
+			rec.PID = child.PID
+			rec.ProcessStartedAt = child.ProcessStartedAt.Add(-time.Second)
+			rec.Driver = driver
+			rec.DataDir = rec.BranchDir
+			rec.IdleSuspend = "1m"
+			cfg.State[0].Driver = driver
+			unit.Branches["db"] = rec
+			if err := WriteOwnerMarker(rec.BranchDir, OwnerMarker{WorktreeID: unit.WorktreeID, Worktree: unit.WorktreeRoot, Resource: "db", Driver: driver}); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.saveUnit(unit); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(rec.DataDir, "sentinel")
+			if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			status, err := mgr.StatusUnit(t.Context(), root, cfg)
+			if err != nil || status.Branches["db"].State != StateBroken {
+				t.Fatalf("status=%+v err=%v", status, err)
+			}
+			for _, force := range []bool{false, true} {
+				if _, err := mgr.ForkUnit(t.Context(), root, cfg, ForkOptions{ForceRecreate: force}); err == nil {
+					t.Fatalf("reforked with force=%t", force)
+				}
+			}
+			if _, err := mgr.SuspendUnit(t.Context(), root, cfg); err == nil {
+				t.Fatal("suspend accepted")
+			}
+			report, err := mgr.SuspendIdle(t.Context(), time.Now().Add(time.Hour), 0)
+			if err != nil || len(report.Items) != 1 || report.Items[0].Suspended || report.Items[0].Error == "" {
+				t.Fatalf("idle=%+v err=%v", report, err)
+			}
+			if _, err := mgr.DestroyUnit(t.Context(), root, cfg); err == nil {
+				t.Fatal("destroy accepted")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "keep" || !IsProcessAlive(child.PID) {
+				t.Fatalf("lost data or child: %v", err)
+			}
+		})
 	}
 }

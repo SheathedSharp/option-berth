@@ -264,18 +264,24 @@ func (d *RedisDriver) Status(ctx context.Context, req StatusRequest) (StatusResu
 		rec.BudgetStatus = BudgetUnlimited
 		return StatusResult{Record: rec}, nil
 	}
-	if rec.DataDir == "" {
-		rec.State = StateNotCreated
-		return StatusResult{Record: rec}, nil
-	}
-	if _, err := os.Stat(rec.DataDir); errors.Is(err, os.ErrNotExist) {
-		rec.State = StateBroken
-		rec.Detail = "branch data directory missing"
-		return StatusResult{Record: rec}, nil
-	}
 	live, err := rec.processRunning(ctx)
 	if err != nil {
 		return StatusResult{}, err
+	}
+	if rec.DataDir == "" {
+		if live {
+			return StatusResult{}, fmt.Errorf("missing data path for PID %d; inspect the branch before retrying", rec.PID)
+		}
+		rec.State = StateNotCreated
+		return StatusResult{Record: rec}, nil
+	}
+	if _, err := os.Stat(rec.DataDir); err != nil {
+		if live || !errors.Is(err, os.ErrNotExist) {
+			return StatusResult{}, err
+		}
+		rec.State = StateBroken
+		rec.Detail = "branch data directory missing"
+		return StatusResult{Record: rec}, nil
 	}
 	if live {
 		rec.State = StateRunning
