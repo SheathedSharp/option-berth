@@ -226,3 +226,29 @@ func TestPrunePreservesFailedDestroyForRetry(t *testing.T) {
 		t.Errorf("retry: %+v, %v", rep, err)
 	}
 }
+
+func TestPruneKeepsLiveSiblingBase(t *testing.T) {
+	m, u := pruneFixture(t)
+	wt := t.TempDir()
+	cfg := &groups.Config{Dir: wt, State: []groups.StateResource{{Name: "files", Driver: "fs"}}}
+	sibling, err := m.ForkUnit(t.Context(), wt, cfg, ForkOptions{From: u.WorktreeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(u.WorktreeRoot); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		if rep, err := m.PruneGone(t.Context(), dry); err != nil || len(rep.Items) != 0 {
+			t.Errorf("dry=%v: %+v, %v", dry, rep, err)
+		}
+		assertPruneData(t, sibling)
+		assertPruneData(t, u)
+	}
+	if err := os.Remove(wt); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := m.PruneGone(t.Context(), false); err != nil || rep.RemovedUnits != 2 {
+		t.Errorf("all gone: %+v, %v", rep, err)
+	}
+}

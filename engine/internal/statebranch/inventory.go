@@ -124,3 +124,44 @@ func verifyBase(root, id, driver string) error {
 	}
 	return nil
 }
+
+// Reclaim consumers before their source units. A checkout that reappears
+// during the sweep can then keep its entire chain of rewind targets alive.
+func pruneOrder(units []UnitRecord) ([]UnitRecord, error) {
+	consumers := make(map[string][]UnitRecord)
+	for _, u := range units {
+		for _, r := range u.Branches {
+			source, _, _ := strings.Cut(r.BaseSnapshotID, ":")
+			if strings.HasPrefix(source, "wt_") {
+				consumers[source] = append(consumers[source], u)
+			}
+		}
+	}
+	var ordered []UnitRecord
+	seen := make(map[string]bool)
+	var visit func(UnitRecord) error
+	visit = func(u UnitRecord) error {
+		id := u.WorktreeID
+		if done, ok := seen[id]; ok {
+			if !done {
+				return fmt.Errorf("cyclic state references at %s; preserve units", id)
+			}
+			return nil
+		}
+		seen[id] = false
+		for _, child := range consumers[id] {
+			if err := visit(child); err != nil {
+				return err
+			}
+		}
+		seen[id] = true
+		ordered = append(ordered, u)
+		return nil
+	}
+	for _, u := range units {
+		if err := visit(u); err != nil {
+			return nil, err
+		}
+	}
+	return ordered, nil
+}

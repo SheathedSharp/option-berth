@@ -718,23 +718,31 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 	if err != nil {
 		return PruneReport{}, err
 	}
+	units, err = pruneOrder(units)
+	if err != nil {
+		return PruneReport{}, err
+	}
 	rep := PruneReport{DryRun: dryRun}
 	referencedBases := make(map[string]bool)
 
 	for _, unit := range units {
 		var reclaimed int64
-		if !dryRun && !unit.Exists {
+		pinned := referencedBases[unit.WorktreeID]
+		if !dryRun && !unit.Exists && !pinned {
 			current, bytesRemoved, err := m.pruneCandidate(ctx, unit.WorktreeID)
 			if err != nil {
 				return rep, err
 			}
 			unit, reclaimed = current, bytesRemoved
 		}
-		if unit.Exists {
-			rep.ActiveUnitsKept++
+		if unit.Exists || pinned {
+			if unit.Exists {
+				rep.ActiveUnitsKept++
+			}
 			for _, b := range unit.Branches {
 				if b.BaseSnapshotID != "" {
-					referencedBases[b.BaseSnapshotID] = true
+					source, _, _ := strings.Cut(b.BaseSnapshotID, ":")
+					referencedBases[source] = true
 				}
 			}
 			continue
