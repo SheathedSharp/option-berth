@@ -52,12 +52,18 @@ func EnrichPorts(pp []ports.ListeningPort) {
 	}
 }
 
-// publishedPorts is the set of host ports these containers publish.
+// Host listeners are TCP sockets. UDP publications remain visible in
+// container inventory but cannot explain a TCP listener.
+func (m portMapping) tcp() bool { return m.protocol == "" || m.protocol == "tcp" }
+
+// publishedPorts is the set of TCP host ports these containers publish.
 func publishedPorts(containers []container) map[int]bool {
 	published := map[int]bool{}
 	for _, running := range containers {
 		for _, mapping := range running.portMappings {
-			published[mapping.hostPort] = true
+			if mapping.tcp() {
+				published[mapping.hostPort] = true
+			}
 		}
 	}
 	return published
@@ -74,15 +80,13 @@ func enrichFrom(pp []ports.ListeningPort, containers []container) {
 		return
 	}
 
-	// One host port can have several listening rows (one per bind address), and
-	// all of them belong to the same container, so the lookup is keyed by port
-	// number rather than by the whole row. The container and the mapping that
-	// named it are kept together: a port published twice cannot disagree with
-	// itself, and two parallel maps could.
-	owner := make(map[int]portOwner, len(containers))
+	// Different containers can publish the same port on different addresses.
+	owners := make(map[int][]portOwner, len(containers))
 	for i := range containers {
 		for _, mapping := range containers[i].portMappings {
-			owner[mapping.hostPort] = portOwner{container: &containers[i], mapping: mapping}
+			if mapping.tcp() {
+				owners[mapping.hostPort] = append(owners[mapping.hostPort], portOwner{&containers[i], mapping})
+			}
 		}
 	}
 
@@ -94,7 +98,7 @@ func enrichFrom(pp []ports.ListeningPort, containers []container) {
 	// container that no longer owns the port instead of signalling the native
 	// process that does.
 	for i := range pp {
-		found, claimed := owner[pp[i].Port]
+		found, claimed := listenerOwner(&pp[i], owners[pp[i].Port])
 		if claimed && heldByForwarder(&pp[i]) {
 			stampContainer(&pp[i], found)
 		}
@@ -106,6 +110,41 @@ func enrichFrom(pp []ports.ListeningPort, containers []container) {
 type portOwner struct {
 	container *container
 	mapping   portMapping
+}
+
+// A merged listener can cover several addresses. Attribute it only when
+// matching publications agree on the container and the destination port.
+func listenerOwner(row *ports.ListeningPort, candidates []portOwner) (portOwner, bool) {
+	var owner portOwner
+	for _, candidate := range candidates {
+		if !matchesListener(row, candidate.mapping.address) {
+			continue
+		}
+		if owner.container != nil && (owner.container != candidate.container || owner.mapping.toPort != candidate.mapping.toPort) {
+			return portOwner{}, false
+		}
+		owner = candidate
+	}
+	return owner, owner.container != nil
+}
+
+func matchesListener(row *ports.ListeningPort, published netip.Addr) bool {
+	if !published.IsValid() || (row.BindAddress == "" && len(row.BindAddresses) == 0) {
+		return true
+	}
+	matches := func(bind string) bool {
+		ip, err := netip.ParseAddr(bind)
+		return err == nil && (published == ip || (published.IsUnspecified() && published.BitLen() == ip.BitLen()))
+	}
+	if matches(row.BindAddress) {
+		return true
+	}
+	for _, bind := range row.BindAddresses {
+		if matches(bind) {
+			return true
+		}
+	}
+	return false
 }
 
 // stampContainer copies one container's identity onto a listening row.

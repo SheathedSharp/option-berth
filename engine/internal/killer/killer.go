@@ -493,6 +493,10 @@ func (e *engine) unitFor(lp *ports.ListeningPort, opts Options) *unit {
 		u.container = lp.DockerContainer
 		return u
 	}
+	if docker.IsForwarder(lp) {
+		u.refusal = codedf(CodeAmbiguous, "inspect Docker port mappings and select the container by name", "cannot identify a unique container on port %d; refusing to signal its Docker forwarder", lp.Port)
+		return u
+	}
 	if !validSignalPID(lp.PID) {
 		u.refusal = &CodedError{
 			Code:   CodePermissionDenied,

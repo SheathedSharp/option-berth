@@ -64,14 +64,22 @@ const minForwarderPrefix = 8
 // this pass, so the check is inert there and behaves as it did before it
 // existed.
 func heldByForwarder(row *ports.ListeningPort) bool {
+	owner := listenerProcess(row)
+	return owner == "" || isForwarderProcess(owner)
+}
+
+// IsForwarder reports positive evidence of a Docker forwarding process.
+// An unidentified listener cannot justify signalling a known forwarder.
+func IsForwarder(row *ports.ListeningPort) bool {
+	return isForwarderProcess(listenerProcess(row))
+}
+
+func listenerProcess(row *ports.ListeningPort) string {
 	owner := row.Process
 	if owner == "" {
 		owner = firstWord(row.Command)
 	}
-	if owner == "" {
-		return true
-	}
-	return isForwarderProcess(owner)
+	return owner
 }
 
 // isForwarderProcess reports whether a scanner-reported process name belongs to
