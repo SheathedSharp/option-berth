@@ -89,6 +89,10 @@ services:
 - `oberth state destroy [--worktree <path> | --identity <wt_...>] [--json]`：停止子实例并删除该 worktree 自有的状态分支目录。
 - `oberth state prune [--dry-run] [--json]`：回收 Git worktree 目录已不存在（`exists: false`）的孤儿状态分支，以及不再被任何活跃分支引用的黄金基线快照。
 
+`compute: shared` 下的 PostgreSQL 或 Redis 分支使用逻辑库。如果状态单元包含这样的分支，oberth 会在改动任何资源前拒绝创建检查点，也会拒绝恢复指定或最近的检查点，包括旧版本保存的标签。新建分支需要检查点时，选用 `compute: dedicated`。
+
+`oberth state rewind base` 会重置数据。它会重建 PostgreSQL 分支库或清空 Redis 分支库，执行前请核对目标。预检无法撤销复制中途或外部驱动执行期间发生的部分变更。
+
 先运行 `oberth state prune --dry-run` 预览回收范围。如果其他工作树仍引用已删除工作树的状态作为回滚基线，手动和自动回收都会保留这份状态。父目录不可访问或状态记录与归属标记不符时，回收会停止。恢复目录访问权限或核对报错中的记录后，再次预览。
 
 驱动必须返回 `{"destroyed":true}` 确认删除。驱动报错或未确认删除时，oberth 会保留该分支的记录以便重试。已经删除的资源不会自动恢复。
