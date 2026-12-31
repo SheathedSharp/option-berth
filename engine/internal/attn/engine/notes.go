@@ -381,6 +381,16 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 // TakeMidTurnBriefWithPolicy narrows the brief to services the caller's task
 // scope includes and applies policy (focus filtering + mute/always_alert).
 func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, policy attn.DeliveryPolicy) (MidTurnBrief, bool) {
+	return s.takeBrief(root, services, policy, false)
+}
+
+// TakeStopBriefWithPolicy selects and marks only urgent in-scope findings in
+// one transaction. A concurrent hook cannot consume the note between steps.
+func (s NoteStore) TakeStopBriefWithPolicy(root string, services []string, policy attn.DeliveryPolicy) (MidTurnBrief, bool) {
+	return s.takeBrief(root, services, policy, true)
+}
+
+func (s NoteStore) takeBrief(root string, services []string, policy attn.DeliveryPolicy, stop bool) (MidTurnBrief, bool) {
 	if _, err := os.Stat(NotesPath(s.Home, root)); err != nil {
 		return MidTurnBrief{}, false
 	}
@@ -400,7 +410,11 @@ func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, po
 			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
-			if ShouldDeferMidTurnWithFocusPolicy(note, doc.Focus, policy) {
+			if stop {
+				if !NoteEligibleForStopDeliveryWithFocusPolicy(note, doc.Focus, policy) {
+					continue
+				}
+			} else if ShouldDeferMidTurnWithFocusPolicy(note, doc.Focus, policy) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
@@ -411,8 +425,9 @@ func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, po
 		if len(fresh) == 0 {
 			return nil
 		}
-		deliveredIDs := make(map[string]bool, len(fresh))
-		for _, note := range fresh {
+		text, shown := briefText(doc, fresh)
+		deliveredIDs := make(map[string]bool, shown)
+		for _, note := range fresh[:shown] {
 			deliveredIDs[note.ID] = true
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -430,7 +445,7 @@ func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, po
 		if err := s.Save(doc); err != nil {
 			return err
 		}
-		brief = MidTurnBrief{Revision: doc.WorldRevision, Text: briefText(doc, fresh)}
+		brief = MidTurnBrief{Revision: doc.WorldRevision, Text: text}
 		ok = true
 		return nil
 	})
@@ -469,7 +484,8 @@ func truncateBriefRunes(s string, max int) string {
 func briefRuneLen(s string) int { return len([]rune(s)) }
 
 // briefText renders a bounded, fact-only sentence for a native hook.
-func briefText(doc WorktreeNotes, notes []Note) string {
+func briefText(doc WorktreeNotes, notes []Note) (string, int) {
+	shown := 0
 	const suffix = " Facts only; no service was changed."
 	health := string(doc.WorldHealth)
 	if health == "" {
@@ -540,6 +556,7 @@ func briefText(doc WorktreeNotes, notes []Note) string {
 			}
 		}
 		body.WriteString(chunk)
+		shown++
 		used += briefRuneLen(chunk)
 		if i == 2 && len(notes) > 3 {
 			body.WriteString(overflowCue(len(notes) - 3))
@@ -549,9 +566,9 @@ func briefText(doc WorktreeNotes, notes []Note) string {
 	body.WriteString(suffix)
 	out := body.String()
 	if briefRuneLen(out) > maxBriefRunes {
-		return truncateBriefRunes(out, maxBriefRunes)
+		return truncateBriefRunes(out, maxBriefRunes), shown
 	}
-	return out
+	return out, shown
 }
 
 func (n Note) live() bool {

@@ -198,7 +198,7 @@ type StateBranchFact struct {
 	Driver       string `json:"driver"`
 	Mode         string `json:"mode,omitempty"`
 	Compute      string `json:"compute,omitempty"`
-	State        string `json:"state"` // not_created | ready | running | suspended | stopped | broken
+	State        string `json:"state"` // not_created | ready | running | suspended | stopped | broken | unknown
 	Port         int    `json:"port,omitempty"`
 	PID          int    `json:"pid,omitempty"`
 	BudgetStatus string `json:"budget_status,omitempty"` // unlimited | ok | warning | exceeded

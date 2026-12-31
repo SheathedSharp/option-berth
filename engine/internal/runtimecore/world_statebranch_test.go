@@ -264,3 +264,24 @@ func TestReduceWorldStateBranchBudgetWarningAndRevisionSensitivity(t *testing.T)
 		t.Fatalf("stateless world JSON leaked state fields: %s", string(raw))
 	}
 }
+
+func TestStateObservationGapDoesNotBlockReadyDependents(t *testing.T) {
+	group := state.Group{Name: "demo", Services: []state.Service{
+		{Name: "api", Running: true, StateRefs: []string{"db"}},
+		{Name: "web", Running: true, DependsOn: []string{"api"}},
+		{Name: "other", Running: true},
+	}}
+	w := ReduceWorld(WorldInput{Group: group, StateBranches: []state.StateBranchFact{{Name: "db", State: "unknown", Driver: "unknown", Detail: "cannot read metadata"}}})
+	if len(w.Diagnosis.RootCauses) != 1 || w.Health != WorldDegraded {
+		t.Fatalf("diagnosis: %+v", w.Diagnosis)
+	}
+	cause := w.Diagnosis.RootCauses[0]
+	if cause.Service != "state:db" || !slices.Equal(cause.Impacted, []string{"api", "web"}) || cause.Command != "oberth state status --json" {
+		t.Fatalf("unexpected cause: %+v", cause)
+	}
+	for _, s := range w.Services {
+		if len(s.BlockedBy) > 0 {
+			t.Fatalf("unverified block: %+v", s)
+		}
+	}
+}

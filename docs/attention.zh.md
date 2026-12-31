@@ -97,6 +97,8 @@ oberth hooks remove --agent claude --global
 - **`oberth hook post-tool`（去重中途告警）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名只投递一次，并与 `oberth mcp` 随路 `alerts` 在文件锁下共享同一份落盘投递游标，同时启用 hooks 与 MCP 绝不重复刷屏。
 - **`oberth hook stop`（退出守卫）：** 从 stdin 读取 Stop JSON；当 `stop_hook_active` 为 true 或 `loop_count > 0` 时保持沉默；仅当严重或高危提示、或 `human_decision` 提示仍未投递且通过焦点过滤策略时，返回带有限原因的 `decision: "block"`。
 
+如果 `api` 依赖 `state:db`，即使 `api` 仍能响应请求，两个 Hook 也都能报告数据库故障。Hook 会核对受影响的服务是否在当前工作树的清单中。简报放不下的提示会留给下一次 Hook 或 MCP 调用。
+
 ### 静默边界与自检
 
 - 纯编辑会话可设置 `OBERTH_HOOK_MODE=edit` 让 hooks 保持静默。

@@ -250,6 +250,7 @@ brief 丢掉了路径，没有这个标志，brief 读者就分不清一个等�
 - `root_causes[]` 用 `id`、`service`、`kind` 和 `severity` 点名每个原因，并带上 `summary`、受影响的 `impacted` 服务、`evidence`、`first_error` 行与可执行 `command`，以及分层影响面元数据（`optional`、`dependents`、`isolated_leaf`、`focus_relation`）。存在级联下游、处于当前焦点或提供端口的故障保持 `critical`（`health: broken`）；无下游依赖的孤立无端口或 `optional: true` 叶子服务崩溃则降级为 `warning`（`health: degraded`），并排在主链路或焦点故障之后。
 - 每个被端口占用阻断的服务都会独立列为根因（绑定失败为 `port_occupied`，未运行但端口仍在应答为 `unowned_listener`）。同一服务旧代际仍建议 `oberth restart --only <service>`；占用者是兄弟工作树或容器监听（`pid <= 0`）时保持 `safety: human_decision`，但不再建议 `oberth kill`，改为提示使用 `port: auto` 或隔离端口；仅无归属的外部宿主机进程保留 `command: oberth kill <port> && oberth up --only <service> --wait`。
 - 当清单声明了 `state:` 资源（或磁盘存在该工作树的状态分支单元）时，`state_branches[]` 会携带只读状态分支观测事实（`state`、`driver`、`mode`、`compute`、`port`、`pid`、`budget_status`、`detail`）。当活跃或异常服务依赖的状态分支处于损坏或意外停止时，它会被归约为根因（`service: "state:<name>"`、`kind: state_branch_broken`），受拖累的下游服务折叠进 `impacted`；安静空闲工作树上的 `suspended` / `stopped` 分支不报故障，`budget_status: exceeded` 则作为非致命 `state_branch_budget` 告警漂移呈现。
+- `impacted` 包含仍在工作的直接和间接依赖服务。只有 `blocked_by` 表示依赖故障能解释服务异常。无法核实清单或分支元数据时，被引用的分支显示为 `state: unknown`。更改运行中的服务前，请先执行 `oberth state status --json`。
 - `drifts[]` 与 `loops[]` 列出异常（`crash_loop` 统计 10 分钟窗口，`restart_thrash` 统计 5 分钟窗口）。
 - `next_actions[]` 按 `priority`、`safety`（`read_only`、`local_restart` 或 `human_decision`）、`service`、`summary` 和 `command` 给下一步排序。
 

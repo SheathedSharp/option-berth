@@ -2,7 +2,6 @@ package statebranch
 
 import (
 	"context"
-	"errors"
 	"os"
 	"sort"
 	"strings"
@@ -55,6 +54,9 @@ func ObserveGroupFacts(ctx context.Context, mgr *Manager, group state.Group) []s
 			cfg = loaded
 		}
 	}
+	if hasRefs && (cfg == nil || len(cfg.State) == 0) {
+		return unknownStateRefs(group, "cannot verify state declarations in the manifest")
+	}
 	if !hasUnit && (cfg == nil || len(cfg.State) == 0) {
 		return nil
 	}
@@ -66,10 +68,7 @@ func ObserveGroupFacts(ctx context.Context, mgr *Manager, group state.Group) []s
 
 	unit, err := mgr.StatusUnit(obsCtx, root, cfg)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return nil
+		return unknownStateRefs(group, "cannot verify state branch metadata or checkout identity")
 	}
 	if len(unit.Branches) == 0 {
 		return nil
@@ -100,4 +99,22 @@ func groupHasStateRefs(group state.Group) bool {
 		}
 	}
 	return false
+}
+
+// A failed observation cannot prove recovery. Only expose known references
+// and a fixed reason. Parser and filesystem errors may contain private data.
+func unknownStateRefs(group state.Group, detail string) []state.StateBranchFact {
+	seen := make(map[string]bool)
+	var facts []state.StateBranchFact
+	for _, svc := range group.Services {
+		for _, name := range svc.StateRefs {
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			facts = append(facts, state.StateBranchFact{Name: name, Driver: "unknown", State: "unknown", Detail: detail})
+		}
+	}
+	sort.Slice(facts, func(i, j int) bool { return facts[i].Name < facts[j].Name })
+	return facts
 }

@@ -97,6 +97,8 @@ The JSON hook entries written into `.claude/settings.json` (or `~/.claude/settin
 - **`oberth hook post-tool` (deduplicated mid-turn alerts):** reads this worktree's notes file and emits host-formatted context (at most 500 runes for Claude `additionalContext`). Each note delivers once per finding signature under a file lock shared with `oberth mcp` piggybacked `alerts`, so enabling both hooks and MCP never double-delivers the same alert.
 - **`oberth hook stop` (exit guard):** reads Stop JSON from stdin, stays silent when `stop_hook_active` is true or `loop_count > 0`, and returns `decision: "block"` with a bounded reason only when critical or high-severity notes or `human_decision` notes remain undelivered and pass the focus filter.
 
+When `api` depends on `state:db`, either hook can report a database failure even while `api` still answers requests. A hook checks the affected services against the worktree manifest. Notes that do not fit in a brief remain eligible for the next hook or MCP call.
+
 ### Silent paths and diagnostics
 
 - Set `OBERTH_HOOK_MODE=edit` for pure-edit sessions to keep hooks silent.

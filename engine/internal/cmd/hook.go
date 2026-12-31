@@ -171,44 +171,7 @@ func runHookStop(cmd *cobra.Command, hostFlag, project string) error {
 	}
 	ensureHookWorktreeObserved(cmd.Context(), root)
 	store := attnengine.NoteStore{Home: paths.Dir()}
-	doc, err := store.Load(root)
-	if err != nil {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{})
-	}
-	scopeServices := autoScopeServices(root)
-	scopeSet := make(map[string]bool, len(scopeServices))
-	for _, svc := range scopeServices {
-		scopeSet[svc] = true
-	}
-	policy := activeAttentionPolicy()
-	var urgent []attnengine.Note
-	for _, note := range attnengine.ActiveNotes(doc) {
-		if !attnengine.NoteNeedsDelivery(note, doc.WorldRevision) {
-			continue
-		}
-		if !attnengine.NoteEligibleForStopDeliveryWithFocusPolicy(note, doc.Focus, policy) {
-			continue
-		}
-		if len(scopeSet) > 0 && note.Service != "" && !scopeSet[note.Service] {
-			continue
-		}
-		urgent = append(urgent, note)
-	}
-	if len(urgent) == 0 {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{})
-	}
-	services := make([]string, 0, len(urgent))
-	seen := map[string]bool{}
-	for _, note := range urgent {
-		if note.Service != "" && !seen[note.Service] {
-			seen[note.Service] = true
-			services = append(services, note.Service)
-		}
-	}
-	if len(services) == 0 {
-		services = scopeServices
-	}
-	brief, ok := store.TakeMidTurnBriefWithPolicy(root, services, policy)
+	brief, ok := store.TakeStopBriefWithPolicy(root, autoScopeServices(root), activeAttentionPolicy())
 	if !ok || strings.TrimSpace(brief.Text) == "" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{})
 	}

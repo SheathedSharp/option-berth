@@ -222,7 +222,7 @@ func candidateNotes(world runtimecore.World, root string) []Note {
 		note.Service = cause.Service
 		note.Kind = cause.Kind
 		note.Severity = cause.Severity
-		note.Summary = cause.Summary
+		note.Summary = attn.RedactLine(cause.Summary)
 		note.Impacted = append([]string(nil), cause.Impacted...)
 		note.FirstError = attn.RedactLine(cause.FirstError)
 		note.Command = cause.Command
@@ -289,6 +289,8 @@ func loopDriftKind(kind runtimecore.LoopKind) runtimecore.DriftKind {
 // safetyFor names what kind of act the note's next command performs.
 func safetyFor(kind runtimecore.DriftKind, command string) string {
 	switch {
+	case kind == runtimecore.DriftStateBranchBroken && (command == "oberth state wake" || command == "oberth up --wait"):
+		return runtimecore.SafetyLocalRestart
 	case strings.HasPrefix(command, "oberth restart"):
 		return runtimecore.SafetyLocalRestart
 	case kind == runtimecore.DriftPortOccupied, kind == runtimecore.DriftUnownedListener:
