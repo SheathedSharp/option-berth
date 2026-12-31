@@ -212,7 +212,10 @@ func TestBriefTextOverflowPointsToOberthStatus(t *testing.T) {
 			Command:  "oberth logs svc --once",
 		})
 	}
-	text := briefText(WorktreeNotes{WorldHealth: runtimecore.WorldBroken}, notes)
+	text, shown := briefText(WorktreeNotes{WorldHealth: runtimecore.WorldBroken}, notes)
+	if shown <= 0 || shown > 3 {
+		t.Fatalf("unexpected delivery count %d", shown)
+	}
 	if !strings.Contains(text, "`oberth status`") {
 		t.Fatalf("overflow brief missing `oberth status`: %q", text)
 	}

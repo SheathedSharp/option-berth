@@ -1,8 +1,10 @@
 package attnengine
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
@@ -94,6 +96,32 @@ func TestAttentionTracksAndResolvesStateBranchRootCause(t *testing.T) {
 	for _, n := range doc2.Notes {
 		if n.Status == NoteOpen || n.Status == NoteDelivered {
 			t.Fatalf("expected state:db note to auto-resolve, still active: %+v", n)
+		}
+	}
+}
+
+func TestStateBranchOutsideBriefRemainsDeliverable(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	store := NoteStore{Home: home}
+	doc := WorktreeNotes{Schema: NotesSchema, WorktreeRoot: root, WorktreeID: WorktreeID(root), WorldRevision: "r1"}
+	for _, name := range []string{"a", "b", "c", "state:db"} {
+		doc.Notes = append(doc.Notes, Note{ID: name, Service: name, Severity: runtimecore.SeverityCritical, Summary: "offline", Status: NoteOpen, Impacted: []string{"api"}})
+	}
+	if err := store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := store.TakeMidTurnBriefFor(root, []string{"api"})
+	if !ok || strings.Contains(first.Text, "state:db") {
+		t.Fatalf("first brief: %+v", first)
+	}
+	second, ok := store.TakeStopBriefWithPolicy(root, []string{"api"}, attn.DefaultDeliveryPolicy())
+	if !ok || !strings.Contains(second.Text, "state:db") {
+		t.Fatalf("missing overflow: %+v", second)
+	}
+	live := attn.ReadLiveNotes(home, root)
+	for _, note := range live.Notes {
+		if note.DeliveredSig != attn.LiveNoteContentSignature(note) {
+			t.Fatalf("MCP cursor missing for %s", note.ID)
 		}
 	}
 }
