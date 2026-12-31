@@ -89,6 +89,7 @@ const OwnerMarkerFile = ".oberth-branch-owner.json"
 // OwnerMarker proves a directory belongs to option-berth's branch store and
 // never points at user source code or master middleware data.
 type OwnerMarker struct {
+	CheckoutID string    `json:"checkout_id,omitempty"`
 	CreatedBy  string    `json:"created_by"`
 	WorktreeID string    `json:"worktree_id"`
 	Worktree   string    `json:"worktree"`

@@ -116,18 +116,11 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	defer lk.Release()
 
 	unitDir := m.UnitDir(wtID)
-	if err := os.MkdirAll(unitDir, 0o700); err != nil {
-		return UnitRecord{}, fmt.Errorf("create unit dir %s: %w", unitDir, err)
-	}
-	if err := WriteOwnerMarker(unitDir, OwnerMarker{
-		CreatedBy:  ownerMarkerCreator,
-		WorktreeID: wtID,
-		Worktree:   canonicalRoot,
-	}); err != nil {
+	if err := m.claimCheckout(wtID, canonicalRoot); err != nil {
 		return UnitRecord{}, err
 	}
 
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return UnitRecord{}, err
 	}
@@ -269,7 +262,7 @@ func (m *Manager) StatusUnit(ctx context.Context, worktreeRoot string, cfg *grou
 		projectName = cfg.Name
 	}
 	wtID, canonicalRoot := worktreeIdentity(worktreeRoot, manifestDir)
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return UnitRecord{}, err
 	}
@@ -340,9 +333,9 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil {
-		return UnitRecord{}, "", fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
+		return UnitRecord{}, "", fmt.Errorf("load state for worktree %s: %w", wtID, err)
 	}
 	branches, err := m.checkpointBranches(ctx, cfg, unit, true)
 	if err != nil {
@@ -422,6 +415,9 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 	if err != nil {
 		return UnitRecord{}, fmt.Errorf("read state branch for worktree %s: %w", wtID, err)
 	}
+	if err := m.checkCheckout(wtID, unit); err != nil {
+		return UnitRecord{}, err
+	}
 	if pending != nil {
 		return m.recoverRewind(ctx, cfg, wtID, unit, pending)
 	}
@@ -476,9 +472,9 @@ func (m *Manager) DiffUnit(ctx context.Context, worktreeRoot string, cfg *groups
 		return nil, errors.New("manifest config is nil")
 	}
 	wtID, _ := worktreeIdentity(worktreeRoot, cfg.Dir)
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil {
-		return nil, fmt.Errorf("no state branch exists for worktree %s", wtID)
+		return nil, fmt.Errorf("load state for worktree %s: %w", wtID, err)
 	}
 	var out []StateDiff
 	for _, res := range cfg.State {
@@ -533,7 +529,7 @@ func (m *Manager) SuspendUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return UnitRecord{}, nil
@@ -606,9 +602,9 @@ func (m *Manager) WakeUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil {
-		return UnitRecord{}, fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
+		return UnitRecord{}, fmt.Errorf("load state for worktree %s: %w", wtID, err)
 	}
 	for _, res := range cfg.State {
 		rec, ok := unit.Branches[res.Name]
@@ -643,9 +639,9 @@ func (m *Manager) PromoteUnit(ctx context.Context, worktreeRoot string, cfg *gro
 		return nil, errors.New("manifest config is nil")
 	}
 	wtID, _ := worktreeIdentity(worktreeRoot, cfg.Dir)
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil {
-		return nil, fmt.Errorf("no state branch exists for worktree %s", wtID)
+		return nil, fmt.Errorf("load state for worktree %s: %w", wtID, err)
 	}
 	var out []PromoteExport
 	for _, res := range cfg.State {
@@ -715,6 +711,9 @@ func (m *Manager) destroyLocked(ctx context.Context, unit UnitRecord, cfg *group
 		if err := ctx.Err(); err != nil {
 			return reclaimed, err
 		}
+		if err := m.checkDestroyTarget(unit); err != nil {
+			return reclaimed, err
+		}
 		res, _ := resourceFromConfig(cfg, name, rec)
 		if !strings.EqualFold(res.Driver, rec.Driver) {
 			return reclaimed, fmt.Errorf("driver changed for %q; check the stored branch before retrying", name)
@@ -742,6 +741,9 @@ func (m *Manager) destroyLocked(ctx context.Context, unit UnitRecord, cfg *group
 		if err := m.saveUnit(unit); err != nil {
 			return reclaimed, err
 		}
+	}
+	if err := m.checkDestroyTarget(unit); err != nil {
+		return reclaimed, err
 	}
 	if err := SafeRemoveOwnedDir(m.BranchesRoot, unitDir); err != nil {
 		return reclaimed, err
@@ -911,7 +913,7 @@ func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now ti
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(worktreeID)
+	unit, err := m.loadCheckoutUnit(worktreeID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -1095,7 +1097,7 @@ func (m *Manager) resolveSiblingSource(from string) (UnitRecord, string, error) 
 	if !strings.HasPrefix(wtID, "wt_") {
 		wtID, _ = groups.WorktreeIdentityFor(wtPart)
 	}
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.loadCheckoutUnit(wtID)
 	if err != nil {
 		return UnitRecord{}, "", fmt.Errorf("sibling state source %q (id %s) not found: %w", from, wtID, err)
 	}
