@@ -59,6 +59,13 @@ func TestSharedComputeRejectsNamedCheckpointsBeforeAnyMutation(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(files.BranchDir, "checkpoints", "new")); !os.IsNotExist(err) {
 				t.Fatalf("earlier resource checkpoint written: %v", err)
 			}
+			if _, err := mgr.RewindUnit(ctx, cfg.Dir, cfg, "base"); err == nil || !strings.Contains(err.Error(), "cannot undo") {
+				t.Fatalf("mixed reset must fail before mutation: %v", err)
+			}
+			if raw, err := os.ReadFile(sentinel); err != nil || string(raw) != "current" {
+				t.Fatalf("mixed base reset changed earlier resource: %v", err)
+			}
+			cfg.State = cfg.State[1:]
 			if _, err := mgr.RewindUnit(ctx, cfg.Dir, cfg, "base"); err != nil {
 				t.Fatalf("explicit base: %v", err)
 			}

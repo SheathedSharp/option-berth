@@ -327,55 +327,21 @@ func (d *PostgresDriver) Rewind(ctx context.Context, req RewindRequest) (RewindR
 	if rec.Mode == ModeShared || rec.Mode == ModeReadonly {
 		return RewindResult{}, fmt.Errorf("cannot rewind postgres %q in mode %q", rec.Resource, rec.Mode)
 	}
-	if rec.Compute == ComputeShared {
-		masterURL := rec.ProviderData["master_url"]
-		branchDB := rec.ProviderData["branch_db"]
-		templateDB := rec.ProviderData["template_db"]
-		if !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-			if err := d.dropLogicalDB(ctx, req.Resource.Options, masterURL, branchDB); err != nil {
-				return RewindResult{}, err
-			}
-			if err := d.createLogicalDB(ctx, req.Resource.Options, masterURL, branchDB, templateDB, rec.Mode == ModeEphemeral); err != nil {
-				return RewindResult{}, err
-			}
-		}
-		rec.UpdatedAt = time.Now().UTC()
-		return RewindResult{Record: rec}, nil
+	if rec.Compute != ComputeShared || req.TargetName != "base" {
+		return RewindResult{}, errUseUnitRewind
 	}
-
-	wasRunning, err := d.stopPG(ctx, req.Resource.Options, &rec)
-	if err != nil {
-		return RewindResult{}, fmt.Errorf("stop postgres before rewind: %w", err)
-	}
-	if req.TargetPath != "" {
-		if err := CheckPGDataSafeToClone(req.TargetPath); err != nil {
+	masterURL := rec.ProviderData["master_url"]
+	branchDB := rec.ProviderData["branch_db"]
+	templateDB := rec.ProviderData["template_db"]
+	if !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
+		if err := d.dropLogicalDB(ctx, req.Resource.Options, masterURL, branchDB); err != nil {
 			return RewindResult{}, err
 		}
-		rep, err := CloneTree(req.TargetPath, rec.DataDir)
-		if err != nil {
-			return RewindResult{}, fmt.Errorf("rewind PGDATA for %q: %w", rec.Resource, err)
-		}
-		_ = os.Chmod(rec.DataDir, 0o700)
-		rec.StorageStrategy = rep.Strategy
-	}
-	if req.TargetConfigDelta != nil {
-		rec.ConfigDelta = cloneStringMap(req.TargetConfigDelta)
-	}
-	baseCfg := resolveManifestPath(req.Resource.Source.ConfigFile, req.ManifestDir)
-	if err := d.writePGConfigOverlay(baseCfg, rec.ConfigPath, rec.DataDir, rec.Port, rec.ConfigDelta); err != nil {
-		return RewindResult{}, err
-	}
-	if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-		err := d.startPG(ctx, req.Resource.Options, &rec)
-		if err != nil {
-			rec.State = StateStopped
-			rec.Detail = err.Error()
-			return RewindResult{Record: rec}, err
+		if err := d.createLogicalDB(ctx, req.Resource.Options, masterURL, branchDB, templateDB, rec.Mode == ModeEphemeral); err != nil {
+			return RewindResult{}, err
 		}
 	}
 	rec.UpdatedAt = time.Now().UTC()
-	rec.LastActiveAt = rec.UpdatedAt
-	d.refreshDelta(&rec)
 	return RewindResult{Record: rec}, nil
 }
 
@@ -574,6 +540,11 @@ func (d *PostgresDriver) populateCleanPGData(ctx context.Context, res groups.Sta
 }
 
 func (d *PostgresDriver) writePGConfigOverlay(baseCfg, overridePath, dataDir string, port int, userDelta map[string]string) error {
+	return renderPGConfig(baseCfg, overridePath, overridePath, dataDir, port, userDelta)
+}
+
+// The staged PGDATA must include the final config path after installation.
+func renderPGConfig(baseCfg, output, overridePath, dataDir string, port int, userDelta map[string]string) error {
 	merged := make(map[string]string, len(userDelta)+4)
 	for k, v := range userDelta {
 		merged[k] = v
@@ -586,14 +557,20 @@ func (d *PostgresDriver) writePGConfigOverlay(baseCfg, overridePath, dataDir str
 		// never fail permissions under non-postgres users.
 		merged["unix_socket_directories"] = ""
 	}
-	if _, err := RenderConfigOverlay(ConfigFormatPostgres, baseCfg, overridePath, merged); err != nil {
+	if _, err := RenderConfigOverlay(ConfigFormatPostgres, baseCfg, output, merged); err != nil {
 		return err
 	}
 	// Wire our minimal override conf via postgresql.auto.conf inside the cloned PGDATA
 	// so master's postgresql.conf is never mutated.
 	autoPath := filepath.Join(dataDir, "postgresql.auto.conf")
 	includeLine := fmt.Sprintf("include_if_exists '%s'\n", escapePostgresSingleQuote(overridePath))
-	existing, _ := os.ReadFile(autoPath)
+	if info, err := os.Lstat(autoPath); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("expected regular file at %s", autoPath)
+	}
+	existing, err := os.ReadFile(autoPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if !strings.Contains(string(existing), includeLine) {
 		var b strings.Builder
 		b.Write(existing)
