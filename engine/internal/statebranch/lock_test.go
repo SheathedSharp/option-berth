@@ -334,3 +334,27 @@ func (f *fakeSuspendProvider) Wake(_ context.Context, req SuspendRequest) (Branc
 	rec.State = StateRunning
 	return rec, nil
 }
+
+// An in-flight reader can still hold the previous inode when fork publishes
+// a new marker. A hard link makes that reader deterministic across platforms.
+func TestOwnerMarkerReplacementPreservesPreviousInode(t *testing.T) {
+	dir, previous := t.TempDir(), t.TempDir()
+	first := OwnerMarker{WorktreeID: "wt_example", CreatedAt: time.Now().UTC()}
+	if err := WriteOwnerMarker(dir, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, OwnerMarkerFile), filepath.Join(previous, OwnerMarkerFile)); err != nil {
+		t.Fatal(err)
+	}
+	next := first
+	next.CreatedAt = first.CreatedAt.Add(time.Hour)
+	if err := WriteOwnerMarker(dir, next); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]OwnerMarker{previous: first, dir: next} {
+		got, err := VerifyOwnerMarker(path)
+		if err != nil || got.WorktreeID != want.WorktreeID || !got.CreatedAt.Equal(want.CreatedAt) {
+			t.Fatalf("read %s: got %+v, err %v; want %+v", path, got, err, want)
+		}
+	}
+}
