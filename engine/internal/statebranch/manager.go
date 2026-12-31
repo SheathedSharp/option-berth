@@ -642,57 +642,56 @@ func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.inspectUnit(wtID)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
 		return 0, err
-	}
-	if unit.WorktreeID != wtID {
-		return 0, fmt.Errorf("unit identity mismatch for %s", wtID)
 	}
 	return m.destroyLocked(ctx, unit, cfg, manifestDir)
 }
 
 func (m *Manager) destroyLocked(ctx context.Context, unit UnitRecord, cfg *groups.Config, manifestDir string) (int64, error) {
-	wtID := unit.WorktreeID
+	unitDir := m.UnitDir(unit.WorktreeID)
+	size, err := MeasureDirBytes(unitDir)
+	if err != nil {
+		return 0, err
+	}
 	var reclaimed int64
 	for name, rec := range unit.Branches {
+		if err := ctx.Err(); err != nil {
+			return reclaimed, err
+		}
 		res, _ := resourceFromConfig(cfg, name, rec)
-		prov, rErr := m.Registry.Resolve(res, manifestDir)
-		if rErr == nil {
-			dres, dErr := prov.Destroy(ctx, DestroyRequest{
-				Resource:     res,
-				ManifestDir:  manifestDir,
-				Record:       rec,
-				BranchesRoot: m.BranchesRoot,
-			})
-			if dErr == nil {
-				reclaimed += dres.ReclaimedBytes
-				continue
-			}
+		if !strings.EqualFold(res.Driver, rec.Driver) {
+			return reclaimed, fmt.Errorf("driver changed for %q; check the stored branch before retrying", name)
 		}
-		// Fallback cleanup if provider binary is missing: stop PID & remove owned branch dir.
-		if rec.PID > 0 && IsProcessAlive(rec.PID) {
-			_ = StopManagedProcess(rec.PID, 3*time.Second)
+		prov, err := m.Registry.Resolve(res, manifestDir)
+		if err != nil {
+			return reclaimed, err
 		}
-		if rec.BranchDir != "" {
-			sz, _ := MeasureDirBytes(rec.BranchDir)
-			if err := SafeRemoveOwnedDir(m.BranchesRoot, rec.BranchDir); err == nil {
-				reclaimed += sz
-			}
+		result, err := prov.Destroy(ctx, DestroyRequest{
+			Resource: res, ManifestDir: manifestDir, Record: rec, BranchesRoot: m.BranchesRoot,
+		})
+		if err != nil {
+			return reclaimed, fmt.Errorf("destroy state %q: %w", name, err)
+		}
+		if !result.Destroyed {
+			return reclaimed, fmt.Errorf("provider did not confirm removal of %q", name)
+		}
+		// External providers can leave the manager-owned workspace behind.
+		if err := SafeRemoveOwnedDir(unitDir, rec.BranchDir); err != nil {
+			return reclaimed, err
+		}
+		reclaimed += result.ReclaimedBytes
+		delete(unit.Branches, name)
+		recomputeUnitTotals(&unit)
+		if err := m.saveUnit(unit); err != nil {
+			return reclaimed, err
 		}
 	}
-	unitDir := m.UnitDir(wtID)
-	unitBytes, _ := MeasureDirBytes(unitDir)
 	if err := SafeRemoveOwnedDir(m.BranchesRoot, unitDir); err != nil {
 		return reclaimed, err
 	}
-	if reclaimed == 0 {
-		reclaimed = unitBytes
-	}
-	return reclaimed, nil
+	return max(size, reclaimed), nil
 }
 
 // PruneGone finds every persisted Worktree State Unit whose worktree checkout

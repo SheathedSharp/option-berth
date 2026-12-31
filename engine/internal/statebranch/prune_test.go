@@ -204,3 +204,25 @@ func TestPruneRechecksRestoredCheckout(t *testing.T) {
 	}
 	assertPruneData(t, v)
 }
+
+type refusingDriver struct{ *FSDriver }
+
+func (f *refusingDriver) Destroy(context.Context, DestroyRequest) (DestroyResult, error) {
+	return DestroyResult{}, errors.New("provider unavailable")
+}
+
+func TestPrunePreservesFailedDestroyForRetry(t *testing.T) {
+	m, u := pruneFixture(t)
+	if err := os.Remove(u.WorktreeRoot); err != nil {
+		t.Fatal(err)
+	}
+	m.Registry.Register(&refusingDriver{NewFSDriver()})
+	if rep, err := m.PruneGone(t.Context(), false); err == nil || rep.RemovedUnits != 0 || rep.RemovedBases != 0 {
+		t.Errorf("expected refusal, got %+v, %v", rep, err)
+	}
+	assertPruneData(t, u)
+	m.Registry.Register(NewFSDriver())
+	if rep, err := m.PruneGone(t.Context(), false); err != nil || rep.RemovedUnits != 1 || rep.RemovedBases != 1 {
+		t.Errorf("retry: %+v, %v", rep, err)
+	}
+}
