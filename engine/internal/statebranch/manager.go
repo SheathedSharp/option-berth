@@ -650,6 +650,10 @@ func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 }
 
 func (m *Manager) destroyLocked(ctx context.Context, unit UnitRecord, cfg *groups.Config, manifestDir string) (int64, error) {
+	// Direct CLI handlers can be called before Cobra installs a context.
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	unitDir := m.UnitDir(unit.WorktreeID)
 	size, err := MeasureDirBytes(unitDir)
 	if err != nil {
