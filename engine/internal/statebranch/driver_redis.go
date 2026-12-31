@@ -48,7 +48,11 @@ func (d *RedisDriver) Capabilities() Capabilities {
 
 func (d *RedisDriver) Snapshot(ctx context.Context, req SnapshotRequest) (SnapshotResult, error) {
 	if req.Branch != nil && req.Branch.DataDir != "" {
-		if req.Branch.Port > 0 && IsProcessAlive(req.Branch.PID) {
+		live, err := req.Branch.processRunning(ctx)
+		if err != nil {
+			return SnapshotResult{}, err
+		}
+		if req.Branch.Port > 0 && live {
 			if err := redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", req.Branch.Port), "", 5*time.Second); err != nil {
 				return SnapshotResult{}, fmt.Errorf("save redis branch before checkpoint: %w", err)
 			}
@@ -240,22 +244,20 @@ func (d *RedisDriver) Fork(ctx context.Context, req ForkRequest) (ForkResult, er
 		rec.State = StateReady
 		rec.Detail = "prepared CoW branch and minimal redis.override.conf (process start skipped by option)"
 	} else {
-		pid, startErr := d.startChildRedis(ctx, req.Resource.Options, cfgPath, rec.LogPath, port)
+		startErr := d.startChildRedis(ctx, req.Resource.Options, &rec)
 		if startErr != nil {
 			rec.State = StateStopped
 			rec.Detail = startErr.Error()
 			rec.Hint = "install redis-server on PATH, or set compute: shared with source.url"
 			return ForkResult{Record: rec}, startErr
 		}
-		rec.PID = pid
-		rec.State = StateRunning
 	}
 
 	d.refreshDelta(&rec)
 	return ForkResult{Record: rec}, nil
 }
 
-func (d *RedisDriver) Status(_ context.Context, req StatusRequest) (StatusResult, error) {
+func (d *RedisDriver) Status(ctx context.Context, req StatusRequest) (StatusResult, error) {
 	rec := req.Record
 	if rec.Mode == ModeShared || rec.Mode == ModeReadonly || rec.Compute == ComputeShared {
 		rec.State = StateReady
@@ -271,14 +273,18 @@ func (d *RedisDriver) Status(_ context.Context, req StatusRequest) (StatusResult
 		rec.Detail = "branch data directory missing"
 		return StatusResult{Record: rec}, nil
 	}
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
+	live, err := rec.processRunning(ctx)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	if live {
 		rec.State = StateRunning
 	} else if rec.State == StateSuspended {
-		rec.PID = 0
+		rec.clearProcess()
 	} else if strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
 		rec.State = StateReady
 	} else {
-		rec.PID = 0
+		rec.clearProcess()
 		rec.State = StateStopped
 	}
 	d.refreshDelta(&rec)
@@ -303,11 +309,11 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 		return RewindResult{Record: rec}, nil
 	}
 
-	wasRunning := rec.PID > 0 && IsProcessAlive(rec.PID)
-	if wasRunning {
-		_ = StopManagedProcess(rec.PID, 3*time.Second)
-		rec.PID = 0
+	wasRunning, err := rec.stopProcess(ctx)
+	if err != nil {
+		return RewindResult{}, err
 	}
+	rec.clearProcess()
 	if req.TargetPath == "" {
 		_ = os.RemoveAll(rec.DataDir)
 		if err := os.MkdirAll(rec.DataDir, 0o700); err != nil {
@@ -328,14 +334,12 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 		}
 	}
 	if wasRunning && !strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
-		pid, err := d.startChildRedis(ctx, req.Resource.Options, rec.ConfigPath, rec.LogPath, rec.Port)
+		err := d.startChildRedis(ctx, req.Resource.Options, &rec)
 		if err != nil {
 			rec.State = StateStopped
 			rec.Detail = err.Error()
 			return RewindResult{Record: rec}, err
 		}
-		rec.PID = pid
-		rec.State = StateRunning
 	}
 	rec.UpdatedAt = time.Now().UTC()
 	rec.LastActiveAt = rec.UpdatedAt
@@ -345,13 +349,19 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 
 func (d *RedisDriver) Suspend(ctx context.Context, req SuspendRequest) (BranchRecord, error) {
 	rec := req.Record
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
-		if rec.Port > 0 {
-			_ = redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", rec.Port), "", 3*time.Second)
-		}
-		_ = StopManagedProcess(rec.PID, 3*time.Second)
+	live, err := rec.processRunning(ctx)
+	if err != nil {
+		return rec, err
 	}
-	rec.PID = 0
+	if live && rec.Port > 0 {
+		if err := redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", rec.Port), "", 3*time.Second); err != nil {
+			return rec, fmt.Errorf("save redis before suspend: %w", err)
+		}
+	}
+	if _, err := rec.stopProcess(ctx); err != nil {
+		return rec, err
+	}
+	rec.clearProcess()
 	rec.State = StateSuspended
 	rec.UpdatedAt = time.Now().UTC()
 	d.refreshDelta(&rec)
@@ -364,7 +374,11 @@ func (d *RedisDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRecor
 		rec.State = StateReady
 		return rec, nil
 	}
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
+	live, err := rec.processRunning(ctx)
+	if err != nil {
+		return rec, err
+	}
+	if live {
 		rec.State = StateRunning
 		return rec, nil
 	}
@@ -382,14 +396,12 @@ func (d *RedisDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRecor
 	if strings.EqualFold(req.Resource.Options["skip_process_start"], "true") {
 		rec.State = StateReady
 	} else {
-		pid, err := d.startChildRedis(ctx, req.Resource.Options, rec.ConfigPath, rec.LogPath, port)
+		err := d.startChildRedis(ctx, req.Resource.Options, &rec)
 		if err != nil {
 			rec.State = StateStopped
 			rec.Detail = err.Error()
 			return rec, err
 		}
-		rec.PID = pid
-		rec.State = StateRunning
 	}
 	rec.UpdatedAt = time.Now().UTC()
 	rec.LastActiveAt = rec.UpdatedAt
@@ -398,8 +410,8 @@ func (d *RedisDriver) Wake(ctx context.Context, req SuspendRequest) (BranchRecor
 
 func (d *RedisDriver) Destroy(ctx context.Context, req DestroyRequest) (DestroyResult, error) {
 	rec := req.Record
-	if rec.PID > 0 && IsProcessAlive(rec.PID) {
-		_ = StopManagedProcess(rec.PID, 3*time.Second)
+	if _, err := rec.stopProcess(ctx); err != nil {
+		return DestroyResult{}, err
 	}
 	if rec.Compute == ComputeShared && rec.Mode != ModeShared && rec.Mode != ModeReadonly {
 		if masterURL := rec.ProviderData["master_url"]; masterURL != "" {
@@ -479,18 +491,19 @@ func (d *RedisDriver) writeOverrideConfig(baseCfg, dstPath, dataDir string, port
 	return err
 }
 
-func (d *RedisDriver) startChildRedis(ctx context.Context, opts map[string]string, cfgPath, logPath string, port int) (int, error) {
+func (d *RedisDriver) startChildRedis(ctx context.Context, opts map[string]string, rec *BranchRecord) error {
+	cfgPath, logPath, port := rec.ConfigPath, rec.LogPath, rec.Port
 	bin := strings.TrimSpace(opts["redis_server_bin"])
 	if bin == "" {
 		found, err := exec.LookPath("redis-server")
 		if err != nil {
-			return 0, fmt.Errorf("redis-server not found on PATH: %w", err)
+			return fmt.Errorf("redis-server not found on PATH: %w", err)
 		}
 		bin = found
 	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, fmt.Errorf("open redis branch log %s: %w", logPath, err)
+		return fmt.Errorf("open redis branch log %s: %w", logPath, err)
 	}
 	cmd := exec.Command(bin, cfgPath)
 	detachManagedCmd(cmd)
@@ -498,20 +511,34 @@ func (d *RedisDriver) startChildRedis(ctx context.Context, opts map[string]strin
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		return 0, fmt.Errorf("start isolated redis-server: %w", err)
+		return fmt.Errorf("start isolated redis-server: %w", err)
 	}
 	pid := cmd.Process.Pid
 	_ = logFile.Close()
+	if err := rec.recordProcess(ctx, pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
 	// Reap the child asynchronously if this caller outlives redis-server
 	// (long-lived runtime service, MCP server, or tests); otherwise a stopped
 	// child stays a zombie and kill(pid, 0) keeps reporting it alive.
 	go func() { _ = cmd.Wait() }()
 	// Wait for TCP readiness on loopback.
 	if err := WaitTCPReady(ctx, port, 5*time.Second); err != nil {
-		_ = StopManagedProcess(pid, 1*time.Second)
-		return 0, fmt.Errorf("isolated redis-server (pid %d) did not accept connections on 127.0.0.1:%d: %w", pid, port, err)
+		_ = cmd.Process.Kill()
+		rec.clearProcess()
+		return fmt.Errorf("isolated redis-server (pid %d) did not accept connections on 127.0.0.1:%d: %w", pid, port, err)
 	}
-	return pid, nil
+	if live, err := rec.processRunning(ctx); err != nil || !live {
+		_ = cmd.Process.Kill()
+		rec.clearProcess()
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("redis-server PID %d exited during startup", pid)
+	}
+	return nil
 }
 
 func (d *RedisDriver) refreshDelta(rec *BranchRecord) {

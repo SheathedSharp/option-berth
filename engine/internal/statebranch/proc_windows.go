@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+var stopSignals = []os.Signal{os.Kill}
+
 func detachManagedCmd(_ *exec.Cmd) {}
 
 func processExists(pid int) (bool, error) {

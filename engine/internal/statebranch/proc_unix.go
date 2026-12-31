@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+var stopSignals = []os.Signal{syscall.SIGTERM, os.Kill}
+
 func detachManagedCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }

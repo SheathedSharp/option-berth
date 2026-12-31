@@ -2,8 +2,10 @@ package statebranch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"os"
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
@@ -68,4 +70,43 @@ func (rec BranchRecord) processRunning(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("cannot verify start time for PID %d; check the original branch process and stop it manually before retrying", rec.PID)
 	}
 	return true, nil
+}
+
+// stopProcess only signals the instance observed at launch. Recheck identity
+// even when escalating after the grace period.
+func (rec BranchRecord) stopProcess(ctx context.Context) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	live, err := rec.processRunning(ctx)
+	if !live || err != nil {
+		return false, err
+	}
+	proc, err := os.FindProcess(rec.PID)
+	if err != nil {
+		return false, err
+	}
+	defer proc.Release()
+	for _, signal := range stopSignals {
+		if live, err := rec.processRunning(ctx); !live || err != nil {
+			return true, err
+		}
+		if err := proc.Signal(signal); errors.Is(err, os.ErrProcessDone) {
+			return true, nil
+		} else if err != nil {
+			return true, fmt.Errorf("signal PID %d: %w", rec.PID, err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return true, ctx.Err()
+			case <-time.After(40 * time.Millisecond):
+			}
+			if live, err := rec.processRunning(ctx); !live || err != nil {
+				return true, err
+			}
+		}
+	}
+	return true, fmt.Errorf("PID %d did not exit; inspect the branch log before retrying", rec.PID)
 }

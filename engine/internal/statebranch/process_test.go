@@ -71,3 +71,28 @@ func TestBranchProcessIdentity(t *testing.T) {
 		t.Fatalf("cleared process: live=%t err=%v", live, err)
 	}
 }
+
+func TestRedisStopsOnlyRecordedChild(t *testing.T) {
+	rec := branchChild(t)
+	driver := NewRedisDriver()
+	for _, start := range []time.Time{{}, rec.ProcessStartedAt.Add(-time.Second)} {
+		stale := rec
+		stale.ProcessStartedAt = start
+		if _, err := driver.Suspend(t.Context(), SuspendRequest{Record: stale}); err == nil {
+			t.Fatal("suspended unverified process")
+		}
+		if _, err := driver.Destroy(t.Context(), DestroyRequest{Record: stale}); err == nil {
+			t.Fatal("destroyed unverified process")
+		}
+		if !IsProcessAlive(rec.PID) {
+			t.Fatal("signaled unverified child")
+		}
+	}
+	stopped, err := driver.Suspend(t.Context(), SuspendRequest{Record: rec})
+	if err != nil || stopped.State != StateSuspended || stopped.PID != 0 || !stopped.ProcessStartedAt.IsZero() || IsProcessAlive(rec.PID) {
+		t.Fatalf("suspend did not stop and clear the recorded child: %+v err=%v", stopped, err)
+	}
+	if _, err := driver.Destroy(t.Context(), DestroyRequest{Record: rec}); err != nil {
+		t.Fatalf("retry after exit: %v", err)
+	}
+}
