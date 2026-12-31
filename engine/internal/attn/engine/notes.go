@@ -381,6 +381,16 @@ func (s NoteStore) TakeMidTurnBriefFor(root string, services []string) (MidTurnB
 // TakeMidTurnBriefWithPolicy narrows the brief to services the caller's task
 // scope includes and applies policy (focus filtering + mute/always_alert).
 func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, policy attn.DeliveryPolicy) (MidTurnBrief, bool) {
+	return s.takeBrief(root, services, policy, false)
+}
+
+// TakeStopBriefWithPolicy selects and marks only urgent in-scope findings in
+// one transaction. A concurrent hook cannot consume the note between steps.
+func (s NoteStore) TakeStopBriefWithPolicy(root string, services []string, policy attn.DeliveryPolicy) (MidTurnBrief, bool) {
+	return s.takeBrief(root, services, policy, true)
+}
+
+func (s NoteStore) takeBrief(root string, services []string, policy attn.DeliveryPolicy, stop bool) (MidTurnBrief, bool) {
 	if _, err := os.Stat(NotesPath(s.Home, root)); err != nil {
 		return MidTurnBrief{}, false
 	}
@@ -400,7 +410,11 @@ func (s NoteStore) TakeMidTurnBriefWithPolicy(root string, services []string, po
 			if !NoteNeedsDelivery(note, doc.WorldRevision) {
 				continue
 			}
-			if ShouldDeferMidTurnWithFocusPolicy(note, doc.Focus, policy) {
+			if stop {
+				if !NoteEligibleForStopDeliveryWithFocusPolicy(note, doc.Focus, policy) {
+					continue
+				}
+			} else if ShouldDeferMidTurnWithFocusPolicy(note, doc.Focus, policy) {
 				continue
 			}
 			if len(scope) > 0 && !noteInScope(note, scope) {
