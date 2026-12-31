@@ -221,10 +221,8 @@ def harness_private_parent(agent_user: str | None = None) -> Path:
     return parent
 
 
-def _oberth_eval_private_roots(real_home: Path | None) -> list[Path]:
-    roots: list[Path] = []
-    if real_home is not None:
-        roots.append(real_home / ".cache" / "oberth-eval-private")
+def _oberth_eval_private_roots(real_home: Path) -> list[Path]:
+    roots = [real_home / ".cache" / "oberth-eval-private"]
     for key in ("RUNNER_TEMP", "TMPDIR"):
         raw = (os.environ.get(key) or "").strip()
         if raw:
@@ -236,24 +234,18 @@ def _safe_disposable_dir(path: Path) -> bool:
     """Fail-closed check before recursive deletion of a harness temp directory."""
     try:
         resolved = path.resolve()
-    except OSError:
-        return False
-    if resolved == Path("/").resolve():
-        return False
-    if resolved == resolved.parent:
-        return False
-    if resolved.name in {".oberth-eval-private", "oberth-eval-private"}:
-        return False
-    try:
         real_home = Path.home().resolve()
-    except OSError:
-        real_home = None
-    private_roots = _oberth_eval_private_roots(real_home)
-    if real_home is not None:
-        if under(real_home, resolved):
-            return False
-        if resolved == real_home / ".cache":
-            return False
+        private_roots = _oberth_eval_private_roots(real_home)
+        tmp_resolved = Path("/tmp").resolve()
+        tmp_roots = (tmp_resolved, Path(tempfile.gettempdir()).resolve())
+    except (OSError, RuntimeError):
+        return False
+    # A disposable HOME may itself live under /tmp. Protect it, its ancestors
+    # and its direct children before considering any temporary-name allowance.
+    if real_home.is_relative_to(resolved) or resolved.parent == real_home:
+        return False
+    if resolved == resolved.parent or resolved.name in {".oberth-eval-private", "oberth-eval-private"}:
+        return False
     for private_root in private_roots:
         if resolved == private_root:
             return False
@@ -263,14 +255,11 @@ def _safe_disposable_dir(path: Path) -> bool:
         "oberth-eval-", "oberth-smoke-", "oberth-dry-", "oberth-harness-",
         "eval-priv-", "oe-s-", ".s-", "ws-", "ws-bin-", ".b-",
     )
-    tmp_resolved = Path("/tmp").resolve()
     if resolved.name.startswith(allowed_prefixes):
-        if real_home is not None and resolved.parent == real_home:
-            if not under(resolved, tmp_resolved):
-                return False
         return True
-    tmp_roots = [tmp_resolved, Path(tempfile.gettempdir()).resolve()]
-    return any(under(resolved, root) and resolved != root for root in tmp_roots)
+    return any(resolved.is_relative_to(root) and resolved != root for root in tmp_roots)
+
+
 def shared_temp_dir(agent_user: str | None = None) -> str:
     """Return a world-traversable temp directory for cross-UID runs.
 
