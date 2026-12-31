@@ -1,10 +1,13 @@
 package statebranch
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 )
@@ -116,4 +119,88 @@ func TestPruneRefusesIncompleteEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+type pausedFork struct {
+	*FSDriver
+	ready   chan string
+	release chan struct{}
+}
+
+func (f *pausedFork) Fork(ctx context.Context, req ForkRequest) (ForkResult, error) {
+	result, err := f.FSDriver.Fork(ctx, req)
+	if err == nil {
+		f.ready <- result.Record.BaseSnapshotDir
+		<-f.release
+	}
+	return result, err
+}
+
+func TestPruneWaitsForPendingBaseReference(t *testing.T) {
+	m, u := pruneFixture(t)
+	f := &pausedFork{NewFSDriver(), make(chan string, 1), make(chan struct{})}
+	m.Registry.Register(f)
+	other := t.TempDir()
+	cfg := &groups.Config{Dir: other, State: []groups.StateResource{{Name: "files", Driver: "fs", Source: groups.StateSource{DataDir: u.Branches["files"].DataDir}}}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.ForkUnit(t.Context(), other, cfg, ForkOptions{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("expected pending fork, got %v", err)
+	case dir := <-f.ready:
+		defer func() {
+			close(f.release)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if _, err := m.PruneGone(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("expected cancellable wait, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type restoringDriver struct {
+	*FSDriver
+	restore string
+}
+
+func (f *restoringDriver) Destroy(ctx context.Context, req DestroyRequest) (DestroyResult, error) {
+	if err := os.MkdirAll(f.restore, 0o700); err != nil {
+		return DestroyResult{}, err
+	}
+	return f.FSDriver.Destroy(ctx, req)
+}
+
+func TestPruneRechecksRestoredCheckout(t *testing.T) {
+	m, u := pruneFixture(t)
+	other := t.TempDir()
+	cfg := &groups.Config{Dir: other, State: []groups.StateResource{{Name: "files", Driver: "fs", Source: groups.StateSource{DataDir: u.Branches["files"].DataDir}}}}
+	v, err := m.ForkUnit(t.Context(), other, cfg, ForkOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wt := range []string{u.WorktreeRoot, v.WorktreeRoot} {
+		if err := os.Remove(wt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first destroy restores the second checkout after the inventory scan.
+	if u.WorktreeID > v.WorktreeID {
+		u, v = v, u
+	}
+	m.Registry.Register(&restoringDriver{NewFSDriver(), v.WorktreeRoot})
+	rep, err := m.PruneGone(t.Context(), false)
+	if err != nil || rep.RemovedUnits != 1 || rep.ActiveUnitsKept != 1 {
+		t.Errorf("got %+v, %v", rep, err)
+	}
+	assertPruneData(t, v)
 }

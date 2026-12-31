@@ -84,6 +84,12 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 	wtID, canonicalRoot := worktreeIdentity(worktreeRoot, cfg.Dir)
 
+	inventory, err := m.lockInventory(ctx, true)
+	if err != nil {
+		return UnitRecord{}, fmt.Errorf("lock state inventory for fork: %w", err)
+	}
+	defer inventory.Release()
+
 	// Resolve any sibling fork source before acquiring our own unit lock so
 	// concurrent sibling forks cannot deadlock across two worktree locks.
 	var siblingUnit *UnitRecord
@@ -643,6 +649,14 @@ func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 		}
 		return 0, err
 	}
+	if unit.WorktreeID != wtID {
+		return 0, fmt.Errorf("unit identity mismatch for %s", wtID)
+	}
+	return m.destroyLocked(ctx, unit, cfg, manifestDir)
+}
+
+func (m *Manager) destroyLocked(ctx context.Context, unit UnitRecord, cfg *groups.Config, manifestDir string) (int64, error) {
+	wtID := unit.WorktreeID
 	var reclaimed int64
 	for name, rec := range unit.Branches {
 		res, _ := resourceFromConfig(cfg, name, rec)
@@ -694,6 +708,13 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 		}
 		return PruneReport{}, fmt.Errorf("cannot inspect state branch inventory: %w", err)
 	}
+	if !dryRun {
+		inventory, err := m.lockInventory(ctx, false)
+		if err != nil {
+			return PruneReport{}, fmt.Errorf("lock state inventory for prune: %w", err)
+		}
+		defer inventory.Release()
+	}
 	units, err := m.readUnits()
 	if err != nil {
 		return PruneReport{}, err
@@ -702,6 +723,14 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 	referencedBases := make(map[string]bool)
 
 	for _, unit := range units {
+		var reclaimed int64
+		if !dryRun && !unit.Exists {
+			current, bytesRemoved, err := m.pruneCandidate(ctx, unit.WorktreeID)
+			if err != nil {
+				return rep, err
+			}
+			unit, reclaimed = current, bytesRemoved
+		}
 		if unit.Exists {
 			rep.ActiveUnitsKept++
 			for _, b := range unit.Branches {
@@ -712,36 +741,19 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 			continue
 		}
 		unitDir := m.UnitDir(unit.WorktreeID)
-		sz, _ := MeasureDirBytes(unitDir)
-		item := PruneItem{
-			Kind:         "branch_unit",
-			ID:           unit.WorktreeID,
-			WorktreeRoot: unit.WorktreeRoot,
-			Path:         unitDir,
-			ReclaimedB:   sz,
-		}
-		if !dryRun {
-			reclaimed, derr := m.DestroyUnit(ctx, unit.WorktreeID, nil)
-			if derr != nil {
-				item.Error = derr.Error()
-				// Keep referenced bases of any unit we could not remove.
-				for _, b := range unit.Branches {
-					if b.BaseSnapshotID != "" {
-						referencedBases[b.BaseSnapshotID] = true
-					}
-				}
-			} else {
-				item.Removed = true
-				if reclaimed > item.ReclaimedB {
-					item.ReclaimedB = reclaimed
-				}
-				rep.RemovedUnits++
-				rep.ReclaimedBytes += item.ReclaimedB
+		if dryRun {
+			reclaimed, err = MeasureDirBytes(unitDir)
+			if err != nil {
+				return rep, err
 			}
 		} else {
-			rep.ReclaimedBytes += item.ReclaimedB
+			rep.RemovedUnits++
 		}
-		rep.Items = append(rep.Items, item)
+		rep.ReclaimedBytes += reclaimed
+		rep.Items = append(rep.Items, PruneItem{
+			Kind: "branch_unit", ID: unit.WorktreeID, WorktreeRoot: unit.WorktreeRoot,
+			Path: unitDir, ReclaimedB: reclaimed, Removed: !dryRun,
+		})
 	}
 
 	if m.BasePool != nil {
@@ -760,6 +772,21 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 		}
 	}
 	return rep, nil
+}
+
+// A checkout can reappear while an earlier unit is being reclaimed.
+func (m *Manager) pruneCandidate(ctx context.Context, id string) (UnitRecord, int64, error) {
+	lk, err := m.lockUnit(ctx, id)
+	if err != nil {
+		return UnitRecord{}, 0, err
+	}
+	defer lk.Release()
+	u, err := m.inspectUnit(id)
+	if err != nil || u.Exists {
+		return u, 0, err
+	}
+	reclaimed, err := m.destroyLocked(ctx, u, nil, "")
+	return u, reclaimed, err
 }
 
 // SuspendIdle inspects all running dedicated child engines across all worktrees
