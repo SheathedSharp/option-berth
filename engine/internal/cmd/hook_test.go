@@ -277,3 +277,72 @@ func TestHookPostToolAutoScopesToManifestServices(t *testing.T) {
 		t.Fatalf("out-of-scope note was delivered: %q", out)
 	}
 }
+
+func TestHookStateBranchDeliveryByImpactedService(t *testing.T) {
+	for _, first := range []string{"stop", "post-tool"} {
+		t.Run(first, func(t *testing.T) {
+			root := groups.Canonical(t.TempDir())
+			home := t.TempDir()
+			initGit(t, root)
+			t.Setenv("BERTH_HOME", home)
+			prev := noRuntimeServiceFlag
+			noRuntimeServiceFlag = true
+			t.Cleanup(func() { noRuntimeServiceFlag = prev })
+			manifest := filepath.Join(root, groups.ConfigName)
+			scope := func(name string) {
+				if err := os.WriteFile(manifest, []byte("name: demo\nservices:\n  - name: "+name+"\n    cmd: true\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if got := autoScopeServices(root); len(got) != 1 || got[0] != name {
+					t.Fatalf("wrong scope %v", got)
+				}
+			}
+			port, pid, run := 8081, 42, "r-api"
+			input := runtimecore.WorldInput{
+				Group: state.Group{Name: "demo", RootDir: &root, Services: []state.Service{
+					{Name: "api", Running: true, StateRefs: []string{"db"}, Port: &port, PortActual: &port, PID: &pid, RunID: &run},
+					{Name: "web"},
+				}},
+				Ports:         []state.Port{{Port: port, PID: pid, Run: &state.Run{ID: run, Name: "api", Group: "demo"}}},
+				StateBranches: []state.StateBranchFact{{Name: "db", Driver: "postgres", State: "stopped", Detail: "token=private-value"}},
+			}
+			eng := attnengine.New(attnengine.Options{Home: home})
+			eng.Observe(runtimecore.ReduceWorld(input))
+			stop := func() string {
+				cmd := newHookStopCmd()
+				cmd.SetIn(strings.NewReader(`{"session_id":"s1","stop_hook_active":false}`))
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				if err := runHookStop(cmd, "", root); err != nil {
+					t.Fatal(err)
+				}
+				return strings.TrimSpace(out.String())
+			}
+			post := func() string {
+				return strings.TrimSpace(runHookPostToolWithInput(t, home, root, hookPostToolJSON(root)))
+			}
+			scope("web")
+			if stop() != "{}" || post() != "{}" {
+				t.Fatal("unrelated service consumed note")
+			}
+			scope("api")
+			deliver, other := stop, post
+			if first == "post-tool" {
+				deliver, other = post, stop
+			}
+			got := deliver()
+			if !strings.Contains(got, "state:db") || !strings.Contains(got, "impacts api") || strings.Contains(got, "private-value") {
+				t.Fatalf("wrong notice: %s", got)
+			}
+			if got := other(); got != "{}" {
+				t.Fatalf("repeated across hooks: %s", got)
+			}
+			input.StateBranches[0].State = "running"
+			input.StateBranches[0].Detail = ""
+			eng.Observe(runtimecore.ReduceWorld(input))
+			if got := deliver(); got != "{}" {
+				t.Fatalf("reported recovered database: %s", got)
+			}
+		})
+	}
+}
