@@ -317,7 +317,7 @@ func (f *fakeSuspendProvider) Rewind(_ context.Context, req RewindRequest) (Rewi
 	return RewindResult{Record: req.Record}, nil
 }
 func (f *fakeSuspendProvider) Destroy(_ context.Context, _ DestroyRequest) (DestroyResult, error) {
-	return DestroyResult{}, nil
+	return DestroyResult{Destroyed: true}, nil
 }
 func (f *fakeSuspendProvider) Suspend(_ context.Context, req SuspendRequest) (BranchRecord, error) {
 	f.mu.Lock()

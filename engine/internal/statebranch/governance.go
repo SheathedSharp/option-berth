@@ -155,7 +155,10 @@ func (p *BasePool) List() ([]GoldenBaseMeta, error) {
 		}
 		meta, err := p.readMeta(filepath.Join(p.Root, entry.Name(), baseMetaFile))
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read base %s: %w", entry.Name(), err)
+		}
+		if meta.ID != entry.Name() {
+			return nil, fmt.Errorf("base identity mismatch at %s", entry.Name())
 		}
 		out = append(out, meta)
 	}
@@ -172,8 +175,11 @@ func (p *BasePool) PruneUnreferenced(referenced map[string]bool, dryRun bool) ([
 // PruneUnreferencedCtx behaves like PruneUnreferenced while holding the pool
 // lock for non-dry-run deletions and honoring ctx cancellation.
 func (p *BasePool) PruneUnreferencedCtx(ctx context.Context, referenced map[string]bool, dryRun bool) ([]PruneItem, error) {
-	if _, err := os.Stat(p.Root); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if err := requireDirectory(p.Root); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	if !dryRun {
 		lk, err := p.lockPool(ctx)
@@ -190,6 +196,9 @@ func (p *BasePool) PruneUnreferencedCtx(ctx context.Context, referenced map[stri
 	for _, b := range bases {
 		if referenced[b.ID] {
 			continue
+		}
+		if err := verifyBase(p.Root, b.ID, b.Driver); err != nil {
+			return nil, err
 		}
 		dir := filepath.Join(p.Root, b.ID)
 		sz, _ := MeasureDirBytes(dir)

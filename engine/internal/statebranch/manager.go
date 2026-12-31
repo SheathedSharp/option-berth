@@ -84,6 +84,12 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 	wtID, canonicalRoot := worktreeIdentity(worktreeRoot, cfg.Dir)
 
+	inventory, err := m.lockInventory(ctx, true)
+	if err != nil {
+		return UnitRecord{}, fmt.Errorf("lock state inventory for fork: %w", err)
+	}
+	defer inventory.Release()
+
 	// Resolve any sibling fork source before acquiring our own unit lock so
 	// concurrent sibling forks cannot deadlock across two worktree locks.
 	var siblingUnit *UnitRecord
@@ -121,13 +127,15 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 
 	unit, err := m.loadUnit(wtID)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return UnitRecord{}, err
+	}
 	now := time.Now().UTC()
 	if err != nil {
 		unit = UnitRecord{
 			WorktreeID:   wtID,
 			WorktreeRoot: canonicalRoot,
 			ProjectName:  cfg.Name,
-			Exists:       pathExists(canonicalRoot),
 			Branches:     make(map[string]BranchRecord),
 			CreatedAt:    now,
 			UpdatedAt:    now,
@@ -138,7 +146,10 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 	}
 	unit.WorktreeRoot = canonicalRoot
 	unit.ProjectName = cfg.Name
-	unit.Exists = pathExists(canonicalRoot)
+	unit.Exists, err = checkoutExists(canonicalRoot)
+	if err != nil {
+		return UnitRecord{}, err
+	}
 
 	for _, res := range selected {
 		prov, err := m.Registry.Resolve(res, cfg.Dir)
@@ -248,16 +259,21 @@ func (m *Manager) StatusUnit(ctx context.Context, worktreeRoot string, cfg *grou
 	}
 	wtID, canonicalRoot := worktreeIdentity(worktreeRoot, manifestDir)
 	unit, err := m.loadUnit(wtID)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return UnitRecord{}, err
+	}
 	if err != nil {
 		unit = UnitRecord{
 			WorktreeID:   wtID,
 			WorktreeRoot: canonicalRoot,
 			ProjectName:  projectName,
-			Exists:       pathExists(canonicalRoot),
 			Branches:     make(map[string]BranchRecord),
 		}
 	}
-	unit.Exists = pathExists(unit.WorktreeRoot)
+	unit.Exists, err = checkoutExists(unit.WorktreeRoot)
+	if err != nil {
+		return UnitRecord{}, err
+	}
 	if unit.Branches == nil {
 		unit.Branches = make(map[string]BranchRecord)
 	}
@@ -626,49 +642,60 @@ func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 	}
 	defer lk.Release()
 
-	unit, err := m.loadUnit(wtID)
+	unit, err := m.inspectUnit(wtID)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
+		return 0, err
+	}
+	return m.destroyLocked(ctx, unit, cfg, manifestDir)
+}
+
+func (m *Manager) destroyLocked(ctx context.Context, unit UnitRecord, cfg *groups.Config, manifestDir string) (int64, error) {
+	// Direct CLI handlers can be called before Cobra installs a context.
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	unitDir := m.UnitDir(unit.WorktreeID)
+	size, err := MeasureDirBytes(unitDir)
+	if err != nil {
 		return 0, err
 	}
 	var reclaimed int64
 	for name, rec := range unit.Branches {
+		if err := ctx.Err(); err != nil {
+			return reclaimed, err
+		}
 		res, _ := resourceFromConfig(cfg, name, rec)
-		prov, rErr := m.Registry.Resolve(res, manifestDir)
-		if rErr == nil {
-			dres, dErr := prov.Destroy(ctx, DestroyRequest{
-				Resource:     res,
-				ManifestDir:  manifestDir,
-				Record:       rec,
-				BranchesRoot: m.BranchesRoot,
-			})
-			if dErr == nil {
-				reclaimed += dres.ReclaimedBytes
-				continue
-			}
+		if !strings.EqualFold(res.Driver, rec.Driver) {
+			return reclaimed, fmt.Errorf("driver changed for %q; check the stored branch before retrying", name)
 		}
-		// Fallback cleanup if provider binary is missing: stop PID & remove owned branch dir.
-		if rec.PID > 0 && IsProcessAlive(rec.PID) {
-			_ = StopManagedProcess(rec.PID, 3*time.Second)
+		prov, err := m.Registry.Resolve(res, manifestDir)
+		if err != nil {
+			return reclaimed, err
 		}
-		if rec.BranchDir != "" {
-			sz, _ := MeasureDirBytes(rec.BranchDir)
-			if err := SafeRemoveOwnedDir(m.BranchesRoot, rec.BranchDir); err == nil {
-				reclaimed += sz
-			}
+		result, err := prov.Destroy(ctx, DestroyRequest{
+			Resource: res, ManifestDir: manifestDir, Record: rec, BranchesRoot: m.BranchesRoot,
+		})
+		if err != nil {
+			return reclaimed, fmt.Errorf("destroy state %q: %w", name, err)
+		}
+		if !result.Destroyed {
+			return reclaimed, fmt.Errorf("provider did not confirm removal of %q", name)
+		}
+		// External providers can leave the manager-owned workspace behind.
+		if err := SafeRemoveOwnedDir(unitDir, rec.BranchDir); err != nil {
+			return reclaimed, err
+		}
+		reclaimed += result.ReclaimedBytes
+		delete(unit.Branches, name)
+		recomputeUnitTotals(&unit)
+		if err := m.saveUnit(unit); err != nil {
+			return reclaimed, err
 		}
 	}
-	unitDir := m.UnitDir(wtID)
-	unitBytes, _ := MeasureDirBytes(unitDir)
 	if err := SafeRemoveOwnedDir(m.BranchesRoot, unitDir); err != nil {
 		return reclaimed, err
 	}
-	if reclaimed == 0 {
-		reclaimed = unitBytes
-	}
-	return reclaimed, nil
+	return max(size, reclaimed), nil
 }
 
 // PruneGone finds every persisted Worktree State Unit whose worktree checkout
@@ -676,7 +703,26 @@ func (m *Manager) DestroyUnit(ctx context.Context, worktreeIDOrRoot string, cfg 
 // orphaned branch clones, followed by pruning unreferenced golden bases.
 // Existing worktrees and master data are NEVER touched.
 func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, error) {
-	units, err := m.ListAllUnits()
+	if err := requireDirectory(m.BranchesRoot); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, baseErr := os.Lstat(m.BasesRoot); errors.Is(baseErr, os.ErrNotExist) {
+				return PruneReport{DryRun: dryRun}, nil
+			}
+		}
+		return PruneReport{}, fmt.Errorf("cannot inspect state branch inventory: %w", err)
+	}
+	if !dryRun {
+		inventory, err := m.lockInventory(ctx, false)
+		if err != nil {
+			return PruneReport{}, fmt.Errorf("lock state inventory for prune: %w", err)
+		}
+		defer inventory.Release()
+	}
+	units, err := m.readUnits()
+	if err != nil {
+		return PruneReport{}, err
+	}
+	units, err = pruneOrder(units)
 	if err != nil {
 		return PruneReport{}, err
 	}
@@ -684,63 +730,74 @@ func (m *Manager) PruneGone(ctx context.Context, dryRun bool) (PruneReport, erro
 	referencedBases := make(map[string]bool)
 
 	for _, unit := range units {
-		if unit.Exists {
-			rep.ActiveUnitsKept++
+		var reclaimed int64
+		pinned := referencedBases[unit.WorktreeID]
+		if !dryRun && !unit.Exists && !pinned {
+			current, bytesRemoved, err := m.pruneCandidate(ctx, unit.WorktreeID)
+			if err != nil {
+				return rep, err
+			}
+			unit, reclaimed = current, bytesRemoved
+		}
+		if unit.Exists || pinned {
+			if unit.Exists {
+				rep.ActiveUnitsKept++
+			}
 			for _, b := range unit.Branches {
 				if b.BaseSnapshotID != "" {
-					referencedBases[b.BaseSnapshotID] = true
+					source, _, _ := strings.Cut(b.BaseSnapshotID, ":")
+					referencedBases[source] = true
 				}
 			}
 			continue
 		}
 		unitDir := m.UnitDir(unit.WorktreeID)
-		sz, _ := MeasureDirBytes(unitDir)
-		item := PruneItem{
-			Kind:         "branch_unit",
-			ID:           unit.WorktreeID,
-			WorktreeRoot: unit.WorktreeRoot,
-			Path:         unitDir,
-			ReclaimedB:   sz,
-		}
-		if !dryRun {
-			reclaimed, derr := m.DestroyUnit(ctx, unit.WorktreeID, nil)
-			if derr != nil {
-				item.Error = derr.Error()
-				// Keep referenced bases of any unit we could not remove.
-				for _, b := range unit.Branches {
-					if b.BaseSnapshotID != "" {
-						referencedBases[b.BaseSnapshotID] = true
-					}
-				}
-			} else {
-				item.Removed = true
-				if reclaimed > item.ReclaimedB {
-					item.ReclaimedB = reclaimed
-				}
-				rep.RemovedUnits++
-				rep.ReclaimedBytes += item.ReclaimedB
+		if dryRun {
+			reclaimed, err = MeasureDirBytes(unitDir)
+			if err != nil {
+				return rep, err
 			}
 		} else {
-			rep.ReclaimedBytes += item.ReclaimedB
+			rep.RemovedUnits++
 		}
-		rep.Items = append(rep.Items, item)
+		rep.ReclaimedBytes += reclaimed
+		rep.Items = append(rep.Items, PruneItem{
+			Kind: "branch_unit", ID: unit.WorktreeID, WorktreeRoot: unit.WorktreeRoot,
+			Path: unitDir, ReclaimedB: reclaimed, Removed: !dryRun,
+		})
 	}
 
 	if m.BasePool != nil {
 		baseItems, err := m.BasePool.PruneUnreferencedCtx(ctx, referencedBases, dryRun)
-		if err == nil {
-			for _, bi := range baseItems {
-				rep.Items = append(rep.Items, bi)
-				if bi.Removed {
-					rep.RemovedBases++
-					rep.ReclaimedBytes += bi.ReclaimedB
-				} else if dryRun {
-					rep.ReclaimedBytes += bi.ReclaimedB
-				}
+		if err != nil {
+			return rep, err
+		}
+		for _, bi := range baseItems {
+			rep.Items = append(rep.Items, bi)
+			if bi.Removed {
+				rep.RemovedBases++
+				rep.ReclaimedBytes += bi.ReclaimedB
+			} else if dryRun {
+				rep.ReclaimedBytes += bi.ReclaimedB
 			}
 		}
 	}
 	return rep, nil
+}
+
+// A checkout can reappear while an earlier unit is being reclaimed.
+func (m *Manager) pruneCandidate(ctx context.Context, id string) (UnitRecord, int64, error) {
+	lk, err := m.lockUnit(ctx, id)
+	if err != nil {
+		return UnitRecord{}, 0, err
+	}
+	defer lk.Release()
+	u, err := m.inspectUnit(id)
+	if err != nil || u.Exists {
+		return u, 0, err
+	}
+	reclaimed, err := m.destroyLocked(ctx, u, nil, "")
+	return u, reclaimed, err
 }
 
 // SuspendIdle inspects all running dedicated child engines across all worktrees
@@ -875,23 +932,26 @@ func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now ti
 // ListAllUnits lists every recorded Worktree State Unit on disk, refreshing
 // `Exists` against the real filesystem at read time.
 func (m *Manager) ListAllUnits() ([]UnitRecord, error) {
-	entries, err := os.ReadDir(m.BranchesRoot)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(m.BranchesRoot); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	return m.readUnits()
+}
+
+func (m *Manager) readUnits() ([]UnitRecord, error) {
+	entries, err := os.ReadDir(m.BranchesRoot)
 	if err != nil {
 		return nil, err
 	}
 	var out []UnitRecord
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "wt_") {
+		if !strings.HasPrefix(entry.Name(), "wt_") {
 			continue
 		}
-		u, err := m.loadUnit(entry.Name())
+		u, err := m.inspectUnit(entry.Name())
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("inspect state unit %s before continuing: %w", entry.Name(), err)
 		}
-		u.Exists = pathExists(u.WorktreeRoot)
 		recomputeUnitTotals(&u)
 		out = append(out, u)
 	}
@@ -925,7 +985,7 @@ func (m *Manager) loadUnit(worktreeID string) (UnitRecord, error) {
 		return UnitRecord{}, err
 	}
 	if u.Branches == nil {
-		u.Branches = make(map[string]BranchRecord)
+		return UnitRecord{}, fmt.Errorf("missing branches in unit %s", worktreeID)
 	}
 	return u, nil
 }
@@ -1059,14 +1119,6 @@ func budgetMax(b *groups.StateBudget) int64 {
 		return 0
 	}
 	return b.MaxDeltaBytes
-}
-
-func pathExists(p string) bool {
-	if strings.TrimSpace(p) == "" {
-		return false
-	}
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 func findCheckpoint(rec BranchRecord, name string) (CheckpointRecord, bool) {
