@@ -111,3 +111,37 @@ func TestPruneStopsWhenCheckoutReappearsBetweenResources(t *testing.T) {
 		t.Fatal("replacement gained authority over remaining branch")
 	}
 }
+
+func TestOwnedRemovalViaAliasedParentIsIdempotent(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	alias := filepath.Join(root, "alias")
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlink required: %v", err)
+	}
+	dir := filepath.Join(alias, "branch")
+	if err := WriteOwnerMarker(dir, OwnerMarker{WorktreeID: "wt_test"}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(real, "other")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := SafeRemoveOwnedDir(alias, link); err == nil {
+		t.Fatal("followed a leaf symlink to a different branch")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := SafeRemoveOwnedDir(alias, dir); err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+	if err := SafeRemoveOwnedDir(alias, filepath.Join(root, "unrelated")); err == nil {
+		t.Fatal("accepted an outside target")
+	}
+}

@@ -67,18 +67,26 @@ func SafeRemoveOwnedDir(allowedRoot, targetDir string) error {
 	if err != nil {
 		return fmt.Errorf("resolve target dir: %w", err)
 	}
-	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
-		absRoot = resolved
+	// A provider may have already removed the final component. Resolve
+	// both parents consistently even with aliases such as /var on macOS.
+	// Never follow a final symlink into another owned branch.
+	absRoot, err = filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return fmt.Errorf("resolve allowed root: %w", err)
 	}
-	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
-		absTarget = resolved
+	parent, err := filepath.EvalSymlinks(filepath.Dir(absTarget))
+	if err != nil {
+		return fmt.Errorf("resolve target parent: %w", err)
 	}
+	absTarget = filepath.Join(parent, filepath.Base(absTarget))
 	rel, err := filepath.Rel(absRoot, absTarget)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("refusing delete: %s is outside managed branch root %s", absTarget, absRoot)
 	}
-	if _, err := os.Stat(absTarget); errors.Is(err, os.ErrNotExist) {
+	if err := requireDirectory(absTarget); errors.Is(err, os.ErrNotExist) {
 		return nil
+	} else if err != nil {
+		return fmt.Errorf("refusing delete: %w", err)
 	}
 	if _, err := VerifyOwnerMarker(absTarget); err != nil {
 		return fmt.Errorf("refusing delete of unmarked directory %s: %w", absTarget, err)
