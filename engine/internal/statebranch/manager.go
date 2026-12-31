@@ -344,18 +344,15 @@ func (m *Manager) CheckpointUnit(ctx context.Context, worktreeRoot string, cfg *
 	if err != nil {
 		return UnitRecord{}, "", fmt.Errorf("no state branch exists for worktree %s; run `oberth state fork` first", wtID)
 	}
+	branches, err := m.checkpointBranches(ctx, cfg, unit, true)
+	if err != nil {
+		return UnitRecord{}, "", err
+	}
 	progress := unit
 	progress.Branches = maps.Clone(unit.Branches)
 	now := time.Now().UTC()
-	for _, res := range cfg.State {
-		rec, ok := unit.Branches[res.Name]
-		if !ok || rec.Mode == ModeShared || rec.Mode == ModeReadonly {
-			continue
-		}
-		prov, err := m.Registry.Resolve(res, cfg.Dir)
-		if err != nil {
-			return UnitRecord{}, "", err
-		}
+	for _, branch := range branches {
+		res, rec, prov := branch.resource, branch.record, branch.provider
 		cpDir := filepath.Join(rec.BranchDir, "checkpoints", label)
 		cpRec := rec
 		snap, err := prov.Snapshot(ctx, SnapshotRequest{
@@ -417,15 +414,17 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 		return UnitRecord{}, fmt.Errorf("no state branch exists for worktree %s", wtID)
 	}
 	target = strings.TrimSpace(target)
-	for _, res := range cfg.State {
-		rec, ok := unit.Branches[res.Name]
-		if !ok || rec.Mode == ModeShared || rec.Mode == ModeReadonly {
-			continue
-		}
-		prov, err := m.Registry.Resolve(res, cfg.Dir)
-		if err != nil {
-			return UnitRecord{}, err
-		}
+	branches, err := m.checkpointBranches(ctx, cfg, unit, target != "base")
+	if err != nil {
+		return UnitRecord{}, err
+	}
+	type rewindStep struct {
+		provider Provider
+		request  RewindRequest
+	}
+	steps := make([]rewindStep, 0, len(branches))
+	for _, branch := range branches {
+		res, rec := branch.resource, branch.record
 		req := RewindRequest{
 			Resource:    res,
 			ManifestDir: cfg.Dir,
@@ -451,11 +450,18 @@ func (m *Manager) RewindUnit(ctx context.Context, worktreeRoot string, cfg *grou
 			req.TargetPath = cp.Path
 			req.TargetConfigDelta = cloneStringMap(cp.ConfigDelta)
 		}
-		rres, err := prov.Rewind(ctx, req)
-		if err != nil {
-			return UnitRecord{}, fmt.Errorf("rewind %q to %q: %w", res.Name, req.TargetName, err)
+		if err := checkRewindSource(branch.provider, req); err != nil {
+			return UnitRecord{}, fmt.Errorf("check rewind %q to %q: %w", res.Name, req.TargetName, err)
 		}
-		if err := m.recordBranch(&unit, res.Name, rres.Record); err != nil {
+		steps = append(steps, rewindStep{provider: branch.provider, request: req})
+	}
+	for _, step := range steps {
+		req := step.request
+		rres, err := step.provider.Rewind(ctx, req)
+		if err != nil {
+			return UnitRecord{}, fmt.Errorf("rewind %q to %q: %w", req.Resource.Name, req.TargetName, err)
+		}
+		if err := m.recordBranch(&unit, req.Resource.Name, rres.Record); err != nil {
 			return UnitRecord{}, err
 		}
 	}

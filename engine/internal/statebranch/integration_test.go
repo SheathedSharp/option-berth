@@ -203,6 +203,27 @@ func freeLoopbackPort(t *testing.T) int {
 	return port
 }
 
+// Older versions could record a label even though a shared logical database
+// had no restorable snapshot. Exercise that path before checking actual data.
+func rejectLogicalCheckpoint(t *testing.T, mgr *Manager, cfg *groups.Config, unit UnitRecord, name string) {
+	t.Helper()
+	ctx := t.Context()
+	if _, _, err := mgr.CheckpointUnit(ctx, cfg.Dir, cfg, "new"); err == nil {
+		t.Fatal("accepted a checkpoint for a logical database")
+	}
+	rec := unit.Branches[name]
+	rec.Checkpoints = []CheckpointRecord{{Name: "legacy"}}
+	unit.Branches[name] = rec
+	if err := mgr.saveUnit(unit); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"legacy", ""} {
+		if _, err := mgr.RewindUnit(ctx, cfg.Dir, cfg, target); err == nil || !strings.Contains(err.Error(), "compute=shared") {
+			t.Fatalf("rewind logical database to %q: %v", target, err)
+		}
+	}
+}
+
 func TestIntegrationPostgresSharedContainer(t *testing.T) {
 	psqlBin := requireBinary(t, "psql")
 	hostPort := startDockerContainer(
@@ -275,6 +296,7 @@ func TestIntegrationPostgresSharedContainer(t *testing.T) {
 	runPSQL(t, psqlBin, brA.Bindings["url"], "INSERT INTO items VALUES (2, 'only-a');")
 	runPSQL(t, psqlBin, brB.Bindings["url"], "INSERT INTO items VALUES (2, 'only-b');")
 
+	rejectLogicalCheckpoint(t, mgr, cfgA, unitA, "db")
 	if got := runPSQL(t, psqlBin, masterURL, "SELECT string_agg(label, ',' ORDER BY id) FROM items;"); got != "master-seed" {
 		t.Fatalf("master DB was mutated: got %q, want master-seed", got)
 	}
@@ -644,6 +666,7 @@ func TestIntegrationRedisSharedContainer(t *testing.T) {
 	// Verify strict isolation across DB 0, dbA, and dbB.
 	testRedisCmd(t, addr, dbA, "SET", "branch_key", "val-a")
 	testRedisCmd(t, addr, dbB, "SET", "branch_key", "val-b")
+	rejectLogicalCheckpoint(t, mgr, cfgA, unitA, "cache")
 	if got := testRedisCmd(t, addr, 0, "GET", "master_key"); got != "original" {
 		t.Fatalf("master DB 0 key = %q, want original", got)
 	}
