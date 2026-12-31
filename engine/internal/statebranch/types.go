@@ -121,36 +121,37 @@ type CheckpointRecord struct {
 // BranchRecord is the durable, single-truth record of one branched resource
 // inside a worktree's coordinated state unit.
 type BranchRecord struct {
-	WorktreeID      string             `json:"worktree_id"`
-	WorktreeRoot    string             `json:"worktree_root"`
-	Resource        string             `json:"resource"`
-	Driver          string             `json:"driver"`
-	Mode            IsolationMode      `json:"mode"`
-	Compute         ComputeMode        `json:"compute"`
-	State           BranchState        `json:"state"`
-	StorageStrategy StorageStrategy    `json:"storage_strategy"`
-	BranchDir       string             `json:"branch_dir,omitempty"`
-	DataDir         string             `json:"data_dir,omitempty"`
-	ConfigPath      string             `json:"config_path,omitempty"`
-	BaseSnapshotID  string             `json:"base_snapshot_id,omitempty"`
-	BaseSnapshotDir string             `json:"base_snapshot_dir,omitempty"`
-	ForkedFrom      string             `json:"forked_from,omitempty"`
-	Bindings        map[string]string  `json:"bindings,omitempty"`
-	ConfigDelta     map[string]string  `json:"config_delta,omitempty"`
-	PID             int                `json:"pid,omitempty"`
-	Port            int                `json:"port,omitempty"`
-	LogPath         string             `json:"log_path,omitempty"`
-	DeltaBytes      int64              `json:"delta_bytes"`
-	MaxDeltaBytes   int64              `json:"max_delta_bytes,omitempty"`
-	BudgetStatus    BudgetStatus       `json:"budget_status"`
-	IdleSuspend     string             `json:"idle_suspend,omitempty"`
-	Checkpoints     []CheckpointRecord `json:"checkpoints,omitempty"`
-	ProviderData    map[string]string  `json:"provider_data,omitempty"`
-	Detail          string             `json:"detail,omitempty"`
-	Hint            string             `json:"hint,omitempty"`
-	CreatedAt       time.Time          `json:"created_at"`
-	UpdatedAt       time.Time          `json:"updated_at"`
-	LastActiveAt    time.Time          `json:"last_active_at"`
+	WorktreeID       string             `json:"worktree_id"`
+	WorktreeRoot     string             `json:"worktree_root"`
+	Resource         string             `json:"resource"`
+	Driver           string             `json:"driver"`
+	Mode             IsolationMode      `json:"mode"`
+	Compute          ComputeMode        `json:"compute"`
+	State            BranchState        `json:"state"`
+	StorageStrategy  StorageStrategy    `json:"storage_strategy"`
+	BranchDir        string             `json:"branch_dir,omitempty"`
+	DataDir          string             `json:"data_dir,omitempty"`
+	ConfigPath       string             `json:"config_path,omitempty"`
+	BaseSnapshotID   string             `json:"base_snapshot_id,omitempty"`
+	BaseSnapshotDir  string             `json:"base_snapshot_dir,omitempty"`
+	ForkedFrom       string             `json:"forked_from,omitempty"`
+	Bindings         map[string]string  `json:"bindings,omitempty"`
+	ConfigDelta      map[string]string  `json:"config_delta,omitempty"`
+	PID              int                `json:"pid,omitempty"`
+	ProcessStartedAt time.Time          `json:"process_started_at,omitzero"`
+	Port             int                `json:"port,omitempty"`
+	LogPath          string             `json:"log_path,omitempty"`
+	DeltaBytes       int64              `json:"delta_bytes"`
+	MaxDeltaBytes    int64              `json:"max_delta_bytes,omitempty"`
+	BudgetStatus     BudgetStatus       `json:"budget_status"`
+	IdleSuspend      string             `json:"idle_suspend,omitempty"`
+	Checkpoints      []CheckpointRecord `json:"checkpoints,omitempty"`
+	ProviderData     map[string]string  `json:"provider_data,omitempty"`
+	Detail           string             `json:"detail,omitempty"`
+	Hint             string             `json:"hint,omitempty"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
+	LastActiveAt     time.Time          `json:"last_active_at"`
 }
 
 // UnitRecord is the coordinated state unit for one git worktree.

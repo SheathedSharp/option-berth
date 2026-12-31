@@ -14,17 +14,20 @@ func detachManagedCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
-// IsProcessAlive reports whether pid exists and responds to signal 0.
-func IsProcessAlive(pid int) bool {
-	if pid <= 1 {
-		return false
-	}
+func processExists(pid int) (bool, error) {
 	proc, err := os.FindProcess(pid)
 	if err != nil {
-		return false
+		return false, err
 	}
+	defer proc.Release()
 	err = proc.Signal(syscall.Signal(0))
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	if errors.Is(err, syscall.EPERM) {
+		return true, nil
+	}
+	return err == nil, err
 }
 
 // StopManagedProcess sends SIGTERM and waits up to grace before SIGKILL.
