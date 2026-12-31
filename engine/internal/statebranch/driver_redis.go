@@ -318,14 +318,35 @@ func (d *RedisDriver) Rewind(ctx context.Context, req RewindRequest) (RewindResu
 }
 
 func (d *RedisDriver) Suspend(ctx context.Context, req SuspendRequest) (BranchRecord, error) {
-	rec := req.Record
+	return d.suspend(ctx, req.Record, false)
+}
+
+func (d *RedisDriver) suspendIfIdle(ctx context.Context, rec BranchRecord) (BranchRecord, error) {
+	return d.suspend(ctx, rec, true)
+}
+
+func (d *RedisDriver) suspend(ctx context.Context, rec BranchRecord, idleOnly bool) (BranchRecord, error) {
 	live, err := rec.processRunning(ctx)
 	if err != nil {
 		return rec, err
 	}
+	if idleOnly {
+		if !live {
+			return rec, errors.New("Redis process unavailable")
+		}
+		if err := checkRedisIdle(ctx, rec); err != nil {
+			return rec, err
+		}
+	}
 	if live && rec.Port > 0 {
 		if err := redisSaveWait(ctx, fmt.Sprintf("127.0.0.1:%d", rec.Port), "", 3*time.Second); err != nil {
 			return rec, fmt.Errorf("save redis before suspend: %w", err)
+		}
+	}
+	// BGSAVE can take seconds. A client may have connected meanwhile.
+	if idleOnly {
+		if err := checkRedisIdle(ctx, rec); err != nil {
+			return rec, err
 		}
 	}
 	if _, err := rec.stopProcess(ctx); err != nil {
@@ -673,14 +694,19 @@ func redisSaveWait(ctx context.Context, addr, password string, timeout time.Dura
 }
 
 func redisInfoFieldEquals(info, key, want string) bool {
+	value, ok := redisInfoField(info, key)
+	return ok && value == want
+}
+
+func redisInfoField(info, key string) (string, bool) {
 	prefix := key + ":"
 	for _, raw := range strings.Split(info, "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, prefix) {
-			return strings.TrimSpace(strings.TrimPrefix(line, prefix)) == want
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix)), true
 		}
 	}
-	return false
+	return "", false
 }
 
 func redisFlushDB(ctx context.Context, addr, password string, db int) error {

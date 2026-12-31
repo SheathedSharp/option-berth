@@ -175,6 +175,7 @@ func (m *Manager) ForkUnit(ctx context.Context, worktreeRoot string, cfg *groups
 				}
 				if rec.State == StateReady || rec.State == StateRunning {
 					rec.LastActiveAt = time.Now().UTC()
+					rec.IdleSuspend = idleBudget(res)
 					if err := m.recordBranch(&unit, res.Name, rec); err != nil {
 						return UnitRecord{}, err
 					}
@@ -620,6 +621,8 @@ func (m *Manager) WakeUnit(ctx context.Context, worktreeRoot string, cfg *groups
 			if err != nil {
 				return UnitRecord{}, fmt.Errorf("wake %q: %w", res.Name, err)
 			}
+			updated.IdleSuspend = idleBudget(res)
+			updated.LastActiveAt = time.Now().UTC()
 			if err := m.recordBranch(&unit, res.Name, updated); err != nil {
 				return UnitRecord{}, err
 			}
@@ -856,7 +859,7 @@ func (m *Manager) pruneCandidate(ctx context.Context, id string) (UnitRecord, in
 // SuspendIdle inspects all running dedicated child engines across all worktrees
 // and suspends any whose idle duration exceeds their resource budget (or
 // globalFallback when non-zero). CoW data and config deltas stay preserved.
-func (m *Manager) SuspendIdle(ctx context.Context, now time.Time, globalFallback time.Duration) (SuspendIdleReport, error) {
+func (m *Manager) SuspendIdle(ctx context.Context, now time.Time, globalFallback time.Duration, check ConsumerCheck) (SuspendIdleReport, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -869,7 +872,7 @@ func (m *Manager) SuspendIdle(ctx context.Context, now time.Time, globalFallback
 		if !unitHasIdleCandidate(unit, now, globalFallback) {
 			continue
 		}
-		items, err := m.suspendIdleUnit(ctx, unit.WorktreeID, now, globalFallback)
+		items, err := m.suspendIdleUnit(ctx, unit.WorktreeID, now, globalFallback, check)
 		if err != nil {
 			return rep, err
 		}
@@ -880,23 +883,7 @@ func (m *Manager) SuspendIdle(ctx context.Context, now time.Time, globalFallback
 
 func unitHasIdleCandidate(unit UnitRecord, now time.Time, globalFallback time.Duration) bool {
 	for _, rec := range unit.Branches {
-		if rec.State != StateRunning || rec.PID <= 0 {
-			continue
-		}
-		limit := globalFallback
-		if rec.IdleSuspend != "" {
-			if d, err := time.ParseDuration(rec.IdleSuspend); err == nil && d > 0 {
-				limit = d
-			}
-		}
-		if limit <= 0 {
-			continue
-		}
-		refTime := rec.LastActiveAt
-		if refTime.IsZero() {
-			refTime = rec.UpdatedAt
-		}
-		if now.Sub(refTime) >= limit {
+		if _, due := idleDue(rec, now, globalFallback); due {
 			return true
 		}
 	}
@@ -906,7 +893,7 @@ func unitHasIdleCandidate(unit UnitRecord, now time.Time, globalFallback time.Du
 // suspendIdleUnit acquires the unit's exclusive lock and re-reads unit.json
 // before deciding to suspend, preventing concurrent Fork/Checkpoint updates
 // from being clobbered by a stale snapshot.
-func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now time.Time, globalFallback time.Duration) ([]SuspendIdleItem, error) {
+func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now time.Time, globalFallback time.Duration, check ConsumerCheck) ([]SuspendIdleItem, error) {
 	lk, err := m.lockUnit(ctx, worktreeID)
 	if err != nil {
 		return nil, err
@@ -923,24 +910,8 @@ func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now ti
 	var items []SuspendIdleItem
 	changed := false
 	for name, rec := range unit.Branches {
-		if rec.State != StateRunning || rec.PID <= 0 || !IsProcessAlive(rec.PID) {
-			continue
-		}
-		limit := globalFallback
-		if rec.IdleSuspend != "" {
-			if d, err := time.ParseDuration(rec.IdleSuspend); err == nil && d > 0 {
-				limit = d
-			}
-		}
-		if limit <= 0 {
-			continue
-		}
-		refTime := rec.LastActiveAt
-		if refTime.IsZero() {
-			refTime = rec.UpdatedAt
-		}
-		idleFor := now.Sub(refTime)
-		if idleFor < limit {
+		idleFor, due := idleDue(rec, now, globalFallback)
+		if !due {
 			continue
 		}
 		item := SuspendIdleItem{
@@ -948,12 +919,18 @@ func (m *Manager) suspendIdleUnit(ctx context.Context, worktreeID string, now ti
 			Resource:   name,
 			IdleFor:    idleFor.Round(time.Second).String(),
 		}
-		res, _ := resourceFromConfig(nil, name, rec)
-		updated, err := m.suspendBranch(ctx, res, "", rec)
-		if err != nil {
+		updated, err := m.tryIdleSuspend(ctx, rec, check)
+		switch {
+		case errors.Is(err, errInUse):
+			rec.LastActiveAt = now
+			unit.Branches[name] = rec
+			changed = true
+		case err != nil:
 			item.Error = err.Error()
-		} else {
-			unit.Branches[name] = updated
+		default:
+			if err := m.recordBranch(&unit, name, updated); err != nil {
+				return items, err
+			}
 			item.Suspended = true
 			changed = true
 		}
@@ -1218,4 +1195,11 @@ func sanitizeCheckpointLabel(label string) string {
 		return "cp-" + time.Now().UTC().Format("20060102-150405")
 	}
 	return out
+}
+
+func idleBudget(res groups.StateResource) string {
+	if res.Budget == nil {
+		return ""
+	}
+	return strings.TrimSpace(res.Budget.IdleSuspend)
 }
