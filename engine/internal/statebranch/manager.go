@@ -996,11 +996,16 @@ func (m *Manager) saveUnit(unit UnitRecord) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(unit, "", "  ")
+	return writeMetadata(dir, unitMetaFile, unit)
+}
+
+// Publish only complete JSON to readers that scan without holding a unit lock.
+func writeMetadata(dir, name string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, unitMetaFile+".tmp-*")
+	f, err := os.CreateTemp(dir, name+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -1014,7 +1019,7 @@ func (m *Manager) saveUnit(unit UnitRecord) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, unitMetaFile)); err != nil {
+	if err := os.Rename(tmpPath, filepath.Join(dir, name)); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
