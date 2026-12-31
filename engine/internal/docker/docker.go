@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"runtime"
 	"strconv"
@@ -35,6 +36,8 @@ type container struct {
 // portMapping is one published pair from `docker ps`'s Ports column: the port
 // on the host, and the port it forwards to inside the container.
 type portMapping struct {
+	address  netip.Addr
+	protocol string
 	hostPort int
 	toPort   int
 }
@@ -715,8 +718,8 @@ func parsePorts(printed string) []portMapping {
 		return nil
 	}
 	var published []portMapping
-	for _, entry := range strings.Split(printed, ", ") {
-		mapping, usable := parsePortEntry(entry)
+	for _, entry := range strings.Split(printed, ",") {
+		mapping, usable := parsePortEntry(strings.TrimSpace(entry))
 		if usable {
 			published = append(published, mapping)
 		}
@@ -724,28 +727,30 @@ func parsePorts(printed string) []portMapping {
 	return published
 }
 
-// parsePortEntry reads one published-port entry. The host side is everything
-// before the arrow and the container side everything after it; the container
-// side may carry a "/tcp" or "/udp" suffix, which this package does not use.
+// Docker prints both [::]:8080 and :::8080. Splitting at the last
+// colon preserves the full address for listener attribution.
 func parsePortEntry(entry string) (portMapping, bool) {
-	hostSide, containerSide, found := strings.Cut(entry, "->")
-	if !found {
+	host, target, found := strings.Cut(entry, "->")
+	colon := strings.LastIndexByte(host, ':')
+	if !found || colon <= 0 {
 		return portMapping{}, false
 	}
-	// The address part can be a bare IPv6 address, so the port is whatever
-	// follows the last colon.
-	_, hostPortText, found := strings.Cut(hostSide, ":")
-	if !found {
-		return portMapping{}, false
+	addr := host[:colon]
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		addr = addr[1 : len(addr)-1]
 	}
-	hostPort, err := strconv.Atoi(hostPortText)
+	ip, err := netip.ParseAddr(addr)
 	if err != nil {
 		return portMapping{}, false
 	}
-	containerPortText, _, _ := strings.Cut(containerSide, "/")
-	containerPort, err := strconv.Atoi(containerPortText)
-	if err != nil {
+	published, err := strconv.ParseUint(host[colon+1:], 10, 16)
+	if err != nil || published == 0 {
 		return portMapping{}, false
 	}
-	return portMapping{hostPort: hostPort, toPort: containerPort}, true
+	port, proto, _ := strings.Cut(target, "/")
+	dest, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || dest == 0 {
+		return portMapping{}, false
+	}
+	return portMapping{address: ip, protocol: proto, hostPort: int(published), toPort: int(dest)}, true
 }
