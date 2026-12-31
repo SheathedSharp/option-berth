@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 )
 
@@ -86,5 +87,26 @@ func TestStateBranchGCWatcherReclaimsGoneWorktree(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("watchStateBranches did not exit promptly on context cancel")
+	}
+}
+
+func TestActiveStateConsumer(t *testing.T) {
+	snap := state.Snapshot{Groups: []state.Group{{Identity: "wt_one", Services: []state.Service{
+		{Name: "api", Running: true, DependsOn: []string{"worker"}},
+		{Name: "worker", StateRefs: []string{"db"}},
+	}}}}
+	for _, tc := range []struct {
+		id, name string
+		want     bool
+	}{{"wt_one", "db", true}, {"wt_one", "cache", false}, {"wt_two", "db", false}} {
+		if busy, err := activeStateConsumer(snap, tc.id, tc.name); err != nil || busy != tc.want {
+			t.Fatalf("%+v: busy=%v err=%v", tc, busy, err)
+		}
+	}
+	for _, obs := range []*state.Observation{{State: state.ObservationBlind}, {State: state.ObservationPartial}, {State: state.ObservationObservable, Source: "fallback"}} {
+		snap.Observation = obs
+		if _, err := activeStateConsumer(snap, "wt_two", "db"); err == nil {
+			t.Fatalf("accepted incomplete observation %+v", obs)
+		}
 	}
 }
