@@ -18,7 +18,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
 | [Attention and hooks](attention.md) | Built-in deterministic Attention notes, focus filtering, `oberth hooks`, and native agent hooks |
 | [Infrastructure](cli/infrastructure.md) | `doctor`, `runtime service`, `config`, `version`, `completion`, `feedback`, protocol 4, the first screen |
-| [Agent-facing JSON fields](cli/json.md) | The fields an agent branches on in `status`, `up` and `restart` output |
+| [Agent-facing JSON fields](cli/json.md) | Fields for `status`, `up` and `restart`, including the comparison of a running service with its checkout binding |
 
 ## Common rules
 

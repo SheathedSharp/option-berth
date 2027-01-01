@@ -16,6 +16,9 @@ or renaming one.
 | `services[].ready` | `up` / `restart` | The CLI's readiness annotation; `false` means unconfirmed, not failed. |
 | `services[].port_holder` | `up` / `status --brief` | Holder evidence, same shape as in `status`, when the declared port conflicts or when a running service's listener is not its own run. |
 | `health_status` | `status` | The result and reason of the declared health check. |
+| `blueprint_runs[]` | `status` | When a ledger run lacks a matching service row, including offline or after host restart, find its `blueprint` comparison by `run_id`. Even with a matching binding, `blueprint_unobserved` means readiness is unconfirmed. |
+| `services[].blueprint.status` | `status` | For a recognized blueprint run, `current` means the origin matches the selected binding, `different` means it differs, and `unknown` means the evidence is insufficient. Ordinary manifest services omit this field. |
+| `services[].blueprint` | `status` | `revision` and `generation` identify the current binding. `run_revision` and `run_generation` describe the run at launch. Missing numbers are unknown. Switching away and back changes the generation. |
 | `manifest_runtime_mismatch` | `status` | Whether the running instance comes from an old manifest. |
 | `worktree.identity` | `status` | The expanded value of `${worktree}`, used to name per-worktree data. |
 | `observation.state` | `status` | Whether the listener table can be trusted; read it before `ports`. |
@@ -33,9 +36,9 @@ or renaming one.
 | `starting.last_prepare_ms` | `status` | Duration of the previous prepare; null when unknown. |
 | `services[].stats.*` | `status` | Service resource samples; an absent field means unknown, not 0. |
 | `worktree.resources.*` | `status` | The worktree aggregate of available samples; absent when there are none. |
-| `manifest_hash` | `status` | The manifest fingerprint at process start. |
-| `runtime_spec_hash` | `status` | Fingerprint of the current runtime parameters; differing from `manifest_hash` means it comes from an old manifest. |
-| `code_changed_since_start` | `status` | Whether the service is running the current source; absent means unknown. |
+| `manifest_hash` | `status` | The service specification fingerprint in the observed declaration. |
+| `runtime_spec_hash` | `status` | Service specification fingerprint captured at launch. Use `manifest_runtime_mismatch` because older fingerprints may be incomparable. |
+| `code_changed_since_start` | `status` | Whether source files differ from the start snapshot. Absent or null means unknown. This field cannot confirm a hot reload. |
 | `code_changed_files` | `status` | The number of changed files that can be compared exactly. |
 | `code_hint` | `status` | The deterministic next step once the code has changed. |
 | `code_head` | `status` | The commit at start; absent when not a Git checkout or when there is no commit. |

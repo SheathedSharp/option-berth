@@ -47,6 +47,8 @@ oberth mcp --print-config[=generic|claude|codex|cursor] [--worktree <path>] [--r
 
 成功结果在 `structuredContent` 中返回结构化 JSON（并带紧凑文本镜像）。错误在适用时使用与 CLI `--json` 相同的 `error.code` / `message` / `hint` 词汇。
 
+`oberth_inspect` 在 `services[].blueprint` 中返回与 [CLI](cli/json.zh.md) 一致的绑定比较。服务即使仍然就绪，也可能报告 `blueprint_stale` 或 `blueprint_unknown`。请先用 `oberth blueprint show --json` 核对当前选择。没有对应服务行时，可按 `run_id` 在 `blueprint_runs` 中查找绑定比较。`blueprint_unobserved` 表示绑定一致但无法确认就绪。仅代际变化也会更新 `revision`，并在 `detail=delta` 中标记该服务。
+
 ## 资源
 
 只读 MCP 资源（含变更通知）仅限：

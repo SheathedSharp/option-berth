@@ -47,6 +47,8 @@ To install hooks, MCP registration, and the bundled skill for supported agents i
 
 Successful tool results use structured JSON in `structuredContent` (and a compact text mirror). Errors use the same `error.code` / `message` / `hint` vocabulary as CLI `--json` where applicable.
 
+`oberth_inspect` reports the same binding comparison as the [CLI](cli/json.md) in `services[].blueprint`. A ready service can still report `blueprint_stale` or `blueprint_unknown`. Check `oberth blueprint show --json` before acting. For runs without a service row, check `blueprint_runs` by `run_id`. `blueprint_unobserved` means the binding matches but readiness is unconfirmed. A generation change alone updates `revision` and marks the service in `detail=delta`.
+
 ## Resources
 
 Read-only MCP resources (with change notifications) are limited to:
