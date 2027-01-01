@@ -19,8 +19,12 @@ func TestLiveEntryConversionCarriesEveryReaderFact(t *testing.T) {
 		Cmd: "npm run dev -- --port 3000", Argv: []string{"npm", "run", "dev", "--", "--port", "3000"},
 		Cwd: "/work/shop", StartedAt: "2026-11-16T09:00:00.123456789Z",
 		PortHint: 3000, LogPath: "/tmp/api.log", LogOffset: 128,
+		ConfigPath: "/work/shop/oberth.yaml", StartID: "shop-1", Origin: "cli", SpecHash: "spec-1",
 	}
 	rec := liveRunRecord(entry)
+	if rec.ConfigPath != entry.ConfigPath || rec.StartID != entry.StartID || rec.Origin != entry.Origin || rec.SpecHash != entry.SpecHash {
+		t.Fatalf("live run lost its recorded launch facts: %+v", rec)
+	}
 
 	if rec.Status != "running" || rec.LogPath != entry.LogPath {
 		t.Fatalf("record = %+v, want a running record with its log path", rec)
