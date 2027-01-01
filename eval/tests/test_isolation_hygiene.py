@@ -125,6 +125,22 @@ class SafeDisposableDirTests(unittest.TestCase):
         bogus = Path.home() / "oberth-eval-bogus"
         self.assertFalse(_safe_disposable_dir(bogus))
 
+    def test_temp_home_children_are_never_disposable(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as raw:
+            home = Path(raw)
+            with mock.patch.object(Path, "home", return_value=home):
+                for child in ("oberth-eval-bogus", "eval-priv-abc", "ordinary", ".cache"):
+                    with self.subTest(child=child):
+                        self.assertFalse(_safe_disposable_dir(home / child))
+                # A run still owns its allocated private workspace below the cache.
+                private = home / ".cache" / "oberth-eval-private" / "eval-priv-abc"
+                self.assertTrue(_safe_disposable_dir(private))
+
+    def test_unresolved_home_refuses_cleanup(self) -> None:
+        for problem in (OSError("unavailable"), RuntimeError("unresolved")):
+            with self.subTest(problem=problem), mock.patch.object(Path, "home", side_effect=problem):
+                self.assertFalse(_safe_disposable_dir(Path("/tmp/oberth-eval-bogus")))
+
 
 class SelectStaleTmpEntriesTests(unittest.TestCase):
     def test_selects_only_target_uid_and_honors_keep(self) -> None:
