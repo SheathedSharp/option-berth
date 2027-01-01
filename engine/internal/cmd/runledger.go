@@ -29,7 +29,8 @@ func liveRunRecord(entry runs.Entry) rpc.RunRecord {
 		Group: entry.GroupOf(), Name: entry.NameOf(),
 		Cmd: entry.Cmd, Argv: append([]string(nil), entry.Argv...), Cwd: entry.Cwd,
 		StartedAt: normalizeStartedAt(entry.StartedAt), Status: "running",
-		Ports: []int{}, LogPath: entry.LogPath,
+		ConfigPath: entry.ConfigPath, StartID: entry.StartID, Origin: entry.Origin,
+		Ports: []int{}, LogPath: entry.LogPath, SpecHash: entry.SpecHash,
 	}
 	offset := entry.LogOffset
 	record.LogOffset = &offset
