@@ -146,6 +146,9 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 			trees = []WorktreeEntry{}
 		}
 		body := map[string]any{"scope": "worktrees", "worktrees": trees}
+		if snap.StateInventoryError != "" {
+			body["state_inventory_error"] = snap.StateInventoryError
+		}
 		s.reportToolUsage(ToolUsage{
 			Tool:          "oberth_inspect",
 			Scope:         "worktrees",

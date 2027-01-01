@@ -99,9 +99,10 @@ type worktreeIdentityRow struct {
 }
 
 type worktreesDocument struct {
-	Worktrees        []worktreeIdentityRow `json:"worktrees"`
-	runtimeReachable bool
-	runtimeNote      string
+	StateInventoryError string                `json:"state_inventory_error,omitempty"`
+	Worktrees           []worktreeIdentityRow `json:"worktrees"`
+	runtimeReachable    bool
+	runtimeNote         string
 }
 
 type worktreeRuntimeFact struct {

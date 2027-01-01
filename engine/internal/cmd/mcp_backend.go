@@ -195,7 +195,7 @@ func (b *cmdMCPBackend) Worktrees(ctx context.Context, req mcp.WorktreesRequest)
 			OpenAlerts:         w.OpenAlerts,
 		})
 	}
-	return mcp.WorktreesSnapshot{Worktrees: rows}, nil
+	return mcp.WorktreesSnapshot{Worktrees: rows, StateInventoryError: doc.StateInventoryError}, nil
 }
 
 func (b *cmdMCPBackend) Logs(ctx context.Context, req mcp.LogsRequest) (mcp.LogsSnapshot, error) {

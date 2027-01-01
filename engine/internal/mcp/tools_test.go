@@ -78,8 +78,28 @@ func TestInspectWorktreesScope(t *testing.T) {
 	}}})
 	res := callTool(t, s, context.Background(), "oberth_inspect", map[string]any{"scope": "worktrees"})
 	body := structured(t, res)
-	if body["scope"] != "worktrees" {
+	if body["scope"] != "worktrees" || body["state_inventory_error"] != nil {
 		t.Fatalf("got %v", body)
+	}
+}
+
+func TestWorktreesInventoryErrorReachesToolAndResource(t *testing.T) {
+	const warning = "State branches unknown"
+	s := mcp.NewServer(mcp.Options{Backend: &mockBackend{worktrees: mcp.WorktreesSnapshot{
+		Worktrees: []mcp.WorktreeEntry{}, StateInventoryError: warning,
+	}}})
+	ctx := context.Background()
+	res := callTool(t, s, ctx, "oberth_inspect", map[string]any{"scope": "worktrees"})
+	if body := structured(t, res); body["state_inventory_error"] != warning || body["worktrees"] == nil {
+		t.Fatalf("worktrees tool = %v", body)
+	}
+	r, err := mcp.ReadResourceForTest(s, ctx, "oberth://worktrees")
+	if err != nil || len(r.Contents) != 1 {
+		t.Fatalf("resource = %+v, %v", r, err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(r.Contents[0].Text), &body); err != nil || body["state_inventory_error"] != warning {
+		t.Fatalf("resource = %v, %v", body, err)
 	}
 }
 

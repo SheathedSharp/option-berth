@@ -72,6 +72,16 @@ type worktreesExecOpts struct {
 	NoRuntimeService bool
 }
 
+// The inventory is validated as a whole. A failed scan cannot establish
+// absence for any checkout. Keep paths and raw record errors out of reports.
+func readWorktreeUnits() ([]statebranch.UnitRecord, string) {
+	units, err := statebranch.DefaultManager().ListAllUnits()
+	if err != nil {
+		return nil, "State branches unknown. Check unit.json records before cleanup."
+	}
+	return units, ""
+}
+
 func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocument, error) {
 	identities, err := storedWorktreesWith(ctx, opts.NoRuntimeService)
 	if err != nil {
@@ -133,11 +143,10 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 	}
 
 	facts, reachable, runtimeNote := worktreeRuntimeFactsByIdentityWith(ctx, opts.NoRuntimeService)
-	stateUnitsByID := map[string]statebranch.UnitRecord{}
-	if units, uErr := statebranch.DefaultManager().ListAllUnits(); uErr == nil {
-		for _, u := range units {
-			stateUnitsByID[u.WorktreeID] = u
-		}
+	units, inventoryError := readWorktreeUnits()
+	stateUnitsByID := make(map[string]statebranch.UnitRecord, len(units))
+	for _, u := range units {
+		stateUnitsByID[u.WorktreeID] = u
 	}
 
 	// Probe Docker once for all Compose-backed checkouts rather than per row.
@@ -246,7 +255,10 @@ func execWorktrees(ctx context.Context, opts worktreesExecOpts) (worktreesDocume
 		}
 		return rows[i].Identity < rows[j].Identity
 	})
-	return worktreesDocument{Worktrees: rows, runtimeReachable: reachable, runtimeNote: runtimeNote}, nil
+	return worktreesDocument{
+		Worktrees: rows, StateInventoryError: inventoryError,
+		runtimeReachable: reachable, runtimeNote: runtimeNote,
+	}, nil
 }
 
 func worktreeOwnedExternalContainers(root string, listed []docker.ObservedContainer) []mcp.ExternalContainer {

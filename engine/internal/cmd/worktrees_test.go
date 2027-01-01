@@ -19,6 +19,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
+	"github.com/sheathedsharp/option-berth/engine/internal/statebranch"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -39,6 +40,71 @@ func worktreesTestCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "worktrees"}
 	cmd.SetContext(context.Background())
 	return cmd
+}
+
+func TestWorktreesInventoryFailureAndRecovery(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(t.TempDir())
+	t.Setenv("BERTH_HOME", home)
+	db := filepath.Join(home, "option-berth.db")
+	t.Setenv("BERTH_DB", db)
+	withWorktreeFlags(t, true, false)
+	prev := noRuntimeServiceFlag
+	noRuntimeServiceFlag = true
+	t.Cleanup(func() { noRuntimeServiceFlag = prev })
+	const id = "wt_0123456789ab"
+	dir := statebranch.DefaultManager().UnitDir(id)
+	if !strings.HasPrefix(dir, home+string(filepath.Separator)) {
+		t.Fatal("expected isolated branches directory")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unit.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(rows int, failed bool) {
+		t.Helper()
+		out := captureStdout(t, func() {
+			if err := worktreesRun(worktreesTestCommand(), nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var doc worktreesDocument
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Worktrees) != rows || strings.Contains(out, "state_inventory_error") != failed ||
+			strings.Contains(doc.StateInventoryError, "unit.json") != failed || strings.Contains(out, dir) {
+			t.Fatalf("unexpected inventory result: %s", out)
+		}
+		if rows > 0 {
+			row := doc.Worktrees[0]
+			if row.Identity != id || row.StateBranches != nil || row.StateDeltaBytes != nil {
+				t.Fatalf("unexpected checkout facts: %+v", row)
+			}
+		}
+		snap, err := (&cmdMCPBackend{noRuntimeService: true}).Worktrees(context.Background(), mcp.WorktreesRequest{})
+		if err != nil || len(snap.Worktrees) != rows || snap.StateInventoryError != doc.StateInventoryError {
+			t.Fatalf("MCP = %+v, %v, CLI = %s", snap, err, out)
+		}
+	}
+	check(0, true)
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordWorktreeIdentity(store.WorktreeIdentity{Identity: id, Root: filepath.Join(home, "gone"), Group: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(1, true)
+	if err := os.Rename(dir, filepath.Join(home, "fixture")); err != nil {
+		t.Fatal(err)
+	}
+	check(1, false)
 }
 
 func TestWorktreesListsPresentAndGoneCheckouts(t *testing.T) {
