@@ -34,11 +34,12 @@ background churn:
 
 ## Shared hook and MCP delivery
 
-Both `oberth hook post-tool` and `oberth mcp` piggybacked `alerts` read and
-update the same on-disk delivery cursor under the notes file lock:
+Both `oberth hook post-tool` and `oberth mcp` piggybacked `alerts` share a
+delivery record in the worktree's notes file.
 
-- Each finding delivers once per signature across both channels, so enabling
-  both hooks and MCP never double-delivers the same alert.
+- A delivery record applies to one occurrence and its content. If a resolved
+  fault returns, check it again even when the message matches an earlier one.
+  Delivery alone does not confirm recovery.
 - When an alert arrives mid-turn, verify live runtime facts with
   `oberth_inspect` (or `oberth status --json --brief`) and inspect logs with
   `oberth_logs` (or `oberth logs <service> --once --json --run current
