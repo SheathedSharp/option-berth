@@ -374,6 +374,7 @@ func execLogs(ctx context.Context, opts logsExecOpts) (logsDocument, error) {
 }
 
 type upExecOpts struct {
+	Blueprint        bool
 	WorktreeDir      string
 	Project          string
 	Only             []string
@@ -399,9 +400,18 @@ func execUp(ctx context.Context, opts upExecOpts) (upExecResult, error) {
 	if err != nil {
 		return upExecResult{}, err
 	}
-	params, cfg, err := projectStartParamsIn(opts.WorktreeDir, opts.Project, opts.Only, opts.AllowOutsideHome)
-	if err != nil {
-		return upExecResult{}, err
+	var params rpc.GroupsStartParams
+	var cfg *groups.Config
+	if opts.Blueprint {
+		if opts.Project != "" {
+			return upExecResult{}, usageError{fmt.Errorf("--blueprint uses the current checkout and cannot take a project name")}
+		}
+		params = rpc.GroupsStartParams{Only: opts.Only, AllowOutsideHome: opts.AllowOutsideHome, Env: callerEnv()}
+	} else {
+		params, cfg, err = projectStartParamsIn(opts.WorktreeDir, opts.Project, opts.Only, opts.AllowOutsideHome)
+		if err != nil {
+			return upExecResult{}, err
+		}
 	}
 	params.IncludeDependencies = !opts.NoDeps && namesServices(opts.Only)
 	params.Replace = opts.Replace
@@ -412,6 +422,12 @@ func execUp(ctx context.Context, opts upExecOpts) (upExecResult, error) {
 	}
 	defer c.Close()
 
+	if opts.Blueprint {
+		cfg, err = blueprintStart(ctx, c, opts.WorktreeDir, &params)
+		if err != nil {
+			return upExecResult{}, err
+		}
+	}
 	if err := requireStartSupport(ctx, c, params, cfg); err != nil {
 		return upExecResult{}, err
 	}
@@ -426,6 +442,9 @@ func execUp(ctx context.Context, opts upExecOpts) (upExecResult, error) {
 	}
 	defer stream.Close()
 
+	if opts.Blueprint {
+		params.ConfigPath = &cfg.Path
+	}
 	var onOutcome func(rpc.GroupsStartChunk)
 	if opts.OnOutcome != nil && !mode.wait {
 		onOutcome = opts.OnOutcome
@@ -449,9 +468,13 @@ func execUp(ctx context.Context, opts upExecOpts) (upExecResult, error) {
 		}
 	}
 
+	command := "up"
+	if opts.Blueprint {
+		command += " --blueprint"
+	}
 	doc := upDocument{
 		Services:       chunks,
-		Next:           readinessNext(chunks, mode.wait),
+		Next:           readinessNextCommand(chunks, mode.wait, command),
 		GroupsStartEnd: summary,
 	}
 	return upExecResult{Document: doc, CleanupErr: cleanupErr}, nil

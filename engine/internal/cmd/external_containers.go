@@ -547,6 +547,7 @@ func composeObservationGuidance(
 		return strings.Join(parts, " ")
 	}
 	if manifestMissing {
+		parts = append(parts, "Check `oberth blueprint show --json` for a bound revision before creating a manifest. Use `oberth up --blueprint --wait` for that revision.")
 		if len(candidates) > 0 {
 			parts = append(parts, "No oberth.yaml (see declared_candidates). Use `oberth start -d --name <service> -- <cmd>` for detached native servers, or `oberth init` if you want a manifest.")
 		} else {
