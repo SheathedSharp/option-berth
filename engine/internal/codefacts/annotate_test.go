@@ -133,6 +133,99 @@ func TestAnnotateRefreshesSelectedEvidence(t *testing.T) {
 	}
 }
 
+func TestAnnotateRejectsReusedSourcePath(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	ctx := context.Background()
+	parent := t.TempDir()
+	root, moved := filepath.Join(parent, "checkout"), filepath.Join(parent, "old")
+	create := func(runID string) {
+		t.Helper()
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "api.go"), []byte("v1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start, err := codeid.Take(ctx, root, []string{"."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.Head = runID
+		if err := codeid.Save(runID, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("old")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	create("new")
+	old := state.Service{Name: "old", Running: true, RunID: stringPtr("old"), RuntimeCwd: &root}
+	current := state.Service{Name: "new", Running: true, RunID: stringPtr("new"), RuntimeCwd: &root}
+	for _, changed := range []bool{false, true} {
+		if changed {
+			if err := os.WriteFile(filepath.Join(root, "api.go"), []byte("v2"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, rows := range [][]state.Service{{old, current}, {current, old}} {
+			g := state.Group{Services: rows}
+			Annotate(ctx, &g, nil)
+			for _, svc := range g.Services {
+				if svc.Name == "old" {
+					if svc.CodeChangedSinceStart != nil || svc.CodeHint != nil || svc.CodeChangedFiles != nil {
+						t.Fatalf("old run received replacement checkout evidence: %+v", svc)
+					}
+				} else if svc.CodeChangedSinceStart == nil || *svc.CodeChangedSinceStart != changed {
+					t.Fatalf("new run lost its own comparison: %+v", svc)
+				}
+			}
+		}
+	}
+}
+
+func TestAnnotateKeepsUnverifiedBaselinesUnknown(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	ctx := context.Background()
+	root, other := t.TempDir(), t.TempDir()
+	start, err := codeid.Take(ctx, root, []string{"."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := state.Group{}
+	for _, name := range []string{"current", "legacy", "missing-digest", "other-cwd"} {
+		snap, cwd := start, root
+		switch name {
+		case "legacy":
+			snap.RootID = ""
+		case "missing-digest":
+			snap.Digest = ""
+		case "other-cwd":
+			cwd = other
+		}
+		if err := codeid.Save(name, snap); err != nil {
+			t.Fatal(err)
+		}
+		g.Services = append(g.Services, state.Service{
+			Name: name, Running: true, RunID: stringPtr(name), RuntimeCwd: &cwd,
+			ExecutablePath: &root, StartedAt: stringPtr("2000-01-01T00:00:00Z"),
+		})
+	}
+	Annotate(ctx, &g, nil)
+	for _, s := range g.Services {
+		if s.ExecutableModifiedAt != nil || s.ExecutableChangedSinceStart != nil {
+			t.Fatal("a directory was treated as a rebuilt executable")
+		}
+		if s.Name == "current" {
+			if s.CodeChangedSinceStart == nil || *s.CodeChangedSinceStart {
+				t.Fatal("valid baseline did not report unchanged")
+			}
+		} else if s.CodeChangedSinceStart != nil || s.CodeHint != nil || s.CodeChangedFiles != nil {
+			t.Fatalf("unverified baseline yielded a verdict: %+v", s)
+		}
+	}
+}
+
 func TestAnnotateHonoursTheSelection(t *testing.T) {
 	t.Setenv("BERTH_HOME", t.TempDir())
 	root := t.TempDir()
