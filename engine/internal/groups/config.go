@@ -562,6 +562,19 @@ func manifestPath(path string) (string, error) {
 }
 
 func parse(abs string, data []byte) (*Config, error) {
+	return parseNamed(abs, data, filepath.Base(filepath.Dir(abs)))
+}
+
+// ParseBlueprint validates in-memory services without resolving a synthetic
+// filename through the filesystem or deriving a project name from a directory.
+func ParseBlueprint(root string, data []byte) (*Config, error) {
+	if root == "" {
+		return nil, fmt.Errorf("no checkout root given")
+	}
+	return parseNamed(filepath.Join(Canonical(root), ".oberth-blueprint"), data, "blueprint")
+}
+
+func parseNamed(abs string, data []byte, defaultName string) (*Config, error) {
 	doc, err := manifestDocument(data)
 	if err != nil {
 		return nil, &ConfigError{Path: abs, Problems: []string{err.Error()}}
@@ -584,7 +597,7 @@ func parse(abs string, data []byte) (*Config, error) {
 	}
 	cfg.Path, cfg.Dir = abs, filepath.Dir(abs)
 	if cfg.Name == "" {
-		cfg.Name = filepath.Base(cfg.Dir)
+		cfg.Name = defaultName
 	}
 	if problems := cfg.validate(); len(problems) > 0 {
 		return nil, &ConfigError{Path: abs, Problems: problems}
