@@ -566,6 +566,32 @@ class ReportTests(unittest.TestCase):
                 self.row("s", "a", repeat=2, completed=True, sha="def")]
         self.assertFalse(lib.summarize_runs(rows, "abc")[0]["comparable"])
 
+    def test_comparability_needs_distinct_rounds_and_the_report_build(self):
+        rows = [self.row("s", "a", repeat=i, completed=True) for i in (1, 2)]
+        self.assertFalse(lib.summarize_runs(rows, "other")[0]["comparable"])
+        for invalid in (1, 0, True, None):
+            with self.subTest(invalid=invalid):
+                rows[1]["repeat"] = invalid
+                self.assertFalse(lib.summarize_runs(rows, "abc")[0]["comparable"])
+
+    def test_pairing_checks_each_round_and_checkout(self):
+        rows = [
+            dict(self.row("wild-cold-boot", "a", repeat=i, completed=True), arm=arm,
+                 repo_meta={"repo_full_name": "example/app", "commit_sha": str(i) * 40})
+            for arm in ("native", "oberth") for i in (1, 2)
+        ]
+        def comparable():
+            return lib.compare_arms(lib.summarize_runs(rows, "abc"))[0]["comparable"]
+
+        self.assertTrue(comparable())
+        rows[-1]["repeat"] = 3
+        self.assertFalse(comparable())
+        rows[-1]["repeat"] = 2
+        rows[-1]["repo_meta"]["commit_sha"] = "f" * 40
+        self.assertFalse(comparable())
+        rows[-1].pop("repo_meta")
+        self.assertFalse(comparable())
+
     def test_agent_error_does_not_void_its_row(self) -> None:
         rows = [self.row("s", "a", repeat=1, completed=True),
                 self.row("s", "a", repeat=2, completed=False, status="agent_error")]
@@ -2067,6 +2093,7 @@ class MergeTests(unittest.TestCase):
         for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
             for index in (1, repeat):
                 rows.append({
+                    "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
                     "scenario": "wild-cold-boot", "agent": agent, "arm": arm, "repeat": index,
                     "status": "ok", "completed": True, "steps": 10, "steps_source": "agent-events",
                     "command_steps": 10, "oberth_calls": 1, "oberth_output_bytes": 0,
@@ -2109,6 +2136,52 @@ class MergeTests(unittest.TestCase):
         self.assertEqual({row["agent"] for row in report["summary"]}, {"claude", "codex"})
         self.assertTrue(all(row["comparable"] for row in report["summary"]))
         self.assertEqual(report["comparison"][0]["steps_ratio"], 1.0)
+
+    def test_merge_never_overwrites_a_model_failure_with_a_later_success(self):
+        from oberth_eval.runner import merge_reports
+
+        failed = self.shard("claude")
+        failed["runs"][0].update(status="agent_error", completed=False)
+        a = self.write(failed, "failed.json")
+        b = self.write(self.shard("claude"), "good.json")
+        for paths in ([a, b], [b, a]):
+            out = Path(self.tmp.name) / "merged"
+            self.assertEqual(merge_reports(paths, out, require_comparable=False), 1)
+            self.assertFalse((out / "report.json").exists())
+
+    def test_retry_can_replace_a_harness_failure_in_either_order(self):
+        from oberth_eval.runner import merge_reports
+
+        failed = self.shard("claude")
+        failed["runs"] = [dict(failed["runs"][0], status="harness_error", completed=False)]
+        a = self.write(failed, "failed.json")
+        b = self.write(self.shard("claude"), "valid.json")
+        for paths in ([a, b], [b, a]):
+            out = Path(self.tmp.name) / "merged"
+            self.assertEqual(merge_reports(paths, out, require_comparable=True), 0)
+            merged = json.loads((out / "report.json").read_text())
+            self.assertEqual([row["status"] for row in merged["runs"]], ["ok"] * 4)
+
+    def test_missing_arm_and_different_rounds_fail_the_matrix(self):
+        from oberth_eval.runner import merge_reports
+
+        for mode in ("missing", "shifted", "wrong-build", "out-of-range"):
+            shard = self.shard("claude")
+            if mode == "missing":
+                shard["runs"] = shard["runs"][:2]
+            elif mode == "shifted":
+                shard["repeat"] = 3
+                shard["runs"][-1]["repeat"] = 3
+            elif mode == "wrong-build":
+                for row in shard["runs"]:
+                    row["build_sha"] = "def"
+            else:
+                for row in shard["runs"]:
+                    row["repeat"] += 1
+            src = self.write(shard, mode + ".json")
+            with self.subTest(mode=mode):
+                out = Path(self.tmp.name) / mode
+                self.assertEqual(merge_reports([src], out, require_comparable=True), 1)
 
     def test_shards_with_different_builds_are_refused(self) -> None:
         import oberth_eval.cli as agent_eval_cli
@@ -2249,6 +2322,7 @@ class MergeUnionTests(unittest.TestCase):
             for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
                 for repeat in (1, 2):
                     rows.append({
+                        "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
                         "scenario": scenario, "agent": agent, "arm": arm, "repeat": repeat,
                         "status": "ok", "completed": True, "steps": 8, "steps_source": "agent-events",
                         "command_steps": 8, "oberth_calls": 1, "oberth_output_bytes": 0,
