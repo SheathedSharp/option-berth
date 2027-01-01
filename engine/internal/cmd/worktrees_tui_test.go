@@ -51,6 +51,45 @@ func sampleWorktreesDoc(idleGoneCount int) worktreesDocument {
 	return worktreesDocument{Worktrees: rows, runtimeReachable: true}
 }
 
+func TestWorktreesTUIInventoryFailureAndRecovery(t *testing.T) {
+	now := time.Now()
+	row := worktreeIdentityRow{Identity: "wt_0123456789ab", Group: "demo"}
+	doc := worktreesDocument{Worktrees: []worktreeIdentityRow{row}, StateInventoryError: "State branches unknown. Check unit.json records before cleanup."}
+	m := newWorktreesTUIModel(doc, worktreesTabActive, "", display.Palette{}, now)
+	if len(m.VisibleRows()) != 1 {
+		t.Fatal("checkout with unknown state was hidden")
+	}
+	assertWarning := func(want bool) {
+		t.Helper()
+		for _, width := range []int{44, 80, 120} {
+			lines := m.Render(width, 16)
+			out := strings.Join(lines, "\n")
+			if strings.Contains(out, "State branches unknown") != want || strings.Contains(out, "state prune") {
+				t.Fatalf("warning=%t, frame:\n%s", want, out)
+			}
+			for _, line := range lines {
+				if display.DisplayWidth(line) > width {
+					t.Fatalf("width %d overflow: %s", width, line)
+				}
+			}
+		}
+	}
+	assertWarning(true)
+	m.mode = worktreesModeDetail
+	m.detail = worktreeDetailSnapshot{Row: row, StateInventoryError: doc.StateInventoryError}
+	assertWarning(true)
+	m.detail.Row.Exists = true
+	m.detail.Err = "service read failed"
+	assertWarning(true)
+	m.mode = worktreesModeList
+	doc.StateInventoryError = ""
+	m.UpdateDoc(doc, now)
+	assertWarning(false)
+	if len(m.VisibleRows()) != 0 {
+		t.Fatal("idle checkout still shown after inventory recovered")
+	}
+}
+
 func TestWorktreesTUITabsHideIdleGoneByDefaultAndSwitchCleanly(t *testing.T) {
 	now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
 	doc := sampleWorktreesDoc(141)

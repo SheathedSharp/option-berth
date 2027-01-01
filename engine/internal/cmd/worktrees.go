@@ -150,12 +150,13 @@ func worktreesRun(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	printWorktrees(os.Stdout, doc.Worktrees, worktreesDisplayOpts{
-		GoneOnly:         worktreesGoneFlag,
-		IncludeAll:       worktreesAllFlag,
-		RuntimeReachable: doc.runtimeReachable,
-		RuntimeNote:      doc.runtimeNote,
-		CurrentRoot:      currentWorktreeRoot(),
-		Width:            terminal.Width(),
+		GoneOnly:            worktreesGoneFlag,
+		IncludeAll:          worktreesAllFlag,
+		RuntimeReachable:    doc.runtimeReachable,
+		RuntimeNote:         doc.runtimeNote,
+		StateInventoryError: doc.StateInventoryError,
+		CurrentRoot:         currentWorktreeRoot(),
+		Width:               terminal.Width(),
 	})
 	return nil
 }
@@ -297,12 +298,13 @@ func checkoutExists(root string) bool {
 }
 
 type worktreesDisplayOpts struct {
-	GoneOnly         bool
-	IncludeAll       bool
-	RuntimeReachable bool
-	RuntimeNote      string
-	CurrentRoot      string
-	Width            int
+	StateInventoryError string
+	GoneOnly            bool
+	IncludeAll          bool
+	RuntimeReachable    bool
+	RuntimeNote         string
+	CurrentRoot         string
+	Width               int
 }
 
 func currentWorktreeRoot() string {
@@ -335,12 +337,9 @@ func worktreeHasAlerts(row worktreeIdentityRow) bool {
 	return row.OpenAlerts != nil && *row.OpenAlerts > 0
 }
 
-func worktreeIsActionableGone(row worktreeIdentityRow) bool {
-	return !row.Exists && (worktreeHasRunning(row) || worktreeHasState(row))
-}
-
-func worktreeIsActive(row worktreeIdentityRow) bool {
-	return row.Exists || worktreeIsActionableGone(row)
+func worktreeIsActive(row worktreeIdentityRow, inventoryError string) bool {
+	// Only hide gone checkouts after the inventory rules out retained state.
+	return row.Exists || worktreeHasRunning(row) || worktreeHasState(row) || inventoryError != ""
 }
 
 func worktreeIsHere(row worktreeIdentityRow, currentRoot string) bool {
@@ -899,6 +898,9 @@ func formatWorktreeDataPal(row worktreeIdentityRow, width int, pal display.Palet
 
 func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDisplayOpts) {
 	pal := display.Palette{Enabled: !display.NoColor}
+	if opts.StateInventoryError != "" {
+		fmt.Fprintln(out, pal.Yellow(opts.StateInventoryError))
+	}
 	if len(rows) == 0 {
 		if opts.GoneOnly {
 			fmt.Fprintln(out, pal.Dim("No worktree identities have a missing checkout."))
@@ -910,26 +912,21 @@ func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDis
 
 	sorted := sortWorktreesForHuman(rows, opts.CurrentRoot)
 
-	presentCount, goneCount, actionableGoneCount, idleGoneCount := 0, 0, 0, 0
+	presentCount, goneCount := 0, 0
 	for _, row := range sorted {
 		if row.Exists {
 			presentCount++
 		} else {
 			goneCount++
-			if worktreeIsActionableGone(row) {
-				actionableGoneCount++
-			} else {
-				idleGoneCount++
-			}
 		}
 	}
 
 	visible := sorted
 	hiddenGone := 0
 	if !opts.GoneOnly && !opts.IncludeAll {
-		visible = make([]worktreeIdentityRow, 0, presentCount+actionableGoneCount)
+		visible = make([]worktreeIdentityRow, 0, len(sorted))
 		for _, row := range sorted {
-			if worktreeIsActive(row) {
+			if worktreeIsActive(row, opts.StateInventoryError) {
 				visible = append(visible, row)
 			} else {
 				hiddenGone++
@@ -1001,7 +998,7 @@ func printWorktrees(out io.Writer, rows []worktreeIdentityRow, opts worktreesDis
 			break
 		}
 	}
-	if hasGoneState {
+	if hasGoneState && opts.StateInventoryError == "" {
 		hints = append(hints, fmt.Sprintf("  %s  oberth state prune", pal.Yellow("prune data:")))
 	}
 	alertHints := 0

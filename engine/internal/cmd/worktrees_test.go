@@ -83,6 +83,16 @@ func TestWorktreesInventoryFailureAndRecovery(t *testing.T) {
 			if row.Identity != id || row.StateBranches != nil || row.StateDeltaBytes != nil {
 				t.Fatalf("unexpected checkout facts: %+v", row)
 			}
+			detail := loadWorktreeDetailSnapshot(context.Background(), row, true)
+			if detail.StateInventoryError != doc.StateInventoryError || detail.State != nil {
+				t.Fatalf("detail inventory = %+v", detail)
+			}
+		}
+		var table bytes.Buffer
+		printWorktrees(&table, doc.Worktrees, worktreesDisplayOpts{StateInventoryError: doc.StateInventoryError, Width: 100})
+		if strings.Contains(table.String(), "unit.json") != failed || strings.Contains(table.String(), "state prune") ||
+			(failed && rows > 0 && !strings.Contains(table.String(), id)) {
+			t.Fatalf("worktrees table = %s", table.String())
 		}
 		snap, err := (&cmdMCPBackend{noRuntimeService: true}).Worktrees(context.Background(), mcp.WorktreesRequest{})
 		if err != nil || len(snap.Worktrees) != rows || snap.StateInventoryError != doc.StateInventoryError {
