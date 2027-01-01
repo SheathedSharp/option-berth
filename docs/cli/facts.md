@@ -124,18 +124,19 @@ Running services also carry `manifest_hash` and `runtime_spec_hash`; when they d
 be restarted with `oberth restart --only <service>`. The hash covers executable declarations
 (command, cwd, ports, health, dependencies) and excludes environment values and `sources:`.
 
-If a running service captured its code identity at start, `status` recomputes content fingerprints
-along `sources:` and publishes `code_changed_since_start`. `false` means verified unchanged; `true`
-includes `code_changed_files` when exact counts fit storage limits plus `code_hint`
-(`oberth restart --only <service>`). `code_head` records the start commit inside Git. Absence means
-**unknown** (older run, deleted snapshot, or unreadable source), never "unchanged". Clients holding
-group rows read the same comparison via `groups.code`, with the same null-means-unknown rule.
+`status` compares the files under `sources:` with the startup snapshot.
+`code_changed_since_start` is `false` for matching contents and `true` for differences.
+For differences, read `code_hint` and, when available, the exact `code_changed_files` count.
+`code_head` records the startup commit inside Git. Both `status` and `groups.code` report
+**unknown** (absent or null) when the sources are unreadable, the snapshot lacks directory
+identity or the service working directory was replaced at the same path. A new run can
+record a baseline on a filesystem that provides directory identity.
 
-For a run started by this engine, `executable_path` is the resolved binary, `executable_modified_at`
-is its current mtime, and `executable_changed_since_start` is `true` when rebuilt after launch.
-This is the compiled-binary counterpart to `sources:` (interpreter scripts remain covered by
-`sources:`). Absence means **unknown** (legacy run, unresolvable path, or removed file), never
-"unchanged".
+`executable_path` names the program started by the engine. For a regular file,
+`executable_modified_at` gives its current modification time. `executable_changed_since_start`
+is true when that time exceeds the reported start time by more than one second.
+A missing or non-regular file leaves the comparison unknown. Source contents and timestamps
+alone cannot tell which build a process loaded or whether a hot reload succeeded.
 
 When the listener table cannot be trusted (for example an agent sandbox refuses system introspection),
 `status` still returns the manifest, services, run records, log paths and recent exits; the top level

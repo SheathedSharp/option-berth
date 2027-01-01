@@ -12,8 +12,8 @@ default guide for "start it and tell me why it is not running".
    present (a stopped service has no `health`; absence means unknown, not a
    negative result; `unknown` with `reason: pending` means the first probe has
    not run yet), the current exit reason and code, `code_changed_since_start`,
-   `executable_changed_since_start` (a directly-run binary rebuilt after the
-   run started), the attributed listeners, `worktree.ad_hoc_runs` (each run's
+   `executable_changed_since_start` (the executable's modification time
+   compared with startup), the attributed listeners, `worktree.ad_hoc_runs` (each run's
    `run_id`, `name`, recorded `cmd`/`cwd`/`started_at` and `ports`),
    `worktree.unowned_ports` (listeners no run owns), the additive `diagnosis`
    object when faults or drifts exist, and the top-level `observation`.
@@ -238,7 +238,7 @@ document. Read one shape, not both.
 | `stopped` / `exited` (code 0) | Normal stop or clean exit, not a failure. | Report the state; do not "recover" it. |
 | `health_status.status: fail` in the full document, `health.status: fail` in the brief (with `code`/`reason`) | A listener exists but the declared health probe failed. | Read the log; for an HTTP path check the route, for `{tcp: port}` confirm the port matches the declared `port`, for `{command: ...}` run that command in the service cwd and read `reason`. Fix it and `restart --only <service>`. |
 | `manifest_runtime_mismatch: true` | The running process predates the current manifest. | `oberth restart --only <service>`. Do not kill by PID. |
-| `code_changed_since_start: true` | The source under `sources:` changed after this run started, so the process is still executing older code. `code_changed_files` is the count when known; `code_hint` names the restart. | `oberth restart --only <service>`, then re-read status and confirm the field is `false` before trusting an unchanged HTTP result. A missing field is unknown, not "unchanged". |
+| `code_changed_since_start: true` | Files under `sources:` differ from the startup snapshot. `code_changed_files` is the count when known. A missing or null verdict means unknown. | Check the build or hot reload result for this run. Review `code_hint` and the binding before any restart. Source equality and HTTP success alone cannot confirm the loaded version. |
 | `machine:` entry `listening: false` | A read-only dependency is not listening. Check `machine[].listening_known` first: `false` means the table cannot see the port's owner, so report unknown; only `true` makes the absence a fact. | Report the fact, or the unknown. `up`/`down` never operate `machine:` entries. If no declared service `depends_on` it, stop here. |
 | `outside_home` | The worktree is outside `HOME` and was not allowed. | Ask the person; `--allow-outside-home` is their decision, not a default fix. |
 

@@ -26,7 +26,7 @@ Each entry in `services`:
 | `cwd` | Working directory, relative to the directory holding `oberth.yaml`. | `start_failed` when it is unusable. |
 | `prepare` | A command that runs before `cmd` on `up` and `restart`; its failure prevents the long-lived start. Use it when the artifact must be rebuilt from this checkout (a jar, generated config, code generation). | A prepare failure; a stale or missing generated artifact. |
 | `prepare_inputs` | Files the prepare command reads, relative to `cwd`. When their contents are unchanged, `up` skips prepare. | A prepare that reruns unnecessarily, or a stale result when the inputs are not declared. |
-| `sources` | Files or directories whose contents identify the code this run is executing, relative to `cwd`. Omitted means `cwd`; `sources: []` opts a self-reloading service out. | `code_changed_since_start: true`; the running process is older than the source on disk. |
+| `sources` | Files or directories to compare against startup, relative to `cwd`. Omitted means `cwd`. Use `sources: []` to disable the comparison. | `code_changed_since_start: true` means the files differ from the startup snapshot. Check loading separately. |
 | `port` | A fixed number from 1–65535, or `auto`. `status` reports the running address as `port_actual`. | `port_occupied`; an auto port that is not yet assigned. |
 | `health` | An HTTP path, `{tcp: port}`, or `{command: ...}`. `up --wait` and dependency waits use it. | `health.status: fail` in the brief document, `health_status.status: fail` in the full one; `ready_timeout`; and a dependency that never becomes ready. |
 | `depends_on` | Declared services that must be started first; a portless dependency is ready when its run is active, a ported one when it listens (and is healthy when declared). | `dependency_not_ready`, `dependency_timeout`. |
@@ -198,8 +198,9 @@ sources: []              # do not check; the service reloads its own code
   repository root) report a change together. Declare each service's real
   `sources:` when only one of them should be restarted.
 - `status` recomputes the fingerprint for running services. A missing
-  `code_changed_since_start` means **unknown** (an older run, a deleted
-  snapshot, or unreadable sources), not "unchanged".
+  or null `code_changed_since_start` means **unknown**. This includes a
+  replacement working directory, a snapshot without directory identity,
+  or unreadable sources.
 - `code_changed_files` is exact only when the per-file snapshot was kept; a
   very large source set may answer the boolean without a count.
 
