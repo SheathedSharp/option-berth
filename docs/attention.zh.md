@@ -94,7 +94,7 @@ oberth hooks remove --agent claude --global
 
 - **`oberth hook session-start`（只读风险提醒）：** 保持严格只读，且对常规无 `oberth.yaml` 仓库默认静默（不在纯编码或干净单仓会话里注入接入噪音）。仅当检测到当前仓库或兄弟工作树存在运行中/已退出的外部 Compose 容器，或 Compose 文件存在静态冲突风险（如固定 `container_name` 或 linked worktree 固定宿主机端口）时，才输出一行指向 `oberth_inspect` 的只读提醒。已有 `oberth.yaml` 的仓库保持静默。
 - **`oberth hook pre-tool`（清单变更 diff 确认）：** 保持严格只读，绝不代写 `oberth.yaml`。放行新建 `oberth.yaml` 与所有只读操作；当编程助手试图修改、覆写或删除**已存在**的 `oberth.yaml` 时，计算统一 diff 并触发宿主原生确认提示，让人在落盘前审阅精确变更。
-- **`oberth hook post-tool`（去重中途告警）：** 读取当前工作树的 notes 文件并按宿主格式输出上下文（Claude 限制为至多 500 字符的 `additionalContext`）。每条提示按发现签名只投递一次，并与 `oberth mcp` 随路 `alerts` 在文件锁下共享同一份落盘投递游标，同时启用 hooks 与 MCP 绝不重复刷屏。
+- **`oberth hook post-tool`（中途告警）** 读取当前工作树的提示，按宿主格式输出上下文（Claude 的 `additionalContext` 至多 500 个字符）。Hook 与 MCP 的 `alerts` 共享投递记录。任一渠道记录投递后，本次故障的内容没有变化就不会重复提醒。故障恢复后再次发生，即使在同一个 MCP 会话也可以收到新提醒。上一次故障的迟到回执不会屏蔽新提醒。
 - **`oberth hook stop`（退出守卫）：** 从 stdin 读取 Stop JSON；当 `stop_hook_active` 为 true 或 `loop_count > 0` 时保持沉默；仅当严重或高危提示、或 `human_decision` 提示仍未投递且通过焦点过滤策略时，返回带有限原因的 `decision: "block"`。
 
 如果 `api` 依赖 `state:db`，即使 `api` 仍能响应请求，两个 Hook 也都能报告数据库故障。Hook 会核对受影响的服务是否在当前工作树的清单中。简报放不下的提示会留给下一次 Hook 或 MCP 调用。

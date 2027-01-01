@@ -110,6 +110,71 @@ func TestEngineObserveLifecycleDerivesRedactsDeliversResolvesAndReopens(t *testi
 	}
 }
 
+func TestDelayedDeliveryDoesNotAcknowledgeRecurrence(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	// Even identical wall times, revisions and signatures can be separate faults.
+	now := time.Unix(1800000000, 0)
+	opts := Options{Home: home, Now: func() time.Time { return now }}
+	e := New(opts)
+	mark := func() attn.DeliveredNoteMark {
+		t.Helper()
+		doc := attn.ReadLiveNotes(home, root)
+		if len(doc.Notes) != 1 {
+			t.Fatalf("live notes: %+v", doc)
+		}
+		n := doc.Notes[0]
+		return attn.DeliveredNoteMark{ID: n.ID, Occurrence: n.Occurrence,
+			ContentSig: attn.LiveNoteContentSignature(n), WorldRevision: doc.WorldRevision}
+	}
+	e.Observe(brokenWorld(root, "same"))
+	old := mark()
+	e.Observe(healthyWorld(root, "healthy"))
+	e = New(opts)
+	e.Observe(brokenWorld(root, "same"))
+	current := mark()
+	if old.Occurrence == "" || current.Occurrence == old.Occurrence || current.ContentSig != old.ContentSig {
+		t.Fatalf("unexpected occurrence transition: %+v -> %+v", old, current)
+	}
+	if err := e.Store().MarkNotesDelivered(root, []attn.DeliveredNoteMark{old}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.Store().TakeMidTurnBrief(root); !ok {
+		t.Fatal("previous delivery hid the reopened note")
+	}
+	e.Observe(brokenWorld(root, "unrelated"))
+	if next := mark(); next.Occurrence != current.Occurrence {
+		t.Fatal("unrelated revision created another occurrence")
+	}
+	if _, ok := e.Store().TakeMidTurnBrief(root); ok {
+		t.Fatal("same occurrence delivered twice")
+	}
+}
+
+func TestRecurrenceStartsWithFreshEvidence(t *testing.T) {
+	root := t.TempDir()
+	now := time.Unix(1800000000, 0)
+	broken := brokenWorld(root, "same")
+	first, _ := DeriveNotes(broken, WorktreeNotes{}, now)
+	if first.Notes[0].FirstError == "" {
+		t.Fatal("fixture needs a first error")
+	}
+	// A pre-upgrade note has no occurrence. Ordinary scans keep its cursor.
+	first.Notes[0].Occurrence = ""
+	first.Notes[0].Status = NoteDelivered
+	first.Notes[0].DeliveredSig = NoteDeliverySignature(first.Notes[0])
+	steady, _ := DeriveNotes(broken, first, now)
+	if NoteNeedsDelivery(steady.Notes[0], steady.WorldRevision) {
+		t.Fatal("upgrading a live note triggered a duplicate")
+	}
+	resolved, _ := DeriveNotes(healthyWorld(root, "ok"), steady, now)
+	broken.Diagnosis.RootCauses[0].FirstError = ""
+	reopened, _ := DeriveNotes(broken, resolved, now)
+	n := reopened.Notes[0]
+	if n.FirstError != "" || n.Occurrence == "" || n.Status != NoteOpen || !NoteNeedsDelivery(n, reopened.WorldRevision) {
+		t.Fatalf("reopened note inherited previous evidence: %+v", n)
+	}
+}
+
 func TestSharedMCPAndHookDeliveryCursorPreventsDuplicateDelivery(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -122,6 +187,7 @@ func TestSharedMCPAndHookDeliveryCursorPreventsDuplicateDelivery(t *testing.T) {
 		t.Fatalf("live notes = %+v", live.Notes)
 	}
 	mark := attn.DeliveredNoteMark{
+		Occurrence:    live.Notes[0].Occurrence,
 		ID:            live.Notes[0].ID,
 		WorldRevision: live.WorldRevision,
 		ContentSig:    attn.LiveNoteContentSignature(live.Notes[0]),

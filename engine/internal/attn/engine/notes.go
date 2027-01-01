@@ -49,6 +49,7 @@ const (
 // FirstError is redacted by attn.RedactLine before it is persisted.
 type Note struct {
 	ID            string                  `json:"id"`
+	Occurrence    string                  `json:"occurrence,omitempty"`
 	WorktreeID    string                  `json:"worktree_id"`
 	WorktreeRoot  string                  `json:"worktree_root,omitempty"`
 	Group         string                  `json:"group,omitempty"`
@@ -93,15 +94,16 @@ type FocusSignal struct {
 
 // WorktreeNotes is the whole document for one worktree.
 type WorktreeNotes struct {
-	Schema        string                  `json:"schema"`
-	WorktreeID    string                  `json:"worktree_id"`
-	WorktreeRoot  string                  `json:"worktree_root,omitempty"`
-	Group         string                  `json:"group,omitempty"`
-	WorldRevision string                  `json:"world_revision,omitempty"`
-	WorldHealth   runtimecore.WorldHealth `json:"world_health,omitempty"`
-	UpdatedAt     string                  `json:"updated_at,omitempty"`
-	Focus         *WorktreeFocus          `json:"focus,omitempty"`
-	Notes         []Note                  `json:"notes,omitempty"`
+	LastOccurrence uint64                  `json:"last_occurrence,omitempty"`
+	Schema         string                  `json:"schema"`
+	WorktreeID     string                  `json:"worktree_id"`
+	WorktreeRoot   string                  `json:"worktree_root,omitempty"`
+	Group          string                  `json:"group,omitempty"`
+	WorldRevision  string                  `json:"world_revision,omitempty"`
+	WorldHealth    runtimecore.WorldHealth `json:"world_health,omitempty"`
+	UpdatedAt      string                  `json:"updated_at,omitempty"`
+	Focus          *WorktreeFocus          `json:"focus,omitempty"`
+	Notes          []Note                  `json:"notes,omitempty"`
 }
 
 const (
@@ -250,7 +252,7 @@ func (s NoteStore) MarkNotesDelivered(root string, marks []attn.DeliveredNoteMar
 			if !ok {
 				continue
 			}
-			if NoteDeliverySignature(*note) != mark.ContentSig {
+			if note.Occurrence != mark.Occurrence || NoteDeliverySignature(*note) != mark.ContentSig {
 				continue
 			}
 			if note.DeliveredSig == mark.ContentSig {
@@ -272,37 +274,6 @@ func (s NoteStore) MarkNotesDelivered(root string, marks []attn.DeliveredNoteMar
 			return nil
 		}
 		doc.UpdatedAt = stamp
-		return s.Save(doc)
-	})
-}
-
-// MarkDelivered records that the notes active at revision were shown to an
-// agent turn.
-func (s NoteStore) MarkDelivered(root, revision string, at time.Time) error {
-	if strings.TrimSpace(revision) == "" {
-		return errors.New("attention notes: revision is required")
-	}
-	return s.withLock(root, func() error {
-		doc, err := s.Load(root)
-		if err != nil {
-			return err
-		}
-		changed := false
-		for i := range doc.Notes {
-			note := &doc.Notes[i]
-			if !note.live() || note.DeliveredRev == revision {
-				continue
-			}
-			stampDelivery(note, revision, at.UTC().Format(time.RFC3339Nano))
-			if note.Status == NoteOpen {
-				note.Status = NoteDelivered
-			}
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		doc.UpdatedAt = at.UTC().Format(time.RFC3339Nano)
 		return s.Save(doc)
 	})
 }

@@ -23,6 +23,7 @@ type LiveWorktreeFocus struct {
 
 // LiveNote is one attention note row the Runtime Service persists on disk.
 type LiveNote struct {
+	Occurrence    string        `json:"occurrence,omitempty"`
 	ID            string        `json:"id"`
 	WorldRevision string        `json:"world_revision,omitempty"`
 	Status        string        `json:"status"`
@@ -42,6 +43,7 @@ type LiveNote struct {
 // DeliveredNoteMark records that an MCP tool call delivered a note at a
 // specific content signature so hooks and MCP share one delivery cursor on disk.
 type DeliveredNoteMark struct {
+	Occurrence    string
 	ID            string
 	WorldRevision string
 	ContentSig    string
