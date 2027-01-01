@@ -150,3 +150,50 @@ func TestPruneKeepsTheMirrorEntryWhenTheDurableAppendFails(t *testing.T) {
 		t.Fatalf("the in-memory ending was lost: %+v", reg.Exits())
 	}
 }
+
+func TestRestoreRetriesFailedExitBeforeDroppingMirror(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	entry := runs.Entry{ID: "retry", PID: 424248, Group: "demo", Name: "api",
+		StartedAt: "2026-11-16T08:00:00.123456789Z", LogOffset: 87}
+	if err := runs.Add(entry); err != nil {
+		t.Fatal(err)
+	}
+	reg := testRegistry()
+	reg.Mirror = true
+	closed := openExitStore(t)
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reg.SetHistoryStore(closed)
+	restore := func() {
+		t.Helper()
+		if n, err := reg.ImportLegacy(); err != nil || n != 0 {
+			t.Fatalf("ImportLegacy = %d, %v", n, err)
+		}
+		if len(reg.Exits()) != 1 {
+			t.Fatalf("in-memory exits = %+v", reg.Exits())
+		}
+	}
+	restore()
+	first := reg.Exits()[0]
+	restore()
+	if _, ok := runs.Snapshot().LookupByPID(entry.PID); !ok {
+		t.Fatal("retry discarded the mirror while SQLite was still unavailable")
+	}
+	db := openExitStore(t)
+	reg.SetHistoryStore(db)
+	restore()
+	if _, ok := runs.Snapshot().LookupByPID(entry.PID); ok {
+		t.Fatal("mirror remains after commit")
+	}
+	// Replay the file as if the host had stopped between SQLite commit and file replacement.
+	if err := runs.Add(entry); err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	rows, err := db.RunExits(0)
+	if err != nil || len(rows) != 1 || rows[0].ID != entry.ID || rows[0].LogOffset != entry.LogOffset ||
+		!rows[0].ExitedAt.Equal(first.ExitedAt) || rows[0].Reason != ReasonEndedUnobserved {
+		t.Fatalf("durable exit after retries = %+v, err = %v", rows, err)
+	}
+}

@@ -83,3 +83,33 @@ func TestRunExitRenameUsesOriginalNamesForChainsAndSwaps(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureRunExitPreservesKnownOutcomeAndDistinguishesGenerations(t *testing.T) {
+	s := openTemp(t)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 123, time.UTC)
+	first := RunExitRow{ID: "run", PID: 42, StartedAt: start, ExitedAt: start.Add(time.Second), Reason: "crashed", Code: 7}
+	if err := s.AppendRunExit(first); err != nil {
+		t.Fatal(err)
+	}
+	retry := first
+	retry.Reason, retry.Code, retry.ExitedAt = "unobserved", -1, start.Add(2*time.Second)
+	next := retry
+	next.StartedAt = start.Add(time.Nanosecond)
+	otherID := retry
+	otherID.ID = "another"
+	otherPID := retry
+	otherPID.PID++
+	for _, row := range []RunExitRow{retry, next, next, otherID, otherPID} {
+		if err := s.EnsureRunExit(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.RunExits(0)
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("generation rows = %+v, %v", rows, err)
+	}
+	got := rows[len(rows)-1]
+	if got.Reason != first.Reason || got.Code != first.Code || !got.ExitedAt.Equal(first.ExitedAt) {
+		t.Fatalf("recovery replaced known outcome: %+v", got)
+	}
+}
