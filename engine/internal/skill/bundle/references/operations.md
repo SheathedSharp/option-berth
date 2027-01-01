@@ -55,6 +55,10 @@ live run has it. If the run predates recorded argv, the `not_found` hint prints
 the recorded start line instead; do not reconstruct the command from `cmd` by
 guessing at quotes. `restart --only` still accepts only declared services.
 
+For a blueprint run, check `oberth blueprint show --json` in its checkout.
+The binding may have changed. Neither `restart --run` nor MCP restart by
+`run_id` can replay it. Keep the process running while checking the binding.
+
 `restart` prints a warning before stopping when a running service's `sources:`
 changed since it started, or its executable was rebuilt after the run. The
 warning does not rebuild anything: report it, and build first when the task

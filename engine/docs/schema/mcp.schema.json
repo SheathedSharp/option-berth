@@ -137,7 +137,7 @@
     },
     {
       "name": "oberth_restart",
-      "description": "Restart specific services, all=true, or one run_id (mutually exclusive).",
+      "description": "Restart specific manifest services, all=true, or one run_id (mutually exclusive). Blueprint runs cannot be replayed by run_id. Check the binding first.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

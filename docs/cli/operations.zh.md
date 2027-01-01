@@ -141,7 +141,12 @@ JSON 值，不混入诊断。旧 runtime service 不认识 `progress`，旧 CLI 
 `run_id`、`pid`、`log_path`。精确运行停止需要宿主声明 `groups.kill.runs`；旧宿主会被拒绝，
 而不是把停止放宽到整个服务或组。
 
-不带 `--run` 时，清单没有声明的运行不能重启。`restart --only` 点名这类运行且运行账本认识它时，
+若账本记录该运行来自绑定声明，`restart --run` 和带 `run_id` 的 MCP `oberth_restart` 都会在停止或
+启动进程前返回 `invalid_params`。这也适用于已退出的运行。仅凭命令参数无法还原准备步骤、
+运行时引用和绑定代际。当前绑定可能已变化，请先在原工作树用 `oberth blueprint show --json`
+核对，再决定是否执行 `oberth up --blueprint`。
+
+清单外的临时运行需要用 `--run` 重启。`restart --only` 点名这类运行且运行账本认识它时，
 `not_found` 的 hint 会打印记录下来的启动命令（cwd、group、name、port 与命令），而不是指回
 `status`。这条 hint 不依赖清单是否存在：worktree 里根本没有 `oberth.yaml` 时同样给出记录下来的
 启动命令，因为知道这条命令的是运行账本而不是清单。账本不认识的名称则回到「没有可用清单」的
