@@ -56,6 +56,24 @@ Evaluation uses a strict two-layer architecture:
    citations), and enforces the hard physical floor (`physical_override_flagged`).
    When unconfigured, `llm_judge` remains `null`.
 
+## Resuming an experiment
+
+Use `--resume <journal.json>` with the same binary, skill, provider options,
+prompts and frozen manifest. You can increase `--repeat`. The runner checks
+the old seed before setting up the judge. It also checks the timeout, failure
+limit, execution user, Linux namespace mode, local authentication mode,
+forwarded variable names and restricted paths. Reports retain a fingerprint
+of the extra restricted paths. Changing any of these conditions requires a
+separate experiment.
+
+`--model AGENT=MODEL` records a label. Select the actual model with the
+provider's CLI arguments via `--agent-arg`. The harness compares those
+arguments and labels but cannot verify which model the provider served.
+
+If an older journal lacks `run_conditions`, use `--report-only <journal.json>`
+to inspect it. Start a new run to collect comparable observations. By default
+a retry keeps model failures. `--retry-agent-errors` explicitly reruns them.
+
 ## Commands
 
 ```bash
