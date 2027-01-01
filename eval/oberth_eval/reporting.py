@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import statistics
@@ -120,6 +121,12 @@ def paired_samples(rows: list[dict[str, Any]], *, repeat: int | None = None) -> 
             return []
         sample: dict[str, Any] = {"repeat": index}
         if row["scenario"].startswith("wild-"):
+            prompt = row.get("prompt")
+            seed = row.get("seed")
+            if not isinstance(prompt, str) or not prompt.strip() or type(seed) is not int:
+                return []
+            sample["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
+            sample["seed"] = seed
             repo = row.get("repo_meta")
             if not isinstance(repo, dict):
                 return []
@@ -756,8 +763,10 @@ def render_markdown(payload: dict[str, Any]) -> str:
             "|---:|---|---:|---:|---:|",
         ])
         for idx, item in enumerate(agg_rank, start=1):
+            if idx == 1 or item["mean_rank"] != agg_rank[idx - 2]["mean_rank"]:
+                place = idx
             lines.append(
-                f"| {idx} | {item['arm']} | {item['comparisons']} | "
+                f"| {place} | {item['arm']} | {item['comparisons']} | "
                 f"{item['first_place_clean_wins']} | {item['mean_rank']} |"
             )
 

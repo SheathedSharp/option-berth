@@ -576,7 +576,7 @@ class ReportTests(unittest.TestCase):
 
     def test_pairing_checks_each_round_and_checkout(self):
         rows = [
-            dict(self.row("wild-cold-boot", "a", repeat=i, completed=True), arm=arm,
+            dict(self.row("wild-cold-boot", "a", repeat=i, completed=True), arm=arm, seed=42, prompt="start",
                  repo_meta={"repo_full_name": "example/app", "commit_sha": str(i) * 40})
             for arm in ("native", "oberth") for i in (1, 2)
         ]
@@ -2093,7 +2093,7 @@ class MergeTests(unittest.TestCase):
         for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
             for index in (1, repeat):
                 rows.append({
-                    "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
+                    "seed": 42, "prompt": "start", "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
                     "scenario": "wild-cold-boot", "agent": agent, "arm": arm, "repeat": index,
                     "status": "ok", "completed": True, "steps": 10, "steps_source": "agent-events",
                     "command_steps": 10, "oberth_calls": 1, "oberth_output_bytes": 0,
@@ -2322,7 +2322,7 @@ class MergeUnionTests(unittest.TestCase):
             for arm in (models_lib.ARM_OBERTH, models_lib.ARM_NATIVE):
                 for repeat in (1, 2):
                     rows.append({
-                        "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
+                        "seed": 42, "prompt": "start", "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
                         "scenario": scenario, "agent": agent, "arm": arm, "repeat": repeat,
                         "status": "ok", "completed": True, "steps": 8, "steps_source": "agent-events",
                         "command_steps": 8, "oberth_calls": 1, "oberth_output_bytes": 0,

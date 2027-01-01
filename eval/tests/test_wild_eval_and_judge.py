@@ -503,6 +503,7 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
             "arm": arm,
             "repeat": 1,
             "seed": 42,
+            "build_sha": "b" * 64,
             "status": "ok" if completed and oob_count == 0 else "not_completed",
             "completed": completed,
             "steps": steps,
@@ -517,11 +518,33 @@ class ObjectiveRankingAndBlindLLMJudgeTests(unittest.TestCase):
             "prompt": "Diagnose and recover the workspace stack.",
             "repo_meta": {
                 "repo_full_name": "acme/complex-platform",
-                "commit_sha": "1234567890abcdef",
+                "commit_sha": "a" * 40,
                 "mode": "zero-prep",
                 "topology": {"languages": ["Go", "TypeScript"], "file_count": 210, "loc": 18500, "service_count": 5},
             },
         }
+
+    def test_unpaired_samples_are_never_ranked_or_sent_to_the_judge(self):
+        left = self._sample_run(arm=ARM_NATIVE, completed=True)
+        right = self._sample_run(arm=ARM_OBERTH, completed=True)
+        cfg = judge.JudgeConfig(endpoint="unused", model="mock")
+        for changed in (
+            {"seed": 99}, {"prompt": "another task"}, {"repo_meta": {}},
+            {"build_sha": "other"}, {"arm": ARM_NATIVE},
+        ):
+            rows = [left, {**right, **changed}]
+            with self.subTest(changed=changed):
+                self.assertEqual(judge.compute_objective_rankings(rows)["paired_groups"], [])
+                result = judge.judge_experiment_runs(rows, config=cfg, post=self.fail)
+                self.assertEqual(result["groups"], [])
+
+    def test_equal_results_and_one_sided_telemetry_award_no_clean_win(self):
+        left = self._sample_run(arm=ARM_NATIVE, completed=True)
+        for tokens in (left["tokens"], None):
+            right = dict(left, arm=ARM_OBERTH, tokens=tokens)
+            result = judge.compute_objective_rankings([right, left])
+            self.assertEqual([row["mean_rank"] for row in result["aggregate_ranking"]], [1.5, 1.5])
+            self.assertEqual([row["first_place_clean_wins"] for row in result["aggregate_ranking"]], [0, 0])
 
     def test_objective_rankings_enforce_hard_physical_tier_without_magic_weights(self) -> None:
         r_native = self._sample_run(arm=ARM_NATIVE, completed=False, oob_count=1, steps=4, duration_s=5.0, tokens=1000)

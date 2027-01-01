@@ -19,6 +19,7 @@ def run(scenario: str, arm: str, repeat: int, steps: int, *,
         completed: bool = True, duration: float = 10.0, oob: int = 0) -> dict:
     return {
         "scenario": scenario, "agent": "codex", "build_sha": "a" * 64, "arm": arm, "repeat": repeat,
+        "seed": 42, "prompt": "start",
         "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
         "steps": steps, "completed": completed, "duration_s": duration,
         "oob_count": oob, "status": "ok" if completed else "not_completed",
