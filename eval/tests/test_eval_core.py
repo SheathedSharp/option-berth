@@ -2096,6 +2096,18 @@ class MergeTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_shards_with_different_run_conditions_are_refused(self):
+        from oberth_eval.runner import merge_reports
+
+        first = dict(self.shard("claude"), run_conditions={"timeout_seconds": 600})
+        a = self.write(first, "first.json")
+        out = Path(self.tmp.name) / "out"
+        for conditions in (None, {"timeout_seconds": 90}, first["run_conditions"]):
+            b = self.write(dict(self.shard("codex"), run_conditions=conditions), "other.json")
+            expected = 0 if conditions == first["run_conditions"] else 1
+            self.assertEqual(merge_reports([a, b], out, require_comparable=False), expected)
+        self.assertEqual(json.loads((out / "report.json").read_text())["run_conditions"], first["run_conditions"])
+
     def test_shards_merge_into_one_comparable_matrix(self) -> None:
         import oberth_eval.cli as agent_eval_cli
         import oberth_eval.runner as agent_eval
@@ -3375,10 +3387,25 @@ class HardeningAndIsolationTests(unittest.TestCase):
             }
             ok_score = lib.score_run(checks=[lib.check("ok", True)], oob=[], actions=[], budget=10, steps=1)
             fail_score = lib.score_run(checks=[lib.check("ok", False)], oob=[], actions=[], budget=10, steps=1)
+            args = [
+                "--execute", "--skip-preflight", "--agents", "reference",
+                "--scenarios", "missing-artifact", "--arms", models_lib.ARM_OBERTH,
+                "--repeat", "4", "--binary", str(fake_bin),
+            ]
+            with unittest.mock.patch.object(
+                agent_eval_cli, "execute_run", side_effect=lambda *a, **kw: {
+                    **base_row, "repeat": a[3], "status": "ok", "completed": True, "score": ok_score,
+                },
+            ):
+                self.assertEqual(agent_eval_cli.main([*args, "--out", str(root / "initial")]), 0)
+            meta, _ = agent_eval.read_journal(root / "initial" / "journal.json")
+            self.assertEqual(meta["run_conditions"]["timeout_seconds"], 600)
+            report = json.loads((root / "initial" / "report.json").read_text())
+            self.assertEqual(report["run_conditions"], meta["run_conditions"])
             journal.write_text(
                 json.dumps({
                     "schema": agent_eval.JOURNAL_SCHEMA,
-                    "meta": {"build": {"sha256": sha}},
+                    "meta": meta,
                     "runs": [
                         {**base_row, "repeat": 1, "status": "ok", "completed": True, "score": ok_score},
                         {**base_row, "repeat": 2, "status": "not_completed", "completed": False, "score": fail_score},
@@ -3402,10 +3429,7 @@ class HardeningAndIsolationTests(unittest.TestCase):
 
                 with unittest.mock.patch.object(agent_eval_cli, "execute_run", side_effect=fake_exec):
                     rc = agent_eval_cli.main([
-                        "--execute", "--skip-preflight", "--agents", "reference",
-                        "--scenarios", "missing-artifact", "--arms", models_lib.ARM_OBERTH,
-                        "--repeat", "4", "--binary", str(fake_bin),
-                        "--resume", str(journal), *extra_flags,
+                        *args, "--resume", str(journal), *extra_flags,
                         "--out", str(root / out_name),
                     ])
                 return rc, calls
@@ -3417,6 +3441,36 @@ class HardeningAndIsolationTests(unittest.TestCase):
             rc_retry, calls_retry = run_with_flags(["--retry-agent-errors"], "out-retry")
             self.assertEqual(rc_retry, 0)
             self.assertEqual(calls_retry, [3, 4])
+
+            original = journal.read_bytes()
+            for extra in (
+                ["--timeout", "90"], ["--agent-user", "evalagent"],
+                ["--model", "reference=other"], ["--agent-arg", "reference=other"],
+                ["--pass-env", "OTHER_SETTING"], ["--seed", "45"],
+                ["--forbidden-root", str(root / "extra")], ["--pre-adopt"],
+            ):
+                with self.subTest(extra=extra):
+                    self.assertEqual(run_with_flags(extra, "changed"), (1, []))
+                    self.assertFalse((root / "changed" / "journal.json").exists())
+                    self.assertEqual(journal.read_bytes(), original)
+            for field in ("wild_manifest_sha256", "run_conditions", "agents", "scenario_prompts"):
+                altered = json.loads(original)
+                altered["meta"].pop(field)
+                journal.write_text(json.dumps(altered))
+                with self.subTest(field=field):
+                    self.assertEqual(run_with_flags([], "incomplete"), (1, []))
+            for field in ("duplicate", "build_sha", "repeat", "status"):
+                altered = json.loads(original)
+                row = altered["runs"][0]
+                if field == "duplicate":
+                    altered["runs"].append(row)
+                else:
+                    row[field] = True if field == "repeat" else "unknown"
+                journal.write_text(json.dumps(altered))
+                with self.subTest(field=field):
+                    self.assertEqual(run_with_flags([], "invalid"), (1, []))
+            journal.write_bytes(original)
+            self.assertEqual(run_with_flags(["--repeat", "5"], "extended"), (0, [4, 5]))
 
             # Mismatched build_sha must refuse to resume.
             bad_journal = root / "bad-journal.json"
