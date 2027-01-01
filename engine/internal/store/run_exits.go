@@ -45,6 +45,17 @@ const RunExitLimit = 100
 // AppendRunExit records one finished run and prunes older rows so only the
 // newest RunExitLimit entries remain.
 func (s *Store) AppendRunExit(row RunExitRow) error {
+	return s.writeRunExit(row, false)
+}
+
+// EnsureRunExit makes recovery idempotent if a mirror survived the SQLite
+// commit. An existing outcome for the same generation takes precedence over
+// the inferred ending. Ordinary exit events retain their append semantics.
+func (s *Store) EnsureRunExit(row RunExitRow) error {
+	return s.writeRunExit(row, true)
+}
+
+func (s *Store) writeRunExit(row RunExitRow, recovery bool) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("store: run exit store is not open")
 	}
@@ -78,6 +89,18 @@ func (s *Store) AppendRunExit(row RunExitRow) error {
 		return fmt.Errorf("store: beginning run exit transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if recovery {
+		var exists bool
+		err := tx.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM run_exits WHERE run_id = ? AND pid = ? AND started_at = ?
+		)`, row.ID, row.PID, timeToString(row.StartedAt)).Scan(&exists)
+		if err != nil {
+			return fmt.Errorf("store: checking recovered exit: %w", err)
+		}
+		if exists {
+			return nil
+		}
+	}
 	_, err = tx.Exec(`
 		INSERT INTO run_exits(
 			run_id, pid, group_name, service_name, cmd, argv, cwd, port_hint,
