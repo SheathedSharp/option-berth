@@ -112,6 +112,10 @@
           "no_deps": {
             "type": "boolean"
           },
+          "blueprint": {
+            "type": "boolean",
+            "description": "Use the revision bound to this checkout; never fall back to a manifest."
+          },
           "wait": {
             "type": "boolean"
           },
