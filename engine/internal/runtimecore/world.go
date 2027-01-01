@@ -224,6 +224,18 @@ type CausalDiagnosis struct {
 	NextActions []NextAction `json:"next_actions,omitempty"`
 }
 
+// ImpactedCount counts downstream services once per worktree diagnosis, even
+// when several root causes explain the same service's failure.
+func (d CausalDiagnosis) ImpactedCount() int {
+	seen := make(map[string]struct{})
+	for _, root := range d.RootCauses {
+		for _, name := range root.Impacted {
+			seen[name] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
 // ReduceWorld is the deterministic reducer behind every Runtime World: the same
 // input yields the same output, and it performs no OS, network or clock read.
 func ReduceWorld(in WorldInput) World {
@@ -1645,18 +1657,17 @@ func diagnosisHealthy(health WorldHealth, diagnosis CausalDiagnosis, services []
 func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []ServiceRuntime, coverage string) string {
 	switch {
 	case len(diagnosis.RootCauses) > 0:
-		impacted := 0
 		allIsolated := true
 		for _, root := range diagnosis.RootCauses {
-			impacted += len(root.Impacted)
 			if !root.IsolatedLeaf {
 				allIsolated = false
+				break
 			}
 		}
 		if allIsolated {
 			return fmt.Sprintf("%d isolated background fault(s) (0 dependents); core services unaffected", len(diagnosis.RootCauses))
 		}
-		return fmt.Sprintf("%d root cause(s), %d impacted service(s)", len(diagnosis.RootCauses), impacted)
+		return fmt.Sprintf("%d root cause(s), %d impacted service(s)", len(diagnosis.RootCauses), diagnosis.ImpactedCount())
 	case len(diagnosis.Drifts) > 0:
 		for _, drift := range diagnosis.Drifts {
 			if drift.Command == blueprintInspect {

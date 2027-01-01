@@ -537,6 +537,9 @@ func TestReduceWorldDependencyBlockedDiamondAndCycleInvariants(t *testing.T) {
 	if len(diamond.Diagnosis.RootCauses) != 2 {
 		t.Fatalf("diamond root causes = %+v, want 2 frontiers", diamond.Diagnosis.RootCauses)
 	}
+	if got := diamond.Diagnosis.Summary; got != "2 root cause(s), 1 impacted service(s)" {
+		t.Fatalf("diamond summary = %q, want web-store counted once", got)
+	}
 	for _, root := range diamond.Diagnosis.RootCauses {
 		if len(root.Impacted) != 1 || root.Impacted[0] != "web-store" {
 			t.Fatalf("diamond root %s impacted = %v, want [web-store]", root.Service, root.Impacted)
