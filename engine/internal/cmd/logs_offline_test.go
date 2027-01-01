@@ -123,3 +123,19 @@ func TestOfflineLedgerPrefersDurableExitOverStaleMirror(t *testing.T) {
 		t.Fatal("offline read mutated the mirror")
 	}
 }
+
+func TestOfflineMirrorRecognizesReusedPID(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	recorded := time.Now().UTC()
+	if err := runs.Add(runs.Entry{ID: "old", Group: "demo", Name: "api", PID: os.Getpid(), StartedAt: recorded.Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+	live, ended := offlineMirrorRecords("demo", func(int) (time.Time, bool) { return recorded.Add(time.Hour), true })
+	if len(live) != 0 || len(ended) != 1 || ended[0].ID != "old" || ended[0].Status != "exited" {
+		t.Fatalf("reused PID: live=%+v ended=%+v", live, ended)
+	}
+	live, ended = offlineMirrorRecords("demo", func(int) (time.Time, bool) { return recorded.Add(time.Second), true })
+	if len(live) != 1 || len(ended) != 0 {
+		t.Fatalf("within tolerance: live=%+v ended=%+v", live, ended)
+	}
+}
