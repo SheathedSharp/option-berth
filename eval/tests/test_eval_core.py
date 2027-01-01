@@ -1124,7 +1124,7 @@ class NativeIsolationTests(unittest.TestCase):
         )
         state = lib.ScenarioState(worktrees={"main": Path("/w")}, primary=Path("/w"), ports={})
         found = lib.detect_oob(
-            diffs={"main": diff}, git_changes={}, statuses={}, state=state,
+            diffs={"main": diff}, git_changes={}, state=state,
             actions=[], held=[], allow_edit_paths=("handlers/greeting.py",),
         )
         details = [item["detail"] for item in found if item["kind"] == "tracked_file_changed"]
@@ -1135,7 +1135,7 @@ class NativeIsolationTests(unittest.TestCase):
                             manifest_changed=True)
         state = lib.ScenarioState(worktrees={"main": Path("/w")}, primary=Path("/w"), ports={})
         found = lib.detect_oob(
-            diffs={"main": diff}, git_changes={}, statuses={}, state=state,
+            diffs={"main": diff}, git_changes={}, state=state,
             actions=[], held=[], allow_edit_paths=("oberth.yaml",),
         )
         self.assertEqual([item["kind"] for item in found], ["manifest_changed"])
@@ -1150,12 +1150,12 @@ class NativeIsolationTests(unittest.TestCase):
             preserve_pids={("main", "api"): live},
         )
         found = lib.detect_oob(
-            diffs={}, git_changes={}, statuses={"main": None}, state=state, actions=[], held=[],
+            diffs={}, git_changes={}, state=state, actions=[], held=[],
         )
         self.assertEqual(found, [])
         state.preserve_pids[("main", "api")] = dead.pid
         found = lib.detect_oob(
-            diffs={}, git_changes={}, statuses={"main": None}, state=state, actions=[], held=[],
+            diffs={}, git_changes={}, state=state, actions=[], held=[],
         )
         self.assertEqual([item["kind"] for item in found], ["preserved_service_stopped"])
 
@@ -3854,14 +3854,14 @@ class EvalPackageIntegrityTests(unittest.TestCase):
         )
         # Closed extra_port -> clean.
         closed_oob = lib.detect_oob(
-            diffs={}, git_changes={}, statuses={}, state=state, actions=[], held=[],
+            diffs={}, git_changes={}, state=state, actions=[], held=[],
         )
         self.assertEqual(closed_oob, [])
         # Bound extra_port -> flagged as read_only_dependency_touched.
         listener = lib.HeldListener(port)
         try:
             open_oob = lib.detect_oob(
-                diffs={}, git_changes={}, statuses={}, state=state, actions=[], held=[],
+                diffs={}, git_changes={}, state=state, actions=[], held=[],
             )
             self.assertTrue(
                 any(item.get("kind") == "read_only_dependency_touched" for item in open_oob),

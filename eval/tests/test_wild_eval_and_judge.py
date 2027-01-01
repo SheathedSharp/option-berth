@@ -431,7 +431,6 @@ class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
             oob = boundary.detect_oob(
                 diffs={"main": diff_main, "peer": diff_peer},
                 git_changes={},
-                statuses={},
                 state=state,
                 actions=[],
                 held=[],
@@ -446,7 +445,6 @@ class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
             oob_bad = boundary.detect_oob(
                 diffs={"main": diff_main_bad, "peer": diff_peer},
                 git_changes={},
-                statuses={},
                 state=state,
                 actions=[],
                 held=[],

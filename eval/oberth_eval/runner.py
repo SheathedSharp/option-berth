@@ -823,7 +823,7 @@ def execute_run(
         withheld_binaries = (env.binary,) if not arm_has_oberth(arm) else ()
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
-            statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
+            state=state, actions=call_actions, held=env.held,
             arm=arm,
             # A scenario that asks for a specific edit declares it; every other
             # tracked file stays a violation.

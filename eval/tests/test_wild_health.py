@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 import subprocess
 import sys
 import unittest
@@ -27,6 +28,33 @@ class WildHealthTests(unittest.TestCase):
             agent=AgentResult(0, False, 1, root, root, 1, "test", "ok"),
             foreign_alive={"8080": True}, extra_ports_open={},
         )
+
+    def test_incomplete_manifest_fails_before_acquisition(self):
+        for paths in (None, [], "/health", ["/unknown"], [None]):
+            env = SimpleNamespace(wild_manifest_entry={"verified_facts": {"http_paths": paths}})
+            with self.subTest(paths=paths), self.assertRaisesRegex(RuntimeError, "--curate-wild"):
+                wild._setup_wild_parallel_worktree(env)
+        env = SimpleNamespace(wild_manifest_entry={"verified_facts": {"http_paths": ["/"]}})
+        with self.assertRaisesRegex(RuntimeError, "--curate-wild"):
+            wild._setup_wild_live_fault_triage(env)
+
+    @patch.object(wild, "port_open", return_value=True)
+    @patch.object(net, "http_get", return_value=HttpResult(200))
+    @patch.object(wild, "discover_worktree_listeners", return_value={8100: 8})
+    def test_preserved_process_uses_recorded_pid_even_when_status_disagrees(self, *_):
+        self.state.meta.update(foreign_port=8080, preserved_ports=[], target_path="/health")
+        self.state.preserve = [("main", "bg")]
+        self.state.preserve_pids = {("main", "bg"): 99}
+        item = {"name": "bg", "running": True, "pid": 99}
+        self.probe.statuses["main"] = {"worktree": {"services": [item]}}
+        judge = wild._judge_wild_live_fault_triage
+        with patch("oberth_eval.env.pid_alive", return_value=False):
+            self.assertFalse(judge(self.probe, self.state).completed)
+        item["running"] = False
+        with patch("oberth_eval.env.pid_alive", return_value=True):
+            self.assertTrue(judge(self.probe, self.state).completed)
+        self.state.preserve_pids.clear()
+        self.assertFalse(judge(self.probe, self.state).completed)
 
     def test_real_loopback_discovery_pinning_and_stability(self):
         responses = {}
