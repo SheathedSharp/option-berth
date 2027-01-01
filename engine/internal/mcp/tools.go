@@ -261,10 +261,6 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		body["alerts"] = alerts
 	}
 	s.inspect.remember(scopeKey, world.Revision, world)
-	impacted := 0
-	for _, rc := range world.Diagnosis.RootCauses {
-		impacted += len(rc.Impacted)
-	}
 	var bytesSaved int64
 	if detail != "full" && len(healthy) > 0 {
 		// Healthy services are compressed to compact rows instead of full projections.
@@ -277,7 +273,7 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 		Delta:           detail == "delta" && baselineRev != "",
 		ServicesCount:   len(world.Services),
 		RootCauses:      len(world.Diagnosis.RootCauses),
-		ImpactedCount:   impacted,
+		ImpactedCount:   world.Diagnosis.ImpactedCount(),
 		AlertsDelivered: len(alerts),
 		BytesSaved:      bytesSaved,
 	})

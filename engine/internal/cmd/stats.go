@@ -11,6 +11,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/terminal"
 	"github.com/spf13/cobra"
 )
@@ -45,6 +46,20 @@ func init() {
 	statsCmd.Flags().BoolVar(&statsResetFlag, "reset", false, "Clear the local usage ledger")
 	statsCmd.Flags().BoolVar(&statsYesFlag, "yes", false, "Confirm resetting without an interactive prompt")
 	rootCmd.AddCommand(statsCmd)
+}
+
+func inspectEvidence(services int, diagnosis *runtimecore.CausalDiagnosis) map[string]int64 {
+	ev := map[string]int64{}
+	if services > 0 {
+		ev[impact.MetricServices] = int64(services)
+	}
+	if diagnosis != nil && len(diagnosis.RootCauses) > 0 {
+		ev[impact.MetricRootCauses] = int64(len(diagnosis.RootCauses))
+		if n := diagnosis.ImpactedCount(); n > 0 {
+			ev[impact.MetricImpacted] = int64(n)
+		}
+	}
+	return ev
 }
 
 func recordImpact(ev impact.Event) {
