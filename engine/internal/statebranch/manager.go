@@ -971,6 +971,9 @@ func (m *Manager) readUnits() ([]UnitRecord, error) {
 		recomputeUnitTotals(&u)
 		out = append(out, u)
 	}
+	if err := m.checkSiblingReferences(out); err != nil {
+		return nil, err
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].WorktreeID < out[j].WorktreeID })
 	return out, nil
 }
