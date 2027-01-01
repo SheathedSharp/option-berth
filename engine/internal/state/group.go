@@ -110,6 +110,17 @@ type Service struct {
 	Starting *ServiceStarting `json:"starting,omitempty" jsonschema:"nullable"`
 }
 
+// ClearCodeFacts removes comparisons from a previous observation. The run's
+// executable path and source selection are inputs to the next comparison.
+func (s *Service) ClearCodeFacts() {
+	s.CodeHead = nil
+	s.CodeChangedSinceStart = nil
+	s.CodeChangedFiles = nil
+	s.CodeHint = nil
+	s.ExecutableModifiedAt = nil
+	s.ExecutableChangedSinceStart = nil
+}
+
 // ServiceStarting is one in-flight start attempt as a reader sees it. The
 // phase is waiting_dependency, prepare, or spawning; started_at is when the
 // attempt began, elapsed_ms how long ago that was at read time, ready_timeout
