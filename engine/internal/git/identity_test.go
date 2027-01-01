@@ -56,6 +56,9 @@ func TestCheckoutIdentityRejectsAmbiguousEvidence(t *testing.T) {
 		t.Fatal("accepted a non-repository")
 	}
 	root := newRepo(t)
+	if _, err := IdentifyCheckout(ctx, filepath.Join(root, "removed")); err == nil {
+		t.Fatal("a missing directory inherited its parent checkout")
+	}
 	t.Setenv("GIT_DIR", filepath.Join(newRepo(t), ".git"))
 	if _, err := IdentifyCheckout(ctx, root); err == nil {
 		t.Fatal("accepted an ambient GIT_DIR")

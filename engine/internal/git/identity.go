@@ -35,7 +35,9 @@ func IdentifyCheckout(ctx context.Context, dir string) (CheckoutIdentity, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := gitOut(ctx, root, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir")
+	// Start Git in the requested directory. Root can climb past a missing
+	// path and find a parent checkout that the caller never observed.
+	out, err := gitOut(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir")
 	if err != nil {
 		return CheckoutIdentity{}, err
 	}
