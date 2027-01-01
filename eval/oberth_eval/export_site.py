@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,56 @@ def _one(values: dict[str, Any], label: str) -> tuple[str, Any]:
     return next(iter(values.items()))
 
 
+def _verified_arms(
+    runs: list[dict[str, Any]], *, agent: str, repeat: int,
+    build: Any, declared: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Recheck the selected rows. A report-wide flag cannot describe a subset."""
+    if agent == "reference":
+        raise ExportError("reference is a self-check and cannot supply measured results")
+    sha = build.get("sha256") if isinstance(build, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ExportError("the report needs a valid build.sha256")
+
+    by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
+    scenarios = set(declared)
+    observations: dict[tuple[str, str], set[int]] = {}
+    for row in runs:
+        arm = row.get("arm")
+        if not isinstance(arm, str) or arm not in by_arm:
+            continue
+        scenario = row.get("scenario")
+        if not isinstance(scenario, str) or not scenario.strip() or row.get("agent") != agent:
+            raise ExportError(f"expected a named scenario for agent {agent!r}")
+        scenarios.add(scenario)
+        status = row.get("status")
+        if status == "harness_error":
+            continue
+        label = f"{scenario}/{agent}/{arm}"
+        if status not in ("ok", "not_completed", "agent_error"):
+            raise ExportError(f"{label} has an invalid status")
+        expected_completion = status == "ok"
+        if row.get("completed") is not expected_completion:
+            raise ExportError(f"{label} has an inconsistent completion flag")
+        if row.get("build_sha") != sha:
+            raise ExportError(f"{label} does not match build.sha256")
+        attempt = row.get("repeat")
+        seen = observations.setdefault((scenario, arm), set())
+        if type(attempt) is not int or not 1 <= attempt <= repeat or attempt in seen:
+            raise ExportError(f"{label} has an invalid or duplicate repeat {attempt!r}")
+        seen.add(attempt)
+        by_arm[arm].append(row)
+
+    if not scenarios:
+        raise ExportError("the selected agent and suite have no measured scenarios")
+    for scenario in sorted(scenarios):
+        for arm in ARMS:
+            count = len(observations.get((scenario, arm), ()))
+            if count < 2:
+                raise ExportError(f"{scenario}/{agent}/{arm} has {count} valid runs, expected at least 2")
+    return by_arm
+
+
 def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
                    agent_id: str | None = None) -> dict[str, Any]:
     if not run_url.startswith("https://github.com/"):
@@ -80,21 +131,22 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
     arms = report.get("arms") or []
     if any(arm not in arms for arm in ARMS):
         raise ExportError(f"the report must contain both arms {ARMS}, got {arms}")
-    repeat = int(report.get("repeat") or 0)
-    if repeat < 2:
+    repeat = report.get("repeat")
+    if type(repeat) is not int or repeat < 2:
         raise ExportError("repeat must be at least 2 for a comparable snapshot")
     runs = report.get("runs") or []
-    if not runs:
-        raise ExportError("the report has no runs")
+    if not isinstance(runs, list) or not runs or not all(isinstance(row, dict) for row in runs):
+        raise ExportError("the report needs a non-empty list of runs")
+    declared = report.get("scenarios", [])
+    if not isinstance(declared, list) or not all(isinstance(s, str) and s.strip() for s in declared):
+        raise ExportError("expected a list of scenario names")
 
     # A merged `suite=all` report carries both `plat-*` and `wild-*` runs.
     # When the caller promotes a single named suite (`platform` or `wild`),
     # isolate that suite's runs instead of silently mixing two benchmarks.
     suite_prefix = _SUITE_PREFIXES.get(suite)
-    if suite_prefix and any(
-        str(run.get("scenario") or "").startswith(tuple(_SUITE_PREFIXES.values()))
-        for run in runs
-    ):
+    if suite_prefix:
+        declared = [name for name in declared if name.startswith(suite_prefix)]
         runs = [
             run for run in runs
             if str(run.get("scenario") or "").startswith(suite_prefix)
@@ -118,18 +170,9 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
         if not runs:
             raise ExportError(f"the report has no runs for agent {agent_id!r}")
 
-    valid_runs = [run for run in runs if run.get("status") != "harness_error"]
-    if not valid_runs:
-        raise ExportError("the report has no valid runs (all runs hit harness_error)")
-
-    by_arm: dict[str, list[dict[str, Any]]] = {arm: [] for arm in ARMS}
-    for run in valid_runs:
-        arm = run.get("arm")
-        if arm in by_arm:
-            by_arm[arm].append(run)
-    for arm in ARMS:
-        if not by_arm[arm]:
-            raise ExportError(f"no runs for arm {arm!r}")
+    by_arm = _verified_arms(
+        runs, agent=agent_id, repeat=repeat, build=report.get("build"), declared=declared,
+    )
     published_arms = list(ARMS)
     published_runs = [run for arm in published_arms for run in by_arm[arm]]
 
@@ -143,10 +186,10 @@ def build_snapshot(report: dict[str, Any], *, run_url: str, suite: str,
             f"recorded models: {sorted(models)}"
         )
     model = models[agent_id]
+    if not isinstance(model, str) or not model.strip():
+        raise ExportError(f"the report needs a model for {agent_id!r}")
 
     scenarios = sorted({run["scenario"] for run in published_runs})
-    if not scenarios:
-        raise ExportError("the report names no scenario")
 
     metrics: dict[str, Any] = {}
     for arm in published_arms:

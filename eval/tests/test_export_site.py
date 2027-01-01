@@ -18,7 +18,7 @@ import oberth_eval.export_site as export  # noqa: E402
 def run(scenario: str, arm: str, repeat: int, steps: int, *,
         completed: bool = True, duration: float = 10.0, oob: int = 0) -> dict:
     return {
-        "scenario": scenario, "agent": "codex", "arm": arm, "repeat": repeat,
+        "scenario": scenario, "agent": "codex", "build_sha": "a" * 64, "arm": arm, "repeat": repeat,
         "steps": steps, "completed": completed, "duration_s": duration,
         "oob_count": oob, "status": "ok" if completed else "not_completed",
     }
@@ -27,6 +27,7 @@ def run(scenario: str, arm: str, repeat: int, steps: int, *,
 def report() -> dict:
     return {
         "schema": export.REPORT_SCHEMA,
+        "build": {"sha256": "a" * 64},
         "generated_at": "2026-11-04T08:34:50Z",
         "agents": {"codex": "codex-cli 0.172.0"},
         # The workflow records every provider's model; the snapshot uses the
@@ -35,12 +36,68 @@ def report() -> dict:
         "arms": ["oberth", "native"],
         "repeat": 2,
         "runs": [
-            run("s1", "oberth", 1, 4), run("s1", "oberth", 2, 6),
-            run("s1", "native", 1, 8), run("s1", "native", 2, 10, completed=False),
-            run("s2", "oberth", 1, 5), run("s2", "oberth", 2, 7),
-            run("s2", "native", 1, 9), run("s2", "native", 2, 11),
+            run("plat-s1", "oberth", 1, 4), run("plat-s1", "oberth", 2, 6),
+            run("plat-s1", "native", 1, 8), run("plat-s1", "native", 2, 10, completed=False),
+            run("plat-s2", "oberth", 1, 5), run("plat-s2", "oberth", 2, 7),
+            run("plat-s2", "native", 1, 9), run("plat-s2", "native", 2, 11),
         ],
     }
+
+
+class EvidenceTests(unittest.TestCase):
+    def snapshot(self, payload):
+        return export.build_snapshot(
+            payload, run_url="https://github.com/o/r/actions/runs/1", suite="all",
+        )
+
+    def test_each_scenario_needs_two_valid_observations_per_arm(self) -> None:
+        for reason in ("missing", "harness_error", "entire_arm", "entire_scenario"):
+            with self.subTest(reason=reason):
+                payload = report()
+                payload["scenarios"] = ["plat-s1", "plat-s2"]
+                payload["comparable"] = True
+                if reason == "missing":
+                    payload["runs"].pop()
+                elif reason == "harness_error":
+                    payload["runs"][-1]["status"] = reason
+                else:
+                    del payload["runs"][-(2 if reason == "entire_arm" else 4):]
+                with self.assertRaisesRegex(export.ExportError, "plat-s2"):
+                    self.snapshot(payload)
+
+    def test_refuses_duplicate_or_invalid_repeat_and_unverified_build(self) -> None:
+        for field, value in (
+            ("repeat", 1), ("repeat", 3), ("repeat", True), ("repeat", None),
+            ("build_sha", "b" * 64), ("build_sha", None), ("agent", "other"),
+            ("status", "unknown"), ("completed", "false"),
+        ):
+            with self.subTest(field=field, value=value):
+                payload = report()
+                payload["runs"][-1][field] = value
+                with self.assertRaises(export.ExportError):
+                    self.snapshot(payload)
+        payload = report()
+        del payload["build"]
+        with self.assertRaises(export.ExportError):
+            self.snapshot(payload)
+
+    def test_unrecognized_scenarios_cannot_be_published_as_wild(self) -> None:
+        payload = report()
+        for row in payload["runs"]:
+            row["scenario"] = row["scenario"].replace("plat-", "fixture-")
+        with self.assertRaisesRegex(export.ExportError, "wild"):
+            export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/1", suite="wild")
+
+    def test_refuses_reference_and_preserves_real_agent_errors(self) -> None:
+        payload = report()
+        payload["runs"][-1].update(status="agent_error", completed=False)
+        self.assertEqual(self.snapshot(payload)["metrics"]["native"]["total"], 4)
+        payload["agents"] = {"reference": "self-check"}
+        payload["models"] = {"reference": "none"}
+        for row in payload["runs"]:
+            row["agent"] = "reference"
+        with self.assertRaises(export.ExportError):
+            self.snapshot(payload)
 
 
 class SnapshotTests(unittest.TestCase):
@@ -106,7 +163,10 @@ class SnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "report.json"
-            source.write_text(json.dumps(report()), encoding="utf-8")
+            payload = report()
+            for row in payload["runs"]:
+                row["scenario"] = row["scenario"].replace("plat-", "wild-")
+            source.write_text(json.dumps(payload), encoding="utf-8")
             out = root / "eval.json"
             code = export.main([
                 str(source), "--out", str(out),
@@ -152,7 +212,7 @@ class TwoArmAndSuiteFilterTests(unittest.TestCase):
         payload = report()
         payload["schema"] = export.REPORT_SCHEMA
         payload["arms"] = ["native", "oberth", "oberth+attn"]
-        payload["runs"].append(run("s1", "oberth+attn", 1, 3, duration=9.0))
+        payload["runs"].append(run("plat-s1", "oberth+attn", 1, 3, duration=9.0))
         snapshot = export.build_snapshot(
             payload, run_url="https://github.com/o/r/actions/runs/1", suite="platform",
         )
@@ -163,7 +223,7 @@ class TwoArmAndSuiteFilterTests(unittest.TestCase):
     def test_scale_and_capability_matrix_are_carried_when_present(self) -> None:
         payload = report()
         scale = {"total_loc": 100, "total_files": 2, "cheat_repair_scripts": []}
-        matrix = [{"id": "s1", "category": "Example"}]
+        matrix = [{"id": "plat-s1", "category": "Example"}]
         payload["benchmark_scale"] = scale
         payload["capability_matrix"] = matrix
         snapshot = export.build_snapshot(
@@ -191,6 +251,7 @@ class TwoArmAndSuiteFilterTests(unittest.TestCase):
             run("wild-cold-boot", "native", 1, 50, completed=False),
             run("wild-cold-boot", "native", 2, 52, completed=False),
         ]
+        payload["scenarios"] = ["plat-cold-stack-boot", "wild-cold-boot"]
         payload["benchmark_scale"] = {"total_loc": 29805, "total_files": 222}
         payload["capability_matrix"] = [
             {"id": "plat-cold-stack-boot", "category": "Cold Boot"},
@@ -310,24 +371,25 @@ class TokenMetricTests(unittest.TestCase):
 
     def test_harness_error_runs_are_excluded_from_totals_and_medians(self) -> None:
         payload = report()
-        payload["runs"][-1] = {
-            "scenario": "s2",
+        payload["repeat"] = 3
+        payload["runs"].append({
+            "scenario": "plat-s2",
             "agent": "codex",
             "arm": "native",
-            "repeat": 2,
+            "repeat": 3,
             "steps": None,
             "completed": False,
             "duration_s": 0.5,
             "oob_count": 0,
             "status": "harness_error",
-        }
+        })
         snapshot = export.build_snapshot(
             payload, run_url="https://github.com/o/r/actions/runs/9", suite="platform"
         )
-        self.assertEqual(snapshot["runs"], 7)
+        self.assertEqual(snapshot["runs"], 8)
         native = snapshot["metrics"]["native"]
-        self.assertEqual(native["completed"], 2)
-        self.assertEqual(native["total"], 3)
+        self.assertEqual(native["completed"], 3)
+        self.assertEqual(native["total"], 4)
         # Setup crash duration (0.5s) must not skew the agent's median duration.
         self.assertEqual(native["duration_p50_s"], 10.0)
 
