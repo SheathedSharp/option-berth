@@ -107,10 +107,11 @@ func serveAsChild() {
 // processes it caused, the log dump that makes a failure readable, and the
 // environment isolation that keeps the developer's own config out of the run.
 type startHarness struct {
-	t    *testing.T
-	ctx  context.Context
-	home string
-	dir  string
+	t      *testing.T
+	ctx    context.Context
+	home   string
+	dir    string
+	dbPath string
 
 	ports  *portTable
 	client *client.Client
@@ -167,10 +168,11 @@ func (h *startHarness) runtimeService() *client.Client {
 	h.t.Cleanup(func() { os.RemoveAll(sockDir) })
 	socket := filepath.Join(sockDir, "d.sock")
 
+	h.dbPath = filepath.Join(sockDir, "option-berth.db")
 	srv := runtimesvc.New(runtimesvc.Options{
 		Socket:  socket,
 		Version: "test",
-		DBPath:  filepath.Join(sockDir, "option-berth.db"),
+		DBPath:  h.dbPath,
 		Scanner: scanner.New(scanner.Options{
 			RuntimeServiceVersion: "test",
 			Scan:                  h.ports.scan,
