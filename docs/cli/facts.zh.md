@@ -387,7 +387,14 @@ workspace 须同时提供 worktree 或 repository，`--once` 只读快照不登�
 `health` 与 `open_alerts`。当该工作树在 `$BERTH_HOME/branches/` 下持有状态分支时，行内还在
 读取时连接 `state_branches` 与 `state_delta_bytes`（已删工作树的孤儿分支可用 `oberth state prune`
 回收）。这些字段都不写回身份账本；没有 runtime service 应答（或尚未落盘
-提示）时对应字段缺省而非填 `0`，缺省始终表示**未观察**。在交互终端中，`oberth worktrees` 默认打开只读交互式 TUI，提供 `Active` / `All` / `Gone` 分页视图（默认落在
+提示）时对应字段缺省而非填 `0`，缺省始终表示**未观察**。
+
+状态分支清单读取或校验失败时，即使列表为空，`--json`、MCP `oberth_inspect(scope="worktrees")`
+和 `oberth://worktrees` 也会返回顶层字段 `state_inventory_error`。CLI 保留已知身份，省略分支数量和大小，
+默认显示目录已删除的工作树。清理前请核对 `unit.json` 记录及其引用的快照。修复后重新读取，
+扫描成功时提示会消失。
+
+在交互终端中，`oberth worktrees` 默认打开只读交互式 TUI，提供 `Active` / `All` / `Gone` 分页视图（默认落在
 `Active`，自动折叠无残留的已删历史目录以免淹没活跃工作树，但仍会置顶展示仍持有运行进程或状态分支的已删目录）、
 实时 `/` 过滤、底部详情检视区以及按 `Enter` 钻取服务/告警/状态分支详情（全程只读且不移动 status 锚点）。传入
 `--no-tui`（或管道输出）时退回按终端宽度自适应对齐与路径中部截断的静态表格；`--all`（`-a`）在静态输出中包含无残留已删目录或在

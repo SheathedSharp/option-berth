@@ -455,6 +455,13 @@ state branches under `$BERTH_HOME/branches/`, the row also joins `state_branches
 `state_delta_bytes` at read time (reclaim gone worktrees' clones with `oberth state prune`). None of these fields are
 written back to the identity ledger; when no runtime service answers (or no notes have been persisted),
 the corresponding fields are absent rather than reporting `0`, so absent always means **not observed**.
+
+If the state branch inventory cannot be read or verified, `--json`, MCP `oberth_inspect(scope="worktrees")`
+and `oberth://worktrees` include a top-level `state_inventory_error` even when the list is empty.
+The CLI keeps the known identities, omits branch counts and sizes, and shows gone checkouts by
+default. Check the `unit.json` records and their referenced snapshots before cleanup. Retry the
+read after correcting the problem. The warning disappears on a successful scan.
+
 In human terminal output, `oberth worktrees` opens a read-only interactive TUI on a TTY with
 `Active` / `All` / `Gone` tabs (defaulting to `Active` so idle deleted checkouts never bury live
 worktrees, while still surfacing any gone checkout that holds running services or state branches),
