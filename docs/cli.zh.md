@@ -18,7 +18,7 @@
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
 | [Attention 与 hooks](attention.zh.md) | 内置确定性 Attention 提示、焦点降噪、`oberth hooks` 与原生助手 hooks |
 | [基础设施](cli/infrastructure.zh.md) | `doctor`、`runtime service`、`config`、`version`、`completion`、`feedback`、协议 4、首屏 |
-| [agent 读取的 JSON 字段](cli/json.zh.md) | `status`、`up`、`restart` 输出里 agent 据此判断的字段 |
+| [agent 读取的 JSON 字段](cli/json.zh.md) | `status`、`up`、`restart` 的判断字段，包括工作树绑定与运行版本的比较 |
 
 ## 共通规则
 

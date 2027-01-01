@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/blueprint"
 	"github.com/sheathedsharp/option-berth/engine/internal/git"
@@ -194,7 +196,29 @@ func BlueprintConfig(t rpc.BlueprintTarget, info rpc.BlueprintInfo) (*groups.Con
 	if err != nil {
 		return nil, err
 	}
-	id := sha256.Sum256([]byte(t.Repository + "/" + t.Checkout + "/" + info.SpecHash))
-	cfg.Path += fmt.Sprintf("-%x-r%d-g%d", id[:16], info.Revision, info.Generation)
+	cfg.Path = BlueprintOrigin(t, info)
 	return cfg, nil
+}
+
+// BlueprintOrigin is shared by launch and inspection. Only the complete
+// origin can establish equality, including checkout identity and spec.
+func BlueprintOrigin(t rpc.BlueprintTarget, info rpc.BlueprintInfo) string {
+	id := sha256.Sum256([]byte(t.Repository + "/" + t.Checkout + "/" + info.SpecHash))
+	return filepath.Join(t.Worktree, fmt.Sprintf(".oberth-blueprint-%x-r%d-g%d", id[:16], info.Revision, info.Generation))
+}
+
+var blueprintOriginName = regexp.MustCompile(`^\.oberth-blueprint-[0-9a-f]{32}-r([1-9][0-9]*)-g([1-9][0-9]*)$`)
+
+// BlueprintVersions decodes the two display numbers, not an ownership proof.
+func BlueprintVersions(path string) (int64, int64, bool) {
+	m := blueprintOriginName.FindStringSubmatch(filepath.Base(path))
+	if m == nil || !filepath.IsAbs(path) {
+		return 0, 0, false
+	}
+	r, errR := strconv.ParseInt(m[1], 10, 64)
+	g, errG := strconv.ParseInt(m[2], 10, 64)
+	if errR != nil || errG != nil {
+		return 0, 0, false
+	}
+	return r, g, true
 }

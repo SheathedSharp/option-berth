@@ -1,12 +1,14 @@
 package mcp
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
 type inspectSession struct {
@@ -25,7 +27,7 @@ func newInspectSession() *inspectSession {
 }
 
 func serviceNeedsFull(s runtimecore.ServiceRuntime) bool {
-	if !s.Ready || s.State != runtimecore.ServiceReady {
+	if s.Blueprint != nil || !s.Ready || s.State != runtimecore.ServiceReady {
 		return true
 	}
 	if len(s.Drifts) > 0 {
@@ -49,7 +51,11 @@ func fingerprintService(s runtimecore.ServiceRuntime) string {
 	if len(s.Drifts) > 0 {
 		drift = string(s.Drifts[0].Kind)
 	}
-	return strings.Join([]string{string(s.State), boolString(s.Ready), itoa(port), drift}, "|")
+	parts := []string{string(s.State), boolString(s.Ready), itoa(port), drift}
+	if s.Blueprint != nil {
+		parts = append(parts, s.RunID, fmt.Sprint(*s.Blueprint))
+	}
+	return strings.Join(parts, "|")
 }
 
 func boolString(b bool) string {
@@ -82,19 +88,20 @@ func itoa(n int) string {
 }
 
 type projectedService struct {
-	Name         string                      `json:"name"`
-	State        runtimecore.ServiceLifecycleState `json:"state,omitempty"`
-	Ready        bool                        `json:"ready,omitempty"`
-	Running      bool                        `json:"running,omitempty"`
-	RunID        string                      `json:"run_id,omitempty"`
-	PID          int                         `json:"pid,omitempty"`
-	PortActual   *int                        `json:"port_actual,omitempty"`
-	URL          string                      `json:"url,omitempty"`
-	PortHolder   any                         `json:"port_holder,omitempty"`
-	Drifts       []runtimecore.Drift         `json:"drifts,omitempty"`
-	FirstError   string                      `json:"first_error,omitempty"`
-	LastExit     any                         `json:"last_exit,omitempty"`
-	BlockedBy    []string                    `json:"blocked_by,omitempty"`
+	Name       string                            `json:"name"`
+	State      runtimecore.ServiceLifecycleState `json:"state,omitempty"`
+	Ready      bool                              `json:"ready,omitempty"`
+	Running    bool                              `json:"running,omitempty"`
+	RunID      string                            `json:"run_id,omitempty"`
+	PID        int                               `json:"pid,omitempty"`
+	PortActual *int                              `json:"port_actual,omitempty"`
+	URL        string                            `json:"url,omitempty"`
+	PortHolder any                               `json:"port_holder,omitempty"`
+	Drifts     []runtimecore.Drift               `json:"drifts,omitempty"`
+	Blueprint  *state.BlueprintComparison        `json:"blueprint,omitempty"`
+	FirstError string                            `json:"first_error,omitempty"`
+	LastExit   any                               `json:"last_exit,omitempty"`
+	BlockedBy  []string                          `json:"blocked_by,omitempty"`
 }
 
 type healthyService struct {
@@ -106,7 +113,8 @@ type healthyService struct {
 func projectServiceFull(s runtimecore.ServiceRuntime) projectedService {
 	out := projectedService{
 		Name: s.Name, State: s.State, Ready: s.Ready, Running: s.Running,
-		RunID: s.RunID, PID: s.PID, PortActual: s.PortActual, PortHolder: s.PortHolder,
+		Blueprint: s.Blueprint,
+		RunID:     s.RunID, PID: s.PID, PortActual: s.PortActual, PortHolder: s.PortHolder,
 		Drifts: s.Drifts, FirstError: s.FirstError, LastExit: s.LastExit, BlockedBy: s.BlockedBy,
 	}
 	if s.PortActual != nil && *s.PortActual > 0 {
@@ -155,11 +163,19 @@ func inspectScopeKey(worktree string, services []string) string {
 	return worktree + "\x00" + strings.Join(cp, ",")
 }
 
-func (sess *inspectSession) remember(scopeKey, revision string, world runtimecore.World) {
+func inspectFingerprints(world runtimecore.World) map[string]string {
 	fp := map[string]string{}
 	for _, s := range world.Services {
 		fp[s.Name] = fingerprintService(s)
 	}
+	for _, run := range world.BlueprintRuns {
+		fp[run.Name] += "|" + run.RunID + "|" + fmt.Sprint(run.Blueprint)
+	}
+	return fp
+}
+
+func (sess *inspectSession) remember(scopeKey, revision string, world runtimecore.World) {
+	fp := inspectFingerprints(world)
 	sess.mu.Lock()
 	sess.last[scopeKey] = inspectBaseline{Revision: revision, Services: fp}
 	sess.mu.Unlock()
@@ -180,16 +196,14 @@ func changedServices(prev map[string]string, world runtimecore.World) []string {
 		return nil
 	}
 	var names []string
-	present := make(map[string]bool, len(world.Services))
-	for _, s := range world.Services {
-		present[s.Name] = true
-		cur := fingerprintService(s)
-		if prev[s.Name] != cur {
-			names = append(names, s.Name)
+	current := inspectFingerprints(world)
+	for name, cur := range current {
+		if prev[name] != cur {
+			names = append(names, name)
 		}
 	}
 	for name := range prev {
-		if !present[name] {
+		if _, ok := current[name]; !ok {
 			names = append(names, name)
 		}
 	}

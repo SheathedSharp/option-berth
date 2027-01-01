@@ -34,11 +34,12 @@ type Service struct {
 	// RuntimeCmd and RuntimeCwd are captured from the live run registry. A
 	// mismatch flag makes a manifest edit visible without asking a reader to
 	// infer it from process metadata.
-	RuntimeCmd              *string `json:"runtime_cmd,omitempty" jsonschema:"nullable"`
-	RuntimeCwd              *string `json:"runtime_cwd,omitempty" jsonschema:"nullable"`
-	ManifestHash            *string `json:"manifest_hash,omitempty" jsonschema:"nullable"`
-	RuntimeSpecHash         *string `json:"runtime_spec_hash,omitempty" jsonschema:"nullable"`
-	ManifestRuntimeMismatch bool    `json:"manifest_runtime_mismatch"`
+	RuntimeCmd              *string              `json:"runtime_cmd,omitempty" jsonschema:"nullable"`
+	RuntimeCwd              *string              `json:"runtime_cwd,omitempty" jsonschema:"nullable"`
+	ManifestHash            *string              `json:"manifest_hash,omitempty" jsonschema:"nullable"`
+	RuntimeSpecHash         *string              `json:"runtime_spec_hash,omitempty" jsonschema:"nullable"`
+	ManifestRuntimeMismatch bool                 `json:"manifest_runtime_mismatch"`
+	Blueprint               *BlueprintComparison `json:"blueprint,omitempty"`
 	// CodeHead is the commit checked out when this run started, when the
 	// checkout had one. It is start-time evidence, not the current HEAD.
 	CodeHead *string `json:"code_head,omitempty" jsonschema:"nullable"`
@@ -109,6 +110,22 @@ type Service struct {
 	// is computed when this snapshot is read, not when the attempt changed.
 	Starting *ServiceStarting `json:"starting,omitempty" jsonschema:"nullable"`
 }
+
+// BlueprintComparison compares a selected checkout binding to the exact run.
+// It says nothing about readiness or code loaded after the run started.
+type BlueprintComparison struct {
+	Status        string `json:"status"`
+	Revision      int64  `json:"revision,omitempty"`
+	Generation    int64  `json:"generation,omitempty"`
+	RunRevision   int64  `json:"run_revision,omitempty"`
+	RunGeneration int64  `json:"run_generation,omitempty"`
+}
+
+const (
+	BlueprintCurrent   = "current"
+	BlueprintDifferent = "different"
+	BlueprintUnknown   = "unknown"
+)
 
 // ClearCodeFacts removes comparisons from a previous observation. The run's
 // executable path and source selection are inputs to the next comparison.

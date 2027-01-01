@@ -13,6 +13,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/attn"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
 func TestToolsListSchemaSizeBudget(t *testing.T) {
@@ -79,6 +80,27 @@ func TestInspectWorktreesScope(t *testing.T) {
 	body := structured(t, res)
 	if body["scope"] != "worktrees" {
 		t.Fatalf("got %v", body)
+	}
+}
+
+func TestInspectDeltaReboundBlueprint(t *testing.T) {
+	root := t.TempDir()
+	mb := &mockBackend{inspectSnap: mcp.InspectSnapshot{World: sampleWorld(root, "rev1")}}
+	s := mcp.NewServer(mcp.Options{Backend: mb, PinnedWorktree: root})
+	ctx := context.Background()
+	svc := &mb.inspectSnap.World.Services[0]
+	svc.Blueprint = &state.BlueprintComparison{Status: state.BlueprintDifferent, Revision: 1, Generation: 3, RunRevision: 1, RunGeneration: 1}
+	args := map[string]any{"worktree": root, "detail": "delta"}
+	callTool(t, s, ctx, "oberth_inspect", args)
+	mb.inspectSnap.World.Revision = "rev2"
+	svc.Blueprint.Generation++
+	body := structured(t, callTool(t, s, ctx, "oberth_inspect", args))
+	if !reflect.DeepEqual(body["changed_services"], []string{"api"}) {
+		t.Fatalf("missed generation-only change: %+v", body)
+	}
+	data, err := json.Marshal(body["services"])
+	if err != nil || !strings.Contains(string(data), `"generation":4`) {
+		t.Fatalf("missing comparison: %s, %v", data, err)
 	}
 }
 

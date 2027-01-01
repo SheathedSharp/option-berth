@@ -52,7 +52,7 @@ func serviceEqual(a, b *Service) bool {
 		healthEqual(a.HealthStatus, b.HealthStatus) &&
 		pointerEqual(a.RuntimeCmd, b.RuntimeCmd) && pointerEqual(a.RuntimeCwd, b.RuntimeCwd) &&
 		pointerEqual(a.ManifestHash, b.ManifestHash) && pointerEqual(a.RuntimeSpecHash, b.RuntimeSpecHash) &&
-		a.ManifestRuntimeMismatch == b.ManifestRuntimeMismatch &&
+		a.ManifestRuntimeMismatch == b.ManifestRuntimeMismatch && pointerEqual(a.Blueprint, b.Blueprint) &&
 		pointerEqual(a.CodeHead, b.CodeHead) && pointerEqual(a.CodeChangedSinceStart, b.CodeChangedSinceStart) &&
 		pointerEqual(a.CodeChangedFiles, b.CodeChangedFiles) && pointerEqual(a.CodeHint, b.CodeHint) &&
 		pointerEqual(a.Description, b.Description) &&

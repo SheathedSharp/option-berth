@@ -67,9 +67,9 @@ func readCandidate(root, path string, stdin io.Reader) (string, error) {
 	return c.Declaration, nil
 }
 
-func readBlueprint(ctx context.Context, t rpc.BlueprintTarget) (rpc.BlueprintInfo, error) {
+func readBlueprint(ctx context.Context, t rpc.BlueprintTarget, offline bool) (rpc.BlueprintInfo, error) {
 	var out rpc.BlueprintInfo
-	if !noRuntimeServiceFlag {
+	if !offline {
 		c, err := client.Dial(ctx, client.ClientInfo{Name: "cli", Version: buildinfo.Version})
 		if err == nil {
 			defer c.Close()
@@ -106,7 +106,7 @@ func runBlueprint(cmd *cobra.Command, args []string) error {
 	var info rpc.BlueprintInfo
 	switch cmd.Name() {
 	case "show", "export":
-		info, err = readBlueprint(ctx, t)
+		info, err = readBlueprint(ctx, t, noRuntimeServiceFlag)
 		if err != nil {
 			return err
 		}

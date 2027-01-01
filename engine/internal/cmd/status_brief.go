@@ -25,12 +25,13 @@ import (
 // remains the place for drafts, the repository summary, the change ledger and
 // the attention handoff.
 type briefStatusDocument struct {
-	Scope       display.Scope          `json:"scope"`
-	Worktree    briefWorktree          `json:"worktree"`
-	Ports       []int                  `json:"ports"`
-	Machine     []briefMachine         `json:"machine,omitempty"`
-	Exits       []briefExit            `json:"exits"`
-	Observation *rpc.ObservationStatus `json:"observation,omitempty"`
+	BlueprintRuns []runtimecore.BlueprintRun `json:"blueprint_runs,omitempty"`
+	Scope         display.Scope              `json:"scope"`
+	Worktree      briefWorktree              `json:"worktree"`
+	Ports         []int                      `json:"ports"`
+	Machine       []briefMachine             `json:"machine,omitempty"`
+	Exits         []briefExit                `json:"exits"`
+	Observation   *rpc.ObservationStatus     `json:"observation,omitempty"`
 	// Diagnosis is the same causal projection the full document carries. It is
 	// absent for a clean or idle worktree, so a brief reader that only wants
 	// runtime facts pays nothing when there is nothing to explain.
@@ -126,7 +127,8 @@ type briefService struct {
 	Stats      *briefStats `json:"stats,omitempty"`
 	// ManifestRuntimeMismatch is kept because it is the one cheap signal that
 	// the process is running an older manifest; it is omitted when false.
-	ManifestRuntimeMismatch bool `json:"manifest_runtime_mismatch,omitempty"`
+	ManifestRuntimeMismatch bool                       `json:"manifest_runtime_mismatch,omitempty"`
+	Blueprint               *state.BlueprintComparison `json:"blueprint,omitempty"`
 	// CodeChangedSinceStart is the same fact the full document publishes:
 	// true/false when checked, absent when unknown. CodeChangedFiles and
 	// CodeHint accompany it only when the source changed.
@@ -232,6 +234,7 @@ func briefStatusFrom(doc statusDocument) briefStatusDocument {
 		Exits:              make([]briefExit, 0, len(doc.Exits)),
 		Observation:        doc.Observation,
 		Diagnosis:          doc.Diagnosis,
+		BlueprintRuns:      doc.BlueprintRuns,
 		ExternalContainers: doc.ExternalContainers,
 		ComposeHazards:     doc.ComposeHazards,
 		PortConflicts:      doc.PortConflicts,
@@ -260,6 +263,7 @@ func briefStatusFrom(doc statusDocument) briefStatusDocument {
 			Port: svc.Port, PortActual: svc.PortActual, PortAuto: svc.PortAuto,
 			PortHolder:                  briefUnownedPortHolder(doc, svc),
 			ManifestRuntimeMismatch:     svc.ManifestRuntimeMismatch,
+			Blueprint:                   svc.Blueprint,
 			CodeChangedSinceStart:       svc.CodeChangedSinceStart,
 			CodeChangedFiles:            svc.CodeChangedFiles,
 			ExecutablePath:              svc.ExecutablePath,
