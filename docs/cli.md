@@ -14,7 +14,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 |---|---|
 | [Runtime facts](cli/facts.md) | `status`, `logs`, `events`, `worktrees`, `stats` |
 | [Operations](cli/operations.md) | `up`, `restart`, `down`, `state`, `start`, `kill` |
-| [Declaration and manifest](cli/declaration.md) | `init`, the manifest boundaries and references |
+| [Declaration and manifest](cli/declaration.md) | `init`, `blueprint`, the manifest boundaries and references |
 | [MCP](mcp.md) | Built-in stdio MCP: five tools, resources, worktree resolution, client setup |
 | [Attention and hooks](attention.md) | Built-in deterministic Attention notes, focus filtering, `oberth hooks`, and native agent hooks |
 | [Infrastructure](cli/infrastructure.md) | `doctor`, `runtime service`, `config`, `version`, `completion`, `feedback`, protocol 4, the first screen |
@@ -22,7 +22,7 @@ Use the [documentation index](index.md) to select a task. Below are the rules ev
 
 ## Common rules
 
-- Commands work on the current directory (or an explicit path / project name). With no manifest, run oberth init first: a command that needs the manifest answers `not_found` with that step in the hint.
+- Commands work on the current directory (or an explicit path / project name). With no manifest, use `oberth up --blueprint` for a bound revision. Run `oberth init` to create a manifest: a command that needs the manifest answers `not_found` with that step in the hint.
 - Default output is for humans; with plain `--json`, stdout holds exactly one JSON value (indented on a terminal, compact when piped). Explicit streaming commands emit one value per line, with errors written to stderr.
 - Following logs and other streaming commands use NDJSON: one JSON value per line.
 - Exit codes: 0 success, 1 run failure, 2 argument or option error, 130 interrupted by Ctrl-C.
@@ -104,7 +104,7 @@ and may not stuff one action into another command's options.
 | Layer | Public commands | Boundary |
 |---|---|---|
 | Observe | `status` · `logs` · `events` · `worktrees` · `stats` | The current project's declarations, runtime facts, checkout identities, and local agent-assistance impact |
-| Operate | `init` · `up` · `restart` · `down` · `state` · `start` · `kill` | Declare a manifest, start and stop by manifest, manage per-worktree state branches, or explicitly name a low-level process entry point |
+| Operate | `init` · `blueprint` · `up` · `restart` · `down` · `state` · `start` · `kill` | Declare a manifest, start and stop by manifest, manage per-worktree state branches, or explicitly name a low-level process entry point |
 | Agents | `mcp` · `hooks` | Built-in stdio MCP server and coding-agent hooks, MCP config, and bundled skill wiring |
 | System | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | Self-check, background collector, engine configuration, optional improvement reports, build identity and shell completion |
 

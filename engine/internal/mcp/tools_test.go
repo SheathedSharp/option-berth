@@ -300,6 +300,13 @@ func TestUpDefaultsWaitAndRejectsReplace(t *testing.T) {
 	if mb.upCalls.Load() != 1 {
 		t.Fatalf("up calls = %d", mb.upCalls.Load())
 	}
+	if mb.lastUpBlueprint {
+		t.Fatal("default up must use the local manifest")
+	}
+	callTool(t, s, ctx, "oberth_up", map[string]any{"blueprint": true})
+	if !mb.lastUpBlueprint {
+		t.Fatal("explicit blueprint selection lost")
+	}
 	bad := callToolRaw(t, s, ctx, "oberth_up", json.RawMessage(`{"replace":true}`))
 	if !bad.IsError {
 		t.Fatal("want replace rejected")

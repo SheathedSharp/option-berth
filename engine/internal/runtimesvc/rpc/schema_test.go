@@ -22,6 +22,7 @@ import (
 // `decide.status` and `decide.configure` shipped without ever being listed, and
 // nothing said so (backlog H8).
 var contractMethods = []string{
+	"blueprint.inspect", "blueprint.publish", "blueprint.bind",
 	"runtime.service.hello", "runtime.service.shutdown", "runtime.service.status", "runtime.service.schema",
 	"runtime.service.doctor", "runtime.storage.read", "runtime.world.read",
 	"state.snapshot", "state.subscribe", "state.unsubscribe", "stream.cancel",

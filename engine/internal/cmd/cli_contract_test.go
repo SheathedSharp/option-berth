@@ -49,7 +49,8 @@ func TestPublicCommandSurfaceLandsInTheDocumentedLayers(t *testing.T) {
 		"status": commandGroupFacts, "logs": commandGroupFacts, "events": commandGroupFacts,
 		"worktrees": commandGroupFacts, "stats": commandGroupFacts,
 		// 操作（Operate）
-		"init": commandGroupOperations, "up": commandGroupOperations, "restart": commandGroupOperations,
+		"blueprint": commandGroupOperations,
+		"init":      commandGroupOperations, "up": commandGroupOperations, "restart": commandGroupOperations,
 		"down": commandGroupOperations, "state": commandGroupOperations, "start": commandGroupOperations, "kill": commandGroupOperations,
 		// 助手（Agents）
 		"mcp": commandGroupAgents, "hooks": commandGroupAgents,

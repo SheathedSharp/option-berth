@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/blueprint"
 	"github.com/sheathedsharp/option-berth/engine/internal/codeid"
 	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/killer"
@@ -91,7 +92,16 @@ func handleGroupsStart(ctx context.Context, req *runtimesvc.Request) (any, error
 	if err := req.Bind(&p); err != nil {
 		return nil, err
 	}
-	cfg, err := resolveConfig(req.HostContext, p)
+	var cfg *groups.Config
+	var err error
+	if pin := p.Blueprint; pin != nil {
+		if p.ConfigPath != nil || p.Name != nil {
+			return nil, rpc.NewError(rpc.CodeInvalidParams, "a blueprint cannot be combined with a manifest or project selector", "supply only the checkout binding")
+		}
+		cfg, err = runtimesvc.BoundConfig(ctx, req.HostContext, *pin)
+	} else {
+		cfg, err = resolveConfig(req.HostContext, p)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -103,11 +113,26 @@ func handleGroupsStart(ctx context.Context, req *runtimesvc.Request) (any, error
 	if err != nil {
 		return nil, err
 	}
+	var secrets map[string]map[string]string
+	if p.Blueprint != nil {
+		services := make([]groups.Service, len(plan))
+		for i, step := range plan {
+			services[i] = step.Service
+		}
+		secrets, err = blueprint.Secrets(services, p.Env)
+		if err != nil {
+			return nil, rpc.NewError(rpc.CodeInvalidConfig, err.Error(), "set the required variables in the caller environment")
+		}
+		if err := blueprint.CheckScripts(cfg.Dir, services); err != nil {
+			return nil, rpc.NewError(rpc.CodeInvalidConfig, err.Error(), "check the scripts in this worktree")
+		}
+	}
 	call := &startCall{
-		rt:     req.HostContext,
-		cfg:    cfg,
-		group:  group,
-		params: p,
+		secrets: secrets,
+		rt:      req.HostContext,
+		cfg:     cfg,
+		group:   group,
+		params:  p,
 		// One id for everything this call starts, so a client can tell the
 		// services it brought up from the ones that were already running.
 		meta: runsreg.Meta{ConfigPath: cfg.Path, StartID: spawn.NewID(), Origin: runsreg.Origin(req)},
@@ -150,12 +175,13 @@ func startPlan(cfg *groups.Config, p rpc.GroupsStartParams) ([]groups.Step, erro
 // length of the stream, and the in-flight attempt it publishes is the memory-only
 // fact attempts.go owns.
 type startCall struct {
-	rt     *runtimesvc.HostContext
-	cfg    *groups.Config
-	group  string
-	params rpc.GroupsStartParams
-	meta   runsreg.Meta
-	end    rpc.GroupsStartEnd
+	secrets map[string]map[string]string
+	rt      *runtimesvc.HostContext
+	cfg     *groups.Config
+	group   string
+	params  rpc.GroupsStartParams
+	meta    runsreg.Meta
+	end     rpc.GroupsStartEnd
 
 	// ctx and stream are set when the plan starts running; book is the ports
 	// table resolved once for the whole call.
@@ -187,6 +213,24 @@ func (c *startCall) serve(ctx context.Context, s *runtimesvc.Stream, plan []grou
 		return nil, err
 	}
 	defer release()
+	if pin := c.params.Blueprint; pin != nil {
+		unlock, err := c.rt.AcquireGroup(ctx, runtimesvc.BlueprintLock(pin.Target))
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		// A queued request may have outlived a rebind or a checkout replacement.
+		if _, err := runtimesvc.BoundConfig(ctx, c.rt, *pin); err != nil {
+			return nil, err
+		}
+		for _, rec := range runsreg.Default.List() {
+			if rec.Group == c.group && rec.ConfigPath != c.cfg.Path {
+				return nil, rpc.NewError(rpc.CodeConflict, "a different declaration is running in this group",
+					"inspect oberth status and stop the previous run before starting this binding")
+			}
+		}
+		c.rt.Scanner.ProjectBlueprint(c.cfg)
+	}
 	return c.run(ctx, s, plan)
 }
 
@@ -250,6 +294,9 @@ func (c *startCall) startService(step groups.Step) (bool, error) {
 		return false, err
 	}
 	if up {
+		if c.params.Blueprint != nil && runID == "" {
+			return false, rpc.NewError(rpc.CodeConflict, "cannot verify the binding for "+svc.Name+": "+reason, hint)
+		}
 		if err := c.stream.Send(rpc.GroupsStartChunk{
 			Service: svc.Name, State: "skipped", Skipped: true, Reason: reason, RunID: runID,
 			Hint: hint, IncludedBy: step.IncludedBy, ReadyTimeout: svc.EffectiveReadyTimeout().String(),
@@ -916,7 +963,11 @@ func (c *startCall) serviceEnv(svc groups.Service, port int, ports map[string]in
 	values := groups.Values{Self: svc.Name, Worktree: c.book.worktree, Ports: ports, State: c.book.stateBindings}
 	declared := make(map[string]string, len(svc.Env))
 	for key, value := range svc.Env {
-		declared[key] = groups.Expand(value, values)
+		if secret, ok := c.secrets[svc.Name][key]; ok {
+			declared[key] = secret
+		} else {
+			declared[key] = groups.Expand(value, values)
+		}
 	}
 	env.apply(declared)
 	return env.render(), nil
