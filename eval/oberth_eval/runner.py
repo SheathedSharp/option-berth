@@ -1268,7 +1268,10 @@ def merge_reports(
         print("merge: expected a positive integer repeat count", file=sys.stderr)
         return 1
     for path, doc in shards[1:]:
-        for key in ("build", "skill", "repeat", "arms", "passed_env", "agent_args", "models", "seed", "github_query"):
+        for key in (
+            "build", "skill", "repeat", "arms", "passed_env", "agent_args", "models",
+            "seed", "github_query", "run_conditions",
+        ):
             if doc.get(key) != base.get(key):
                 print(
                     f"merge: shard {path} differs on {key}; refusing to combine incomparable rows",
@@ -1418,6 +1421,7 @@ def merge_reports(
         "agents": agents,
         "arms": arm_list,
         "passed_env": base.get("passed_env") or [],
+        "run_conditions": base.get("run_conditions"),
         "agent_args": base.get("agent_args") or {},
         "models": base.get("models") or {},
         "repeat": base.get("repeat"),
@@ -1556,6 +1560,7 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "agents": meta.get("agents") or {},
         "arms": arms,
         "passed_env": meta.get("passed_env") or [],
+        "run_conditions": meta.get("run_conditions"),
         "agent_args": meta.get("agent_args") or {},
         "models": meta.get("models") or {},
         "repeat": repeat,

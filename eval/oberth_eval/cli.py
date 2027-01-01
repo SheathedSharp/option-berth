@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import math
 import json
 import os
 import re
@@ -20,6 +22,7 @@ from oberth_eval.models import (
     ARM_OBERTH,
     ARMS,
 )
+from oberth_eval.sandbox import linux_namespaces_available
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS
 from oberth_eval.reporting import default_compare_pairs, write_report
 from oberth_eval.judge import JUDGE_PROTOCOLS, JudgeConfig, judge_experiment_runs
@@ -65,6 +68,44 @@ from oberth_eval.runner import (
     write_journal,
     _expand_config_argv,
 )
+
+def _run_conditions(args: argparse.Namespace) -> dict[str, Any]:
+    """Record run limits and isolation without publishing extra host paths."""
+    user = (args.agent_user or "").strip() or None
+    roots = sorted({str(Path(path).expanduser().resolve()) for path in args.forbidden_root})
+    return {
+        "timeout_seconds": args.timeout,
+        "max_consecutive_failures": args.max_consecutive_failures,
+        "agent_user": user,
+        "linux_namespaces": bool(user) and linux_namespaces_available(),
+        "local_auth": args.local_auth,
+        "forbidden_roots_sha256": hashlib.sha256(json.dumps(roots).encode()).hexdigest(),
+    }
+
+
+def _resume_mismatch(previous: dict[str, Any], current: dict[str, Any]) -> str | None:
+    """Allow more repeats, but never relabel an observation with new conditions."""
+    for field in (
+        "run_conditions", "skill", "passed_env", "seed", "wild_manifest_sha256",
+        "github_query", "repo_urls", "repo_pool", "pre_adopt",
+    ):
+        if field not in previous or previous[field] != current[field]:
+            return field
+    # New scenarios and agents can extend an experiment. Compare only the
+    # requested keys that the old journal could actually supply.
+    for scope, fields in (
+        ("agents", ("agents", "models", "agent_args")),
+        ("scenarios", ("scenario_prompts", "native_prompts")),
+    ):
+        if not isinstance(previous.get(scope), type(current[scope])):
+            return scope
+        shared = set(previous[scope]).intersection(current[scope])
+        for field in fields:
+            old = previous.get(field)
+            if not isinstance(old, dict) or any(old.get(key) != current[field].get(key) for key in shared):
+                return field
+    return None
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
@@ -247,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan and not args.agents.strip():
         parser.error("--plan needs --agents: the shard matrix is per provider")
 
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a positive, finite number")
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
     if args.require_comparable and args.repeat < 2:
@@ -439,7 +482,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("preflight: ok", file=sys.stderr)
 
-    explicit_seed = args.seed
     wild_manifest_doc: dict[str, Any] | None = None
     wild_manifest_path: Path | None = None
     wild_manifest_digest: str | None = None
@@ -462,6 +504,22 @@ def main(argv: list[str] | None = None) -> int:
             f"slots={len(wild_manifest_doc.get('entries') or {})})",
             file=sys.stderr,
         )
+
+    if args.resume and not (args.dry_run or args.smoke):
+        resume_path = Path(args.resume).expanduser().resolve()
+        try:
+            resume_meta, resume_runs = read_journal(resume_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"resume: cannot read {resume_path}: {exc}", file=sys.stderr)
+            return 1
+        if (resume_meta.get("build") or {}).get("sha256") != build["sha256"]:
+            print("resume: the journal was produced by a different binary; refusing to mix builds", file=sys.stderr)
+            return 1
+        if args.seed is None and wild_manifest_doc is None and resume_meta.get("seed") is not None:
+            if type(resume_meta["seed"]) is not int:
+                print("resume: invalid seed", file=sys.stderr)
+                return 1
+            args.seed = resume_meta["seed"]
 
     if any(ALL_KNOWN_SCENARIOS[scenario_id].suite == WILD_SUITE for scenario_id in scenario_ids):
         args.seed = resolve_seed(args.seed)
@@ -503,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         "build": build,
         "skill": skill_info,
         "agents": {agent_id: AGENTS[agent_id].version() for agent_id in agent_ids},
+        "run_conditions": _run_conditions(args),
         "arms": arm_ids,
         "passed_env": sorted(args.pass_env),
         "agent_args": extras,
@@ -544,26 +603,25 @@ def main(argv: list[str] | None = None) -> int:
     runs: list[dict[str, Any]] = []
     resume_keys: set[tuple[str, str, str, int]] = set()
     if args.resume:
-        resume_path = Path(args.resume).expanduser().resolve()
-        try:
-            resume_meta, resume_runs = read_journal(resume_path)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            print(f"resume: cannot read {resume_path}: {exc}", file=sys.stderr)
+        mismatch = _resume_mismatch(resume_meta, meta)
+        if mismatch is not None:
+            print(f"resume: missing or changed {mismatch}. Start a new run or use --report-only.", file=sys.stderr)
             return 1
-        if (resume_meta.get("build") or {}).get("sha256") != build["sha256"]:
-            print("resume: the journal was produced by a different binary; refusing to mix builds", file=sys.stderr)
-            return 1
-        if explicit_seed is None and resume_meta.get("seed") is not None:
-            args.seed = int(resume_meta["seed"])
-            meta["seed"] = args.seed
         skip_statuses = {"harness_error"}
         if args.retry_agent_errors:
             skip_statuses.add("agent_error")
         for run in resume_runs:
             key = (run.get("scenario"), run.get("agent"), run.get("arm"), run.get("repeat"))
-            if key in requested_keys and key not in resume_keys and run.get("status") not in skip_statuses:
-                runs.append(run)
-                resume_keys.add(key)
+            if key not in requested_keys or run.get("status") in skip_statuses:
+                continue
+            if (key in resume_keys or run.get("build_sha") != build["sha256"]
+                    or key[0] not in resume_meta["scenarios"] or key[1] not in resume_meta["agents"]
+                    or key[2] not in resume_meta.get("arms", []) or type(key[3]) is not int
+                    or run.get("status") not in ("ok", "not_completed", "agent_error")):
+                print(f"resume: invalid or duplicate observation for {key!r}", file=sys.stderr)
+                return 1
+            runs.append(run)
+            resume_keys.add(key)
         suffix = " (retrying agent_error rows)" if args.retry_agent_errors else ""
         meta["extra_notes"].append(f"resumed {len(runs)} completed run(s) from {resume_path}{suffix}")
 
