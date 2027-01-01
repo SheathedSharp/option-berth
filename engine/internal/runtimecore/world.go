@@ -59,19 +59,22 @@ const (
 type DriftKind string
 
 const (
-	DriftCodeStale         DriftKind = "code_stale"
-	DriftBinaryStale       DriftKind = "binary_stale"
-	DriftManifestStale     DriftKind = "manifest_stale"
-	DriftPortOccupied      DriftKind = "port_occupied"
-	DriftUnownedListener   DriftKind = "unowned_listener"
-	DriftHealthFailing     DriftKind = "health_failing"
-	DriftReadyTimeout      DriftKind = "ready_timeout"
-	DriftServiceCrashed    DriftKind = "service_crashed"
-	DriftStartFailed       DriftKind = "start_failed"
-	DriftRepeatedCrash     DriftKind = "repeated_crash"
-	DriftDependencyBlocked DriftKind = "dependency_blocked"
-	DriftStateBranchBroken DriftKind = "state_branch_broken"
-	DriftStateBranchBudget DriftKind = "state_branch_budget"
+	DriftCodeStale           DriftKind = "code_stale"
+	DriftBinaryStale         DriftKind = "binary_stale"
+	DriftManifestStale       DriftKind = "manifest_stale"
+	DriftBlueprintStale      DriftKind = "blueprint_stale"
+	DriftBlueprintUnknown    DriftKind = "blueprint_unknown"
+	DriftBlueprintUnobserved DriftKind = "blueprint_unobserved"
+	DriftPortOccupied        DriftKind = "port_occupied"
+	DriftUnownedListener     DriftKind = "unowned_listener"
+	DriftHealthFailing       DriftKind = "health_failing"
+	DriftReadyTimeout        DriftKind = "ready_timeout"
+	DriftServiceCrashed      DriftKind = "service_crashed"
+	DriftStartFailed         DriftKind = "start_failed"
+	DriftRepeatedCrash       DriftKind = "repeated_crash"
+	DriftDependencyBlocked   DriftKind = "dependency_blocked"
+	DriftStateBranchBroken   DriftKind = "state_branch_broken"
+	DriftStateBranchBudget   DriftKind = "state_branch_budget"
 )
 
 // Severity ranks what a reader should do about a fact.
@@ -95,6 +98,7 @@ const (
 // reducer never observes the OS: a caller that has scanned already hands the
 // facts over here.
 type WorldInput struct {
+	BlueprintRuns []BlueprintRun          `json:"blueprint_runs,omitempty"`
 	Seq           uint64                  `json:"seq"`
 	ObservedAt    string                  `json:"observed_at,omitempty"`
 	Group         state.Group             `json:"group"`
@@ -134,6 +138,7 @@ type WorldIdentity struct {
 // what the runs are doing, what the listener table shows, and what follows
 // from the three together.
 type World struct {
+	BlueprintRuns []BlueprintRun          `json:"blueprint_runs,omitempty"`
 	Schema        string                  `json:"schema"`
 	Seq           uint64                  `json:"seq"`
 	ObservedAt    string                  `json:"observed_at,omitempty"`
@@ -150,24 +155,25 @@ type World struct {
 // ServiceRuntime is one declared service, its observed state, and the
 // individual drifts found on it.
 type ServiceRuntime struct {
-	Name         string                 `json:"name"`
-	State        ServiceLifecycleState  `json:"state"`
-	Ready        bool                   `json:"ready"`
-	Running      bool                   `json:"running"`
-	RunID        string                 `json:"run_id,omitempty"`
-	PID          int                    `json:"pid,omitempty"`
-	PortDeclared *int                   `json:"port_declared,omitempty"`
-	PortActual   *int                   `json:"port_actual,omitempty"`
-	PortAuto     bool                   `json:"port_auto,omitempty"`
-	DependsOn    []string               `json:"depends_on,omitempty"`
-	BlockedBy    []string               `json:"blocked_by,omitempty"`
-	Health       *state.Health          `json:"health,omitempty"`
-	Starting     *state.ServiceStarting `json:"starting,omitempty"`
-	LastExit     *state.ServiceExit     `json:"last_exit,omitempty"`
-	PortHolder   *state.PortHolder      `json:"port_holder,omitempty"`
-	Drifts       []Drift                `json:"drifts,omitempty"`
-	FirstError   string                 `json:"first_error,omitempty"`
-	LogPath      string                 `json:"log_path,omitempty"`
+	Name         string                     `json:"name"`
+	State        ServiceLifecycleState      `json:"state"`
+	Ready        bool                       `json:"ready"`
+	Running      bool                       `json:"running"`
+	RunID        string                     `json:"run_id,omitempty"`
+	PID          int                        `json:"pid,omitempty"`
+	PortDeclared *int                       `json:"port_declared,omitempty"`
+	PortActual   *int                       `json:"port_actual,omitempty"`
+	PortAuto     bool                       `json:"port_auto,omitempty"`
+	DependsOn    []string                   `json:"depends_on,omitempty"`
+	BlockedBy    []string                   `json:"blocked_by,omitempty"`
+	Health       *state.Health              `json:"health,omitempty"`
+	Starting     *state.ServiceStarting     `json:"starting,omitempty"`
+	LastExit     *state.ServiceExit         `json:"last_exit,omitempty"`
+	PortHolder   *state.PortHolder          `json:"port_holder,omitempty"`
+	Drifts       []Drift                    `json:"drifts,omitempty"`
+	Blueprint    *state.BlueprintComparison `json:"blueprint,omitempty"`
+	FirstError   string                     `json:"first_error,omitempty"`
+	LogPath      string                     `json:"log_path,omitempty"`
 }
 
 // Drift is one fact that does not match the declaration. Command, when set, is
@@ -228,6 +234,9 @@ func ReduceWorld(in WorldInput) World {
 		Worktree:   identityOf(in.Group),
 		Coverage:   coverageOf(in.Observation),
 	}
+	world.BlueprintRuns = append([]BlueprintRun(nil), in.BlueprintRuns...)
+	sort.Slice(world.BlueprintRuns, func(i, j int) bool { return world.BlueprintRuns[i].RunID < world.BlueprintRuns[j].RunID })
+	in.BlueprintRuns = world.BlueprintRuns
 	world.Machine = cloneMachine(in.Group.Machine)
 	world.StateBranches = cloneStateBranches(in.StateBranches)
 
@@ -359,6 +368,10 @@ func reduceService(in WorldInput, svc state.Service, coverage string) ServiceRun
 
 	loop := loopFor(in.Loops, svc.Name)
 	sr.State = lifecycleState(sr, coverage, loop)
+	if svc.Blueprint != nil && sr.Running {
+		b := *svc.Blueprint
+		sr.Blueprint = &b
+	}
 	sr.Drifts = driftsFor(sr, svc, loop, in.Group.Name)
 	return sr
 }
@@ -429,6 +442,27 @@ func lifecycleState(sr ServiceRuntime, coverage string, loop *LoopSignal) Servic
 	return ServiceStopped
 }
 
+// BlueprintRun keeps ledger evidence visible when the scanner no longer has
+// a service row, for example after host restart. It cannot establish readiness.
+type BlueprintRun struct {
+	Name      string                    `json:"name"`
+	RunID     string                    `json:"run_id"`
+	Blueprint state.BlueprintComparison `json:"blueprint"`
+}
+
+func blueprintDrift(status string) (Drift, bool) {
+	switch status {
+	case state.BlueprintCurrent:
+		return Drift{}, false
+	case state.BlueprintDifferent:
+		return Drift{Kind: DriftBlueprintStale, Severity: SeverityWarning,
+			Summary: "run origin differs from the checkout binding", Command: blueprintInspect}, true
+	default:
+		return Drift{Kind: DriftBlueprintUnknown, Severity: SeverityWarning,
+			Summary: "cannot verify the checkout binding for this run", Command: blueprintInspect}, true
+	}
+}
+
 func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal, currentGroup string) []Drift {
 	var out []Drift
 	if sr.Running {
@@ -452,6 +486,16 @@ func driftsFor(sr ServiceRuntime, svc state.Service, loop *LoopSignal, currentGr
 				Summary: "manifest changed since this run started",
 				Command: "oberth restart --only " + svc.Name,
 			})
+		}
+		if b := sr.Blueprint; b != nil {
+			// Plain restart reloads a file, so never recommend it to
+			// reconcile the source or declaration of a bound run.
+			for i := range out {
+				out[i].Command = blueprintInspect
+			}
+			if d, ok := blueprintDrift(b.Status); ok {
+				out = append(out, d)
+			}
 		}
 		if sr.PortHolder != nil {
 			command, _ := portConflictRemediation(sr, currentGroup)
@@ -632,6 +676,15 @@ func reduceDiagnosis(in WorldInput, services []ServiceRuntime, stateBranches []s
 	sortRootCauses(roots)
 
 	drifts := aggregateDrifts(services)
+	for _, run := range in.BlueprintRuns {
+		drift, ok := blueprintDrift(run.Blueprint.Status)
+		if !ok {
+			drift = Drift{Kind: DriftBlueprintUnobserved, Severity: SeverityWarning,
+				Summary: "binding matches but no service row confirms readiness", Command: blueprintInspect}
+		}
+		drift.Summary = run.Name + " (" + run.RunID + "): " + drift.Summary
+		drifts = append(drifts, drift)
+	}
 	drifts = append(drifts, stateDrifts...)
 
 	diagnosis := CausalDiagnosis{
@@ -1382,7 +1435,7 @@ func aggregateDrifts(services []ServiceRuntime) []Drift {
 	for _, sr := range services {
 		for _, drift := range sr.Drifts {
 			switch drift.Kind {
-			case DriftCodeStale, DriftBinaryStale, DriftManifestStale:
+			case DriftCodeStale, DriftBinaryStale, DriftManifestStale, DriftBlueprintStale, DriftBlueprintUnknown:
 			default:
 				continue
 			}
@@ -1398,6 +1451,8 @@ func aggregateDrifts(services []ServiceRuntime) []Drift {
 	}
 	return out
 }
+
+const blueprintInspect = "oberth blueprint show --json"
 
 func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime, currentGroup string) []NextAction {
 	byName := make(map[string]ServiceRuntime, len(services))
@@ -1461,7 +1516,7 @@ func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime, currentGr
 	// Then the declared restart for stale code, binary or manifest, or
 	// read-only state branch budget checks.
 	for _, drift := range diagnosis.Drifts {
-		if drift.Kind == DriftStateBranchBudget {
+		if drift.Kind == DriftStateBranchBudget || drift.Command == blueprintInspect {
 			add(SafetyReadOnly, "", drift.Summary, drift.Command)
 			continue
 		}
@@ -1603,6 +1658,11 @@ func diagnosisSummary(health WorldHealth, diagnosis CausalDiagnosis, services []
 		}
 		return fmt.Sprintf("%d root cause(s), %d impacted service(s)", len(diagnosis.RootCauses), impacted)
 	case len(diagnosis.Drifts) > 0:
+		for _, drift := range diagnosis.Drifts {
+			if drift.Command == blueprintInspect {
+				return "check the selected blueprint and running version before changing services"
+			}
+		}
 		return fmt.Sprintf("%d non-fatal drift(s); a restart makes the run match the declaration", len(diagnosis.Drifts))
 	case len(diagnosis.Loops) > 0:
 		return fmt.Sprintf("%d restart loop signal(s)", len(diagnosis.Loops))
@@ -1736,6 +1796,7 @@ func sanitizeFirstError(text string) string {
 // the same intent, execution and observation facts hash to the same revision
 // even when the read happened at a different moment.
 type revisionInput struct {
+	BlueprintRuns []BlueprintRun        `json:"blueprint_runs,omitempty"`
 	Worktree      WorldIdentity         `json:"worktree"`
 	Coverage      string                `json:"coverage"`
 	Services      []revisionService     `json:"services"`
@@ -1767,31 +1828,32 @@ type revisionMachine struct {
 }
 
 type revisionService struct {
-	Name              string   `json:"name"`
-	Cmd               string   `json:"cmd,omitempty"`
-	Cwd               string   `json:"cwd,omitempty"`
-	PortDeclared      *int     `json:"port_declared,omitempty"`
-	PortAuto          bool     `json:"port_auto,omitempty"`
-	HealthDeclared    string   `json:"health_declared,omitempty"`
-	DependsOn         []string `json:"depends_on,omitempty"`
-	StateRefs         []string `json:"state_refs,omitempty"`
-	ReadyTimeout      string   `json:"ready_timeout,omitempty"`
-	Running           bool     `json:"running"`
-	RunID             string   `json:"run_id,omitempty"`
-	PID               int      `json:"pid,omitempty"`
-	CodeHead          string   `json:"code_head,omitempty"`
-	SpecHash          string   `json:"spec_hash,omitempty"`
-	PortActual        *int     `json:"port_actual,omitempty"`
-	HealthStatus      string   `json:"health_status,omitempty"`
-	HealthReason      string   `json:"health_reason,omitempty"`
-	LastExitReason    string   `json:"last_exit_reason,omitempty"`
-	LastExitCode      int      `json:"last_exit_code,omitempty"`
-	LastExitRunID     string   `json:"last_exit_run_id,omitempty"`
-	StartingPhase     string   `json:"starting_phase,omitempty"`
-	StartingWaitingOn []string `json:"starting_waiting_on,omitempty"`
-	ManifestMismatch  bool     `json:"manifest_mismatch,omitempty"`
-	CodeChanged       *bool    `json:"code_changed,omitempty"`
-	ExecutableChanged *bool    `json:"executable_changed,omitempty"`
+	Name              string                     `json:"name"`
+	Cmd               string                     `json:"cmd,omitempty"`
+	Cwd               string                     `json:"cwd,omitempty"`
+	PortDeclared      *int                       `json:"port_declared,omitempty"`
+	PortAuto          bool                       `json:"port_auto,omitempty"`
+	HealthDeclared    string                     `json:"health_declared,omitempty"`
+	DependsOn         []string                   `json:"depends_on,omitempty"`
+	StateRefs         []string                   `json:"state_refs,omitempty"`
+	ReadyTimeout      string                     `json:"ready_timeout,omitempty"`
+	Running           bool                       `json:"running"`
+	RunID             string                     `json:"run_id,omitempty"`
+	PID               int                        `json:"pid,omitempty"`
+	CodeHead          string                     `json:"code_head,omitempty"`
+	SpecHash          string                     `json:"spec_hash,omitempty"`
+	PortActual        *int                       `json:"port_actual,omitempty"`
+	HealthStatus      string                     `json:"health_status,omitempty"`
+	HealthReason      string                     `json:"health_reason,omitempty"`
+	LastExitReason    string                     `json:"last_exit_reason,omitempty"`
+	LastExitCode      int                        `json:"last_exit_code,omitempty"`
+	LastExitRunID     string                     `json:"last_exit_run_id,omitempty"`
+	StartingPhase     string                     `json:"starting_phase,omitempty"`
+	StartingWaitingOn []string                   `json:"starting_waiting_on,omitempty"`
+	ManifestMismatch  bool                       `json:"manifest_mismatch,omitempty"`
+	Blueprint         *state.BlueprintComparison `json:"blueprint,omitempty"`
+	CodeChanged       *bool                      `json:"code_changed,omitempty"`
+	ExecutableChanged *bool                      `json:"executable_changed,omitempty"`
 	// A holder is a fact the reduction reports, so a different holder is a
 	// different world even when the service's own run did not move.
 	PortHolderPID   int    `json:"port_holder_pid,omitempty"`
@@ -1827,8 +1889,9 @@ type revisionLoop struct {
 
 func revisionOf(in WorldInput, loops []LoopSignal) string {
 	canonical := revisionInput{
-		Worktree: identityOf(in.Group),
-		Coverage: coverageOf(in.Observation),
+		BlueprintRuns: in.BlueprintRuns,
+		Worktree:      identityOf(in.Group),
+		Coverage:      coverageOf(in.Observation),
 	}
 	for _, svc := range in.Group.Services {
 		row := revisionService{
@@ -1843,6 +1906,7 @@ func revisionOf(in WorldInput, loops []LoopSignal) string {
 			Running:           svc.Running,
 			LastExitCode:      lastExitCode(svc.LastExit),
 			ManifestMismatch:  svc.ManifestRuntimeMismatch,
+			Blueprint:         svc.Blueprint,
 			CodeChanged:       cloneBool(svc.CodeChangedSinceStart),
 			ExecutableChanged: cloneBool(svc.ExecutableChangedSinceStart),
 		}
