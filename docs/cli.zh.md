@@ -14,7 +14,7 @@
 |---|---|
 | [运行事实](cli/facts.zh.md) | `status`、`logs`、`events`、`worktrees`、`stats` |
 | [运行操作](cli/operations.zh.md) | `up`、`restart`、`down`、`state`、`start`、`kill` |
-| [声明与清单](cli/declaration.zh.md) | `init`、清单边界与引用 |
+| [声明与清单](cli/declaration.zh.md) | `init`、`blueprint`、清单边界与引用 |
 | [MCP](mcp.zh.md) | 内置 stdio MCP：五工具、资源、工作树解析、客户端配置 |
 | [Attention 与 hooks](attention.zh.md) | 内置确定性 Attention 提示、焦点降噪、`oberth hooks` 与原生助手 hooks |
 | [基础设施](cli/infrastructure.zh.md) | `doctor`、`runtime service`、`config`、`version`、`completion`、`feedback`、协议 4、首屏 |
@@ -22,7 +22,7 @@
 
 ## 共通规则
 
-- 命令在当前目录（或显式的路径 / 项目名）上工作。没有清单时，先运行 oberth init：需要清单的命令以 `not_found` 返回，并在 hint 里给出这一步。
+- 命令在当前目录（或显式的路径 / 项目名）上工作。没有清单时，可用 `oberth up --blueprint` 启动已绑定的版本。需要清单时运行 `oberth init`：需要清单的命令以 `not_found` 返回，并在 hint 里给出这一步。
 - 默认输出给人读；普通 `--json` 时 stdout 恰好只有一个 JSON 值（终端上缩进，管道输出紧凑）。显式流式命令每行一个值，错误写 stderr。
 - 跟随日志和其他流式命令使用 NDJSON：每行一个 JSON 值。
 - 退出码：0 成功，1 运行失败，2 参数或选项错误，130 被 Ctrl-C 中断。
@@ -101,7 +101,7 @@ Attention，以及维护本机安装环境。根帮助按这四层分组，新�
 | 层 | 公开命令 | 边界 |
 |---|---|---|
 | 观察（Observe） | `status` · `logs` · `events` · `worktrees` · `stats` | 当前项目的声明、实况与变化；本机见过的 checkout 身份与本地助手效用账本 |
-| 操作（Operate） | `init` · `up` · `restart` · `down` · `state` · `start` · `kill` | 起草/采纳清单、按清单起停、管理多 worktree 状态分支，或明确点名低层进程入口 |
+| 操作（Operate） | `init` · `blueprint` · `up` · `restart` · `down` · `state` · `start` · `kill` | 起草/采纳清单、按清单起停、管理多 worktree 状态分支，或明确点名低层进程入口 |
 | 助手（Agents） | `mcp` · `hooks` | 内置 stdio MCP 服务器与编程助手 hooks、MCP 配置、内置 skill 接入 |
 | 系统（System） | `doctor` · `runtime` · `config` · `feedback` · `version` · `completion` | 自检、后台采集器、引擎配置文件、可选改进报告、构建版本与补全 |
 

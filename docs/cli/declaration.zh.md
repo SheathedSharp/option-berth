@@ -4,6 +4,47 @@
 
 写入本 worktree 的清单，以及所有读取清单的命令共同遵守的边界。`init` 写出一份供审阅的起始清单，`init draft` 只产出草稿，`init adopt` 才把它采用。
 
+## oberth blueprint
+
+在 Git 工作树内使用。关联工作树共用本机的声明历史，各自选择运行版本。首次发布时，
+把下面的声明保存为 `services.yaml`，提供接受端口参数的可执行脚本 `./run`，
+并在启动前给调用方设置环境变量 `APP_TOKEN`。
+
+```yaml
+services:
+  - name: api
+    cmd: ./run --port ${port}
+    port: auto
+    env:
+      TOKEN: ${secret:APP_TOKEN}
+```
+
+```sh
+oberth blueprint show --json
+oberth blueprint publish ./services.yaml --parent 0 --json
+oberth blueprint bind 1 --generation 0 --json
+oberth blueprint export
+oberth up --blueprint --wait --json
+```
+
+- `show` 返回仓库最新版本 `head`、当前选定版本 `revision` 和工作树绑定代际 `generation`。
+  0 表示尚未发布或尚未绑定。`show` 和 `export` 均可离线读取本地账本。绑定信息不能证明进程健康。
+- `publish <file|-> --parent N` 从文件或标准输入读取 YAML 或 JSON，最大 512 KiB。
+  N 填刚查到的最新版本。发布不会切换任何工作树的绑定。
+- `bind R --generation G` 用刚查到的代际 G 选择版本 R。发布和绑定都需要 Runtime Service。
+  遇到冲突时，先用 `show` 核对最新选择再重试。切换版本会保留现有进程，
+  启动新版本前需检查并停止旧运行。
+- `export` 只向标准输出写出当前绑定的 JSON 声明。换机时，先准备相同的脚本，再发布该 JSON，
+  绑定新机器返回的版本，并在当地设置所需的环境变量。
+
+仅支持原生服务。请移除 `env_file`、状态资源和外部依赖。顶层项目名由本机决定，导出时省略。
+路径必须在工作树内。启动、准备与命令式健康检查使用相对服务目录的 `./` 脚本，启动前必须已存在。
+参数可用 `${port}`、`${api.url}`、`${worktree}` 等运行时引用，每个引用前可带一个长选项。
+复杂的 shell 逻辑写入脚本。
+
+每个环境变量值只接受一个完整的运行时引用或 `${secret:NAME}`。启动时会先检查所选服务及其依赖，
+缺少变量或值为空时，在准备步骤前报错。请只运行可信脚本，脚本会继承进程环境，也可能把值写入日志。
+
 ## oberth init
 
 `init` 只做一件事：根据当前 worktree 的事实生成一份可审阅的 starter
