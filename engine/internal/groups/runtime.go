@@ -50,6 +50,7 @@ func ApplyServiceFacts(row state.Service, result servicefacts.Result, expectedCw
 	row.HealthStatus = nil
 	row.Stats = nil
 	row.ManifestRuntimeMismatch = false
+	row.Blueprint = nil
 	row.ClearCodeFacts()
 	row.PortHolder = nil
 	row.Running = result.Running

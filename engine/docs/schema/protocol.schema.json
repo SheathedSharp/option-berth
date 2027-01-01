@@ -5,6 +5,29 @@
   "description": "Generated from the Go types in internal/state and internal/runtimesvc/rpc. Do not edit by hand; run `go generate ./...`.",
   "protocol_version": "4.1.0",
   "definitions": {
+    "BlueprintComparison": {
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "run_revision": {
+          "type": "integer"
+        },
+        "run_generation": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "status"
+      ]
+    },
     "BlueprintInfo": {
       "properties": {
         "head": {
@@ -81,6 +104,25 @@
       "required": [
         "revision",
         "spec_hash"
+      ]
+    },
+    "BlueprintRun": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "blueprint": {
+          "$ref": "#/definitions/BlueprintComparison"
+        }
+      },
+      "type": "object",
+      "required": [
+        "name",
+        "run_id",
+        "blueprint"
       ]
     },
     "BlueprintTarget": {
@@ -2640,6 +2682,9 @@
         "manifest_runtime_mismatch": {
           "type": "boolean"
         },
+        "blueprint": {
+          "$ref": "#/definitions/BlueprintComparison"
+        },
         "code_head": {
           "oneOf": [
             {
@@ -3200,6 +3245,9 @@
             "$ref": "#/definitions/Drift"
           },
           "type": "array"
+        },
+        "blueprint": {
+          "$ref": "#/definitions/BlueprintComparison"
         },
         "first_error": {
           "type": "string"
@@ -3851,6 +3899,12 @@
     },
     "World": {
       "properties": {
+        "blueprint_runs": {
+          "items": {
+            "$ref": "#/definitions/BlueprintRun"
+          },
+          "type": "array"
+        },
         "schema": {
           "type": "string"
         },
