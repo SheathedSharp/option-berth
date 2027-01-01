@@ -1,4 +1,4 @@
-package statebranch
+package groups
 
 import (
 	"os"
@@ -11,14 +11,14 @@ func TestDirectoryIdentityDistinguishesReplacement(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := directoryIdentity(root)
+	first, err := DirectoryIdentity(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "edit"), []byte("edit"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := directoryIdentity(root); err != nil || first != after || first == "" {
+	if after, err := DirectoryIdentity(root); err != nil || first != after || first == "" {
 		t.Fatalf("ordinary edit: %q -> %q: %v", first, after, err)
 	}
 	if err := os.Rename(root, root+".old"); err != nil {
@@ -27,7 +27,7 @@ func TestDirectoryIdentityDistinguishesReplacement(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := directoryIdentity(root); err != nil || first == after {
+	if after, err := DirectoryIdentity(root); err != nil || first == after {
 		t.Fatalf("recreated checkout: %q -> %q: %v", first, after, err)
 	}
 }
