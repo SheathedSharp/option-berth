@@ -25,6 +25,7 @@ from oberth_eval.models import (
 from oberth_eval.sandbox import linux_namespaces_available
 from oberth_eval.suites.smoke import SMOKE_SCENARIOS
 from oberth_eval.reporting import default_compare_pairs, write_report
+from oberth_eval.sample_report import selection_summary
 from oberth_eval.judge import JUDGE_PROTOCOLS, JudgeConfig, judge_experiment_runs
 from oberth_eval.wild_curator import (
     CuratorConfig,
@@ -582,6 +583,7 @@ def main(argv: list[str] | None = None) -> int:
         "benchmark_scale": benchmark_scale_for(scenario_ids),
         "seed": args.seed,
         "wild_manifest_sha256": wild_manifest_digest,
+        "wild_selection": selection_summary(wild_manifest_doc),
         "github_query": args.github_query.strip() or None,
         "repo_urls": list(parse_repo_urls(args.repo_url)),
         "repo_pool": [str(p) for p in parse_repo_pool(args.repo_pool)],
