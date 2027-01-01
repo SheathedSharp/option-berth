@@ -205,10 +205,24 @@ func (r *Registry) startFailed(rec Record, reason, message string) Exit {
 // startup can retry from, and deleting it would lose the run's ending for good.
 func (r *Registry) recordUnobservedLocked(rec Record) bool {
 	r.mu.Lock()
+	e := r.rememberUnobserved(rec)
+	history := r.history
+	r.mu.Unlock()
+	if history == nil {
+		return true
+	}
+	// A prior append may have failed after the in-memory exit was published.
+	// Retry the original observation before releasing its recovery evidence.
+	err := history.EnsureRunExit(storeRow(e))
+	r.persistenceResult("exit.append", err)
+	return err == nil
+}
+
+// rememberUnobserved requires mu and preserves the first observation on retry.
+func (r *Registry) rememberUnobserved(rec Record) Exit {
 	for _, e := range r.exits {
 		if sameRun(e.Record, rec) {
-			r.mu.Unlock()
-			return true
+			return e
 		}
 	}
 	e := Exit{
@@ -219,14 +233,7 @@ func (r *Registry) recordUnobservedLocked(rec Record) bool {
 	if len(r.exits) > maxExits {
 		r.exits = append([]Exit(nil), r.exits[len(r.exits)-maxExits:]...)
 	}
-	history := r.history
-	r.mu.Unlock()
-	if history == nil {
-		return true
-	}
-	err := history.AppendRunExit(storeRow(e))
-	r.persistenceResult("exit.append", err)
-	return err == nil
+	return e
 }
 
 // Stopping marks runs option-berth is about to stop, so their exit is recorded as
