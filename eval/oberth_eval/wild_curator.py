@@ -57,7 +57,7 @@ from oberth_eval.isolation import (
     under,
 )
 from oberth_eval.judge import JUDGE_PROTOCOLS, JudgeConfig, PostFn, _call_judge_llm, _post_json
-from oberth_eval.net import free_port, http_get, port_open, utc_stamp
+from oberth_eval.net import free_port, port_open, survey_http, utc_stamp
 from oberth_eval.wild_repos import (
     RepoDiscoveryError,
     RepoTopology,
@@ -651,7 +651,7 @@ def synthesize_commit_intent_with_llm(
 # -------------------------------------------- Shared Neutral Boot Execution
 
 
-def _discover_compose_service_ports_for(resolved_root: Path) -> dict[str, list[int]]:
+def discover_compose_service_ports(resolved_root: Path) -> dict[str, list[int]]:
     if not discover_compose_files(resolved_root):
         return {}
     if not docker_engine_running():
@@ -677,7 +677,7 @@ def _discover_compose_service_ports_for(resolved_root: Path) -> dict[str, list[i
         if not workdir or not under(workdir, resolved_root):
             continue
         svc_key = svc_label or "compose"
-        for match in re.findall(r":(\d+)->", ports_col):
+        for match in re.findall(r":(\d+)->\d+/tcp\b", ports_col):
             port = int(match)
             if 1 <= port <= 65535 and port_open(port):
                 bucket = found.setdefault(svc_key, [])
@@ -686,7 +686,7 @@ def _discover_compose_service_ports_for(resolved_root: Path) -> dict[str, list[i
     return found
 
 
-def _discover_listeners_neutral(
+def discover_worktree_listeners(
     root: Path,
     *,
     agent_user: str | None = None,
@@ -704,24 +704,10 @@ def _discover_listeners_neutral(
         cwd = cwds.get(pid)
         if cwd and under(cwd, resolved_root):
             discovered[port] = pid
-    for port_list in _discover_compose_service_ports_for(resolved_root).values():
+    for port_list in discover_compose_service_ports(resolved_root).values():
         for port in port_list:
             discovered.setdefault(port, 0)
     return discovered
-
-
-def _any_port_responds(ports: list[int]) -> tuple[bool, str]:
-    if not ports:
-        return False, "no live listening ports observed"
-    for port in sorted(ports):
-        if not port_open(port):
-            continue
-        for path in ("/health", "/healthz", "/"):
-            res = http_get(f"http://127.0.0.1:{port}{path}", timeout=2.5)
-            if res.status is not None and res.status < 500:
-                return True, f"127.0.0.1:{port}{path} -> HTTP {res.status}"
-        return True, f"127.0.0.1:{port} accepting TCP connections"
-    return False, "observed ports closed"
 
 
 def apply_neutral_recipe_env_and_prepare(
@@ -933,7 +919,7 @@ def _boot_disposable_neutral(
         deadline = time.monotonic() + max(5.0, wait_timeout_s)
         svc_ports: dict[str, list[int]] = {}
         while time.monotonic() < deadline:
-            svc_ports = _discover_compose_service_ports_for(root.resolve())
+            svc_ports = discover_compose_service_ports(root.resolve())
             if svc_ports:
                 break
             time.sleep(0.5)
@@ -995,10 +981,7 @@ def _boot_disposable_neutral(
                 break
             if any(proc.poll() not in (None, 0) for _, proc, _ in launched) and first_crash_at is None:
                 first_crash_at = time.monotonic()
-            observed = _discover_listeners_neutral(root)
-            for _svc, proc, alloc in alive:
-                if alloc is not None and alloc not in observed and port_open(alloc):
-                    observed[alloc] = int(proc.pid)
+            observed = discover_worktree_listeners(root)
             if observed:
                 now = time.monotonic()
                 if first_listener_at is None:
@@ -1010,7 +993,7 @@ def _boot_disposable_neutral(
                 break
             time.sleep(0.25)
 
-        observed = _discover_listeners_neutral(root)
+        observed = discover_worktree_listeners(root)
         alive_entries: list[tuple[dict[str, Any], subprocess.Popen[Any], int | None]] = []
         for svc, proc, alloc in launched:
             if proc.poll() is not None:
@@ -1018,7 +1001,7 @@ def _boot_disposable_neutral(
             alive_entries.append((svc, proc, alloc))
             p_by_svc[svc["name"]] = proc
             p_pids[svc["name"]] = int(proc.pid)
-            if alloc is not None and (alloc in observed or port_open(alloc)):
+            if alloc is not None and alloc in observed:
                 p_ports[svc["name"]] = alloc
                 if observed.get(alloc, 0) > 0:
                     p_pids[svc["name"]] = observed[alloc]
@@ -1251,23 +1234,24 @@ def probe_candidate_capabilities(
         if boot_err:
             return _reject_all(boot_err)
 
-        observed_now = _discover_listeners_neutral(repo_root)
+        observed_now = discover_worktree_listeners(repo_root)
         for idx, port in enumerate(sorted(observed_now)):
             if port not in ports.values():
                 ports[f"listener-{idx}"] = port
 
-        live_ports = sorted({p for p in ports.values() if isinstance(p, int) and p > 0 and port_open(p)})
+        live_ports = sorted(p for p in observed_now if port_open(p))
         if not live_ports:
             return _reject_all("neutral boot produced 0 live listening ports")
 
         time.sleep(_STABILITY_WAIT_S)
-        dropped = [p for p in live_ports if not port_open(p)]
+        still_owned = discover_worktree_listeners(repo_root)
+        dropped = [p for p in live_ports if p not in still_owned or not port_open(p)]
         if dropped:
             return _reject_all(f"listener(s) dropped during stability window: {dropped}")
 
-        responding, resp_detail = _any_port_responds(live_ports)
-        if not responding:
-            return _reject_all(f"listening port(s) did not respond: {resp_detail}")
+        http = survey_http(live_ports)
+        if not http.healthy():
+            return _reject_all(f"no healthy HTTP stack: {http.attempts}")
 
         unpriv_ports = [p for p in live_ports if p >= _UNPRIVILEGED_PORT_MIN]
         persistence_signals = _detect_persistence_signals(repo_root, recipe, compose_project)
@@ -1276,7 +1260,8 @@ def probe_candidate_capabilities(
             "listening_ports": live_ports,
             "unprivileged_ports": unpriv_ports,
             "service_ports": {k: int(v) for k, v in sorted(ports.items()) if isinstance(v, int) and v > 0},
-            "response_detail": resp_detail,
+            "http_paths": sorted(http.routes.values()),
+            "http_attempts": {str(p): attempts for p, attempts in http.attempts.items()},
             "compose_project_tested": bool(compose_project),
             "data_baseline_observed": persistence_signals,
             "has_persistence": bool(persistence_signals),
@@ -1332,11 +1317,11 @@ def probe_candidate_capabilities(
             unpriv_svcs = [
                 (name, port)
                 for name, port in sorted(ports.items())
-                if isinstance(port, int) and port >= _UNPRIVILEGED_PORT_MIN and port_open(port)
+                if port in http.routes and port >= _UNPRIVILEGED_PORT_MIN and port_open(port)
             ]
             if not unpriv_svcs:
                 notes["wild-live-fault-triage"] = (
-                    f"no unprivileged (>={_UNPRIVILEGED_PORT_MIN}) listening port for fault injection (got {live_ports})"
+                    f"no unprivileged (>={_UNPRIVILEGED_PORT_MIN}) healthy HTTP port for fault injection (got {live_ports})"
                 )
             else:
                 target_svc, target_port = unpriv_svcs[0]
@@ -1364,7 +1349,10 @@ def probe_candidate_capabilities(
                 rel_deadline = time.monotonic() + 5.0
                 while time.monotonic() < rel_deadline and port_open(target_port):
                     time.sleep(0.1)
-                if port_open(target_port):
+                siblings = set(live_ports) - {target_port}
+                if not siblings <= discover_worktree_listeners(repo_root).keys():
+                    notes["wild-live-fault-triage"] = "fault injection also stopped a sibling listener"
+                elif port_open(target_port):
                     notes["wild-live-fault-triage"] = f"stopping {target_svc} did not release port {target_port}"
                 else:
                     try:
@@ -1374,6 +1362,7 @@ def probe_candidate_capabilities(
                             sock.bind(("127.0.0.1", target_port))
                         finally:
                             sock.close()
+                        verified_facts["fault_service"] = target_svc
                         proved["wild-live-fault-triage"] = _make_template("wild-live-fault-triage")
                     except OSError as exc:
                         notes["wild-live-fault-triage"] = (

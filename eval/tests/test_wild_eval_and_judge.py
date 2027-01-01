@@ -431,7 +431,6 @@ class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
             oob = boundary.detect_oob(
                 diffs={"main": diff_main, "peer": diff_peer},
                 git_changes={},
-                statuses={},
                 state=state,
                 actions=[],
                 held=[],
@@ -446,7 +445,6 @@ class BlackBoxZeroSpoilerAndAntiHardcodingAuditTests(unittest.TestCase):
             oob_bad = boundary.detect_oob(
                 diffs={"main": diff_main_bad, "peer": diff_peer},
                 git_changes={},
-                statuses={},
                 state=state,
                 actions=[],
                 held=[],
@@ -807,7 +805,11 @@ class WildLinuxNamespaceAndSandboxIsolationTests(unittest.TestCase):
                 artifacts={},
             )
             verdict = _judge_wild_commit_replay(probe, state)
-            self.assertTrue(verdict.completed, verdict.checks)
+            checks = {item["name"]: item["ok"] for item in verdict.checks}
+            self.assertTrue(checks["repo_test_suite_passes"])
+            # No physical service baseline in this sandbox stub.
+            self.assertFalse(checks["live_services_healthy_after_edit"])
+            self.assertFalse(verdict.completed)
             self.assertEqual(len(calls), 1)
             wrapped_argv, wrapped_env, wrapped_cwd = calls[0]
             self.assertEqual(wrapped_argv[0], sys.executable)
@@ -1121,8 +1123,9 @@ class WildLinuxNamespaceAndSandboxIsolationTests(unittest.TestCase):
                 artifacts={},
             )
             verdict = _judge_wild_commit_replay(probe, state)
-            self.assertTrue(verdict.completed, verdict.checks)
-            self.assertFalse(any(c["name"] == "repo_test_suite_passes" for c in verdict.checks))
+            self.assertFalse(verdict.completed, verdict.checks)
+            self.assertFalse(next(c["ok"] for c in verdict.checks if c["name"] == "repo_test_suite_passes"))
+            self.assertIsNone(verdict.evidence["test_exit_code"])
 
 
 if __name__ == "__main__":

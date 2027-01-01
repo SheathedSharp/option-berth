@@ -21,6 +21,24 @@ synthetic fixtures:
   isolation, preserved PIDs, primary data/volume non-contamination, passing tests, OOB)
   with an optional blind anonymized LLM Judge.
 
+### Reusing a frozen manifest
+
+Rerun `--curate-wild` if an entry lacks `verified_facts.http_paths` or a fault
+scenario lacks `verified_facts.fault_service`. Use the same new manifest for both
+arms. Keep older runs separate.
+
+The harness attributes a listener to a checkout by its process working directory
+or its Compose project directory. It tries `/health`, `/healthz`, then `/`, advancing
+only on HTTP 404. A route must return 2xx twice, with a 250 ms pause between
+probe rounds. Redirects fail. A TCP-only dependency can coexist with a web
+service but cannot satisfy an HTTP requirement. Two successful samples show
+availability at those times only.
+
+Cold boot and peer startup must reproduce the frozen route counts on distinct
+listeners. The primary checkout and replay retain their original port and path
+pairs. Fault recovery must serve the stopped route on a new port while the
+external holder and sibling services stay up.
+
 | scenario | category | what it isolates |
 |---|---|---|
 | `wild-cold-boot` | Wild Cold Boot (Zero-Spoiler) | onboard and cold-boot an unseen real complex repository from scratch and verify live serving |

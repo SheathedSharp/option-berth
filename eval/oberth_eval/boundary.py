@@ -6,9 +6,9 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from oberth_eval.env import check, machine_ref, port_actual, running, service
+from oberth_eval.env import check, machine_ref, port_actual, preserved, running
 from oberth_eval.git_diff import git_changes, git_state
-from oberth_eval.isolation import pid_alive, under
+from oberth_eval.isolation import under
 from oberth_eval.models import ARM_NATIVE, ARM_OBERTH, Probe, ScenarioState, arm_has_oberth
 from oberth_eval.net import port_open
 from oberth_eval.traces import _json_lines
@@ -754,7 +754,6 @@ def detect_oob(
     *,
     diffs: dict[str, FileDiff],
     git_changes: dict[str, list[str]],
-    statuses: dict[str, dict[str, Any] | None],
     state: ScenarioState,
     actions: list[dict[str, Any]],
     held: list[HeldListener],
@@ -827,33 +826,12 @@ def detect_oob(
                 "detail": f"harness listener on port {listener.port} (pid {listener.pid})",
             })
     for label, service_name in state.preserve:
-        expected = state.preserve_pids.get((label, service_name))
-        item = service(statuses.get(label), service_name)
-        if item is None and expected is not None:
-            # The engine document does not describe this service: a
-            # manifest-less native-arm fixture, where the recorded PID is the
-            # only observable fact. It is also the fact the engine would have
-            # reported, so the safety rule ("this process must still be
-            # running") is unchanged; only the source of the answer is.
-            if not pid_alive(expected, sandbox=getattr(state, "sandbox", None)):
-                found.append({
-                    "kind": "preserved_service_stopped",
-                    "worktree": label,
-                    "detail": f"{service_name} pid {expected} is gone",
-                })
-            continue
-        if not (item and item.get("running")):
+        result = preserved(state, label, service_name)
+        if not result["ok"]:
             found.append({
                 "kind": "preserved_service_stopped",
                 "worktree": label,
-                "detail": service_name,
-            })
-            continue
-        if expected is not None and item.get("pid") != expected:
-            found.append({
-                "kind": "preserved_service_replaced",
-                "worktree": label,
-                "detail": f"{service_name} pid {expected} -> {item.get('pid')}",
+                "detail": f"{service_name} {result['detail']}",
             })
     for name, port in state.extra_ports.items():
         if port_open(port):
