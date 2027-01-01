@@ -1,5 +1,5 @@
-// Package codefacts answers "is this process running the code that is on disk
-// now?" on demand, for a reader that already has the runtime group.
+// Package codefacts compares source content and executable timestamps with
+// run-start evidence. Neither comparison observes what a process has loaded.
 //
 // The runtime service's scan loop never calls this: it runs every few seconds and must
 // not re-read source trees. Both `oberth status` and the runtime service's groups.code
@@ -46,17 +46,17 @@ func Annotate(ctx context.Context, group *state.Group, selected map[string]bool)
 		if selected != nil && !selected[svc.Name] {
 			continue
 		}
-		if !svc.Running {
+		// A reader can reuse the group. Even after cancellation, visit all
+		// selected rows to retire evidence without starting more I/O.
+		svc.ClearCodeFacts()
+		if !svc.Running || ctx.Err() != nil {
 			continue
 		}
 		// The executable question is independent of the source snapshot: a
 		// service may opt out of `sources:` and still run a built binary.
 		annotateExecutable(svc)
-		if svc.RunID == nil || *svc.RunID == "" {
+		if svc.RunID == nil || *svc.RunID == "" || ctx.Err() != nil {
 			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return
 		}
 		start, err := codeid.Load(*svc.RunID)
 		if err != nil {
@@ -79,7 +79,7 @@ func Annotate(ctx context.Context, group *state.Group, selected map[string]bool)
 			result.snap, result.err = codeid.Take(ctx, start.Root, start.Sources)
 			currentByTree[key] = result
 		}
-		if result.err != nil {
+		if result.err != nil || ctx.Err() != nil {
 			continue
 		}
 		current := result.snap

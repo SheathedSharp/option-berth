@@ -56,6 +56,83 @@ func TestAnnotateReportsChangedCode(t *testing.T) {
 	}
 }
 
+func TestAnnotateRefreshesSelectedEvidence(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	root := t.TempDir()
+	source := filepath.Join(root, "app.go")
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(source, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("v1")
+	start, err := codeid.Take(context.Background(), root, []string{"."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.Head = "initial"
+	if err := codeid.Save("first", start); err != nil {
+		t.Fatal(err)
+	}
+	write("v2")
+	group := &state.Group{Services: []state.Service{{
+		Name: "api", Running: true, RunID: stringPtr("first"),
+		ExecutablePath: &source, StartedAt: stringPtr("2000-01-01T00:00:00Z"),
+	}}}
+	Annotate(context.Background(), group, nil)
+	svc := &group.Services[0]
+	if svc.CodeHint == nil || svc.CodeChangedFiles == nil || svc.ExecutableModifiedAt == nil {
+		t.Fatal("fixture did not record changed code and executable evidence")
+	}
+	old := *svc
+	write("v1")
+	Annotate(context.Background(), group, nil)
+	if svc.CodeChangedSinceStart == nil || *svc.CodeChangedSinceStart || svc.CodeChangedFiles != nil || svc.CodeHint != nil {
+		t.Error("reverted edit retained the previous file count or restart hint")
+	}
+
+	for _, reason := range []string{"cancelled", "stopped", "new run", "disabled"} {
+		t.Run(reason, func(t *testing.T) {
+			g := &state.Group{Services: []state.Service{old, old, old}}
+			g.Services[1].Name = "second"
+			g.Services[2].Name = "unselected"
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			for i := range g.Services[:2] {
+				row := &g.Services[i]
+				switch reason {
+				case "cancelled":
+					cancel()
+				case "stopped":
+					row.Running = false
+				case "new run":
+					row.RunID = stringPtr("new")
+					row.ExecutablePath = stringPtr(filepath.Join(root, "missing"))
+				case "disabled":
+					row.Sources = []string{}
+				}
+			}
+			Annotate(ctx, g, map[string]bool{"api": true, "second": true})
+			for _, row := range g.Services[:2] {
+				if row.CodeHead != nil || row.CodeChangedSinceStart != nil || row.CodeChangedFiles != nil || row.CodeHint != nil {
+					t.Errorf("%s retained previous source evidence", row.Name)
+				}
+				if reason == "disabled" {
+					if row.ExecutableChangedSinceStart == nil {
+						t.Error("source opt-out disabled the executable check")
+					}
+				} else if row.ExecutableModifiedAt != nil || row.ExecutableChangedSinceStart != nil {
+					t.Errorf("%s retained previous executable evidence", row.Name)
+				}
+			}
+			if g.Services[2].CodeHint != old.CodeHint {
+				t.Error("changed an unselected service")
+			}
+		})
+	}
+}
+
 func TestAnnotateHonoursTheSelection(t *testing.T) {
 	t.Setenv("BERTH_HOME", t.TempDir())
 	root := t.TempDir()

@@ -50,12 +50,7 @@ func ApplyServiceFacts(row state.Service, result servicefacts.Result, expectedCw
 	row.HealthStatus = nil
 	row.Stats = nil
 	row.ManifestRuntimeMismatch = false
-	row.CodeHead = nil
-	row.CodeChangedSinceStart = nil
-	row.CodeChangedFiles = nil
-	row.CodeHint = nil
-	row.ExecutableModifiedAt = nil
-	row.ExecutableChangedSinceStart = nil
+	row.ClearCodeFacts()
 	row.PortHolder = nil
 	row.Running = result.Running
 	// The row carries the current holder for every state. last_exit keeps its
