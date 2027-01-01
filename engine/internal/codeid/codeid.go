@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/groups"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 )
 
@@ -82,6 +83,7 @@ type Snapshot struct {
 	Version   int               `json:"version"`
 	RunID     string            `json:"run_id,omitempty"`
 	Root      string            `json:"root"`
+	RootID    string            `json:"root_id,omitempty"`
 	Sources   []string          `json:"sources"`
 	Head      string            `json:"head,omitempty"`
 	Digest    string            `json:"digest"`
@@ -94,15 +96,37 @@ type Snapshot struct {
 // directory; source paths are relative to it. A missing source is empty, not
 // an error: deleting the tree is a change, and the comparison says so.
 func Take(ctx context.Context, root string, sources []string) (Snapshot, error) {
+	return take(ctx, root, sources, "")
+}
+
+// Retake refuses to scan a replacement checkout on behalf of an older run.
+// A legacy snapshot can still describe startup, but cannot identify the
+// directory currently at that path.
+func Retake(ctx context.Context, start Snapshot) (Snapshot, error) {
+	if start.RootID == "" || !filepath.IsAbs(start.Root) {
+		return Snapshot{}, errors.New("codeid: incomplete source baseline")
+	}
+	return take(ctx, start.Root, start.Sources, start.RootID)
+}
+
+func take(ctx context.Context, root string, sources []string, expectedID string) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
-	root = filepath.Clean(root)
-	// Resolve the root once so a source check compares against a canonical
-	// path. `groups.start` already passes a resolved cwd; a direct caller (or
-	// a test) may not.
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
+	absolute, err := filepath.Abs(root)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	root, err = filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	rootID, err := groups.DirectoryIdentity(root)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if expectedID != "" && rootID != expectedID {
+		return Snapshot{}, errors.New("codeid: source directory replaced since startup")
 	}
 	if err := checkSourceLinks(root, sources); err != nil {
 		return Snapshot{}, err
@@ -110,6 +134,7 @@ func Take(ctx context.Context, root string, sources []string) (Snapshot, error) 
 	snap := Snapshot{
 		Version: SnapshotVersion,
 		Root:    root,
+		RootID:  rootID,
 		Sources: append([]string(nil), sources...),
 		Head:    gitHead(ctx, root),
 	}
@@ -129,6 +154,13 @@ func Take(ctx context.Context, root string, sources []string) (Snapshot, error) 
 		snap.Truncated = true
 	}
 	snap.Digest = digest(files)
+	currentID, err := groups.DirectoryIdentity(root)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if currentID != rootID {
+		return Snapshot{}, errors.New("codeid: source directory changed during scan")
+	}
 	return snap, nil
 }
 
@@ -209,7 +241,7 @@ func Load(runID string) (Snapshot, error) {
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return Snapshot{}, fmt.Errorf("codeid: decoding snapshot: %w", err)
 	}
-	if snap.Version != SnapshotVersion || snap.RunID != runID {
+	if snap.Version != SnapshotVersion || snap.RunID != runID || snap.Digest == "" {
 		return Snapshot{}, fmt.Errorf("codeid: snapshot for run %q is not this encoding", runID)
 	}
 	return snap, nil

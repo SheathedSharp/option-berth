@@ -253,7 +253,8 @@ func TestSnapshotRoundTripAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.RunID != "run-1" || loaded.Digest != snap.Digest || !reflect.DeepEqual(loaded.Files, snap.Files) {
+	if loaded.RunID != "run-1" || loaded.RootID == "" || loaded.RootID != snap.RootID ||
+		loaded.Digest != snap.Digest || !reflect.DeepEqual(loaded.Files, snap.Files) {
 		t.Fatalf("loaded = %+v, want run-1 with the same digest and files", loaded)
 	}
 	if !strings.HasPrefix(Path("run-1"), filepath.Join(os.Getenv("BERTH_HOME"), "code")) {
@@ -268,6 +269,24 @@ func TestSnapshotRoundTripAndPrune(t *testing.T) {
 	}
 	if _, err := Load("run-1"); err != nil {
 		t.Fatalf("run-1 snapshot was pruned: %v", err)
+	}
+}
+
+func TestRetakeRequiresStartupDirectoryIdentity(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	snap, err := Take(ctx, root, []string{"."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := snap
+	legacy.RootID = ""
+	if _, err := Retake(ctx, legacy); err == nil {
+		t.Fatal("compared a legacy snapshot without directory evidence")
+	}
+	snap.Root = t.TempDir()
+	if _, err := Retake(ctx, snap); err == nil {
+		t.Fatal("compared two different empty directories")
 	}
 }
 
