@@ -48,6 +48,7 @@ func (r *Registry) Restore(consume func(func([]runs.Entry) ([]runs.Entry, error)
 				Group: e.GroupOf(), Name: e.NameOf(), Cmd: e.Cmd,
 				Argv: append([]string(nil), e.Argv...),
 				Cwd:  e.Cwd, PortHint: e.PortHint, SpecHash: e.SpecHash,
+				ConfigPath: e.ConfigPath, StartID: e.StartID, Origin: e.Origin,
 				LogPath: e.LogPath, LogOffset: e.LogOffset, Executable: e.Executable,
 			}
 			if t, err := time.Parse(time.RFC3339Nano, e.StartedAt); err == nil {

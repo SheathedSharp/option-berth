@@ -38,6 +38,12 @@ type Entry struct {
 	Name  string `json:"name,omitempty"`
 	Cwd   string `json:"cwd,omitempty"`
 
+	// Provenance recorded by the runtime service. Older entries and direct
+	// launches may lack these facts. Never infer them from the current checkout.
+	ConfigPath string `json:"configPath,omitempty"`
+	StartID    string `json:"startId,omitempty"`
+	Origin     string `json:"origin,omitempty"`
+
 	// Launch facts.
 	PPID     int `json:"ppid,omitempty"`
 	PortHint int `json:"portHint,omitempty"`
