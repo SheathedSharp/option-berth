@@ -5,6 +5,107 @@
   "description": "Generated from the Go types in internal/state and internal/runtimesvc/rpc. Do not edit by hand; run `go generate ./...`.",
   "protocol_version": "4.1.0",
   "definitions": {
+    "BlueprintInfo": {
+      "properties": {
+        "head": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "spec_hash": {
+          "type": "string"
+        },
+        "declaration": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "head",
+        "revision",
+        "generation"
+      ]
+    },
+    "BlueprintPin": {
+      "properties": {
+        "target": {
+          "$ref": "#/definitions/BlueprintTarget"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "generation": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "target",
+        "revision",
+        "generation"
+      ]
+    },
+    "BlueprintPublishParams": {
+      "properties": {
+        "target": {
+          "$ref": "#/definitions/BlueprintTarget"
+        },
+        "parent": {
+          "type": "integer"
+        },
+        "declaration": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "target",
+        "parent",
+        "declaration"
+      ]
+    },
+    "BlueprintPublished": {
+      "properties": {
+        "revision": {
+          "type": "integer"
+        },
+        "spec_hash": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "revision",
+        "spec_hash"
+      ]
+    },
+    "BlueprintTarget": {
+      "properties": {
+        "worktree": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "checkout": {
+          "type": "string"
+        },
+        "db_path": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "worktree",
+        "repository",
+        "checkout",
+        "db_path"
+      ]
+    },
     "CausalDiagnosis": {
       "properties": {
         "healthy": {
@@ -963,6 +1064,9 @@
     },
     "GroupsStartParams": {
       "properties": {
+        "blueprint": {
+          "$ref": "#/definitions/BlueprintPin"
+        },
         "name": {
           "type": "string"
         },
@@ -3831,6 +3935,30 @@
     }
   },
   "methods": {
+    "blueprint.bind": {
+      "params": {
+        "$ref": "#/definitions/BlueprintPin"
+      },
+      "result": {
+        "$ref": "#/definitions/BlueprintInfo"
+      }
+    },
+    "blueprint.inspect": {
+      "params": {
+        "$ref": "#/definitions/BlueprintTarget"
+      },
+      "result": {
+        "$ref": "#/definitions/BlueprintInfo"
+      }
+    },
+    "blueprint.publish": {
+      "params": {
+        "$ref": "#/definitions/BlueprintPublishParams"
+      },
+      "result": {
+        "$ref": "#/definitions/BlueprintPublished"
+      }
+    },
     "config.get": {
       "params": {
         "$ref": "#/definitions/Empty"

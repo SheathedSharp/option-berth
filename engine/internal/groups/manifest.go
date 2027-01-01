@@ -71,7 +71,9 @@ func sameManifest(a, b manifestObservation) bool {
 // existing caller-owned synchronization. No partially decoded Config escapes.
 func (x *Index) acceptManifest(dir string, next manifestObservation, explicit bool) error {
 	previous, known := x.files[dir]
-	if known && sameManifest(previous, next) {
+	// Explicit file selection must replace an in-memory projection even
+	// when the last observed bytes on disk are unchanged.
+	if known && sameManifest(previous, next) && (!explicit || x.configs[dir] == previous.cfg) {
 		if next.path == "" {
 			x.forgetMissingDirectory(dir)
 		}

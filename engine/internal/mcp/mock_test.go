@@ -23,6 +23,7 @@ type mockBackend struct {
 	liveNotes   attn.LiveNotesDocument
 
 	lastUpProgNil      bool
+	lastUpBlueprint    bool
 	lastRestartProgNil bool
 	liveNotesCalls     atomic.Int32
 
@@ -72,6 +73,7 @@ func (m *mockBackend) Up(ctx context.Context, req mcp.UpRequest, onProgress func
 	m.upCalls.Add(1)
 	m.mu.Lock()
 	m.lastUpProgNil = onProgress == nil
+	m.lastUpBlueprint = req.Blueprint
 	m.mu.Unlock()
 	if onProgress != nil {
 		onProgress(mcp.StartProgress{Progress: 1, Total: 2, Message: "starting"})

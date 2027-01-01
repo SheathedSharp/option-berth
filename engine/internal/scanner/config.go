@@ -57,6 +57,19 @@ func (l *Loop) PlanGroupRename(gg []state.Group, from, to string) (*groups.Renam
 	return plan, err
 }
 
+// ProjectBlueprint lets normal attribution and readiness use the same
+// unresolved declaration as the start plan. The Store owns the binding.
+func (l *Loop) ProjectBlueprint(cfg *groups.Config) {
+	withIndex(l, func(index *groups.Index) {
+		index.Observe(cfg.Dir)
+		projection := *cfg
+		if local := index.At(cfg.Dir); local != nil {
+			projection.Name = local.Name
+		}
+		index.Add(&projection)
+	})
+}
+
 // ConfigAt returns the config read from this file.
 func (l *Loop) ConfigAt(path string) (*groups.Config, bool) {
 	var (

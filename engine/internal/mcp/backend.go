@@ -188,6 +188,7 @@ type LogsSnapshot struct {
 
 // UpRequest starts services.
 type UpRequest struct {
+	Blueprint        bool
 	WorktreeRoot     string
 	Services         []string
 	NoDeps           bool

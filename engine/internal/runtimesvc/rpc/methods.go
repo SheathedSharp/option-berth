@@ -456,10 +456,11 @@ type RunExpectation struct {
 }
 
 type GroupsStartParams struct {
-	Name             *string  `json:"name,omitempty"`
-	ConfigPath       *string  `json:"config_path,omitempty"`
-	Only             []string `json:"only,omitempty"`
-	AllowOutsideHome bool     `json:"allow_outside_home,omitempty"`
+	Blueprint        *BlueprintPin `json:"blueprint,omitempty"`
+	Name             *string       `json:"name,omitempty"`
+	ConfigPath       *string       `json:"config_path,omitempty"`
+	Only             []string      `json:"only,omitempty"`
+	AllowOutsideHome bool          `json:"allow_outside_home,omitempty"`
 	// IncludeDependencies asks for the transitive depends_on closure of Only,
 	// not only the named services. `oberth up` sets it; `oberth restart` leaves
 	// it false and keeps restarting exactly what it names. Unknown names in

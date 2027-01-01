@@ -4,7 +4,9 @@ English | [中文](operations.zh.md)
 
 Make services run or stop. Each command below is its full contract, including what it refuses to do and what it keeps running.
 
-## oberth up [project] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration] [--allow-outside-home] [--replace] [--json]
+## oberth up [project] [--blueprint] [--only name,...] [--no-deps] [--wait|--ready] [--wait-timeout duration] [--allow-outside-home] [--replace] [--json]
+
+`--blueprint` starts the [bound revision](declaration.md#oberth-blueprint) of the current checkout. Omit the project name. An unbound checkout fails. Plain `up` and `restart` still use the manifest.
 
 Starts services in the order of `oberth.yaml`'s `depends_on`. When `--only` names services, their
 transitive `depends_on` closure is started along with them by default (for example `--only web` with

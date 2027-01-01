@@ -4,6 +4,52 @@ English | [中文](declaration.zh.md)
 
 Write this worktree's manifest and the boundaries every command obeys when reading a declaration. `init` writes a starter manifest for review, `init draft` only produces a draft, and `init adopt` is what adopts one.
 
+## oberth blueprint
+
+Run these commands inside a Git worktree. Linked worktrees share a local revision history.
+Each checkout selects its own revision. For a first publication, save this declaration as
+`services.yaml`, supply an executable `./run` that accepts a port, and set `APP_TOKEN` in
+the caller's environment before starting.
+
+```yaml
+services:
+  - name: api
+    cmd: ./run --port ${port}
+    port: auto
+    env:
+      TOKEN: ${secret:APP_TOKEN}
+```
+
+```sh
+oberth blueprint show --json
+oberth blueprint publish ./services.yaml --parent 0 --json
+oberth blueprint bind 1 --generation 0 --json
+oberth blueprint export
+oberth up --blueprint --wait --json
+```
+
+- `show` reports the repository `head`, the selected `revision` and the checkout's `generation`.
+  Zero means unpublished or unbound. Both `show` and `export` can read the local ledger offline.
+  A binding says nothing about process health.
+- `publish <file|-> --parent N` reads YAML or JSON from a file or stdin (512 KiB maximum).
+  Use the observed head for N. Publishing leaves all bindings unchanged.
+- `bind R --generation G` selects revision R with the observed generation G. Both writes
+  require the Runtime Service. On conflict, run `show` and review the new selection before retrying.
+  Switching revisions leaves existing processes running. Inspect and stop the previous runs
+  before starting the new binding.
+- `export` writes only the bound declaration as JSON. On another machine, supply the same
+  scripts, publish the JSON and bind the returned local revision. Set secret variables there.
+
+Only native services are portable. Omit `env_file`, state resources and external dependencies.
+The top-level name is local and omitted from exports. Use relative paths within the checkout.
+Run, prepare and command health checks must use existing `./` scripts relative to the service
+directory. Arguments are runtime references such as `${port}`, `${api.url}` or `${worktree}`,
+optionally preceded by a long option. Put shell logic in the script.
+
+Each environment value must be one runtime reference or one `${secret:NAME}`. Start checks
+the selected services and dependencies for missing or empty variables before running prepare.
+Only use trusted scripts. They inherit the process environment and can print values to logs.
+
 ## oberth init
 
 `init` does one thing only: generate a reviewable starter `oberth.yaml` from the current worktree's

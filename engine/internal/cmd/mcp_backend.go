@@ -250,6 +250,7 @@ func (b *cmdMCPBackend) Up(ctx context.Context, req mcp.UpRequest, onProgress fu
 		return mcp.UpSnapshot{}, mcpError(err)
 	}
 	res, err := execUp(ctx, upExecOpts{
+		Blueprint:        req.Blueprint,
 		WorktreeDir:      req.WorktreeRoot,
 		Only:             req.Services,
 		NoDeps:           req.NoDeps,

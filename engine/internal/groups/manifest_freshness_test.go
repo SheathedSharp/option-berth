@@ -9,6 +9,28 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
+func TestExplicitLoadRestoresFileOverProjection(t *testing.T) {
+	dir := Canonical(t.TempDir())
+	path := filepath.Join(dir, ConfigName)
+	if err := os.WriteFile(path, []byte("name: local\nservices:\n  - name: api\n    cmd: ./run\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	x := NewIndex()
+	x.Observe(dir)
+	projected := &Config{Dir: dir, Path: filepath.Join(dir, ".oberth-blueprint"), Name: "selected"}
+	x.Add(projected)
+	x.Observe(dir)
+	if x.At(dir) != projected {
+		t.Fatal("passive observation displaced the active projection")
+	}
+	if err := x.AddFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := x.At(dir); got == nil || got.Path != path || got.Name != "local" {
+		t.Fatalf("explicit file selection retained projection: %+v", got)
+	}
+}
+
 func replaceManifestSameStamp(t *testing.T, path, body string) {
 	t.Helper()
 	old, err := os.Stat(path)

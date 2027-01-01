@@ -436,6 +436,7 @@ func (s *Server) toolLogs(ctx context.Context, params CallToolParams) (CallToolR
 }
 
 type upArgs struct {
+	Blueprint        bool     `json:"blueprint"`
 	Worktree         string   `json:"worktree"`
 	Services         []string `json:"services"`
 	NoDeps           bool     `json:"no_deps"`
@@ -462,7 +463,7 @@ func (s *Server) toolUp(ctx context.Context, params CallToolParams) (CallToolRes
 	}
 	progress := s.progressBridge(params.Meta)
 	snap, err := s.opts.Backend.Up(ctx, UpRequest{
-		WorktreeRoot: root, Services: args.Services, NoDeps: args.NoDeps,
+		WorktreeRoot: root, Services: args.Services, NoDeps: args.NoDeps, Blueprint: args.Blueprint,
 		Wait: wait, WaitTimeout: args.WaitTimeout, AllowOutsideHome: args.AllowOutsideHome,
 	}, progress)
 	if err != nil {

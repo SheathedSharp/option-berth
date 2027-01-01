@@ -26,6 +26,7 @@ import (
 )
 
 var (
+	upBlueprint        bool
 	upOnly             []string
 	upJSON             bool
 	upAllowOutsideHome bool
@@ -39,11 +40,13 @@ var (
 
 var upCmd = &cobra.Command{
 	Use:     "up [project]",
-	Short:   "Start a project's services from its oberth.yaml",
+	Short:   "Start services from oberth.yaml or a bound blueprint",
 	GroupID: commandGroupOperations,
 	Long: "Start every service the project's oberth.yaml declares, in depends_on\n" +
 		"order: a service waits for the ports its dependencies declare before it\n" +
 		"is started, and services that are already running are skipped.\n\n" +
+		"With --blueprint, use this Git checkout's binding without a project name.\n" +
+		"Check the revision with oberth blueprint show before starting.\n\n" +
 		"With --only, the named services' transitive depends_on closure is started\n" +
 		"too, so the things they need come up with them. Pass --no-deps to start\n" +
 		"only the named services themselves.\n\n" +
@@ -81,6 +84,7 @@ func init() {
 	upCmd.Flags().BoolVar(&upNoDeps, "no-deps", false, "Start only the named services, without their depends_on closure")
 	upCmd.Flags().BoolVar(&upReplace, "replace", false, "Stop any conflicting process occupying a selected service's declared fixed port before starting")
 	upCmd.Flags().BoolVar(&upJSON, "json", false, "Output as JSON")
+	upCmd.Flags().BoolVar(&upBlueprint, "blueprint", false, "Start the revision explicitly bound to this checkout instead of reading a manifest")
 	upCmd.Flags().BoolVar(&upAllowOutsideHome, "allow-outside-home", false,
 		"Allow services whose worktree is outside the user's home directory")
 	upCmd.Flags().BoolVar(&upWait, "wait", false,
@@ -110,6 +114,7 @@ func upRun(cmd *cobra.Command, args []string) error {
 		}
 	}
 	upOpts := upExecOpts{
+		Blueprint:        upBlueprint,
 		WorktreeDir:      wd,
 		Project:          project,
 		Only:             upOnly,
