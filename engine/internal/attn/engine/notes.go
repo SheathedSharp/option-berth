@@ -278,37 +278,6 @@ func (s NoteStore) MarkNotesDelivered(root string, marks []attn.DeliveredNoteMar
 	})
 }
 
-// MarkDelivered records that the notes active at revision were shown to an
-// agent turn.
-func (s NoteStore) MarkDelivered(root, revision string, at time.Time) error {
-	if strings.TrimSpace(revision) == "" {
-		return errors.New("attention notes: revision is required")
-	}
-	return s.withLock(root, func() error {
-		doc, err := s.Load(root)
-		if err != nil {
-			return err
-		}
-		changed := false
-		for i := range doc.Notes {
-			note := &doc.Notes[i]
-			if !note.live() || note.DeliveredRev == revision {
-				continue
-			}
-			stampDelivery(note, revision, at.UTC().Format(time.RFC3339Nano))
-			if note.Status == NoteOpen {
-				note.Status = NoteDelivered
-			}
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		doc.UpdatedAt = at.UTC().Format(time.RFC3339Nano)
-		return s.Save(doc)
-	})
-}
-
 // withLock runs fn while holding the per-worktree note lock.
 func (s NoteStore) withLock(root string, fn func() error) error {
 	dir := NotesDir(s.Home)
