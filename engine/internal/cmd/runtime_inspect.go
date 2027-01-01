@@ -51,25 +51,11 @@ func runRuntimeInspect(cmd *cobra.Command, args []string) error {
 	}
 	world := inspected.World
 	if runtimeInspectJSONFlag {
-		ev := map[string]int64{}
-		if n := len(world.Services); n > 0 {
-			ev[impact.MetricServices] = int64(n)
-		}
-		if rc := len(world.Diagnosis.RootCauses); rc > 0 {
-			ev[impact.MetricRootCauses] = int64(rc)
-		}
-		imp := 0
-		for _, cause := range world.Diagnosis.RootCauses {
-			imp += len(cause.Impacted)
-		}
-		if imp > 0 {
-			ev[impact.MetricImpacted] = int64(imp)
-		}
 		recordImpact(impact.Event{
 			Action:       impact.ActionInspect,
 			Channel:      impact.ChannelCLIJSON,
 			WorktreeRoot: world.Worktree.Root,
-			Evidence:     ev,
+			Evidence:     inspectEvidence(len(world.Services), &world.Diagnosis),
 		})
 		return printJSON(world)
 	}

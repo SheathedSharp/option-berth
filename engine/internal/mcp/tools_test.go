@@ -175,6 +175,28 @@ func TestInspectHealthyWithDriftsIncludesDiagnosis(t *testing.T) {
 	}
 }
 
+func TestInspectUsageCountsSharedDownstreamOnce(t *testing.T) {
+	root := t.TempDir()
+	w := runtimecore.World{
+		Schema: runtimecore.WorldSchema, Revision: "r1",
+		Coverage: runtimecore.CoverageObservable, Health: runtimecore.WorldBroken,
+		Diagnosis: runtimecore.CausalDiagnosis{RootCauses: []runtimecore.RootCause{
+			{Service: "billing", Impacted: []string{"store", "invoices"}},
+			{Service: "pricing", Impacted: []string{"store", "catalog"}},
+		}},
+	}
+	var usage mcp.ToolUsage
+	s := mcp.NewServer(mcp.Options{
+		Backend:        &mockBackend{inspectSnap: mcp.InspectSnapshot{World: w}},
+		PinnedWorktree: root,
+		OnToolCall:     func(u mcp.ToolUsage) { usage = u },
+	})
+	callTool(t, s, context.Background(), "oberth_inspect", map[string]any{"worktree": root})
+	if usage.RootCauses != 2 || usage.ImpactedCount != 3 {
+		t.Fatalf("usage = %+v, want two causes and three distinct downstream services", usage)
+	}
+}
+
 func TestInspectEmitsPortConflicts(t *testing.T) {
 	root := t.TempDir()
 	w := runtimecore.World{

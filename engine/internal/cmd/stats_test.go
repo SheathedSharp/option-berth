@@ -11,7 +11,22 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/display"
 	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 )
+
+func TestInspectEvidenceCountsSharedDownstreamOnce(t *testing.T) {
+	d := &runtimecore.CausalDiagnosis{RootCauses: []runtimecore.RootCause{
+		{Service: "billing", Impacted: []string{"store"}},
+		{Service: "pricing", Impacted: []string{"store"}},
+	}}
+	got := inspectEvidence(3, d)
+	if got[impact.MetricServices] != 3 || got[impact.MetricRootCauses] != 2 || got[impact.MetricImpacted] != 1 {
+		t.Fatalf("inspect evidence = %v, want three services, two causes and one downstream", got)
+	}
+	if got := inspectEvidence(1, nil); len(got) != 1 || got[impact.MetricServices] != 1 {
+		t.Fatalf("without diagnosis, want only service count, got %v", got)
+	}
+}
 
 func TestStatsCommandRendersMeasuredAndEstimatedOutput(t *testing.T) {
 	home := t.TempDir()

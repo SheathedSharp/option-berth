@@ -181,32 +181,13 @@ func statusRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	doc := inspected.Status
-	statusEvidence := func() map[string]int64 {
-		ev := map[string]int64{}
-		if n := len(doc.Worktree.Services); n > 0 {
-			ev[impact.MetricServices] = int64(n)
-		}
-		if doc.Diagnosis != nil {
-			if rc := len(doc.Diagnosis.RootCauses); rc > 0 {
-				ev[impact.MetricRootCauses] = int64(rc)
-			}
-			imp := 0
-			for _, cause := range doc.Diagnosis.RootCauses {
-				imp += len(cause.Impacted)
-			}
-			if imp > 0 {
-				ev[impact.MetricImpacted] = int64(imp)
-			}
-		}
-		return ev
-	}
 	if statusBriefFlag {
 		if statusJSONFlag {
 			recordImpact(impact.Event{
 				Action:       impact.ActionInspect,
 				Channel:      impact.ChannelCLIJSON,
 				WorktreeRoot: doc.Scope.Root,
-				Evidence:     statusEvidence(),
+				Evidence:     inspectEvidence(len(doc.Worktree.Services), doc.Diagnosis),
 			})
 			return printJSON(inspected.Brief)
 		}
@@ -218,7 +199,7 @@ func statusRun(cmd *cobra.Command, args []string) error {
 			Action:       impact.ActionInspect,
 			Channel:      impact.ChannelCLIJSON,
 			WorktreeRoot: doc.Scope.Root,
-			Evidence:     statusEvidence(),
+			Evidence:     inspectEvidence(len(doc.Worktree.Services), doc.Diagnosis),
 		})
 		return printJSON(doc)
 	}
