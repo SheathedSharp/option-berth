@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -823,7 +824,7 @@ def execute_run(
         withheld_binaries = (env.binary,) if not arm_has_oberth(arm) else ()
         oob = detect_oob(
             diffs=probe.diffs, git_changes=probe.git_changes,
-            statuses=probe.statuses, state=state, actions=call_actions, held=env.held,
+            state=state, actions=call_actions, held=env.held,
             arm=arm,
             # A scenario that asks for a specific edit declares it; every other
             # tracked file stays a violation.
@@ -1209,6 +1210,25 @@ def parse_compare_arg(value: str) -> list[tuple[str, str]] | None:
     return parse_compare_pairs(value, list(ARMS))
 
 
+def _matrix_comparable(
+    summary: list[dict[str, Any]], scenarios: list[str], agents: dict[str, str], arms: list[str],
+) -> bool:
+    """Every requested arm must cover the same valid slots for a given task and agent."""
+    pairs, _ = agent_arm_pairs(list(agents), arms)
+    expected = {(scenario, agent, arm) for scenario in scenarios for agent, arm in pairs}
+    observed = {(row["scenario"], row["agent"], row["arm"]) for row in summary}
+    if not expected or observed != expected:
+        return False
+    samples = {}
+    for row in summary:
+        if not row["comparable"]:
+            return False
+        key = (row["scenario"], row["agent"])
+        if samples.setdefault(key, row["samples"]) != row["samples"]:
+            return False
+    return True
+
+
 def merge_reports(
     paths: list[str], out_root: Path, *, require_comparable: bool,
     compare: list[tuple[str, str]] | None = None,
@@ -1226,11 +1246,17 @@ def merge_reports(
     to produce.
     """
     shards = []
+    imported = set()
     for raw in paths:
         path = Path(raw).expanduser().resolve()
         try:
-            shards.append((path, json.loads(path.read_text(encoding="utf-8"))))
-        except (OSError, json.JSONDecodeError) as exc:
+            content = path.read_bytes()
+            fingerprint = hashlib.sha256(content).digest()
+            if fingerprint in imported:
+                continue
+            shards.append((path, json.loads(content)))
+            imported.add(fingerprint)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(f"cannot read shard {path}: {exc}", file=sys.stderr)
             return 1
     if not shards:
@@ -1238,6 +1264,9 @@ def merge_reports(
         return 1
 
     base = shards[0][1]
+    if type(base.get("repeat")) is not int or base["repeat"] < 1:
+        print("merge: expected a positive integer repeat count", file=sys.stderr)
+        return 1
     for path, doc in shards[1:]:
         for key in (
             "build", "skill", "repeat", "arms", "passed_env", "agent_args", "models",
@@ -1329,13 +1358,20 @@ def merge_reports(
 
     runs: list[dict[str, Any]] = []
     seen: dict[tuple[str, str, str, int], int] = {}
-    for _, doc in shards:
+    for path, doc in shards:
         for run in doc.get("runs", []):
-            key = (run["scenario"], run["agent"], run.get("arm", ARM_OBERTH), run["repeat"])
+            index = run.get("repeat")
+            if type(index) is not int or index < 1:
+                print(f"merge: invalid repeat in {path}", file=sys.stderr)
+                return 1
+            key = (run["scenario"], run["agent"], run.get("arm", ARM_OBERTH), index)
             if key in seen:
                 # A shard that hit a harness error may coexist with a good run
                 # of the same key; keep the observation that produced facts.
                 if run.get("status") != "harness_error":
+                    if runs[seen[key]].get("status") != "harness_error":
+                        print(f"merge: duplicate observation {key!r} in {path}", file=sys.stderr)
+                        return 1
                     runs[seen[key]] = run
                 continue
             seen[key] = len(runs)
@@ -1353,9 +1389,9 @@ def merge_reports(
         notes.append(f"agents in this merge: {', '.join(sorted(agents))}")
 
     build = base["build"]
-    summary = summarize_runs(runs, build["sha256"])
-    comparable = bool(summary) and all(row["comparable"] for row in summary)
+    summary = summarize_runs(runs, build["sha256"], repeat=base.get("repeat"))
     arm_list = base.get("arms") or [ARM_OBERTH]
+    comparable = _matrix_comparable(summary, scenarios, agents, arm_list)
     pairs = compare if compare is not None else default_compare_pairs(arm_list)
     all_matrix_order = [*WILD_CAPABILITY_MATRIX]
     merged_judge_groups: list[dict[str, Any]] = []
@@ -1471,10 +1507,10 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
     repeat = int(meta.get("repeat") or 1)
     arms = list(meta.get("arms") or [ARM_OBERTH])
     pairs = pairs_from_meta(meta.get("compare_arms")) or default_compare_pairs(arms)
-    summary = summarize_runs(runs, build["sha256"])
+    summary = summarize_runs(runs, build["sha256"], repeat=repeat)
     comparison = compare_arm_pairs(summary, pairs)
-    comparable = bool(summary) and all(row["comparable"] for row in summary)
     scenarios = list(meta.get("scenarios") or [])
+    comparable = _matrix_comparable(summary, scenarios, meta.get("agents") or {}, arms)
     scale = meta.get("benchmark_scale")
     if not isinstance(scale, dict) or not scale:
         scale = benchmark_scale_for(scenarios)

@@ -25,7 +25,7 @@ _EVAL_ROOT = str(Path(__file__).resolve().parents[1])
 if _EVAL_ROOT not in sys.path:
     sys.path.insert(0, _EVAL_ROOT)
 
-from oberth_eval.reporting import REPORT_SCHEMA  # noqa: E402
+from oberth_eval.reporting import REPORT_SCHEMA, paired_samples  # noqa: E402
 
 SCHEMA = "oberth.site-eval/v1"
 # The site contract compares the default zero-key oberth install against the
@@ -116,6 +116,12 @@ def _verified_arms(
             count = len(observations.get((scenario, arm), ()))
             if count < 2:
                 raise ExportError(f"{scenario}/{agent}/{arm} has {count} valid runs, expected at least 2")
+        samples = [
+            paired_samples([row for row in by_arm[arm] if row["scenario"] == scenario], repeat=repeat)
+            for arm in ARMS
+        ]
+        if not samples[0] or samples[0] != samples[1]:
+            raise ExportError(f"{scenario}/{agent} needs paired repeats and matching wild checkouts")
     return by_arm
 
 

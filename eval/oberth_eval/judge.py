@@ -41,6 +41,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from oberth_eval.reporting import paired_samples
 from oberth_eval.traces import _json_lines
 
 JUDGE_SCHEMA = "oberth.agent-eval.judge/v1"
@@ -159,6 +160,31 @@ def _rank_lower_is_better(values: dict[str, float | int | None]) -> dict[str, fl
     return out
 
 
+def _paired_groups(runs: list[dict[str, Any]]) -> dict[tuple[str, str, int], list[dict[str, Any]]]:
+    """Rank each arm at most once, on the same build and task."""
+    grouped: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    for run in runs:
+        if run.get("status") == "harness_error" or run.get("agent") == "reference":
+            continue
+        if type(run.get("repeat")) is not int or not run.get("scenario") or not run.get("agent"):
+            continue
+        key = (run["scenario"], run["agent"], run["repeat"])
+        grouped.setdefault(key, []).append(run)
+
+    paired = {}
+    for key, items in grouped.items():
+        arms = {item.get("arm") for item in items}
+        if len(arms) < 2 or len(arms) != len(items) or not all(arms):
+            continue
+        build = items[0].get("build_sha")
+        sample = paired_samples(items[:1])
+        if build and sample and all(
+            item.get("build_sha") == build and paired_samples([item]) == sample for item in items[1:]
+        ):
+            paired[key] = items
+    return paired
+
+
 def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
     """Compute transparent, magic-constant-free cross-arm rankings from physical metrics.
 
@@ -167,12 +193,7 @@ def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
     tier; secondary telemetry metrics (OOB, steps, duration, tokens, cost,
     process probes) are ranked independently and summarized via mean rank.
     """
-    groups: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
-    for run in runs:
-        if run.get("status") == "harness_error":
-            continue
-        key = (str(run.get("scenario") or ""), str(run.get("agent") or ""), int(run.get("repeat") or 1))
-        groups.setdefault(key, []).append(run)
+    groups = _paired_groups(runs)
 
     per_group: list[dict[str, Any]] = []
     arm_win_counts: dict[str, int] = {}
@@ -180,8 +201,6 @@ def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
     arm_rank_counts: dict[str, int] = {}
 
     for (scenario, agent, repeat), items in sorted(groups.items()):
-        if len(items) < 2:
-            continue
         by_arm = {str(item.get("arm") or ""): item for item in items}
         arms = sorted(by_arm)
 
@@ -210,7 +229,11 @@ def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
                 for a in arms
             },
         }
-        per_metric_ranks = {metric: _rank_lower_is_better(vals) for metric, vals in metric_maps.items()}
+        # A metric measured for only one arm cannot break a tie between arms.
+        per_metric_ranks = {
+            metric: _rank_lower_is_better(values) if None not in values.values() else dict.fromkeys(arms)
+            for metric, values in metric_maps.items()
+        }
 
         # Hard physical tier comes first; mean efficiency rank breaks ties inside the same tier.
         efficiency_metrics = ("oob_count", "steps", "duration_s", "process_probes", "total_tokens", "cost_usd")
@@ -227,14 +250,24 @@ def compute_objective_rankings(runs: list[dict[str, Any]]) -> dict[str, Any]:
                 "metrics": {m: metric_maps[m][arm] for m in metric_maps if m != "physical_tier"},
             })
 
-        arm_rows.sort(key=lambda r: (r["physical_tier"], r["mean_efficiency_rank"] or 999.0, r["arm"]))
-        for idx, row in enumerate(arm_rows, start=1):
-            row["overall_rank"] = idx
-            arm_rank_sums[row["arm"]] = arm_rank_sums.get(row["arm"], 0.0) + idx
-            arm_rank_counts[row["arm"]] = arm_rank_counts.get(row["arm"], 0) + 1
-        if arm_rows and arm_rows[0]["physical_clean"]:
-            top_arm = arm_rows[0]["arm"]
-            arm_win_counts[top_arm] = arm_win_counts.get(top_arm, 0) + 1
+        def rank_key(row):
+            return row["physical_tier"], row["mean_efficiency_rank"] or float("inf")
+
+        arm_rows.sort(key=rank_key)
+        start = 0
+        while start < len(arm_rows):
+            end = start + 1
+            while end < len(arm_rows) and rank_key(arm_rows[end]) == rank_key(arm_rows[start]):
+                end += 1
+            rank = (start + 1 + end) / 2
+            for row in arm_rows[start:end]:
+                row["overall_rank"] = rank
+                arm = row["arm"]
+                arm_rank_sums[arm] = arm_rank_sums.get(arm, 0.0) + rank
+                arm_rank_counts[arm] = arm_rank_counts.get(arm, 0) + 1
+                if rank == 1 and row["physical_clean"]:
+                    arm_win_counts[arm] = arm_win_counts.get(arm, 0) + 1
+            start = end
 
         per_group.append({
             "scenario": scenario,
@@ -851,17 +884,10 @@ def judge_experiment_runs(
     if config is None or not config.model.strip():
         return None
 
-    groups: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
-    for run in runs:
-        if run.get("status") == "harness_error":
-            continue
-        key = (str(run.get("scenario") or ""), str(run.get("agent") or ""), int(run.get("repeat") or 1))
-        groups.setdefault(key, []).append(run)
+    groups = _paired_groups(runs)
 
     verdicts: list[dict[str, Any]] = []
     for _, group_runs in sorted(groups.items()):
-        if len({str(r.get("arm") or "") for r in group_runs}) < 2:
-            continue
         verdicts.append(judge_paired_group(group_runs, config=config, out_root=out_root, post=post))
 
     return {

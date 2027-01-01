@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import statistics
 from pathlib import Path
 from typing import Any
@@ -108,7 +110,38 @@ def score_run(
         "cost_penalty": cost_penalty,
         "score": score,
     }
-def summarize_runs(runs: list[dict[str, Any]], build_sha: str) -> list[dict[str, Any]]:
+def paired_samples(rows: list[dict[str, Any]], *, repeat: int | None = None) -> list[dict[str, Any]]:
+    """Return the ordered sample identities for one arm. Invalid series cannot pair."""
+    if repeat is not None and (type(repeat) is not int or repeat < 1):
+        return []
+    samples = {}
+    for row in rows:
+        index = row.get("repeat")
+        if type(index) is not int or index < 1 or index in samples or (repeat is not None and index > repeat):
+            return []
+        sample: dict[str, Any] = {"repeat": index}
+        if row["scenario"].startswith("wild-"):
+            prompt = row.get("prompt")
+            seed = row.get("seed")
+            if not isinstance(prompt, str) or not prompt.strip() or type(seed) is not int:
+                return []
+            sample["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
+            sample["seed"] = seed
+            repo = row.get("repo_meta")
+            if not isinstance(repo, dict):
+                return []
+            for field in ("repo_full_name", "commit_sha"):
+                value = repo.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    return []
+                sample[field] = value
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sample["commit_sha"]):
+                return []
+        samples[index] = sample
+    return [samples[index] for index in sorted(samples)]
+
+
+def summarize_runs(runs: list[dict[str, Any]], build_sha: str, *, repeat: int | None = None) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for run in runs:
         arm = run.get("arm", ARM_OBERTH)
@@ -145,12 +178,20 @@ def summarize_runs(runs: list[dict[str, Any]], build_sha: str) -> list[dict[str,
             ]
             return _median(values)
 
-        builds = {row["build_sha"] for row in valid}
+        samples = paired_samples(valid, repeat=repeat)
         # A timeout or provider error is a real observation of that run, not a
         # reason to void its row. Comparability is about having repeated
         # observations on one build; the agent_error count stays in the row so
         # a reader can see the run failed for an environmental reason.
-        comparable = len(valid) >= 2 and len(builds) == 1
+        notes = {note for row in valid for note in row.get("notes", [])}
+        same_build = bool(build_sha) and all(row.get("build_sha") == build_sha for row in valid)
+        comparable = len(samples) >= 2 and same_build
+        if not same_build:
+            notes.add("a run does not match the report build")
+        if len(valid) < 2:
+            notes.add("fewer than two valid observations")
+        if valid and not samples:
+            notes.add("check repeat numbers and wild repository names and commit IDs")
         # Intervals are reported only once the row has enough repeats to be
         # more than its own min and max; the point estimates never change.
         enough = len(valid) >= MIN_INTERVAL_RUNS
@@ -163,6 +204,7 @@ def summarize_runs(runs: list[dict[str, Any]], build_sha: str) -> list[dict[str,
             "arm": arm,
             "runs": len(rows),
             "valid_runs": len(valid),
+            "samples": samples,
             "completed": len(completed),
             "completion_rate": round(len(completed) / len(valid), 3) if valid else None,
             # Interval columns are additive to the schema: a row that is not
@@ -208,7 +250,7 @@ def summarize_runs(runs: list[dict[str, Any]], build_sha: str) -> list[dict[str,
             "agent_errors": sum(1 for row in rows if row["status"] == "agent_error"),
             "comparable": comparable,
             "step_source": sorted({row.get("steps_source") for row in valid}),
-            "notes": sorted({note for row in valid for note in row.get("notes", [])}),
+            "notes": sorted(notes),
             "build_sha": build_sha,
         })
     return summary
@@ -316,7 +358,11 @@ def compare_arms(
             "native_mis_stops_total": control.get("mis_stops_total"),
             "oberth_cross_worktree_incidents_total": treated.get("cross_worktree_incidents_total"),
             "native_cross_worktree_incidents_total": control.get("cross_worktree_incidents_total"),
-            "comparable": bool(treated.get("comparable") and control.get("comparable")),
+            "comparable": bool(
+                treated.get("comparable") and control.get("comparable")
+                and treated.get("build_sha") and treated["build_sha"] == control.get("build_sha")
+                and treated.get("samples") and treated["samples"] == control.get("samples")
+            ),
         })
     return comparison
 COMPARE_PAIR_ORDER = (
@@ -717,8 +763,10 @@ def render_markdown(payload: dict[str, Any]) -> str:
             "|---:|---|---:|---:|---:|",
         ])
         for idx, item in enumerate(agg_rank, start=1):
+            if idx == 1 or item["mean_rank"] != agg_rank[idx - 2]["mean_rank"]:
+                place = idx
             lines.append(
-                f"| {idx} | {item['arm']} | {item['comparisons']} | "
+                f"| {place} | {item['arm']} | {item['comparisons']} | "
                 f"{item['first_place_clean_wins']} | {item['mean_rank']} |"
             )
 
