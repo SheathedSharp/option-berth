@@ -98,16 +98,15 @@ worker 不再因为不占端口而看不到资源。没有样本时字段缺省�
 `oberth restart --only <service>`。hash 只覆盖命令、cwd、端口、health 与依赖等可执行声明，
 不含环境变量内容，也不含 `sources:`。
 
-运行中的服务若在启动时采集了代码身份，`status` 会按 `sources:` 重算内容指纹并发布
-`code_changed_since_start`：`false` 表示已核对未变，`true` 时在快照上限内给出
-`code_changed_files` 与 `code_hint`（`oberth restart --only <service>`）。`code_head` 为启动
-时的 commit（不在 Git 中时缺省）。这些字段缺省表示**未知**（旧版本运行、快照已删或源码不可
-读），绝不是“没变”。已持有 group 行的客户端通过 `groups.code` 读取同一比较，遵循相同规则。
+`status` 将 `sources:` 下的文件与启动时的快照比较。内容一致时 `code_changed_since_start`
+为 `false`，有差异时为 `true`。有差异时查看 `code_hint`，能精确计数时还可查看
+`code_changed_files`。`code_head` 记录 Git 启动提交。源码不可读、快照缺少目录身份，
+或服务工作目录在同一路径被替换时，`status` 与 `groups.code` 都会报告**未知**（缺省或 null）。
+在支持目录身份的文件系统上，新启动的运行可以重新建立基线。
 
-由本引擎启动的运行还带有 `executable_path`（解析后的程序路径）、`executable_modified_at`（当前
-修改时间）与 `executable_changed_since_start`（重建新于启动时间时为 `true`）。这是源码检查的
-编译产物对应项（解释器脚本仍由 `sources:` 覆盖）；缺省表示**未知**（旧运行、路径无法解析或
-文件已删），绝不是“没变”。
+`executable_path` 是引擎启动的程序路径。对于普通文件，`executable_modified_at` 给出当前修改时间，
+比报告的启动时间晚超过一秒时，`executable_changed_since_start` 为 true。文件丢失或路径指向
+非普通文件时，比较结果未知。仅凭源码内容和时间戳无法确定进程加载了哪个构建版本或热重载是否成功。
 
 监听表不可信时（例如 agent 沙箱拒绝系统内省），`status` 仍然返回清单、服务、运行记录、
 日志路径和最近退出；顶层带 `observation`（`state`、`code`、`source`、`sources`、`detail`、`hint`、

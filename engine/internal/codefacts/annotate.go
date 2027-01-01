@@ -12,6 +12,7 @@ package codefacts
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -40,7 +41,8 @@ func Annotate(ctx context.Context, group *state.Group, selected map[string]bool)
 		snap codeid.Snapshot
 		err  error
 	}
-	currentByTree := map[string]currentResult{}
+	type treeKey struct{ root, identity, sources string }
+	currentByTree := map[treeKey]currentResult{}
 	for i := range group.Services {
 		svc := &group.Services[i]
 		if selected != nil && !selected[svc.Name] {
@@ -69,14 +71,20 @@ func Annotate(ctx context.Context, group *state.Group, selected map[string]bool)
 		if !enabled || !slices.Equal(currentSources, start.Sources) {
 			continue
 		}
+		if cwd := svc.RuntimeCwd; cwd != nil && *cwd != start.Root {
+			resolved, err := filepath.EvalSymlinks(*cwd)
+			if err != nil || resolved != start.Root {
+				continue
+			}
+		}
 		if start.Head != "" {
 			head := start.Head
 			svc.CodeHead = &head
 		}
-		key := start.Root + "\x00" + strings.Join(start.Sources, "\x00")
+		key := treeKey{start.Root, start.RootID, strings.Join(start.Sources, "\x00")}
 		result, seen := currentByTree[key]
 		if !seen {
-			result.snap, result.err = codeid.Take(ctx, start.Root, start.Sources)
+			result.snap, result.err = codeid.Retake(ctx, start)
 			currentByTree[key] = result
 		}
 		if result.err != nil || ctx.Err() != nil {
@@ -107,7 +115,7 @@ const executableTolerance = time.Second
 // the run began is the case `sources:` cannot see, because build output is
 // deliberately excluded from the source fingerprint.
 func annotateExecutable(svc *state.Service) {
-	if svc.ExecutablePath == nil || *svc.ExecutablePath == "" || svc.StartedAt == nil {
+	if svc.ExecutablePath == nil || !filepath.IsAbs(*svc.ExecutablePath) || svc.StartedAt == nil {
 		return
 	}
 	start, err := time.Parse(time.RFC3339, *svc.StartedAt)
@@ -115,7 +123,7 @@ func annotateExecutable(svc *state.Service) {
 		return
 	}
 	info, err := os.Stat(*svc.ExecutablePath)
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
 	at := info.ModTime().UTC()
