@@ -102,6 +102,7 @@ func init() {
 // statusDocument is what `status --json` prints. Every object in it belongs to
 // another command too, so a reader learns one shape per kind of thing.
 type statusDocument struct {
+	BlueprintRuns []runtimecore.BlueprintRun `json:"blueprint_runs,omitempty"`
 	// manifestMissing says the group is known only from its runtime facts: no
 	// oberth.yaml declares its services. An empty service list then means
 	// "nothing to read", not "nothing declared", and the two must not be
@@ -489,6 +490,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 	if !haveRuns {
 		liveRuns = statusRunsWith(ctx, name, noRuntimeService)
 	}
+	blueprintRuns := annotateBlueprintRuns(ctx, dir, noRuntimeService, group, liveRuns)
 	// One resolver answers "which runs does this worktree have", and both
 	// documents project from the answer. A read that could not produce it
 	// leaves Runs null — unknown, not "started nothing".
@@ -497,6 +499,7 @@ func buildStatusDocumentWith(ctx context.Context, dir string, mark bool, only []
 		Scope:           display.Scope{Kind: "worktree", Name: name, Root: root},
 		Worktree:        *group,
 		Runs:            liveRuns,
+		BlueprintRuns:   blueprintRuns,
 		Ports:           ports,
 		allPorts:        allPorts,
 		Git:             tree,
@@ -568,6 +571,7 @@ func statusDiagnosis(doc statusDocument) *runtimecore.CausalDiagnosis {
 	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
 		ObservedAt:    time.Now().UTC().Format(time.RFC3339),
 		Group:         doc.Worktree,
+		BlueprintRuns: doc.BlueprintRuns,
 		Ports:         doc.worldPorts(),
 		Observation:   doc.Observation,
 		Exits:         statusExitEvidence(doc),
@@ -1256,6 +1260,9 @@ func serviceRowText(doc statusDocument, s state.Service, nameWidth int) (row, ne
 		parts = append(parts, display.Yellow("executable newer than this run"))
 	}
 
+	if b := s.Blueprint; b != nil {
+		parts = append(parts, "blueprint "+b.Status)
+	}
 	row = serviceGlyph(s, holder) + " " +
 		display.PadDisplay(s.Name, nameWidth) + "  " +
 		display.PadDisplay(serviceStateText(s), serviceStateColumn)
@@ -1264,6 +1271,8 @@ func serviceRowText(doc statusDocument, s state.Service, nameWidth int) (row, ne
 	}
 	row = strings.TrimRight(row, " ")
 	switch {
+	case s.Blueprint != nil && (s.Blueprint.Status != state.BlueprintCurrent || codeChanged || executableChanged):
+		next = display.Dim("oberth blueprint show --json")
 	case codeChanged && s.CodeHint != nil:
 		next = display.Dim(*s.CodeHint)
 	case executableChanged:
@@ -1281,7 +1290,7 @@ func serviceGlyph(s state.Service, holder *state.PortHolder) string {
 	if s.Running {
 		stale := (s.CodeChangedSinceStart != nil && *s.CodeChangedSinceStart) ||
 			(s.ExecutableChangedSinceStart != nil && *s.ExecutableChangedSinceStart)
-		if stale || holder != nil {
+		if stale || holder != nil || (s.Blueprint != nil && s.Blueprint.Status != state.BlueprintCurrent) {
 			return display.GlyphWarn()
 		}
 		return display.GlyphOK()

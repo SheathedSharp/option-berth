@@ -62,6 +62,13 @@ func scopeStatusDocument(doc *statusDocument, names []string) error {
 		}
 	}
 	doc.Exits = exits
+	runs := doc.BlueprintRuns[:0]
+	for _, run := range doc.BlueprintRuns {
+		if selected[run.Name] {
+			runs = append(runs, run)
+		}
+	}
+	doc.BlueprintRuns = runs
 
 	scopeStatusChange(doc.Changed, selected, ports)
 	doc.Diagnosis = statusDiagnosis(*doc)

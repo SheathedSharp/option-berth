@@ -94,6 +94,7 @@ func runtimeInspectWorldFromDoc(ctx context.Context, doc statusDocument, noRunti
 	world := runtimecore.ReduceWorld(runtimecore.WorldInput{
 		ObservedAt:    time.Now().UTC().Format(time.RFC3339),
 		Group:         doc.Worktree,
+		BlueprintRuns: doc.BlueprintRuns,
 		Ports:         doc.worldPorts(),
 		Observation:   doc.Observation,
 		Exits:         inspectExitEvidence(doc),
