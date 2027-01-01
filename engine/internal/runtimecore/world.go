@@ -1197,11 +1197,15 @@ func isSiblingWorktreeHolder(holder *state.PortHolder, currentGroup string) bool
 // portConflictRemediation never suggests signalling a process option-berth did
 // not start, and never suggests killing a sibling worktree or a PID-less
 // container listener. A previous generation of the same service is ours to
-// restart; a sibling worktree or container conflict asks the reader to inspect
+// restart only for manifest services. A blueprint run needs a binding check.
+// A sibling worktree or container conflict asks the reader to inspect
 // or switch this worktree to port: auto; only an isolated foreign host process
 // with a real PID surfaces the explicit human-decision kill command.
 func portConflictRemediation(sr ServiceRuntime, currentGroup string) (command, safety string) {
 	holder := sr.PortHolder
+	if sr.Blueprint != nil {
+		return blueprintInspect, SafetyReadOnly
+	}
 	if holder != nil && holder.Kind == state.PortHolderPrevious {
 		return "oberth restart --only " + sr.Name, SafetyLocalRestart
 	}
@@ -1517,6 +1521,10 @@ func nextActions(diagnosis CausalDiagnosis, services []ServiceRuntime, currentGr
 			add(safety, root.Service, actionSummary, command)
 		} else {
 			add(safety, root.Service, "diagnose "+root.Service+": "+root.Summary, command)
+		}
+		if sr.Blueprint != nil {
+			add(SafetyReadOnly, root.Service, "check the checkout binding before restarting "+root.Service, blueprintInspect)
+			continue
 		}
 		if safety == SafetyLocalRestart && !upAction {
 			add(SafetyLocalRestart, root.Service, "restart "+root.Service, "oberth restart --only "+root.Service)

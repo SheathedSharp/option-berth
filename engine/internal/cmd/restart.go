@@ -14,6 +14,7 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/impact"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/restartout"
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/spf13/cobra"
 )
@@ -43,8 +44,10 @@ var restartCmd = &cobra.Command{
 		"worktree so the service can reclaim the same addresses. With --run, one run\n" +
 		"is restarted by id or unique live name, including a run `oberth start`\n" +
 		"created that the manifest does not declare: its recorded argv, cwd, group,\n" +
-		"name and port hint are replayed exactly. A run that predates recorded argv\n" +
-		"is not guessed at; the refusal prints its recorded start line instead.\n\n" +
+		"name and port hint are replayed exactly. Blueprint runs cannot be replayed\n" +
+		"with --run. Check the binding with oberth blueprint show --json first.\n" +
+		"For older ad-hoc runs without recorded argv, the refusal prints the\n" +
+		"recorded start line.\n\n" +
 		"When a service declares `prepare:`, that prerequisite command runs in the\n" +
 		"service cwd before the long-running command starts; its output goes into\n" +
 		"the service log and failure prevents start. `prepare_inputs:` names input\n" +
@@ -262,6 +265,15 @@ func printRestartWarnings(warnings []restartout.Warning) {
 	}
 }
 
+// A blueprint's argv omits its runtime references and preparation steps.
+// Replaying it as an ad-hoc run would also discard its binding generation.
+func blueprintReplayHint(rec rpc.RunRecord) string {
+	if _, _, ok := runtimesvc.BlueprintVersions(rec.ConfigPath); !ok {
+		return ""
+	}
+	return "check the binding with `oberth blueprint show --json` in the original checkout before using `oberth up --blueprint`"
+}
+
 // adHocRestartHint builds one start line per requested name that the ledger
 // knows. A live run is named as such: starting it again would duplicate it.
 func adHocRestartHint(records []rpc.RunRecord, only []string, group string) string {
@@ -273,6 +285,10 @@ func adHocRestartHint(records []rpc.RunRecord, only []string, group string) stri
 		}
 		rec, ok := newestRunNamed(records, name, group)
 		if !ok {
+			continue
+		}
+		if hint := blueprintReplayHint(rec); hint != "" {
+			hints = append(hints, name+" uses a blueprint. "+hint)
 			continue
 		}
 		line := "to restart this ad-hoc run: " + adHocStartCommand(rec)

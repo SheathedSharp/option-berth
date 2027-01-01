@@ -39,7 +39,7 @@ func allTools() []Tool {
 			Annotations: ToolAnnotations{Title: "Up", ReadOnlyHint: f, DestructiveHint: f, IdempotentHint: t, OpenWorldHint: f},
 		},
 		Tool{
-			Name: "oberth_restart", Description: "Restart specific services, all=true, or one run_id (mutually exclusive).",
+			Name: "oberth_restart", Description: "Restart specific manifest services, all=true, or one run_id (mutually exclusive). Blueprint runs cannot be replayed by run_id. Check the binding first.",
 			InputSchema: schemaRestart,
 			Annotations: ToolAnnotations{Title: "Restart", ReadOnlyHint: f, DestructiveHint: t, IdempotentHint: f, OpenWorldHint: f},
 		},

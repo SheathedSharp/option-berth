@@ -178,7 +178,13 @@ subjects and cannot be combined. `--json` returns `restarted_of` (the original r
 stop requires a host that advertises `groups.kill.runs`; an older host is refused rather than
 widening the stop to the whole service or group.
 
-Without `--run`, a run the manifest does not declare cannot be restarted. When `restart --only`
+For a run recorded as starting from a blueprint, `restart --run` and MCP `oberth_restart` with
+`run_id` return `invalid_params` before stopping or starting a process. This also applies to
+exited runs. The command arguments alone cannot reproduce preparation steps, runtime references
+or the binding generation. In the original checkout, check `oberth blueprint show --json`
+before using `oberth up --blueprint`. The current binding may have changed since startup.
+
+For ad-hoc runs without a manifest entry, `--run` is required. When `restart --only`
 names such a run and the run ledger knows it, the `not_found` hint prints the recorded start line
 (cwd, group, name, port and command) instead of pointing back at `status`. That hint does not depend
 on the manifest being there: a worktree with no `oberth.yaml` at all still gets the recorded start

@@ -77,6 +77,18 @@ type runRestartDocument struct {
 	Error       string            `json:"error,omitempty"`
 }
 
+// Keep exact-run stops available even when replay would be lossy.
+func selectReplayRun(records []rpc.RunRecord, group, selector string) (rpc.RunRecord, error) {
+	rec, err := selectNamedRun(records, group, selector)
+	if err != nil {
+		return rpc.RunRecord{}, err
+	}
+	if hint := blueprintReplayHint(rec); hint != "" {
+		return rpc.RunRecord{}, failHint("invalid_params", "restart --run cannot replay a blueprint run", hint)
+	}
+	return rec, nil
+}
+
 // selectNamedRun picks one run from the group. An exact run id wins; a name is
 // accepted only when it is unambiguous among the live runs, because a stale
 // exited generation of the same name is not the process the caller is looking
