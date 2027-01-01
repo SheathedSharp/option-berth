@@ -224,6 +224,9 @@ func (s *Server) toolInspect(ctx context.Context, params CallToolParams) (CallTo
 	if snap.Observation != nil {
 		body["observation"] = snap.Observation
 	}
+	if len(world.BlueprintRuns) > 0 {
+		body["blueprint_runs"] = world.BlueprintRuns
+	}
 	if len(snap.AdHocRuns) > 0 {
 		body["ad_hoc_runs"] = snap.AdHocRuns
 	}
