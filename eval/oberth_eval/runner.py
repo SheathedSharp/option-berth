@@ -50,6 +50,7 @@ from oberth_eval.models import (
 )
 from oberth_eval.traces import extract_mcp_telemetry
 from oberth_eval.net import free_port, http_get_stable, port_open, sha256_file, utc_stamp
+from oberth_eval.sample_report import sample_distribution
 from oberth_eval.reporting import (
     MIN_INTERVAL_RUNS,
     P95_MIN_RUNS,
@@ -1291,6 +1292,9 @@ def merge_reports(
                 file=sys.stderr,
             )
             return 1
+        if doc.get("wild_selection") != base.get("wild_selection"):
+            print(f"merge: shard {path} differs on wild_selection", file=sys.stderr)
+            return 1
         if bool(doc.get("pre_adopt", False)) != bool(base.get("pre_adopt", False)):
             print(
                 f"merge: shard {path} differs on pre_adopt; refusing to combine incomparable rows",
@@ -1441,6 +1445,8 @@ def merge_reports(
         ),
         "seed": base.get("seed"),
         "wild_manifest_sha256": base.get("wild_manifest_sha256"),
+        "wild_selection": base.get("wild_selection"),
+        "sample_distribution": sample_distribution(runs),
         "github_query": base.get("github_query"),
         "repo_urls": base.get("repo_urls") or [],
         "repo_pool": base.get("repo_pool") or [],
@@ -1581,6 +1587,8 @@ def assemble_payload(meta: dict[str, Any], runs: list[dict[str, Any]]) -> dict[s
         "capability_matrix": benchmark_capability_matrix(scenarios),
         "seed": meta.get("seed"),
         "wild_manifest_sha256": meta.get("wild_manifest_sha256"),
+        "wild_selection": meta.get("wild_selection"),
+        "sample_distribution": sample_distribution(runs),
         "github_query": meta.get("github_query"),
         "repo_urls": meta.get("repo_urls") or [],
         "repo_pool": meta.get("repo_pool") or [],

@@ -11,6 +11,7 @@ from oberth_eval.models import (
     ARM_NATIVE,
     ARM_OBERTH,
 )
+from oberth_eval.sample_report import render_samples
 from oberth_eval.shims import blocked_action_attempts
 
 REPORT_SCHEMA = "option-berth/agent-eval/v4"
@@ -561,6 +562,12 @@ def render_markdown(payload: dict[str, Any]) -> str:
         lines.append(f"- repo_urls: {', '.join(str(u) for u in payload['repo_urls'])}")
     if payload.get("repo_pool"):
         lines.append(f"- repo_pool: {', '.join(str(p) for p in payload['repo_pool'])}")
+    lines.extend([
+        "",
+        f"Completion intervals use the 95% Wilson score method for at least {MIN_INTERVAL_RUNS} "
+        "valid observations per summary row. Step and duration ranges show observed minima and maxima. "
+        "Repeated runs on one project do not measure variation across projects.",
+    ])
     scale = payload.get("benchmark_scale") or {}
     if isinstance(scale, dict) and scale:
         lines.extend(_render_benchmark_scale(scale))
@@ -635,10 +642,9 @@ def render_markdown(payload: dict[str, Any]) -> str:
             "",
             f"## {treated_arm} vs {control_arm}",
             "",
-            f"Same scenario, same provider, same binary. Ratios are {treated_arm} / {control_arm}: below 1 "
-            f"means {treated_arm} used less. Completion delta is in percentage points. A completion "
-            f"interval is shown once a row has at least {MIN_INTERVAL_RUNS} valid runs; "
-            f"`disjoint` is `n/a` when either side is too short to say.",
+            f"Compare rows marked comparable. Ratios below 1 mean {treated_arm} used less than "
+            f"{control_arm}. Completion deltas are in percentage points. "
+            "Interval overlap is unavailable when either interval is missing.",
             "",
             ratio_header,
             ratio_align,
@@ -722,34 +728,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
                 f"{_format_bytes(row['mcp_wire_bytes'])} | {tools_text} |"
             )
 
-    # Sampled real repositories summary (wild suite)
-    wild_rows: list[tuple[str, int, Any, dict[str, Any]]] = []
-    seen_wild: set[tuple[str, int]] = set()
-    for run in payload.get("runs") or []:
-        rm = run.get("repo_meta")
-        if isinstance(rm, dict) and rm.get("repo_full_name"):
-            key = (str(run.get("scenario") or ""), int(run.get("repeat") or 1))
-            if key not in seen_wild:
-                seen_wild.add(key)
-                wild_rows.append((key[0], key[1], run.get("seed"), rm))
-    if wild_rows:
-        lines.extend([
-            "",
-            "## Sampled repositories",
-            "",
-            "| scenario | repeat | seed | repository | commit | mode | languages | files | LOC | services |",
-            "|---|---:|---:|---|---|---|---|---:|---:|---:|",
-        ])
-        for sc, rep, rseed, rm in sorted(wild_rows):
-            topo = rm.get("topology") or {}
-            langs = ", ".join(topo.get("languages") or []) or "-"
-            sha = str(rm.get("commit_sha") or "")[:10] or "-"
-            lines.append(
-                f"| {sc} | {rep} | {rseed if rseed is not None else '-'} | "
-                f"`{rm.get('repo_full_name')}` | `{sha}` | {rm.get('mode') or '-'} | "
-                f"{langs} | {topo.get('file_count', '-')} | {topo.get('loc', '-')} | "
-                f"{topo.get('service_count', '-')} |"
-            )
+    lines.extend(render_samples(payload))
 
     # Layer 1: Pure objective metric rankings (zero magic penalty weights)
     obj_rank = payload.get("objective_rankings") or {}
