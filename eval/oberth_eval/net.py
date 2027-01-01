@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
 import hashlib
 import json
 import random
@@ -60,16 +63,77 @@ def port_open(port: int, timeout: float = 0.3) -> bool:
             return True
     except OSError:
         return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        # An unrelated server must never satisfy a local physical check.
+        return None
+
+
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_GET_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
 def http_get(url: str, timeout: float = 2.0) -> HttpResult:
     try:
-        with OPENER.open(url, timeout=timeout) as response:
+        with _GET_OPENER.open(url, timeout=timeout) as response:
             return HttpResult(status=response.status, body=response.read(4096).decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         with exc:
-            return HttpResult(status=exc.code, body=exc.read(4096).decode("utf-8", "replace"))
+            try:
+                body = exc.read(4096).decode("utf-8", "replace")
+            except (OSError, ValueError) as error:
+                return HttpResult(status=exc.code, error=str(error))
+            return HttpResult(status=exc.code, body=body)
     except Exception as exc:  # noqa: BLE001 - evidence, not control flow
         return HttpResult(status=None, error=str(exc))
+
+
+@dataclass
+class HttpSurvey:
+    routes: dict[int, str]
+    attempts: dict[int, dict[str, list[int | None]]]
+
+    def healthy(self, required: Iterable[str] = ()) -> bool:
+        # A silent port can be a database. It cannot satisfy an HTTP requirement.
+        # An explicit HTTP error on any detected web service fails the stack.
+        if not self.routes or not Counter(required) <= Counter(self.routes.values()):
+            return False
+        return all(
+            port in self.routes or all(codes == [None] for codes in replies.values())
+            for port, replies in self.attempts.items()
+        )
+
+
+def survey_http(ports: Iterable[int], *, pinned: dict[int, str] | None = None) -> HttpSurvey:
+    """Discover one route per HTTP listener or recheck exact port/path pairs."""
+    routes: dict[int, str] = {}
+    attempts: dict[int, dict[str, list[int | None]]] = {}
+    for port in sorted(set(ports)):
+        if pinned is not None and port not in pinned:
+            continue
+        attempts[port] = {}
+        paths = (pinned[port],) if pinned is not None else ("/health", "/healthz", "/")
+        for path in paths:
+            status = http_get(f"http://127.0.0.1:{port}{path}", timeout=2.5).status
+            attempts[port][path] = [status]
+            if status is not None and 200 <= status < 300:
+                routes[port] = path
+            # Only a missing discovery route permits trying another path.
+            if status != 404:
+                break
+    # A single successful request can race process exit. Recheck the same
+    # endpoint, without rediscovering a different route on failure.
+    if routes:
+        time.sleep(0.25)
+    for port, path in list(routes.items()):
+        status = http_get(f"http://127.0.0.1:{port}{path}", timeout=2.5).status
+        attempts[port][path].append(status)
+        if status is None or not 200 <= status < 300:
+            del routes[port]
+    return HttpSurvey(routes, attempts)
+
+
 def http_post_json(url: str, payload: dict[str, Any], *, timeout: float = 5.0) -> HttpResult:
     """POST one JSON body to a loopback fixture and return the answer.
 

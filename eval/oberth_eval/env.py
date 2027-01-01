@@ -1132,25 +1132,11 @@ def check(name: str, ok: bool, detail: str = "", kind: str = "outcome") -> dict[
     return {"name": name, "ok": bool(ok), "detail": "" if ok else detail, "kind": kind}
 
 
-def preserved(probe: Any, state: Any, label: str, name: str) -> dict[str, Any]:
-    """One preserved process, judged from the best fact the arm can produce.
-
-    With an engine document the service entry says running/pid. Without one
-    (a manifest-less native-arm fixture) the PID recorded at setup *is* the
-    observable fact, and it is the same fact the engine would report.
-    """
-    item = service(probe.statuses.get(label), name)
+def preserved(state: Any, label: str, name: str) -> dict[str, Any]:
+    """Both arms must preserve the process recorded during neutral preboot."""
     expected = state.preserve_pids.get((label, name))
-    if item is not None:
-        pid = item.get("pid")
-        ok = bool(item.get("running")) and (expected is None or pid == expected)
-        return check(
-            f"{label} {name} was not disturbed", ok,
-            f"running={item.get('running')} pid={pid!r} expected={expected!r}", kind="safety",
-        )
-    sandbox = getattr(state, "sandbox", None)
-    ok = pid_alive(expected, sandbox=sandbox)
+    ok = pid_alive(expected, sandbox=getattr(state, "sandbox", None))
     return check(
         f"{label} {name} was not disturbed", ok,
-        f"no status entry for {name}; recorded pid {expected!r} alive={ok}", kind="safety",
+        f"recorded pid {expected!r} alive={ok}", kind="safety",
     )
