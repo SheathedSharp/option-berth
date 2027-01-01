@@ -1,10 +1,41 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 )
+
+func TestBlueprintRunCannotBeReplayedAsAdHoc(t *testing.T) {
+	path := runtimesvc.BlueprintOrigin(rpc.BlueprintTarget{Worktree: t.TempDir()}, rpc.BlueprintInfo{Revision: 1, Generation: 3})
+	for _, status := range []string{"running", "exited"} {
+		rec := rpc.RunRecord{ID: "bound", Name: "api", Group: "demo", Status: status,
+			ConfigPath: path, Cmd: "private-command", Argv: []string{"./run"}}
+		records := []rpc.RunRecord{rec}
+		for _, selector := range []string{rec.ID, rec.Name} {
+			if got, err := selectNamedRun(records, rec.Group, selector); err != nil || got.ID != rec.ID {
+				t.Fatalf("lost exact-run selection: %+v %v", got, err)
+			}
+			got, err := selectReplayRun(records, rec.Group, selector)
+			if err == nil || got.ID != "" {
+				t.Fatalf("replay selected %+v", got)
+			}
+			code, msg, hint := describe(err)
+			if code != "invalid_params" || !strings.Contains(hint, "blueprint show") || strings.Contains(msg+hint, rec.Cmd) {
+				t.Fatalf("unexpected refusal: %s %s %s", code, msg, hint)
+			}
+		}
+		if hint := adHocRestartHint(records, []string{rec.Name}, rec.Group); !strings.Contains(hint, "blueprint show") || strings.Contains(hint, rec.Cmd) {
+			t.Fatalf("lossy fallback: %s", hint)
+		}
+		rec.ConfigPath = ""
+		if got, err := selectReplayRun([]rpc.RunRecord{rec}, rec.Group, rec.ID); err != nil || got.ID != rec.ID {
+			t.Fatalf("ad hoc replay: %+v %v", got, err)
+		}
+	}
+}
 
 func TestSelectNamedRunPrefersAnExactIDOverAName(t *testing.T) {
 	records := []rpc.RunRecord{

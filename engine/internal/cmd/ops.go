@@ -656,7 +656,7 @@ func execRestartRun(ctx context.Context, opts restartRunExecOpts) (restartRunExe
 	if err != nil {
 		return restartRunExecResult{}, err
 	}
-	rec, err := selectNamedRun(records, group, opts.Run)
+	rec, err := selectReplayRun(records, group, opts.Run)
 	if err != nil {
 		return restartRunExecResult{}, err
 	}
