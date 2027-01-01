@@ -51,11 +51,12 @@ const (
 )
 
 type worktreeDetailSnapshot struct {
-	Row    worktreeIdentityRow
-	Status *statusDocument
-	Notes  []attnengine.Note
-	State  *statebranch.UnitRecord
-	Err    string
+	StateInventoryError string
+	Row                 worktreeIdentityRow
+	Status              *statusDocument
+	Notes               []attnengine.Note
+	State               *statebranch.UnitRecord
+	Err                 string
 }
 
 type worktreesSourceFunc func(context.Context) (worktreesDocument, error)
@@ -107,13 +108,12 @@ func loadWorktreeDetailSnapshot(ctx context.Context, row worktreeIdentityRow, no
 	defer cancel()
 
 	// Load state branches for this identity if any exist.
-	if units, err := statebranch.DefaultManager().ListAllUnits(); err == nil {
-		for _, u := range units {
-			if u.WorktreeID == row.Identity {
-				copyU := u
-				snap.State = &copyU
-				break
-			}
+	units, inventoryError := readWorktreeUnits()
+	snap.StateInventoryError = inventoryError
+	for i := range units {
+		if units[i].WorktreeID == row.Identity {
+			snap.State = &units[i]
+			break
 		}
 	}
 
@@ -301,6 +301,7 @@ type worktreesTUIModel struct {
 	allRows          []worktreeIdentityRow
 	runtimeReachable bool
 	runtimeNote      string
+	inventoryError   string
 	currentRoot      string
 	pal              display.Palette
 
@@ -340,6 +341,7 @@ func (m *worktreesTUIModel) UpdateDoc(doc worktreesDocument, now time.Time) {
 	m.allRows = sortWorktreesForHuman(doc.Worktrees, m.currentRoot)
 	m.runtimeReachable = doc.runtimeReachable
 	m.runtimeNote = doc.runtimeNote
+	m.inventoryError = doc.StateInventoryError
 	m.lastRefresh = now
 	m.notice = ""
 	m.reconcileSelection()
@@ -357,14 +359,13 @@ func (m *worktreesTUIModel) findRowByID(id string) (worktreeIdentityRow, bool) {
 func (m *worktreesTUIModel) tabCounts() (active, all, gone, idleGone int) {
 	all = len(m.allRows)
 	for _, r := range m.allRows {
-		if worktreeIsActive(r) {
+		if worktreeIsActive(r, m.inventoryError) {
 			active++
+		} else {
+			idleGone++
 		}
 		if !r.Exists {
 			gone++
-			if !worktreeIsActionableGone(r) {
-				idleGone++
-			}
 		}
 	}
 	return active, all, gone, idleGone
@@ -376,7 +377,7 @@ func (m *worktreesTUIModel) VisibleRows() []worktreeIdentityRow {
 	for _, r := range m.allRows {
 		switch m.tab {
 		case worktreesTabActive:
-			if !worktreeIsActive(r) {
+			if !worktreeIsActive(r, m.inventoryError) {
 				continue
 			}
 		case worktreesTabGone:
@@ -767,6 +768,9 @@ func (m *worktreesTUIModel) renderListScreen(cardW, height int) []string {
 	headerRow := renderWorktreesHeaderRow("    ", cols, pal)
 	ruleRow := "    " + pal.Dim(strings.Repeat("─", max(inner-4, 1)))
 
+	if m.inventoryError != "" {
+		ruleRow = pal.Yellow(clipWithEllipsis(m.inventoryError, inner))
+	}
 	listBody := make([]string, 0, listSlots+1)
 	if len(rows) == 0 {
 		listBody = append(listBody, m.renderEmptyListLines(inner, activeCount, goneCount)...)
@@ -998,6 +1002,8 @@ func (m *worktreesTUIModel) renderInspectorLines(row worktreeIdentityRow, inner,
 	switch {
 	case !row.Exists && worktreeHasRunning(row):
 		nextVal = pal.Yellow("oberth down --identity "+row.Identity) + pal.Dim("  · Enter details")
+	case m.inventoryError != "":
+		nextVal = pal.Yellow("Check unit.json before cleanup")
 	case !row.Exists && worktreeHasState(row):
 		nextVal = pal.Yellow("oberth state prune") + pal.Dim("  · Enter details")
 	case !row.Exists:
@@ -1082,6 +1088,9 @@ func (m *worktreesTUIModel) renderDetailScreen(cardW, height int) []string {
 	}
 	summary = append(summary, kv("worktree", idVal))
 	summary = append(summary, kv("path", pathVal))
+	if snap.StateInventoryError != "" {
+		summary = append(summary, pal.Yellow(clipWithEllipsis(snap.StateInventoryError, inner)))
+	}
 
 	// Build scrollable body lines
 	body := m.buildDetailBody(snap, inner)

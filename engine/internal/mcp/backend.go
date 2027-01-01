@@ -149,7 +149,8 @@ type WorktreeEntry struct {
 
 // WorktreesSnapshot is worktrees list output.
 type WorktreesSnapshot struct {
-	Worktrees []WorktreeEntry `json:"worktrees"`
+	StateInventoryError string          `json:"state_inventory_error,omitempty"`
+	Worktrees           []WorktreeEntry `json:"worktrees"`
 }
 
 // LogsRequest selects a service log slice.

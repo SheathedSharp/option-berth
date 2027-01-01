@@ -184,6 +184,10 @@ overview fields (`branch`, `status`, `running_services`, `declared_services`,
 checkout is deleted or moved, and `exists` is re-checked from the filesystem on
 every read. `--gone` keeps only checkouts that no longer exist.
 
+If the CLI or MCP worktree list includes `state_inventory_error`, treat state
+branch ownership as unknown even for an empty list. Check the local `unit.json`
+records and snapshot references, then retry the read before considering cleanup.
+
 - It never deletes ledger rows, databases, data directories, or running
   processes. Deleting a worktree's data is the person's action.
 - With no runtime service running and no database yet, it returns an empty list;
