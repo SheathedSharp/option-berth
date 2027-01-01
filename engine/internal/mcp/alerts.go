@@ -17,12 +17,17 @@ const (
 // alertSession deduplicates piggybacked live notes per MCP session.
 type alertSession struct {
 	mu sync.Mutex
-	// worktree -> noteID -> delivered content signature
-	delivered map[string]map[string]string
+	// Retain only the most recent occurrence for each worktree and note.
+	delivered map[string]map[string]alertDelivery
+}
+
+type alertDelivery struct {
+	occurrence string
+	content    string
 }
 
 func newAlertSession() *alertSession {
-	return &alertSession{delivered: map[string]map[string]string{}}
+	return &alertSession{delivered: map[string]map[string]alertDelivery{}}
 }
 
 // Alert is a compact live-note piggyback row.
@@ -81,7 +86,7 @@ func (s *alertSession) collectWithPolicy(worktree string, doc attn.LiveNotesDocu
 	defer s.mu.Unlock()
 	bucket := s.delivered[worktree]
 	if bucket == nil {
-		bucket = map[string]string{}
+		bucket = map[string]alertDelivery{}
 		s.delivered[worktree] = bucket
 	}
 	docRev := strings.TrimSpace(doc.WorldRevision)
@@ -97,11 +102,12 @@ func (s *alertSession) collectWithPolicy(worktree string, doc attn.LiveNotesDocu
 			rev = docRev
 		}
 		contentSig := attn.LiveNoteContentSignature(note)
-		if prev, ok := bucket[note.ID]; ok && prev == contentSig {
+		delivery := alertDelivery{occurrence: note.Occurrence, content: contentSig}
+		if prev, ok := bucket[note.ID]; ok && prev == delivery {
 			continue
 		}
 		if note.DeliveredSig != "" && note.DeliveredSig == contentSig {
-			bucket[note.ID] = contentSig
+			bucket[note.ID] = delivery
 			continue
 		}
 		sum := truncateUTF8(strings.TrimSpace(note.Summary), maxSingleAlertBytes)
@@ -130,12 +136,13 @@ func (s *alertSession) collectWithPolicy(worktree string, doc attn.LiveNotesDocu
 			Impacted:   append([]string(nil), note.Impacted...),
 		})
 		marks = append(marks, attn.DeliveredNoteMark{
+			Occurrence:    note.Occurrence,
 			ID:            note.ID,
 			WorldRevision: rev,
 			ContentSig:    contentSig,
 		})
 		summaryBytes += rowBytes
-		bucket[note.ID] = contentSig
+		bucket[note.ID] = delivery
 	}
 	if len(out) == 0 {
 		return nil, nil

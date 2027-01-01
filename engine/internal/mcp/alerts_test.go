@@ -61,6 +61,29 @@ func TestAlertSessionDoesNotRedeliverAcrossWorldRevisions(t *testing.T) {
 	}
 }
 
+func TestAlertSessionRedeliversOnlyNewOccurrences(t *testing.T) {
+	sess := newAlertSession()
+	doc := attn.LiveNotesDocument{WorldRevision: "same", Notes: []attn.LiveNote{{
+		ID: "cause:api", Severity: "critical", Service: "api", Summary: "unhealthy",
+	}}}
+	// Existing notes have no occurrence. A session may miss the healthy interval.
+	for _, occurrence := range []string{"", "new", "again"} {
+		doc.Notes[0].Occurrence = occurrence
+		alerts, marks := sess.collect("/repo", doc)
+		if len(alerts) != 1 || len(marks) != 1 || marks[0].Occurrence != occurrence {
+			t.Fatalf("occurrence %q: alerts=%+v marks=%+v", occurrence, alerts, marks)
+		}
+		if dup, _ := sess.collect("/repo", doc); len(dup) != 0 {
+			t.Fatal("duplicate alert for the same occurrence")
+		}
+	}
+	doc.Notes[0].Occurrence = "hook-first"
+	doc.Notes[0].DeliveredSig = attn.LiveNoteContentSignature(doc.Notes[0])
+	if dup, _ := sess.collect("/repo", doc); len(dup) != 0 {
+		t.Fatal("hook already delivered this recurrence")
+	}
+}
+
 func TestAlertSessionSkipsHookDeliveredNotesUntilContentChanges(t *testing.T) {
 	sess := newAlertSession()
 	note := attn.LiveNote{

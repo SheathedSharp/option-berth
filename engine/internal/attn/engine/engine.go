@@ -129,14 +129,15 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 	root := filepath.Clean(strings.TrimSpace(world.Worktree.Root))
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	doc := WorktreeNotes{
-		Schema:        NotesSchema,
-		WorktreeID:    WorktreeID(root),
-		WorktreeRoot:  root,
-		Group:         world.Worktree.Group,
-		WorldRevision: world.Revision,
-		WorldHealth:   world.Health,
-		UpdatedAt:     stamp,
-		Focus:         preserveFocus(previous.Focus, now),
+		LastOccurrence: previous.LastOccurrence,
+		Schema:         NotesSchema,
+		WorktreeID:     WorktreeID(root),
+		WorktreeRoot:   root,
+		Group:          world.Worktree.Group,
+		WorldRevision:  world.Revision,
+		WorldHealth:    world.Health,
+		UpdatedAt:      stamp,
+		Focus:          preserveFocus(previous.Focus, now),
 	}
 
 	candidates := candidateNotes(world, root)
@@ -151,7 +152,11 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 	for _, candidate := range candidates {
 		current[candidate.ID] = true
 		before, known := previousByID[candidate.ID]
-		if !known {
+		if !known || before.Status == NoteResolved || before.Status == "" {
+			// A recurrence can repeat the world, content and clock tick. Start
+			// from fresh evidence, with a sequence that survives history trimming.
+			doc.LastOccurrence++
+			candidate.Occurrence = fmt.Sprintf("%s/%d", stamp, doc.LastOccurrence)
 			candidate.Status = NoteOpen
 			candidate.FirstSeen, candidate.LastSeen = stamp, stamp
 			merged = append(merged, candidate)
@@ -166,15 +171,6 @@ func DeriveNotes(world runtimecore.World, previous WorktreeNotes, now time.Time)
 		note.Loop = candidate.Loop
 		if candidate.FirstError != "" {
 			note.FirstError = candidate.FirstError
-		}
-		if note.Status == NoteResolved || note.Status == "" {
-			// The same identity is live again: a new occurrence, not a
-			// resurrection of the old delivery cursor.
-			note.Status = NoteOpen
-			note.FirstSeen = stamp
-			note.ResolvedAt = ""
-			note.DeliveredAt, note.DeliveredRev, note.DeliveredSig = "", "", ""
-			changed = true
 		}
 		note.LastSeen = stamp
 		if NoteDeliverySignature(note) != NoteDeliverySignature(before) || noteSignature(note) != noteSignature(before) {
