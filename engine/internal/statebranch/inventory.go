@@ -136,6 +136,51 @@ func verifyBase(root, id, driver string) error {
 	return nil
 }
 
+// Prune pins by ID, while rewind reads a path. Check both against the same
+// complete inventory before any deletion, including when the source checkout
+// is gone but its branch is still a live consumer's rewind target.
+func (m *Manager) checkSiblingReferences(units []UnitRecord) error {
+	byID := make(map[string]UnitRecord, len(units))
+	for _, u := range units {
+		byID[u.WorktreeID] = u
+	}
+	for _, u := range units {
+		for name, r := range u.Branches {
+			// Only a physical fork consumes a sibling's directory. Shared
+			// compute and ephemeral resources can carry ForkedFrom without
+			// keeping any base. External providers can use opaque references.
+			rel, err := filepath.Rel(m.BranchesRoot, r.BaseSnapshotDir)
+			managed := r.BaseSnapshotDir != "" && err == nil && filepath.IsLocal(rel)
+			source, label, checkpoint := strings.Cut(r.BaseSnapshotID, ":")
+			if !managed {
+				if r.StorageStrategy == StrategyExternal {
+					continue
+				}
+				physicalFork := r.Mode == ModeBranch && r.Compute != ComputeShared && strings.HasPrefix(r.ForkedFrom, "wt_")
+				if !physicalFork && !strings.HasPrefix(source, "wt_") {
+					continue
+				}
+			}
+			parent, ok := byID[source].Branches[name]
+			if !ok || source == u.WorktreeID || (r.ForkedFrom != "" && r.ForkedFrom != r.BaseSnapshotID) {
+				return fmt.Errorf("cannot verify sibling base for %s/%s; check source ID and resource before pruning", u.WorktreeID, name)
+			}
+			expected := parent.DataDir
+			if checkpoint {
+				cp, found := findCheckpoint(parent, label)
+				if !found || label == "" || sanitizeCheckpointLabel(label) != label || cp.Path != filepath.Join(parent.BranchDir, "checkpoints", label) {
+					return fmt.Errorf("cannot verify sibling checkpoint for %s/%s; check the source unit before pruning", u.WorktreeID, name)
+				}
+				expected = cp.Path
+			}
+			if expected == "" || expected != r.BaseSnapshotDir {
+				return fmt.Errorf("sibling base path mismatch for %s/%s; check the source unit before pruning", u.WorktreeID, name)
+			}
+		}
+	}
+	return nil
+}
+
 // Reclaim consumers before their source units. A checkout that reappears
 // during the sweep can then keep its entire chain of rewind targets alive.
 func pruneOrder(units []UnitRecord) ([]UnitRecord, error) {
