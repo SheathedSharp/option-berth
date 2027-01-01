@@ -11,7 +11,7 @@ import (
 // A worktree token locates the unit. Only the original checkout may reuse it.
 // Never replace an existing marker on fork, even when unit.json is missing.
 func (m *Manager) claimCheckout(id, root string) error {
-	key, err := directoryIdentity(root)
+	key, err := groups.DirectoryIdentity(root)
 	if err != nil {
 		return fmt.Errorf("identify checkout %s: %w", root, err)
 	}
@@ -51,7 +51,7 @@ func (m *Manager) checkCheckout(id string, unit UnitRecord) error {
 	if unit.WorktreeID != id || groups.WorktreeToken(unit.WorktreeRoot) != id {
 		return fmt.Errorf("checkout identity mismatch for %s", id)
 	}
-	key, err := directoryIdentity(unit.WorktreeRoot)
+	key, err := groups.DirectoryIdentity(unit.WorktreeRoot)
 	if err != nil {
 		return fmt.Errorf("cannot verify checkout for %s: %v", id, err)
 	}

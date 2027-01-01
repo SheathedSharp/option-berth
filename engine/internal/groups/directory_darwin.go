@@ -1,4 +1,4 @@
-package statebranch
+package groups
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func directoryIdentity(path string) (string, error) {
+func DirectoryIdentity(path string) (string, error) {
 	var st unix.Stat_t
 	if err := unix.Lstat(path, &st); err != nil {
 		return "", err

@@ -1,4 +1,4 @@
-package statebranch
+package groups
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func directoryIdentity(path string) (string, error) {
+func DirectoryIdentity(path string) (string, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return "", err
