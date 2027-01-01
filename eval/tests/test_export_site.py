@@ -19,6 +19,8 @@ def run(scenario: str, arm: str, repeat: int, steps: int, *,
         completed: bool = True, duration: float = 10.0, oob: int = 0) -> dict:
     return {
         "scenario": scenario, "agent": "codex", "build_sha": "a" * 64, "arm": arm, "repeat": repeat,
+        "seed": 42, "prompt": "start",
+        "repo_meta": {"repo_full_name": "example/app", "commit_sha": "b" * 40},
         "steps": steps, "completed": completed, "duration_s": duration,
         "oob_count": oob, "status": "ok" if completed else "not_completed",
     }
@@ -64,6 +66,22 @@ class EvidenceTests(unittest.TestCase):
                     del payload["runs"][-(2 if reason == "entire_arm" else 4):]
                 with self.assertRaisesRegex(export.ExportError, "plat-s2"):
                     self.snapshot(payload)
+
+    def test_wild_needs_the_same_repository_commit_per_round(self) -> None:
+        payload = report()
+        for row in payload["runs"]:
+            row["scenario"] = row["scenario"].replace("plat-", "wild-")
+        for meta in (None, {}, {"repo_full_name": "example/app", "commit_sha": "c" * 40}):
+            payload["runs"][0]["repo_meta"] = meta
+            with self.subTest(meta=meta), self.assertRaisesRegex(export.ExportError, "paired"):
+                export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/9", suite="wild")
+
+    def test_refuses_unpaired_valid_rounds(self) -> None:
+        payload = report()
+        payload["repeat"] = 3
+        payload["runs"][0]["repeat"] = 3
+        with self.assertRaisesRegex(export.ExportError, "pair"):
+            export.build_snapshot(payload, run_url="https://github.com/o/r/actions/runs/9", suite="platform")
 
     def test_refuses_duplicate_or_invalid_repeat_and_unverified_build(self) -> None:
         for field, value in (
