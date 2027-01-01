@@ -3,10 +3,13 @@ package cmd
 import (
 	"context"
 	"os"
+	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/ports"
 	"github.com/sheathedsharp/option-berth/engine/internal/runs"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/client"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
+	"github.com/sheathedsharp/option-berth/engine/internal/state"
 )
 
 // offlineRunRecords rebuilds the run list a log read needs from local evidence
@@ -23,16 +26,8 @@ func offlineRunRecords(ctx context.Context, group string) ([]rpc.RunRecord, erro
 }
 
 func offlineRunRecordsWith(ctx context.Context, group string, noRuntimeService bool) ([]rpc.RunRecord, error) {
-	records := make([]rpc.RunRecord, 0)
-	if snapshot := runs.Load(); snapshot != nil {
-		for _, entry := range snapshot.Active() {
-			if group != "" && entry.GroupOf() != group {
-				continue
-			}
-			records = append(records, liveRunRecord(entry))
-		}
-	}
-
+	live, ended := offlineMirrorRecords(group, ports.ProcessStart)
+	var durable []rpc.RunRecord
 	var historyErr error
 	rows, err := storedRunExitsWith(ctx, noRuntimeService)
 	if err != nil {
@@ -42,27 +37,38 @@ func offlineRunRecordsWith(ctx context.Context, group string, noRuntimeService b
 			if group != "" && row.Group != group {
 				continue
 			}
-			records = append(records, exitRunRecord(row))
+			durable = append(durable, exitRunRecord(row))
 		}
 	}
-	records = append(records, unobservedEndings(group)...)
-	return dedupeRunRecords(records), historyErr
+	// A SQLite commit can survive a failed mirror replacement. Even when
+	// that PID is occupied, the recorded generation already has an ending.
+	return mergeExitRecords(durable, append(live, ended...)), historyErr
 }
 
-// dedupeRunRecords keeps one record per generation. Durable exits come before
-// the derived endings, so the more precise fact wins.
-func dedupeRunRecords(records []rpc.RunRecord) []rpc.RunRecord {
-	seen := make(map[string]bool, len(records))
-	out := make([]rpc.RunRecord, 0, len(records))
-	for _, record := range records {
-		key := exitRecordKey(record)
-		if seen[key] {
+// offlineMirrorRecords partitions a single snapshot. A live numeric PID can
+// still belong to a different generation than the recorded run.
+func offlineMirrorRecords(group string, started func(int) (time.Time, bool)) (live, ended []rpc.RunRecord) {
+	snapshot := runs.Snapshot()
+	if snapshot == nil {
+		return nil, nil
+	}
+	for _, entry := range snapshot.Active() {
+		if group != "" && entry.GroupOf() != group {
 			continue
 		}
-		seen[key] = true
-		out = append(out, record)
+		record := liveRunRecord(entry)
+		at, _ := time.Parse(time.RFC3339Nano, entry.StartedAt)
+		if runs.PIDAlive(entry.PID) && !ports.PIDReused(entry.PID, at, started) {
+			live = append(live, record)
+			continue
+		}
+		code := state.ExitCodeUnknown
+		record.Status = "exited"
+		record.ExitCode = &code
+		record.Reason = state.ExitEndedUnobserved
+		ended = append(ended, record)
 	}
-	return out
+	return live, ended
 }
 
 // currentRunForLogs resolves the generation a name refers to right now, from the

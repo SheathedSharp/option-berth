@@ -106,3 +106,15 @@ func TestLocalServiceFactsPreferTheUnobservedEnding(t *testing.T) {
 		t.Fatalf("last exit = %+v, want the unobserved ending", evidence.LastExit)
 	}
 }
+
+func TestMergeExitRecordsKeepsDistinctGenerations(t *testing.T) {
+	old := rpc.RunRecord{ID: "same", PID: 42, StartedAt: "2026-01-01T00:00:00Z", Status: "exited"}
+	next := old
+	next.StartedAt = "2026-01-02T00:00:00Z"
+	other := old
+	other.PID++
+	rows := mergeExitRecords([]rpc.RunRecord{old}, []rpc.RunRecord{old, next, other})
+	if len(rows) != 3 {
+		t.Fatalf("lost distinct generations: %+v", rows)
+	}
+}

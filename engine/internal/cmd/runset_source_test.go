@@ -26,6 +26,10 @@ var runSetReaders = map[string]string{
 	"start_addresses.go": "overlays one run's assigned address onto its group row",
 }
 
+func readsRunSet(body string) bool {
+	return strings.Contains(body, "runs.Load()") || strings.Contains(body, "runs.Snapshot()") || strings.Contains(body, `"runs.list"`)
+}
+
 // TestRunSetIsDerivedInOnePlace is the guard for a bug class, not a bug. Four
 // separate feedback issues (#391, #392, #393, #395) were one mistake: each
 // command derived "which runs does this worktree have" from whichever source it
@@ -53,8 +57,7 @@ func TestRunSetIsDerivedInOnePlace(t *testing.T) {
 			t.Fatalf("reading %s: %v", name, err)
 		}
 		body := string(data)
-		readsRuns := strings.Contains(body, "runs.Load()") || strings.Contains(body, `"runs.list"`)
-		if !readsRuns {
+		if !readsRunSet(body) {
 			continue
 		}
 		if _, allowed := runSetReaders[name]; !allowed {
@@ -81,7 +84,7 @@ func TestRunSetReaderExemptionsAreStillNeeded(t *testing.T) {
 			continue
 		}
 		body := string(data)
-		if !strings.Contains(body, "runs.Load()") && !strings.Contains(body, `"runs.list"`) {
+		if !readsRunSet(body) {
 			t.Errorf("%s no longer reads run state; drop its exemption (%s)", name, reason)
 		}
 	}

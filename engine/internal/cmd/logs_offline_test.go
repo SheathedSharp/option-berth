@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sheathedsharp/option-berth/engine/internal/runs"
 	"github.com/sheathedsharp/option-berth/engine/internal/store"
 )
 
@@ -76,5 +77,65 @@ func TestOfflineRunRangeReadsOnlyTheCurrentGeneration(t *testing.T) {
 	}
 	if got := strings.Join(doc.Lines, "|"); got != strings.TrimSpace(oldText) {
 		t.Fatalf("old lines = %q, want only that generation", got)
+	}
+}
+
+func TestOfflineLedgerPrefersDurableExitOverStaleMirror(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BERTH_HOME", home)
+	t.Setenv("BERTH_DB", filepath.Join(home, "history.db"))
+	start := time.Now().UTC().Add(-time.Minute)
+	entry := runs.Entry{ID: "finished", PID: os.Getpid(), Group: "demo", Name: "api", StartedAt: start.Format(time.RFC3339Nano)}
+	if err := runs.Add(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Add(runs.Entry{ID: "gone", Group: "another", Name: "worker", PID: 999999999}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AppendRunExit(store.RunExitRow{ID: entry.ID, PID: entry.PID, Group: "demo", Name: "api",
+		StartedAt: start, ExitedAt: start.Add(time.Second), Code: 7, Reason: "crashed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"demo", ""} {
+		records, err := offlineRunRecordsWith(context.Background(), scope, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]string{}
+		for _, rec := range records {
+			found[rec.ID] = rec.Status
+			if rec.ID == entry.ID && (rec.Status != "exited" || rec.Reason != "crashed" || rec.ExitCode == nil || *rec.ExitCode != 7) {
+				t.Errorf("lost durable exit in scope %q: %+v", scope, rec)
+			}
+		}
+		if found["finished"] != "exited" || (scope == "" && found["gone"] != "exited") || (scope != "" && len(records) != 1) {
+			t.Errorf("scope %q: %+v", scope, found)
+		}
+	}
+	if len(runs.Snapshot().Active()) != 2 {
+		t.Fatal("offline read mutated the mirror")
+	}
+}
+
+func TestOfflineMirrorRecognizesReusedPID(t *testing.T) {
+	t.Setenv("BERTH_HOME", t.TempDir())
+	recorded := time.Now().UTC()
+	if err := runs.Add(runs.Entry{ID: "old", Group: "demo", Name: "api", PID: os.Getpid(), StartedAt: recorded.Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+	live, ended := offlineMirrorRecords("demo", func(int) (time.Time, bool) { return recorded.Add(time.Hour), true })
+	if len(live) != 0 || len(ended) != 1 || ended[0].ID != "old" || ended[0].Status != "exited" {
+		t.Fatalf("reused PID: live=%+v ended=%+v", live, ended)
+	}
+	live, ended = offlineMirrorRecords("demo", func(int) (time.Time, bool) { return recorded.Add(time.Second), true })
+	if len(live) != 1 || len(ended) != 0 {
+		t.Fatalf("within tolerance: live=%+v ended=%+v", live, ended)
 	}
 }

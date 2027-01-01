@@ -171,6 +171,16 @@ func freshParentEntries(snap *parentSnapshot, now time.Time) *parentSnapshot {
 // the same tolerance so they agree on what counts as reuse.
 const StartTolerance = 2 * time.Second
 
+// PIDReused reports positive evidence of a later process occupying a recorded
+// PID. Missing birth evidence cannot prove reuse or authorize process control.
+func PIDReused(pid int, recorded time.Time, lookup func(int) (time.Time, bool)) bool {
+	if recorded.IsZero() || lookup == nil {
+		return false
+	}
+	live, ok := lookup(pid)
+	return ok && !live.IsZero() && live.After(recorded.Add(StartTolerance))
+}
+
 // ProcessStart reports when the process behind pid started, from the scan's
 // process table. It is the identity check a run registry uses to tell a
 // recycled pid from the process it recorded. ok is false when the table has no

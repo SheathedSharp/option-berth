@@ -20,7 +20,6 @@ import (
 	"github.com/sheathedsharp/option-berth/engine/internal/mcp"
 	"github.com/sheathedsharp/option-berth/engine/internal/paths"
 	"github.com/sheathedsharp/option-berth/engine/internal/ports"
-	"github.com/sheathedsharp/option-berth/engine/internal/runs"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimecore"
 	"github.com/sheathedsharp/option-berth/engine/internal/runtimesvc/rpc"
 	"github.com/sheathedsharp/option-berth/engine/internal/servicefacts"
@@ -717,26 +716,8 @@ func statusExitsAllWith(ctx context.Context, group string, noRuntimeService bool
 // turn it into a durable fact on its next start; until then status must not
 // pretend the run never existed.
 func unobservedEndings(group string) []rpc.RunRecord {
-	snapshot := runs.Snapshot()
-	if snapshot == nil {
-		return nil
-	}
-	out := make([]rpc.RunRecord, 0)
-	for _, entry := range snapshot.Active() {
-		if entry.GroupOf() != group || runs.PIDAlive(entry.PID) {
-			continue
-		}
-		code := state.ExitCodeUnknown
-		// The ending changes only how the run is classified: every fact about
-		// what was run comes from the one live conversion, so a field added
-		// there reaches this record too.
-		record := liveRunRecord(entry)
-		record.Status = "exited"
-		record.ExitCode = &code
-		record.Reason = state.ExitEndedUnobserved
-		out = append(out, record)
-	}
-	return out
+	_, ended := offlineMirrorRecords(group, ports.ProcessStart)
+	return ended
 }
 
 // normalizeStartedAt keeps the wire spelling of the mirror's start time. An
@@ -753,11 +734,16 @@ func normalizeStartedAt(value string) string {
 // mergeExitRecords keeps one row per run. A durable exit is the more precise
 // fact for the same generation, so it wins over the derived ending.
 func mergeExitRecords(durable, derived []rpc.RunRecord) []rpc.RunRecord {
-	seen := make(map[string]bool, len(durable)+len(derived))
+	type generation struct {
+		id        string
+		pid       int
+		startedAt string
+	}
+	seen := make(map[generation]bool, len(durable)+len(derived))
 	out := make([]rpc.RunRecord, 0, len(durable)+len(derived))
 	for _, batch := range [][]rpc.RunRecord{durable, derived} {
 		for _, record := range batch {
-			key := exitRecordKey(record)
+			key := generation{record.ID, record.PID, record.StartedAt}
 			if seen[key] {
 				continue
 			}
@@ -766,13 +752,6 @@ func mergeExitRecords(durable, derived []rpc.RunRecord) []rpc.RunRecord {
 		}
 	}
 	return out
-}
-
-func exitRecordKey(record rpc.RunRecord) string {
-	if record.ID != "" {
-		return "id:" + record.ID
-	}
-	return "pid:" + strconv.Itoa(record.PID) + "/" + record.StartedAt
 }
 
 // sortStatusExits is the one ordering the document publishes: newest first,

@@ -113,16 +113,6 @@ func (d *DirectRuns) resolveRunForPID(pid int) (state.Run, bool) {
 // after the entry did. Missing evidence — no recorded time, no live answer, an
 // unparsable timestamp — keeps the entry; this never guesses.
 func (d *DirectRuns) entryReused(pid int, e runs.Entry) bool {
-	if e.StartedAt == "" || d.startedAt == nil {
-		return false
-	}
-	recorded, err := time.Parse(time.RFC3339, e.StartedAt)
-	if err != nil {
-		return false
-	}
-	live, ok := d.startedAt(pid)
-	if !ok || live.IsZero() {
-		return false
-	}
-	return live.After(recorded.Add(ports.StartTolerance))
+	recorded, err := time.Parse(time.RFC3339Nano, e.StartedAt)
+	return err == nil && ports.PIDReused(pid, recorded, d.startedAt)
 }

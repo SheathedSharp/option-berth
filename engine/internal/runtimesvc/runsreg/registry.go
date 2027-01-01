@@ -468,14 +468,7 @@ func (r *Registry) Prune() {
 // lstart) is unknown, and unknown keeps the run — this never guesses a run
 // dead.
 func (r *Registry) pidReused(pid int, rec Record) bool {
-	if rec.StartedAt.IsZero() || r.StartTime == nil {
-		return false
-	}
-	started, ok := r.StartTime(pid)
-	if !ok || started.IsZero() {
-		return false
-	}
-	return started.After(rec.StartedAt.Add(ports.StartTolerance))
+	return ports.PIDReused(pid, rec.StartedAt, r.StartTime)
 }
 
 // Run implements groups.Registry: a listening port is attributed to the run
